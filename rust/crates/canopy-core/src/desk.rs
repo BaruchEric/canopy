@@ -51,6 +51,87 @@ pub fn this_platform() -> &'static str {
     }
 }
 
+/// A pretend machine for tests: it records every command it is asked to
+/// run and answers each from `answer` (exit 0 with no output when that
+/// says nothing), finds only the binaries in `on_path` (at `/fake/bin/`),
+/// and sleeps no time. Nothing it does reaches a desktop.
+pub struct Recorder {
+    pub platform: String,
+    pub on_path: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub home: String,
+    pub config_dir: String,
+    /// every argv `exec` and `spawn_detached` were handed, in order
+    pub seen: std::sync::Mutex<Vec<Vec<String>>>,
+    /// the answer for an argv; None is exit 0, no output
+    #[allow(clippy::type_complexity)]
+    pub answer: Box<dyn Fn(&[String]) -> Option<ExecResult> + Send + Sync>,
+}
+
+impl Recorder {
+    /// A Linux machine with these binaries on PATH, home `/home/u` and the
+    /// config dir `config_dir`, where every command succeeds.
+    pub fn new(platform: &str, on_path: &[&str], config_dir: &str) -> Self {
+        Self {
+            platform: platform.into(),
+            on_path: on_path.iter().map(|s| s.to_string()).collect(),
+            env: vec![],
+            home: "/home/u".into(),
+            config_dir: config_dir.into(),
+            seen: std::sync::Mutex::new(vec![]),
+            answer: Box::new(|_| None),
+        }
+    }
+    /// What was run so far.
+    pub fn seen(&self) -> Vec<Vec<String>> {
+        self.seen.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+struct Exited;
+impl Detached for Exited {
+    fn exit_code(&mut self) -> Option<i32> {
+        None
+    }
+}
+
+impl Desk for Recorder {
+    fn exec(&self, argv: Vec<String>, _timeout_ms: u64) -> Fut<'_, ExecResult> {
+        let r = (self.answer)(&argv).unwrap_or_default();
+        if let Ok(mut s) = self.seen.lock() {
+            s.push(argv);
+        }
+        Box::pin(async move { r })
+    }
+    fn which(&self, name: &str) -> Option<String> {
+        self.on_path
+            .iter()
+            .any(|b| b == name)
+            .then(|| format!("/fake/bin/{name}"))
+    }
+    fn platform(&self) -> String {
+        self.platform.clone()
+    }
+    fn env(&self, name: &str) -> Option<String> {
+        self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+    fn home(&self) -> String {
+        self.home.clone()
+    }
+    fn config_dir(&self) -> String {
+        self.config_dir.clone()
+    }
+    fn spawn_detached(&self, argv: Vec<String>) -> std::io::Result<Box<dyn Detached>> {
+        if let Ok(mut s) = self.seen.lock() {
+            s.push(argv);
+        }
+        Ok(Box::new(Exited))
+    }
+    fn sleep(&self, _ms: u64) -> Fut<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
 /// The real machine.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Here;
