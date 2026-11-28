@@ -132,6 +132,14 @@ pub fn card_counts(tasks: &[Value]) -> String {
     }
 }
 
+/// `GOAL_ANCHOR`: the stand-in repo a top goal's coordinator is held at.
+pub const GOAL_ANCHOR: &str = "~goal";
+
+/// `isGoalAnchor`.
+pub fn is_goal_anchor(repo_id: &str) -> bool {
+    repo_id == GOAL_ANCHOR || repo_id.ends_with(&format!("|{GOAL_ANCHOR}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

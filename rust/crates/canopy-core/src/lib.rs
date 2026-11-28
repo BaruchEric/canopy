@@ -60,6 +60,7 @@ pub mod runerror;
 pub mod runlog;
 pub mod runname;
 pub mod runnamer;
+pub mod runner;
 pub mod runtools;
 pub mod runtypes;
 pub mod scan;
