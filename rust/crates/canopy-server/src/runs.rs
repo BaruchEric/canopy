@@ -33,6 +33,10 @@
 //!   answers its refusals and is otherwise 501, since a child is a branch
 //!   run. `fork` is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
 //!
+//! The stall watchdog runs every minute, as the Bun server's `StallHub`
+//! does (`watch_stalls`); its resume of a stopped branch run is not here,
+//! since no branch run is.
+//!
 //! Left out on a run's change, from the Bun server's `onChange`: the cost
 //! ledger's row per result, the capacity hub's reading, keep-awake's
 //! count, the landing, groups, collisions, PR, trigger, coordinator, work
@@ -203,6 +207,20 @@ impl Runs {
             }
         })
         .await;
+    }
+}
+
+/// The stall watchdog's tick (`StallHub`): every `STALL_EVERY` the
+/// runner's pass tells a quiet job to wrap up and stops one quiet again. A
+/// stopped branch run is resumed by the Bun server's hub; this port runs no
+/// branch run, and a job in the checkout is only stopped there too.
+pub async fn watch_stalls(runs: Arc<Runs>) {
+    let every = std::time::Duration::from_millis(canopy_core::stall::STALL_EVERY as u64);
+    let mut tick = tokio::time::interval(every);
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        runs.runner.watchdog_now();
     }
 }
 

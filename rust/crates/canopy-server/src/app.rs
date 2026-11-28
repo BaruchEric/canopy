@@ -177,6 +177,7 @@ impl AppState {
             crate::runs::status_hook(me.clone()),
         ));
         runs.recover().await;
+        tokio::spawn(crate::runs::watch_stalls(runs.clone()));
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
