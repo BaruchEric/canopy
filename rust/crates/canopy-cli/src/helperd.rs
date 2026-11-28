@@ -18,6 +18,7 @@
 //! `Desk`) in the CLI, a fake in the tests. Nothing here opens anything.
 
 use crate::ask::{Client, encode_component, fetch_words};
+use canopy_core::clips::js_slice;
 use canopy_core::emulators::Emulator;
 use canopy_core::harness::HARNESSES;
 use canopy_core::helper::{Intent, Reply, parse_helper_intent};
@@ -207,15 +208,6 @@ fn connector() -> Option<tokio_tungstenite::Connector> {
         .map(|c| tokio_tungstenite::Connector::Rustls(Arc::new(c)))
 }
 
-/// `s.slice(0, n)` in UTF-16 units, a halved pair dropped.
-fn head(s: &str, n: usize) -> String {
-    let mut units: Vec<u16> = s.encode_utf16().take(n).collect();
-    if units.last().is_some_and(|u| (0xd800..0xdc00).contains(u)) {
-        units.pop();
-    }
-    String::from_utf16_lossy(&units)
-}
-
 /// One dial: the ticket, the devices, the socket, and its life until it
 /// goes.
 async fn dial(
@@ -329,7 +321,7 @@ fn take(opts: &Arc<HelperOptions>, text: &str, tx: &mpsc::UnboundedSender<Reply>
     let Some(intent) = parse_helper_intent(text) else {
         (opts.log)(format!(
             "ignored a frame the helper does not read: {}",
-            head(text, 120)
+            js_slice(text, 120)
         ));
         return;
     };

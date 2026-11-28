@@ -15,6 +15,7 @@
 //! order, so what crosses the wire is what the TypeScript sends.
 
 use crate::agent::normalize_agent;
+use crate::clips::js_slice;
 use crate::emulators::{EMULATOR_KINDS, emulator_id_ok, emulator_url_ok, parse_emulators_param};
 use crate::harness::{HARNESSES, harness};
 use crate::host::parse_locator;
@@ -307,16 +308,6 @@ pub fn helper_refusal(name: &str, harnesses: Option<&[String]>, ask: &Ask) -> Op
     })
 }
 
-/// `s.slice(0, n)` in UTF-16 units; a pair the cut would halve loses its
-/// half, where JavaScript keeps a lone surrogate no Rust string can hold.
-fn clip(s: &str, n: usize) -> String {
-    let mut units: Vec<u16> = s.encode_utf16().take(n).collect();
-    if units.last().is_some_and(|u| (0xd800..0xdc00).contains(u)) {
-        units.pop();
-    }
-    String::from_utf16_lossy(&units)
-}
-
 /// A JSON number that is a whole number, as `Number.isInteger` reads it.
 fn whole(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_f64)
@@ -334,13 +325,13 @@ pub fn parse_helper_reply(text: &str) -> Option<Reply> {
             .get("note")
             .and_then(Value::as_str)
             .filter(|n| !n.is_empty())
-            .map(|n| clip(n, 300));
+            .map(|n| js_slice(n, 300));
         return Some(Reply::Ok { id, note });
     }
     let error = o.get("error")?.as_str()?;
     Some(Reply::Error {
         id,
-        error: clip(error, 500),
+        error: js_slice(error, 500),
     })
 }
 
