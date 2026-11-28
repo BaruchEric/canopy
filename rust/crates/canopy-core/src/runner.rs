@@ -37,7 +37,9 @@
 //! through the stage runner and a coordinator's through its own
 //! (`stageExec`, `coordExec`, `track`, `liveIn`'s counts, `whenQuiet`'s
 //! drains: `RunnerOptions::stage` only marks a seed's runs, which then run
-//! here unisolated, as the TypeScript's do without a stage runner), the
+//! here unisolated, as the TypeScript's do without a stage runner; a
+//! coordinate run is refused as away, as the TypeScript's is without a
+//! coordinator's runner), the
 //! codex and agy drivers and their command lines (`start_argv` names their
 //! binary alone), the remembered rules' scope check for an answer that
 //! remembers (`rememberScope`, which needs remember.ts and offer.ts), and
@@ -683,6 +685,11 @@ impl Runner {
                 "an incubator stage works in its seed, not on a branch".into(),
             ));
         }
+        // a coordinator runs only through its own runner, which this port
+        // does not have: refused as away, as the TypeScript does without one
+        if coordinate {
+            return Err(RunError::StageAway(crate::driver::STAGE_AWAY.into()));
+        }
         let cwd = extras.cwd.clone().unwrap_or_else(|| match &branch_run {
             Some(b) => b.dir.clone(),
             None => repo.path.clone(),
@@ -833,7 +840,8 @@ impl Runner {
             unattended: spec.unattended.clone(),
             permission_mode: spec.permission_mode.clone(),
             fork: resume.is_some() && (branch.as_ref().is_some_and(|b| b.fork) || extras.fork),
-            resume,
+            // the spec's own resume rides along as `{ ...spec }` carries it
+            resume: resume.or_else(|| spec.resume.clone()),
             mcp_config: extras.mcp_config.clone(),
             canopy: extras.mcp_config.is_some() && extras.canopy,
             mcp_server: extras.mcp_server.clone(),
@@ -1816,3 +1824,5 @@ impl Runner {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_more;

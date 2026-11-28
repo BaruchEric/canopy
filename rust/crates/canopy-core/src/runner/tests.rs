@@ -20,7 +20,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex as StdMutex, OnceLock as StdOnce};
 use std::time::{Duration, Instant};
 
-fn spec(action: &str) -> ActionSpec {
+pub(super) fn spec(action: &str) -> ActionSpec {
     action_spec(action).unwrap()
 }
 
@@ -35,7 +35,7 @@ fn repo(id: &str, path: &str) -> Repo {
     }
 }
 
-fn agent() -> Value {
+pub(super) fn agent() -> Value {
     crate::agent::default_agent()
 }
 
@@ -158,7 +158,7 @@ fn quiet_runner() -> Runner {
     )
 }
 
-fn result(text: &str) -> RunResult {
+pub(super) fn result(text: &str) -> RunResult {
     RunResult {
         text: text.into(),
         duration_ms: 1.0,
@@ -167,7 +167,7 @@ fn result(text: &str) -> RunResult {
     }
 }
 
-async fn until(pred: impl Fn() -> bool, what: &str) {
+pub(super) async fn until(pred: impl Fn() -> bool, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !pred() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
