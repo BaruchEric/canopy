@@ -20,8 +20,8 @@
 //! surrogate escape, a number past a double, nesting past 128) is
 //! `LoadError::Unheld`, never moved aside as unreadable: the TypeScript
 //! would read it, so a caller hands such a run to the TypeScript CLI.
-//! `normalizeCapacity` (core/capacity.ts) lives here until capacity's
-//! core half is ported.
+//! The capacity settings are normalized by `capacity.rs`, which ports
+//! `normalizeCapacity` with the rest of core/capacity.ts.
 
 use crate::fserr::{bun_message, bun_rename_message};
 use crate::jsjson::{self, Unheld, stringify_pretty};
@@ -171,32 +171,11 @@ pub const DEFAULT_PORT: i64 = 7850;
 /// `LIBRARY_SYNC_MODES` in core/libsync.ts.
 pub const LIBRARY_SYNC_MODES: [&str; 3] = ["off", "dry", "on"];
 
-/// `LOW_HOLD`, `NORMAL_HOLD` and `WEEKLY_LOW_HOLD` in core/capacity.ts.
-const LOW_HOLD: f64 = 0.7;
-const NORMAL_HOLD: f64 = 0.9;
-const WEEKLY_LOW_HOLD: f64 = 0.85;
-
-/// `normalizeCapacity()` (core/capacity.ts): each hold above 0 and at most
-/// 1, the dollar figure finite and above 0; anything else its default.
-pub fn normalize_capacity(v: Option<&Value>) -> Value {
-    let o = v.and_then(Value::as_object);
-    let field = |k: &str| o.and_then(|o| o.get(k)).filter(|x| x.is_number());
-    let hold = |k: &str, fallback: f64| {
-        field(k)
-            .filter(|x| x.as_f64().is_some_and(|n| n > 0.0 && n <= 1.0))
-            .cloned()
-            .unwrap_or_else(|| json!(fallback))
-    };
-    let observed = field("observedFiveHourUsd")
-        .filter(|x| x.as_f64().is_some_and(|n| n > 0.0))
-        .cloned()
-        .unwrap_or(Value::Null);
-    json!({
-        "lowHold": hold("lowHold", LOW_HOLD),
-        "normalHold": hold("normalHold", NORMAL_HOLD),
-        "weeklyLowHold": hold("weeklyLowHold", WEEKLY_LOW_HOLD),
-        "observedFiveHourUsd": observed,
-    })
+/// `normalizeCapacity()` from canopy-core's `capacity.rs`, as the JSON the
+/// config holds: the keys in `CapacitySettings`' order, a whole number
+/// with no point.
+fn capacity_json(v: Option<&Value>) -> Value {
+    serde_json::to_value(crate::capacity::normalize_capacity(v)).unwrap_or(Value::Null)
 }
 
 /// `defaults()`: a fresh config, keys in the TypeScript's order. It has no
@@ -224,7 +203,7 @@ pub fn defaults() -> Value {
     ] {
         put(k, json!({}));
     }
-    put("capacity", normalize_capacity(None));
+    put("capacity", capacity_json(None));
     put("archived", json!([]));
     put("favorites", json!([]));
     put("harness", Value::Null);
@@ -454,7 +433,7 @@ pub fn normalize_config(parsed: &Value) -> Value {
     put("tasks", normalize_tasks(got("tasks")));
     put("health", normalize_health(got("health")));
     put("warm", normalize_warm(got("warm")));
-    put("capacity", normalize_capacity(got("capacity")));
+    put("capacity", capacity_json(got("capacity")));
     put("archived", json!(paths_of(&raw, "archived")));
     put("favorites", json!(paths_of(&raw, "favorites")));
     put(

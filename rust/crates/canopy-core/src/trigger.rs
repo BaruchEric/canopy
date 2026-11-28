@@ -16,8 +16,13 @@
 //!
 //! Numbers go in through `js::num`, so a whole one prints with no point.
 //! JavaScript strings may hold a lone surrogate and Rust strings cannot:
-//! where a cut at 300 or 6000 UTF-16 units would halve a pair, the half is
-//! dropped here, where JavaScript keeps it and writes it as an escape.
+//! where a cut at 300, 2000 or 6000 UTF-16 units halves a pair, the half
+//! left is U+FFFD here (`js::slice_units`), as in the rest of the port.
+//! Bun keeps the half: it writes it as a `\ud83d` escape in JSON (the
+//! events file, the page's frames, the run's first message on the
+//! harness's stdin) and as U+FFFD in text, and a reader shows it as U+FFFD.
+//! So the cut keeps the TypeScript's length and what a reader sees, though
+//! not the escape's bytes.
 //! `triggers.json` that is not JSON is named by `TRIGGERS_NOT_JSON`
 //! without JavaScriptCore's words, which the server does not copy.
 
@@ -537,11 +542,10 @@ fn parse_rule(item: &Value) -> Result<TriggerRule, String> {
 
 /* ---------- the payload readers ---------- */
 
-/// `s.slice(0, n)` in UTF-16 units; a cut through a pair drops its half.
+/// `s.slice(0, n)` in UTF-16 units; half of a pair left at the cut prints
+/// as U+FFFD (`js::slice_units`).
 pub fn cut(s: &str, n: usize) -> String {
-    crate::jsjson::slice_units(s, n)
-        .or_else(|| crate::jsjson::slice_units(s, n.saturating_sub(1)))
-        .unwrap_or_default()
+    crate::js::slice_units(s, 0, Some(n))
 }
 
 fn is_http(link: &str) -> bool {

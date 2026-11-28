@@ -27,9 +27,10 @@ use crate::pair::{
 use crate::render::Paint;
 use canopy_core::desk::{Desk, Here, this_platform};
 use canopy_core::emulatord::local_emulators;
+use canopy_core::fserr::bun_message;
 use canopy_core::helper::{HELPER_DEAD, HELPER_PING};
 use canopy_core::helperd::{TICKET_TIMEOUT, helper_name, local_openers, run_intent};
-use canopy_core::pathx::{fs_error_words, js_trim};
+use canopy_core::pathx::js_trim;
 use canopy_core::types::is_opener_id;
 use std::sync::Arc;
 use std::time::Duration;
@@ -153,7 +154,7 @@ pub async fn pair_here(
     let failed = |m: String| format!("pairing failed: {m}");
     let token = pair_flow(client, &opts).await.map_err(failed)?;
     save_token(&p.token_path, &token)
-        .map_err(|e| failed(fs_error_words(&e, "open", &p.token_path)))?;
+        .map_err(|e| failed(bun_message(&e, "open", &p.token_path)))?;
     say(&format!(
         "{} {} {}",
         stamp(),

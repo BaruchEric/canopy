@@ -601,7 +601,13 @@ pub fn limit_hit(text: &str, now: f64) -> Option<CapacityHit> {
 
 /// `hitStands()`: a hit holds until its reset and a short grace after it.
 pub fn hit_stands(hit: Option<&CapacityHit>, now: f64) -> bool {
-    hit.is_some_and(|h| now < h.resets_at + HIT_GRACE)
+    hit.is_some_and(|h| stands_until(h.resets_at, now))
+}
+
+/// `hitStands()`'s test on a hit's `resetsAt` alone, for a hit read off a
+/// backend's JSON answer as it came (`canopy capacity`); NaN never holds.
+pub fn stands_until(resets_at: f64, now: f64) -> bool {
+    now < resets_at + HIT_GRACE
 }
 
 /* ---------- windows over time ---------- */

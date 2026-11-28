@@ -2,8 +2,8 @@
 //! in part): bundled first, the user's second, the repo's own last, later
 //! ones replacing earlier ones with the same name. Ported: `loadWorkflows`
 //! with the bundled order, `findWorkflow`, and `readFlowModes`, which
-//! reads a repo's modes file at HEAD, with worktree.ts's `showAtHead`
-//! beside it until the rest of worktree.ts is ported.
+//! reads a repo's modes file at HEAD through `worktree.rs`'s
+//! `show_at_head`.
 
 use crate::pathx::{basename, join, js_cmp};
 use crate::workflow::{WorkflowMeta, parse_workflow};
@@ -131,17 +131,10 @@ pub fn load_workflows(bundled: &str, config_dir: &str, repo: Option<&str>) -> Ve
     merged.into_iter().map(|(_, e)| e).collect()
 }
 
-/// `showAtHead()` in worktree.ts: a file as HEAD has it, or None when HEAD
-/// has no such file (or no HEAD at all).
-pub async fn show_at_head(repo: &str, path: &str) -> Option<String> {
-    let r = crate::exec::git(repo, &["show", &format!("HEAD:{path}")]).await;
-    (r.code == 0).then_some(r.stdout)
-}
-
 /// `readFlowModes()`: the repo's `.canopy/workflows.json` as HEAD holds it
 /// (`showAtHead`), as modes; no file is no modes, and a broken one is why.
 pub async fn read_flow_modes(repo_path: &str) -> Result<Value, String> {
-    match show_at_head(repo_path, crate::flowmodes::FLOW_MODES_FILE).await {
+    match crate::worktree::show_at_head(repo_path, crate::flowmodes::FLOW_MODES_FILE).await {
         None => Ok(json!({})),
         Some(text) => crate::flowmodes::parse_flow_modes(&text),
     }

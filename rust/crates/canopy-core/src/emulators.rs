@@ -11,8 +11,14 @@
 //! ASCII, a regex's `i` folds ASCII letters only, a name is cut at 80 UTF-16
 //! units, and the runtimes sort as `localeCompare(b, "en", { numeric: true })`
 //! sorts them (`numeric_cmp`, exact for the names simctl gives runtimes).
+//! A cut through a surrogate pair leaves U+FFFD (`js::slice_units`) where
+//! JavaScript keeps half the pair. Bun writes that half as U+FFFD in text
+//! (the helper's lines that name a device) and as a `\ud83d` escape in
+//! JSON (the registration's list, the page's), which the menu shows as
+//! U+FFFD: the lines match, and the JSON keeps the length and what the
+//! menu shows, though not the escape's bytes.
 
-use crate::js::{ascii_ci, number_of, stringify};
+use crate::js::{ascii_ci, number_of, slice_units, stringify};
 use crate::jsjson;
 use crate::pathx::{js_len, js_trim, js_ws};
 use regex::Regex;
@@ -114,19 +120,13 @@ pub fn emulator_id_ok(kind: &str, id: &str) -> bool {
     }
 }
 
-/// `s.slice(0, n)` in UTF-16 units. JavaScript would keep half of a pair
-/// cut at the end; a Rust string cannot, so the half is dropped.
-fn slice_units(s: &str, n: usize) -> String {
-    jsjson::slice_units(s, n).unwrap_or_else(|| jsjson::slice_units(s, n - 1).unwrap_or_default())
-}
-
 /// A display name off the wire: plain characters, at most 80.
 fn clean_name(v: &str) -> String {
     let plain: String = v
         .chars()
         .filter(|c| !matches!(*c as u32, 0..=0x1f | 0x7f))
         .collect();
-    slice_units(js_trim(&plain), 80)
+    slice_units(js_trim(&plain), 0, Some(80))
 }
 
 /// One device off the wire, or None when any field is not its shape.
@@ -987,5 +987,17 @@ mod tests {
             names(emulator_order(&[glasses, ipad, iphone], None)),
             ["iPad", "iPhone", "Glasses"]
         );
+    }
+
+    /// Not a TypeScript test: `cleanName` keeps half of a pair cut at 80
+    /// units, which reads as U+FFFD; the cut here keeps that length.
+    #[test]
+    fn a_name_cut_through_a_surrogate_pair_ends_in_u_fffd() {
+        let name = format!(" {}\u{1F600} tail ", "b".repeat(79));
+        let e =
+            read_emulator(&json!({ "kind": "ios", "id": PHONE, "name": name, "form": "phone" }))
+                .unwrap();
+        assert_eq!(e.name, format!("{}\u{FFFD}", "b".repeat(79)));
+        assert_eq!(js_len(&e.name), 80);
     }
 }

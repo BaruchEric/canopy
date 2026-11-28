@@ -2,8 +2,9 @@
 //! windows, the hit that holds work, the starts the governor holds and the
 //! thresholds; `read` asks for a reading now, `release` starts one held
 //! start as interactive, and `set` changes the thresholds or the observed
-//! dollar figure. Also `hitStands` and `resetWord` from
-//! src/core/capacity.ts, the two parts of the governor this verb prints.
+//! dollar figure. `hitStands` (its test on a hit's `resetsAt`,
+//! `stands_until`) and `resetWord`, the parts of the governor this verb
+//! prints, come from canopy-core's `capacity.rs`.
 
 use crate::api::Caller;
 use crate::ask::{Ask, Target, backend_targets, did_not_answer, has, shift, take};
@@ -23,7 +24,7 @@ pub const CAPACITY_USAGE: &str = "usage: canopy capacity [--json] [--on NAME] [-
   backend, or to --on's. A hold is 0.7 or 70%; --usd is what one 5-hour window is worth in
   Claude dollars, for the estimate from the ledger, and none clears it";
 
-use canopy_core::capacity::HIT_GRACE;
+use canopy_core::capacity::stands_until;
 
 /// The tones a harness's line takes (moss, lichen or rust) and the palette
 /// that paints them, render.ts's.
@@ -40,15 +41,6 @@ fn pct(share: f64) -> String {
 /// `resetWord()` lives in canopy-core's capacity module, beside the
 /// governor that words its holds with it.
 pub use canopy_core::capacity::reset_word;
-
-/// `hitStands()` in core/capacity.ts: a hit holds work until its reset and
-/// a short grace after it.
-fn hit_stands(hit: Option<&Value>, now: f64) -> bool {
-    match hit {
-        None | Some(Value::Null) => false,
-        Some(h) => now < num_at(h, "resetsAt").unwrap_or(f64::NAN) + HIT_GRACE,
-    }
-}
 
 /// A field that is a number, NaN otherwise, as arithmetic reads it.
 fn num(o: &Value, key: &str) -> f64 {
@@ -103,8 +95,9 @@ pub fn capacity_lines(
     let mut out = vec![pal.bold(name)];
     let s = info.get("settings").unwrap_or(&Value::Null);
     for c in list_at(info, "capacity") {
-        let standing =
-            Some(c.get("hit").unwrap_or(&Value::Null)).filter(|h| hit_stands(Some(h), now));
+        // `hitStands(c.hit, now)`, on the hit as the answer holds it
+        let standing = Some(c.get("hit").unwrap_or(&Value::Null))
+            .filter(|h| !h.is_null() && stands_until(num(h, "resetsAt"), now));
         let five = c.get("fiveHour");
         let weekly = c.get("weekly");
         let windows = if str_at(c, "source") == Some("unknown") && standing.is_none() {

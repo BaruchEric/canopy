@@ -418,25 +418,26 @@ fn refuses_junk() {
     );
 }
 
-/// capacity.test.ts
+/// capacity.test.ts's "normalizeCapacity" as the config holds the result
+/// (the struct's own cases are in capacity/tests.rs)
 #[test]
 fn normalize_capacity_test() {
     assert_eq!(
-        normalize_capacity(None),
+        capacity_json(None),
         json!({ "lowHold": 0.7, "normalHold": 0.9, "weeklyLowHold": 0.85, "observedFiveHourUsd": null })
     );
     assert_eq!(
-        normalize_capacity(Some(
+        capacity_json(Some(
             &json!({ "lowHold": 0.5, "normalHold": 2, "weeklyLowHold": 0, "observedFiveHourUsd": 40 })
         )),
         json!({ "lowHold": 0.5, "normalHold": 0.9, "weeklyLowHold": 0.85, "observedFiveHourUsd": 40 })
     );
     assert_eq!(
-        normalize_capacity(Some(&json!({ "observedFiveHourUsd": -1 })))["observedFiveHourUsd"],
+        capacity_json(Some(&json!({ "observedFiveHourUsd": -1 })))["observedFiveHourUsd"],
         Value::Null
     );
     assert_eq!(
-        normalize_capacity(Some(&json!({ "observedFiveHourUsd": "40" })))["observedFiveHourUsd"],
+        capacity_json(Some(&json!({ "observedFiveHourUsd": "40" })))["observedFiveHourUsd"],
         Value::Null
     );
 }

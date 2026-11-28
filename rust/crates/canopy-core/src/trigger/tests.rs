@@ -481,6 +481,20 @@ fn a_created_issue() {
     );
 }
 
+/// Not a TypeScript test: Bun's `title.slice(0, 300)` keeps half of a pair
+/// cut at 300 units, which reads as U+FFFD; the cut here keeps that length.
+#[test]
+fn a_title_cut_through_a_surrogate_pair_ends_in_u_fffd() {
+    let title = format!("{}\u{1F600}z", "a".repeat(299));
+    let got = parse_sentry(
+        "issue",
+        &json!({ "action": "created", "data": { "issue": { "id": "1", "title": title } } }),
+    )
+    .unwrap();
+    assert_eq!(got.title, format!("{}\u{FFFD}", "a".repeat(299)));
+    assert_eq!(js_len(&got.title), 300);
+}
+
 #[test]
 fn an_alerts_event_with_its_in_app_frames() {
     let got = parse_sentry(

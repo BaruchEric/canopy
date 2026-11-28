@@ -1,7 +1,9 @@
 //! A file system error worded as Bun words it, for the routes that answer
-//! one as their 500: `ELOOP: too many symbolic links encountered, open
-//! '/path'`, libuv's code and words, then the call and its path. An error
-//! with no errno, or one not in the table, keeps Rust's words.
+//! one as their 500 and the CLI verbs that print one: `ELOOP: too many
+//! symbolic links encountered, open '/path'`, libuv's code and words, then
+//! the call and its path. Bun words its node:fs calls (`open`, `read`,
+//! `realpath`, `rename`) and `Bun.spawn`'s `posix_spawn` the same way. An
+//! error with no errno, or one not in the table, keeps Rust's words.
 
 use rustix::io::Errno;
 
@@ -74,6 +76,18 @@ mod tests {
         assert_eq!(
             bun_message(&e, "read", ""),
             "EISDIR: illegal operation on a directory, read"
+        );
+        // writeFile on a folder, as `canopy helper` saves its token
+        let e = std::fs::write(dir.path(), "t").unwrap_err();
+        let d = dir.path().to_str().unwrap();
+        assert_eq!(
+            bun_message(&e, "open", d),
+            format!("EISDIR: illegal operation on a directory, open '{d}'")
+        );
+        let e = std::fs::canonicalize(link.join("x")).unwrap_err();
+        assert_eq!(
+            bun_message(&e, "realpath", "/r"),
+            "ELOOP: too many symbolic links encountered, realpath '/r'"
         );
         let e = std::io::Error::other("odd");
         assert_eq!(bun_message(&e, "open", "/x"), "odd");

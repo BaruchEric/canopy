@@ -15,8 +15,8 @@
 //! adapter's, not help.ts's.
 
 use canopy_core::exec::which;
+use canopy_core::fserr::bun_message;
 use canopy_core::library::{adapter_path, library_args};
-use canopy_core::pathx::fs_error_words;
 
 /// What `python()` says when there is no python3 on PATH.
 pub const NO_PYTHON: &str =
@@ -35,7 +35,7 @@ pub fn library_argv(
 ) -> Result<Vec<String>, String> {
     let python = python.ok_or(NO_PYTHON)?;
     let canonical = std::fs::canonicalize(root)
-        .map_err(|e| fs_error_words(&e, "realpath", root))?
+        .map_err(|e| bun_message(&e, "realpath", root))?
         .to_string_lossy()
         .into_owned();
     let mut argv = vec![python];
@@ -61,7 +61,7 @@ pub fn library_command(
     let status = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .status()
-        .map_err(|e| fs_error_words(&e, "posix_spawn", &argv[0]))?;
+        .map_err(|e| bun_message(&e, "posix_spawn", &argv[0]))?;
     Ok(exit_code(status))
 }
 
