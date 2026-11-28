@@ -32,9 +32,8 @@
 //!   base whose commit moved past `syncedTo`), with no tmux to hold shells
 //!   in them. With trees on record and a flows lock present it is 501, since
 //!   a canopy without the lock lists none.
-//! - `/api/health` is not here: every check is a live probe or a piece's own
-//!   report with its clock, and no subset is the Bun server's list, so it
-//!   stays 501 in the fallback.
+//! - `/api/health` is `selfcheck.rs`'s, which answers it while each of its
+//!   checks says what the Bun server's would and 501 otherwise.
 //!
 //! Every other method on these paths, and `/api/incubator/one`,
 //! `/api/landing/diff` and `/api/work/one`, answer 501.
@@ -276,10 +275,14 @@ async fn landing(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
     answer(a, method, uri).await
 }
 
+/// Nothing on disk would bring back a run, a landing or a PR watch: the
+/// quiet the PR watch, its health check and the held starts answer under.
+pub(crate) fn nothing_comes_back(config_dir: &str) -> bool {
+    quiet(config_dir) && !landing_records(config_dir) && !has_json(&join(config_dir, "prs"))
+}
+
 fn prs_answer(config_dir: &str) -> Answer {
-    let quietly =
-        quiet(config_dir) && !landing_records(config_dir) && !has_json(&join(config_dir, "prs"));
-    quietly.then(|| json!([]))
+    nothing_comes_back(config_dir).then(|| json!([]))
 }
 
 async fn prs(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {

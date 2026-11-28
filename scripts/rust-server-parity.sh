@@ -34,8 +34,15 @@
 # edits, done, delete and each refusal), each answer compared with the
 # minted ids and the clocks of this run masked, then the two notes.json
 # files byte for byte under the same masks and the notes frames each
-# stream heard. Last, canopy-rs's note verb runs against each server and
+# stream heard. Then canopy-rs's note verb runs against each server and
 # must print the same.
+#
+# Health and capacity (scripts/rust-health-parity.sh, sourced): both get
+# seeded repo checks, canopy's layer, capacity.json, a statusline cache and
+# stand-ins for codex, agy and docker first on PATH; the route diff waits
+# until both list the keep pass's check, and after the notes the heal and
+# repo-check routes, the capacity routes, both files, the last frames and
+# canopy-rs's health and capacity verbs are compared.
 #
 #   bash scripts/rust-server-parity.sh
 #
@@ -194,13 +201,16 @@ if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
   echo "a free port came back as 7850" >&2
   exit 1
 fi
+# health's and capacity's inputs, and the scratch bins the servers run on
+. "$here/scripts/rust-health-parity.sh"
+health_seed
 # A time typed for a reminder is read in TZ. Tokyo keeps no summer time
 # and is not UTC, so a server that ignored TZ would show. Bun reads the
 # zone's rules from ICU and Rust from the zone files; the canopy shell
 # containers' Etc/UTC file holds Los Angeles's rules, so TZ=UTC there
 # would part the two for no fault of either.
 zone=Asia/Tokyo
-common=(HOME="$S/home" PATH="$(dirname "$bun"):/usr/local/bin:/usr/bin:/bin" SHELL=/bin/bash LANG=C.UTF-8 TZ=$zone
+common=(HOME="$S/home" PATH="$health_path" SHELL=/bin/bash LANG=C.UTF-8 TZ=$zone
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0)
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" \
   "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
@@ -310,6 +320,8 @@ compare remind
 compare remind-frames
 compare remind-file
 
+# every check on both lists, the keep pass's a minute in
+health_wait
 # a query's ? must not glob
 set -f
 for p in $routes; do
@@ -321,9 +333,10 @@ for p in $routes; do
     {
       echo "status $code"
       python3 - "$S/$side.$f.body" <<'PY'
-import json, sys
+import json, re, sys
 raw = open(sys.argv[1]).read().replace("/config-rs", "/config-bun")
 def mask(v):
+    if isinstance(v, str): return re.sub(r"(?<![0-9])[0-9]+ms", "<n>ms", re.sub(r"[0-9]+\.[0-9] GB free", "<n> GB free", v))
     if isinstance(v, dict): return {k: ("<runtime>" if k == "bun" else "<free>" if k == "free" and isinstance(x, (int, float)) and x > 0 else mask(x)) for k, x in v.items()}
     if isinstance(v, list): return [mask(x) for x in v]
     if isinstance(v, (int, float)) and not isinstance(v, bool) and 1_000_000_000_000 <= v < 10_000_000_000_000: return "<ms>"
@@ -452,8 +465,13 @@ ccheck unknown note done n-zzzzzzzz
 ccheck norepo note add "x" --repo nosuch
 ccheck sometime note add "x" --at someday
 
+hs0=$nsteps
+hsame0=$nsame
+health_steps
+
 echo "same: $same"
-echo "notes steps same: $nsame of $nsteps"
+echo "notes steps same: $hsame0 of $hs0"
+echo "health and capacity steps same: $((nsame - hsame0)) of $((nsteps - hs0))"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2

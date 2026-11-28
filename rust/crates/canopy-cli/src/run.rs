@@ -31,14 +31,7 @@ pub const RUN_ACTIONS: &[&str] = &["ask", "chat", "propose", "coordinate"];
 
 /// `parsePriority()` in core/capacity.ts: who may go first when the plan's
 /// window runs low (FR-036), or None for a word it does not know.
-pub fn parse_priority(value: &str) -> Option<&'static str> {
-    match value {
-        "interactive" => Some("interactive"),
-        "normal" => Some("normal"),
-        "low" => Some("low"),
-        _ => None,
-    }
-}
+pub use canopy_core::capacity::parse_priority;
 
 /// What the CLI runs in: the folder a path argument and an export's file
 /// are read against, the clock the listings age by, and the lines a start

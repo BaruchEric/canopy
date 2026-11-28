@@ -4,7 +4,8 @@
 //! load (`routes.rs`, `settings_reads.rs` and `work_reads.rs` list them),
 //! the tree, `/api/about`, `/api/sources` and the `/api/events` stream with
 //! the devices on it (`presence.rs`). Quick notes are its own, writes and
-//! reminders included (`notes.rs`).
+//! reminders included (`notes.rs`). Health's checks and the capacity
+//! readings run here too (`selfcheck.rs`, `capacity.rs`).
 //! The rest of the API answers 501;
 //! docs/rust-port.md has the ledger.
 //!
@@ -14,14 +15,19 @@
 //! preview ports, 7860 to 7869.
 
 mod app;
+mod capacity;
 mod gate;
 mod gated;
 mod harnesses;
+mod health;
+mod healthstore;
 mod notes;
 mod people;
 mod presence;
 mod pty;
+mod repohealth;
 mod routes;
+mod selfcheck;
 mod settings_reads;
 mod terms;
 mod tree;
@@ -136,7 +142,30 @@ async fn main() -> std::process::ExitCode {
         &args.host,
         people,
     ));
-    let app = app::router(state, keeper, &args.web);
+    let app = app::router(state.clone(), keeper.clone(), &args.web);
+    // health and the capacity readings, once the gate and the shells are up
+    let gate = keeper.clone();
+    let health = selfcheck::start(
+        &state,
+        selfcheck::SelfDeps {
+            callers: Arc::new(move || (gate.gate.mode, gate.gate.refused().count)),
+            flows_lock: None,
+        },
+    );
+    let _ = state.health.set(health);
+    let readings = capacity::CapacityHub::new(capacity::CapacityDeps::new(
+        state.events.clone(),
+        &state.config_dir,
+        Arc::new(|| {
+            read_config().map(|c| canopy_core::capacity::normalize_capacity(c.raw.get("capacity")))
+        }),
+    ));
+    let _ = state.capacity.set(readings.clone());
+    tokio::spawn(async move {
+        if let Err(e) = readings.start().await {
+            eprintln!("canopy: capacity {e}");
+        }
+    });
     if let Err(e) = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

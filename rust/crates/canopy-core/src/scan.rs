@@ -18,6 +18,11 @@ use std::sync::{LazyLock, Mutex};
 /// The incubator's seeds folder at a root (`SEEDS_DIR` in sprout.ts).
 pub const SEEDS_DIR: &str = "_incubator";
 
+/// `isSeedPath()` in server/index.ts: a path inside the seeds folder at a root.
+pub fn is_seed_path(root: &str, path: &str) -> bool {
+    path.starts_with(&format!("{}/", join(root, SEEDS_DIR)))
+}
+
 pub const DEFAULT_IGNORE: &[&str] = &[
     "node_modules",
     "dist",

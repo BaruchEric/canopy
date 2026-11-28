@@ -27,6 +27,9 @@ futures-util = "0.3.34"
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { version = "1.1.6", features = ["process"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+jiff = "1.0.3"
 
 [dev-dependencies]
 tempfile = "3.27.0"

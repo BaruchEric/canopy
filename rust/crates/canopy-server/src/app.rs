@@ -68,6 +68,12 @@ pub struct AppState {
     pub presence: Presence,
     /// quick notes, whose reminders `start` sets on the trigger tick
     pub notes: Arc<Notes>,
+    /// the health hub and the capacity readings, set by `main` once the
+    /// gate is built (`selfcheck.rs`, `capacity.rs`); unset, their routes
+    /// answer 501. `shells` is the shell routes' own, for health's tmux check.
+    pub health: std::sync::OnceLock<Arc<crate::selfcheck::HealthServer>>,
+    pub capacity: std::sync::OnceLock<Arc<crate::capacity::CapacityHub>>,
+    pub shells: std::sync::OnceLock<Arc<crate::terms::Terms>>,
 }
 
 /// The config as the Bun server reads it.
@@ -175,6 +181,9 @@ impl AppState {
             gates: s.gates,
             presence: Presence::default(),
             notes,
+            health: std::sync::OnceLock::new(),
+            capacity: std::sync::OnceLock::new(),
+            shells: std::sync::OnceLock::new(),
         })
     }
 
@@ -371,6 +380,8 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::work_reads::routes())
         .merge(crate::notes::routes())
         .merge(crate::terms::routes(&state, &keeper))
+        .merge(crate::selfcheck::routes())
+        .merge(crate::capacity::routes())
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
         .with_state(state)
