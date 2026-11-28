@@ -73,3 +73,12 @@ pub mod work;
 pub mod workflow;
 pub mod workflows;
 pub mod workstore;
+// the helper's loop and the break-glass recovery (secrets recover)
+pub mod desk;
+pub mod emulatord;
+pub mod emulators;
+pub mod helper;
+pub mod herdr;
+pub mod openers;
+pub mod secretcrypt;
+pub mod secretfile;
