@@ -1,7 +1,8 @@
 //! The parts of `src/core/sprout.ts` the CLI's `canopy new` and `canopy
 //! incubator` read: a url shown without its secret, a github.com remote and
 //! a page inside a repo, a hand-off's review in words, the chain's next
-//! step, whether a project has ended, and scout's pick with its limits.
+//! step, whether a project has ended, and scout's pick with its limits;
+//! and `isSeedId`, which the flow engine reads.
 //! A sprout and its review are the JSON a backend sends, read as the
 //! TypeScript reads them. The rest of sprout.ts (intake, records, the
 //! stages' rules) is not ported yet.
@@ -320,6 +321,16 @@ pub const SHIP: &str = "ship";
 /// not a workflow: the push of an extend's branch canopy carries out itself
 /// after its build
 pub const HAND_OFF: &str = "hand-off";
+
+/// `isSeedId()`: a sprout's seed by repo id, `_incubator/<slug>` on the
+/// launch root, bare or qualified with another backend's `<name>|`; never a
+/// dot folder.
+pub fn is_seed_id(repo_id: &str) -> bool {
+    let plain = repo_id.split_once('|').map_or(repo_id, |(_, rest)| rest);
+    plain
+        .strip_prefix("_incubator/")
+        .is_some_and(|slug| !slug.is_empty() && !slug.contains('/') && !slug.starts_with('.'))
+}
 
 /// `isOwnStep()`: a next step canopy carries out itself, with no stage and
 /// no runner.

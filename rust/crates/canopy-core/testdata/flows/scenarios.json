@@ -1,0 +1,16 @@
+{
+  "a0000001": "gated at an ask gate",
+  "a0000002": "caught mid-step with a session",
+  "a0000003": "a card's flow on a branch, stopped and read",
+  "a0000004": "a failed check rewound to its back step",
+  "a0000005": "a verdict of partial parked",
+  "a0000006": "a judge's no out of retries, with backTo",
+  "a0000007": "a gate and a capacity park on siblings",
+  "a0000008": "a stop recorded while two runs drain",
+  "a0000009": "a budget park",
+  "a000000a": "an old record taken back as the chain it ran as",
+  "a000000b": "a seed's failed run parked",
+  "a000000c": "a seed's check that found the stage runner away",
+  "a000000d": "done, with its outcome",
+  "a000000e": "a step parked at its start for the stage runner"
+}

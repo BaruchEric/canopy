@@ -1,8 +1,9 @@
 //! A repo's gates for the landing queue (`src/core/gates.ts`):
 //! `.canopy/gates.json` in the main checkout, else the `package.json`
 //! scripts named typecheck, lint, test and build. canopy-server reads them
-//! for the worktrees listing's `fileWarm`. The script the gates run as and
-//! the lockfile check are not ported yet.
+//! for the worktrees listing's `fileWarm`; the flow engine reads
+//! `GATES_CHECK`. The script the gates run as and the lockfile check are not
+//! ported yet.
 //!
 //! A gates file that is not JSON says so with JavaScriptCore's own words for
 //! why, which this port cannot give; `GatesError::not_json` marks that case
@@ -13,6 +14,9 @@ use serde_json::{Map, Value, json};
 
 /// `GATES_FILE`
 pub const GATES_FILE: &str = ".canopy/gates.json";
+
+/// `GATES_CHECK`: the check line that runs every gate.
+pub const GATES_CHECK: &str = "@gates";
 /// `PACKAGE_GATES`: the package.json scripts used when the repo has no
 /// gates file, in order.
 pub const PACKAGE_GATES: [&str; 4] = ["typecheck", "lint", "test", "build"];

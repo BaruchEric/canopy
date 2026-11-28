@@ -448,3 +448,14 @@ fn the_text_puts_the_flagged_changes_first_and_escapes_what_the_agent_named() {
     assert!(text.contains("  bin img.png"));
     // showPath is not ported: the review's paths reach the CLI already escaped
 }
+
+#[test]
+fn is_seed_id_a_sprouts_seed_on_the_launch_root_not_the_making_folder_or_a_lookalike() {
+    assert!(is_seed_id("_incubator/coin"));
+    assert!(!is_seed_id("_incubator/.coin.abc.making"));
+    assert!(!is_seed_id("_incubator"));
+    assert!(!is_seed_id("_incubator/coin/sub"));
+    assert!(!is_seed_id("_incubatorx/coin"));
+    assert!(!is_seed_id("src2:_incubator/coin"));
+    assert!(is_seed_id("mini|_incubator/coin"));
+}

@@ -1,8 +1,9 @@
 //! Workflow files from the three places they live (`src/core/workflows.ts`,
 //! in part): bundled first, the user's second, the repo's own last, later
 //! ones replacing earlier ones with the same name. Ported: `loadWorkflows`
-//! with the bundled order, and `findWorkflow`. Not yet:
-//! `readFlowModes`, which reads a repo's modes file at HEAD for the server.
+//! with the bundled order, `findWorkflow`, and `readFlowModes`, which
+//! reads a repo's modes file at HEAD, with worktree.ts's `showAtHead`
+//! beside it until the rest of worktree.ts is ported.
 
 use crate::pathx::{basename, join, js_cmp};
 use crate::workflow::{WorkflowMeta, parse_workflow};
@@ -130,9 +131,72 @@ pub fn load_workflows(bundled: &str, config_dir: &str, repo: Option<&str>) -> Ve
     merged.into_iter().map(|(_, e)| e).collect()
 }
 
+/// `showAtHead()` in worktree.ts: a file as HEAD has it, or None when HEAD
+/// has no such file (or no HEAD at all).
+pub async fn show_at_head(repo: &str, path: &str) -> Option<String> {
+    let r = crate::exec::git(repo, &["show", &format!("HEAD:{path}")]).await;
+    (r.code == 0).then_some(r.stdout)
+}
+
+/// `readFlowModes()`: the repo's `.canopy/workflows.json` at HEAD, the
+/// working tree's copy never read; empty when HEAD has none, and the
+/// file's refusal when it cannot be read.
+pub async fn read_flow_modes(repo_path: &str) -> Result<Value, crate::flowmodes::FlowModesError> {
+    match show_at_head(repo_path, crate::flowmodes::FLOW_MODES_FILE).await {
+        None => Ok(json!({})),
+        Some(text) => crate::flowmodes::parse_flow_modes(&text),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(dir: &str, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// readFlowModes: "reads the file at HEAD, not the folder; none is
+    /// empty; a wrong one throws"
+    #[tokio::test]
+    async fn reads_the_file_at_head_not_the_folder_none_is_empty_a_wrong_one_throws() {
+        let d = Dir::new("modes");
+        let dir = d.s();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["config", "commit.gpgsign", "false"]);
+        git(&dir, &["commit", "--allow-empty", "-q", "-m", "init"]);
+        assert_eq!(read_flow_modes(&dir).await, Ok(json!({})));
+        let commit = |text: &str| {
+            d.write(".canopy/workflows.json", text);
+            git(&dir, &["add", ".canopy/workflows.json"]);
+            git(&dir, &["commit", "-q", "-m", "update"]);
+        };
+        commit(r#"{"modes":{"ship":{"Push":"manual"}}}"#);
+        d.write(
+            ".canopy/workflows.json",
+            r#"{"modes":{"ship":{"Push":"auto"}}}"#,
+        );
+        assert_eq!(
+            read_flow_modes(&dir).await,
+            Ok(json!({ "ship": { "Push": "manual" } }))
+        );
+        commit("[]");
+        assert_eq!(
+            read_flow_modes(&dir).await.unwrap_err().error,
+            ".canopy/workflows.json must be an object"
+        );
+    }
 
     struct Dir(std::path::PathBuf);
 

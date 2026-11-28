@@ -277,6 +277,16 @@ pub fn ascii_ci(word: &str) -> String {
         .collect()
 }
 
+/// `s.slice(start, end)` in UTF-16 code units, both ends clamped to the
+/// length, `end` None for the rest; half of a pair left at a cut prints as
+/// U+FFFD, as Bun writes a lone surrogate.
+pub fn slice_units(s: &str, start: usize, end: Option<usize>) -> String {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let end = end.unwrap_or(units.len()).min(units.len());
+    let start = start.min(end);
+    String::from_utf16_lossy(&units[start..end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

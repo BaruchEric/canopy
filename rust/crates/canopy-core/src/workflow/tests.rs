@@ -727,3 +727,100 @@ fn a_heading_reads_as_the_typescripts_pattern_reads_it() {
     assert_eq!(heading("## "), None);
     assert_eq!(heading("##   "), Some(" ".into()));
 }
+
+fn tools_of(line: &str) -> Vec<Value> {
+    let w = ok(parse_workflow(
+        &format!("---\nblurb: b\n---\n\n## A\ntools: {line}\n\na\n"),
+        &meta(),
+    ));
+    w["steps"][0]["tools"].as_array().unwrap().clone()
+}
+
+/// readOnlyTools and readOnlyStep
+#[test]
+fn the_read_only_sets_and_nothing_else() {
+    assert!(read_only_tools(&tools_of("git-read")));
+    assert!(read_only_tools(&tools_of("read")));
+    assert!(read_only_tools(&tools_of("git-read, read")));
+    assert!(!read_only_tools(&tools_of("bun")));
+    assert!(!read_only_tools(&tools_of("git-commit")));
+    assert!(!read_only_tools(&tools_of("git-push")));
+    assert!(!read_only_tools(&tools_of("read, Bash(ls:*)")));
+    assert!(!read_only_tools(&tools_of("Edit")));
+}
+
+#[test]
+fn a_check_that_is_not_the_gates_line_makes_a_step_a_writer() {
+    let step = |tools: &str, check: Value| json!({ "tools": tools_of(tools), "check": check });
+    assert!(read_only_step(&step("read", Value::Null)));
+    assert!(read_only_step(&step(
+        "read",
+        json!(crate::gates::GATES_CHECK)
+    )));
+    assert!(!read_only_step(&step("read", json!("bun test"))));
+    assert!(!read_only_step(&step("bun", Value::Null)));
+}
+
+#[test]
+fn chained_fills_the_keys_an_old_record_lacks_and_leaves_the_rest() {
+    let w = ok(parse_workflow(SHIP, &meta()));
+    let mut old = w.clone();
+    for s in old["steps"].as_array_mut().unwrap() {
+        let o = s.as_object_mut().unwrap();
+        o.shift_remove("after");
+        o.shift_remove("when");
+        o.shift_remove("mode");
+    }
+    assert_eq!(chained(&old), w);
+    assert_eq!(chained(&w), w);
+    // the keys an old record lacks go last, as the spread leaves them
+    let filled = chained(&old);
+    let keys: Vec<&String> = filled["steps"][0].as_object().unwrap().keys().collect();
+    assert_eq!(keys[keys.len() - 3..], ["after", "when", "mode"]);
+}
+
+/// unattendedRefusal
+#[test]
+fn names_the_first_step_that_asks_or_is_manual_and_who_made_it_so() {
+    let ship = ok(parse_workflow(SHIP, &meta()));
+    assert_eq!(
+        unattended_refusal(&ship, "a trigger's run").as_deref(),
+        Some(
+            "ship's Push step asks before the next one starts, and no one answers a trigger's run"
+        )
+    );
+    let with = |f: &dyn Fn(&mut Map<String, Value>)| {
+        let mut w = ship.clone();
+        for s in w["steps"].as_array_mut().unwrap() {
+            f(s.as_object_mut().unwrap());
+        }
+        w
+    };
+    let manual = with(&|s| {
+        if s["name"] == "Commit" {
+            s.insert("mode".into(), json!("manual"));
+        }
+    });
+    assert_eq!(
+        unattended_refusal(&manual, "an incubator stage").as_deref(),
+        Some(
+            "ship's Commit step waits for a go, made manual by its workflow file, and no one gives one in an incubator stage"
+        )
+    );
+    let repo = with(&|s| {
+        if s["name"] == "Commit" {
+            s.insert("mode".into(), json!("manual"));
+            s.insert("modeFrom".into(), json!("repo"));
+        }
+    });
+    assert_eq!(
+        unattended_refusal(&repo, "a trigger's run").as_deref(),
+        Some(
+            "ship's Commit step waits for a go, made manual by the repo's .canopy/workflows.json, and no one gives one in a trigger's run"
+        )
+    );
+    let plain = with(&|s| {
+        s.insert("gate".into(), json!("continue"));
+    });
+    assert_eq!(unattended_refusal(&plain, "a trigger's run"), None);
+}
