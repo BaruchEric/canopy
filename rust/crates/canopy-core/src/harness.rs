@@ -3,8 +3,9 @@
 //! value from another harness off a command line, and the argv builders
 //! (`agentArgs`, `agentArgv`, `resumeArgv`, `continueArgv`,
 //! `resumeKindArgv`, `splitArgs`, `withProviderFile`) that the openers,
-//! herdr and the shells read. An `AgentLaunch` is the settings Value with
-//! its folders and resolved provider file passed beside it.
+//! herdr, the shells and a run's print-mode line (`claudedrive.rs`) read.
+//! An `AgentLaunch` is the settings Value with its folders and resolved
+//! provider file passed beside it.
 
 use regex::Regex;
 use serde_json::Value;

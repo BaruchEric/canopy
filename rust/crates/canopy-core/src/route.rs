@@ -1,7 +1,7 @@
 //! Agent routing as the config holds it (`src/core/route.ts`): profiles,
 //! per-role picks and repo overrides, each read field by field, and the
-//! shape `GET /api/agents` answers. The resolver (`resolveAgent`) is not
-//! ported yet.
+//! shape `GET /api/agents` answers, and the resolver (`resolveAgent`,
+//! `resolveClaude`, `roleTakes`, `roleRefusal`) a run's start reads.
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -216,6 +216,344 @@ impl Routing {
     }
 }
 
+/// `ROLE_HARNESSES`: the harnesses each role runs.
+pub fn role_takes(role: &str, h: &str) -> bool {
+    match role {
+        "suggest" => matches!(h, "claude" | "codex"),
+        "coordinate" => h == "claude",
+        _ => matches!(h, "claude" | "codex" | "antigravity"),
+    }
+}
+
+fn role_words(role: &str) -> &'static str {
+    match role {
+        "shell" => "shells and openers",
+        "chat" => "chats",
+        "job" => "jobs",
+        "flow" => "workflow steps",
+        "suggest" => "commit messages",
+        _ => "coordinators",
+    }
+}
+
+/// `roleRefusal`: why a role passes a harness over.
+pub fn role_refusal(role: &str, h: &str) -> String {
+    let takes: Vec<&str> = crate::harness::HARNESSES
+        .into_iter()
+        .filter(|x| role_takes(role, x))
+        .collect();
+    format!(
+        "{h} does not run {} yet; they stay on {}",
+        role_words(role),
+        takes.join(" or ")
+    )
+}
+
+/// `LaunchPick`: a start's own pick, a profile by name or a harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchPick {
+    Profile(String),
+    Harness(String),
+}
+
+/// `AgentScope`: the workflow or task a start runs, for its own routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentScope {
+    /// `"workflow" | "task"`
+    pub kind: String,
+    pub name: String,
+}
+
+/// `ResolvedAgent`: the settings, the layer they came from and the profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedAgent {
+    pub settings: Value,
+    pub from: String,
+    pub profile: Option<String>,
+    /// the layers passed over, as `{ from, why, profile? }`
+    pub skipped: Vec<Value>,
+}
+
+fn harness_of(s: &Value) -> &str {
+    s.get("harness").and_then(Value::as_str).unwrap_or("claude")
+}
+
+/// `settle`: what a pick names, or why it names nothing a role can use.
+fn settle(
+    profiles: &Map<String, Value>,
+    role: &str,
+    pick: &Value,
+) -> Result<(Value, Option<String>), (String, Option<String>)> {
+    if let Some(name) = pick.get("profile").and_then(Value::as_str) {
+        let s = profiles
+            .get(name)
+            .cloned()
+            .or_else(|| (name == DEFAULT_PROFILE).then(default_agent));
+        let Some(s) = s else {
+            return Err((format!("no profile named {name}"), Some(name.to_string())));
+        };
+        if !role_takes(role, harness_of(&s)) {
+            return Err((role_refusal(role, harness_of(&s)), Some(name.to_string())));
+        }
+        return Ok((s, Some(name.to_string())));
+    }
+    if !role_takes(role, harness_of(pick)) {
+        return Err((role_refusal(role, harness_of(pick)), None));
+    }
+    Ok((pick.clone(), None))
+}
+
+/// `layers`: the routed layers for a repo and role, in order.
+fn layers(
+    r: &Routing,
+    profiles: &Map<String, Value>,
+    path: &str,
+    role: &str,
+    scope: Option<&AgentScope>,
+) -> Vec<(String, Value)> {
+    let repo = r.repos.get(path);
+    let mut out: Vec<(String, Value)> = vec![];
+    if let Some(sc) = scope
+        && is_agent_scope_name(&sc.name)
+        && ((sc.kind == "workflow" && (role == "flow" || role == "job"))
+            || (sc.kind == "task" && role == "job"))
+    {
+        let key = if sc.kind == "workflow" {
+            "workflows"
+        } else {
+            "tasks"
+        };
+        let local = repo
+            .and_then(|x| x.get(key))
+            .and_then(|x| x.get(&sc.name))
+            .cloned();
+        let global = if key == "workflows" {
+            r.workflows.get(&sc.name)
+        } else {
+            r.tasks.get(&sc.name)
+        }
+        .cloned();
+        let (local_layer, global_layer) = if sc.kind == "workflow" {
+            ("repo-workflow", "workflow")
+        } else {
+            ("repo-task", "task")
+        };
+        if let Some(l) = local {
+            out.push((local_layer.into(), l));
+        }
+        if let Some(g) = global {
+            out.push((global_layer.into(), g));
+        }
+        if sc.kind == "workflow" && role == "job" {
+            if let Some(l) = repo
+                .and_then(|x| x.get("tasks"))
+                .and_then(|x| x.get("ask"))
+                .cloned()
+            {
+                out.push(("repo-task".into(), l));
+            }
+            if let Some(t) = r.tasks.get("ask").cloned() {
+                out.push(("task".into(), t));
+            }
+        }
+    }
+    if let Some(rr) = repo
+        .and_then(|x| x.get("roles"))
+        .and_then(|x| x.get(role))
+        .cloned()
+    {
+        out.push(("repo-role".into(), rr));
+    }
+    if let Some(all) = repo.and_then(|x| x.get("all")).cloned() {
+        out.push(("repo".into(), all));
+    }
+    if let Some(rl) = r.roles.get(role).cloned() {
+        out.push(("role".into(), rl));
+    }
+    if profiles.contains_key(DEFAULT_PROFILE) {
+        out.push(("default".into(), json!({ "profile": DEFAULT_PROFILE })));
+    }
+    out
+}
+
+/// `routed`: the layers' resolution with no launch pick; with `only_claude`
+/// a layer naming another harness is passed over.
+fn routed(
+    r: &Routing,
+    profiles: &Map<String, Value>,
+    path: &str,
+    role: &str,
+    skipped: &mut Vec<Value>,
+    scope: Option<&AgentScope>,
+    only_claude: Option<&str>,
+) -> ResolvedAgent {
+    for (from, pick) in layers(r, profiles, path, role, scope) {
+        match settle(profiles, role, &pick) {
+            Ok((s, profile)) if only_claude.is_none_or(|_| harness_of(&s) == "claude") => {
+                return ResolvedAgent {
+                    settings: s,
+                    from,
+                    profile,
+                    skipped: vec![],
+                };
+            }
+            Ok((s, profile)) => {
+                let why = format!("runs {}; {}", harness_of(&s), only_claude.unwrap_or(""));
+                let mut e = json!({ "from": from, "why": why });
+                if let Some(p) = profile {
+                    e["profile"] = json!(p);
+                }
+                skipped.push(e);
+            }
+            Err((why, profile)) => {
+                let mut e = json!({ "from": from, "why": why });
+                if let Some(p) = profile {
+                    e["profile"] = json!(p);
+                }
+                skipped.push(e);
+            }
+        }
+    }
+    ResolvedAgent {
+        settings: default_agent(),
+        from: "builtin".into(),
+        profile: None,
+        skipped: vec![],
+    }
+}
+
+/// `claudeOnlyTask`: why a task's job runs on Claude Code whatever its route.
+pub fn claude_only_task(role: &str, scope: Option<&AgentScope>) -> Option<&'static str> {
+    (role == "job" && scope.is_some_and(|s| s.kind == "task" && s.name == "propose"))
+        .then_some("plan, then build needs Claude Code")
+}
+
+/// `resolveAgent`: the settings a repo gets for a role, where they came
+/// from, and what was passed over. `forSuggest` and `forCoordinate` apply.
+pub fn resolve_agent(
+    r: &Routing,
+    path: &str,
+    role: &str,
+    explicit: Option<&LaunchPick>,
+    scope: Option<&AgentScope>,
+) -> ResolvedAgent {
+    let profiles = with_default_profile(&r.profiles);
+    let mut skipped: Vec<Value> = vec![];
+    let done = |mut out: ResolvedAgent, skipped: Vec<Value>| -> ResolvedAgent {
+        if role == "suggest" && !["explicit", "repo-role", "role"].contains(&out.from.as_str()) {
+            let h = harness_of(&out.settings).to_string();
+            let provider = out.settings.get("provider").cloned();
+            let mut s = default_agent();
+            s["harness"] = json!(h);
+            if let Some(p) = provider {
+                s["provider"] = p;
+            }
+            out.settings = s;
+        } else if role == "coordinate"
+            && out.settings.get("effort").and_then(Value::as_str) == Some("default")
+        {
+            out.settings["effort"] = json!("low");
+        }
+        out.skipped = skipped;
+        out
+    };
+    match explicit {
+        Some(LaunchPick::Profile(name)) => {
+            match settle(&profiles, role, &json!({ "profile": name })) {
+                Ok((s, _)) => {
+                    return done(
+                        ResolvedAgent {
+                            settings: s,
+                            from: "explicit".into(),
+                            profile: Some(name.clone()),
+                            skipped: vec![],
+                        },
+                        skipped,
+                    );
+                }
+                Err((why, _)) => {
+                    skipped.push(json!({ "from": "explicit", "why": why, "profile": name }))
+                }
+            }
+        }
+        Some(LaunchPick::Harness(h)) => {
+            if !role_takes(role, h) {
+                skipped.push(json!({ "from": "explicit", "why": role_refusal(role, h) }));
+            } else {
+                for (_, pick) in layers(r, &profiles, path, role, scope) {
+                    if let Ok((s, profile)) = settle(&profiles, role, &pick)
+                        && harness_of(&s) == h
+                    {
+                        return done(
+                            ResolvedAgent {
+                                settings: s,
+                                from: "explicit".into(),
+                                profile,
+                                skipped: vec![],
+                            },
+                            skipped,
+                        );
+                    }
+                }
+                let mut first: Vec<(&String, &Value)> = profiles
+                    .iter()
+                    .filter(|(_, s)| harness_of(s) == h)
+                    .collect();
+                first.sort_by(|(a, _), (b, _)| {
+                    if a.as_str() == DEFAULT_PROFILE {
+                        std::cmp::Ordering::Less
+                    } else if b.as_str() == DEFAULT_PROFILE {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        crate::pathx::locale_cmp(a, b)
+                    }
+                });
+                if let Some((name, s)) = first.first() {
+                    return done(
+                        ResolvedAgent {
+                            settings: (*s).clone(),
+                            from: "explicit".into(),
+                            profile: Some((*name).clone()),
+                            skipped: vec![],
+                        },
+                        skipped,
+                    );
+                }
+                let mut s = default_agent();
+                s["harness"] = json!(h);
+                return done(
+                    ResolvedAgent {
+                        settings: s,
+                        from: "explicit".into(),
+                        profile: None,
+                        skipped: vec![],
+                    },
+                    skipped,
+                );
+            }
+        }
+        None => {}
+    }
+    let only = claude_only_task(role, scope);
+    let out = routed(r, &profiles, path, role, &mut skipped, scope, only);
+    done(out, skipped)
+}
+
+/// `resolveClaude`: the route for work only Claude Code can do.
+pub fn resolve_claude(
+    r: &Routing,
+    path: &str,
+    role: &str,
+    why: &str,
+    scope: Option<&AgentScope>,
+) -> ResolvedAgent {
+    let profiles = with_default_profile(&r.profiles);
+    let mut skipped: Vec<Value> = vec![];
+    let mut out = routed(r, &profiles, path, role, &mut skipped, scope, Some(why));
+    out.skipped = skipped;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +599,315 @@ mod tests {
         assert!(r.get("workflows").is_none());
         assert_eq!(r["tasks"], json!({ "lint": { "profile": "fast" } }));
         assert_eq!(r["profiles"]["default"], default_agent());
+    }
+
+    // route.test.ts's resolver cases, over a routing read from a config,
+    // which always holds a default profile (`agentRoutes`); the cases that
+    // narrow the role table or route with no default at all are not
+    // expressible here and are left out.
+
+    const P: &str = "/srv/dev/app";
+
+    fn claude(over: Value) -> Value {
+        let mut a = default_agent();
+        for (k, v) in over.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    }
+
+    fn codex(over: Value) -> Value {
+        let mut a = claude(over);
+        a["harness"] = json!("codex");
+        a
+    }
+
+    fn full() -> Routing {
+        let deep = claude(json!({"model": "opus", "effort": "max"}));
+        let review = codex(json!({"model": "gpt-5.5", "effort": "high", "yolo": false}));
+        let quick = claude(json!({"model": "haiku"}));
+        Routing {
+            profiles: json!({"deep": deep, "review": review, "quick": quick})
+                .as_object()
+                .unwrap()
+                .clone(),
+            roles: json!({"shell": {"profile": "quick"}, "chat": {"profile": "deep"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+            repos:
+                json!({P: {"all": {"profile": "deep"}, "roles": {"shell": {"profile": "review"}}}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ..Default::default()
+        }
+    }
+
+    fn got(r: &ResolvedAgent) -> (Value, &str, Option<&str>) {
+        (r.settings.clone(), r.from.as_str(), r.profile.as_deref())
+    }
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn each_layer_wins_when_the_ones_above_it_are_absent() {
+        let mut r = full();
+        let quick = r.profiles["quick"].clone();
+        let review = r.profiles["review"].clone();
+        let deep = r.profiles["deep"].clone();
+        let pick = LaunchPick::Profile("quick".into());
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&pick), None)),
+            (quick.clone(), "explicit", Some("quick"))
+        );
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (review, "repo-role", Some("review"))
+        );
+        r.repos[P].as_object_mut().unwrap().remove("roles");
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (deep, "repo", Some("deep"))
+        );
+        r.repos.remove(P);
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (quick, "role", Some("quick"))
+        );
+        r.roles.remove("shell");
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (default_agent(), "default", Some("default"))
+        );
+    }
+
+    #[test]
+    fn the_repo_beats_the_role_and_settings_of_its_own_need_no_profile() {
+        let own = claude(json!({"extra": "--verbose"}));
+        let r = Routing {
+            roles: obj(json!({"job": {"profile": "default"}})),
+            repos: obj(json!({P: {"all": own}})),
+            ..Default::default()
+        };
+        assert_eq!(
+            got(&resolve_agent(&r, P, "job", None, None)),
+            (own, "repo", None)
+        );
+        assert_eq!(
+            got(&resolve_agent(&r, "/elsewhere", "job", None, None)),
+            (default_agent(), "role", Some("default"))
+        );
+    }
+
+    #[test]
+    fn a_pick_naming_a_missing_profile_falls_through_and_says_so() {
+        let mut r = full();
+        r.repos
+            .insert(P.into(), json!({"roles": {"shell": {"profile": "gone"}}}));
+        let g = resolve_agent(&r, P, "shell", None, None);
+        assert_eq!(g.settings, r.profiles["quick"]);
+        assert_eq!(g.from, "role");
+        assert_eq!(
+            g.skipped,
+            vec![json!({"from": "repo-role", "why": "no profile named gone", "profile": "gone"})]
+        );
+        let nope = LaunchPick::Profile("nope".into());
+        let g = resolve_agent(&r, P, "shell", Some(&nope), None);
+        assert_eq!(
+            (
+                g.skipped[0]["from"].as_str(),
+                g.skipped[0]["profile"].as_str()
+            ),
+            (Some("explicit"), Some("nope"))
+        );
+    }
+
+    #[test]
+    fn the_commit_message_takes_a_model_and_effort_only_from_a_pick_made_for_it_any_other_layer_lends_its_harness_alone()
+     {
+        let mut r = full();
+        r.roles.clear();
+        r.repos = obj(json!({P: {"all": {"profile": "deep"}}}));
+        assert_eq!(
+            got(&resolve_agent(&r, P, "suggest", None, None)),
+            (default_agent(), "repo", Some("deep"))
+        );
+        assert_eq!(
+            resolve_agent(&r, P, "shell", None, None).settings,
+            r.profiles["deep"]
+        );
+        let review = r.profiles["review"].clone();
+        r.repos = obj(json!({P: {"all": review}}));
+        assert_eq!(
+            resolve_agent(&r, P, "suggest", None, None).settings,
+            codex(json!({}))
+        );
+        r.repos = obj(json!({P: {"all": review, "roles": {"suggest": {"profile": "quick"}}}}));
+        assert_eq!(
+            got(&resolve_agent(&r, P, "suggest", None, None)),
+            (r.profiles["quick"].clone(), "repo-role", Some("quick"))
+        );
+        let deep = LaunchPick::Profile("deep".into());
+        assert_eq!(
+            resolve_agent(&r, P, "suggest", Some(&deep), None).settings,
+            r.profiles["deep"]
+        );
+    }
+
+    #[test]
+    fn a_name_an_object_has_by_inheritance_is_no_profile_it_falls_through_rather_than_crash() {
+        let mut r = full();
+        r.repos.insert(
+            P.into(),
+            json!({"roles": {"shell": {"profile": "constructor"}}}),
+        );
+        let pick = LaunchPick::Profile("tostring".into());
+        let g = resolve_agent(&r, P, "shell", Some(&pick), None);
+        assert_eq!(g.settings, r.profiles["quick"]);
+        assert_eq!(
+            g.skipped,
+            vec![
+                json!({"from": "explicit", "why": "no profile named tostring", "profile": "tostring"}),
+                json!({"from": "repo-role", "why": "no profile named constructor", "profile": "constructor"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_role_but_the_coordinators_may_be_codex() {
+        for role in AGENT_ROLES {
+            let takes: Vec<&str> = crate::harness::HARNESSES
+                .into_iter()
+                .filter(|h| role_takes(role, h))
+                .collect();
+            let want: Vec<&str> = match role {
+                "coordinate" => vec!["claude"],
+                "suggest" => vec!["claude", "codex"],
+                _ => vec!["claude", "codex", "antigravity"],
+            };
+            assert_eq!(takes, want, "{role}");
+        }
+        let mut r = full();
+        r.repos
+            .insert(P.into(), json!({"all": {"profile": "review"}}));
+        let review = r.profiles["review"].clone();
+        assert_eq!(
+            got(&resolve_agent(&r, P, "chat", None, None)),
+            (review, "repo", Some("review"))
+        );
+    }
+
+    #[test]
+    fn the_routes_own_settings_when_they_are_that_harnesss() {
+        let c = LaunchPick::Harness("codex".into());
+        let r = full();
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&c), None)),
+            (r.profiles["review"].clone(), "explicit", Some("review"))
+        );
+    }
+
+    #[test]
+    fn else_the_first_profile_of_it_default_first_then_by_name() {
+        let pick = LaunchPick::Harness("codex".into());
+        let mut r = Routing {
+            profiles: obj(
+                json!({"zeta": codex(json!({"model": "z"})), "alpha": codex(json!({"model": "a"}))}),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&pick), None)
+                .profile
+                .as_deref(),
+            Some("alpha")
+        );
+        r.profiles
+            .insert("default".into(), codex(json!({"model": "d"})));
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&pick), None)
+                .profile
+                .as_deref(),
+            Some("default")
+        );
+    }
+
+    #[test]
+    fn else_the_harnesss_own_defaults() {
+        let r = Routing::default();
+        let c = LaunchPick::Harness("codex".into());
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&c), None)),
+            (codex(json!({})), "explicit", None)
+        );
+        let cl = LaunchPick::Harness("claude".into());
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&cl), None)),
+            (default_agent(), "explicit", Some("default"))
+        );
+    }
+
+    #[test]
+    fn a_chat_a_job_or_a_step_picked_as_codex_runs_on_codex() {
+        let c = LaunchPick::Harness("codex".into());
+        for role in ["chat", "job", "flow", "suggest"] {
+            assert_eq!(
+                got(&resolve_agent(&Routing::default(), P, role, Some(&c), None)),
+                (codex(json!({})), "explicit", None),
+                "{role}"
+            );
+        }
+    }
+
+    #[test]
+    fn runs_at_effort_low_when_nothing_sets_an_effort() {
+        let g = resolve_agent(&Routing::default(), P, "coordinate", None, None);
+        assert_eq!(g.settings["effort"], "low");
+    }
+
+    #[test]
+    fn plan_then_build_passes_a_default_of_another_harness_over_for_claudes_builtin() {
+        let r = Routing {
+            profiles: obj(json!({"default": codex(json!({}))})),
+            ..Default::default()
+        };
+        let task = AgentScope {
+            kind: "task".into(),
+            name: "propose".into(),
+        };
+        let g = resolve_agent(&r, P, "job", None, Some(&task));
+        assert_eq!(
+            (g.settings.clone(), g.from.as_str()),
+            (default_agent(), "builtin")
+        );
+        assert_eq!(
+            g.skipped[0]["why"],
+            "runs codex; plan, then build needs Claude Code"
+        );
+        let ask = AgentScope {
+            kind: "task".into(),
+            name: "ask".into(),
+        };
+        assert_eq!(
+            resolve_agent(&r, P, "job", None, Some(&ask)).settings["harness"],
+            "codex"
+        );
+    }
+
+    #[test]
+    fn resolveclaude_does_the_same_for_any_start_that_says_why() {
+        let r = Routing {
+            profiles: obj(json!({"default": codex(json!({}))})),
+            ..Default::default()
+        };
+        let g = resolve_claude(&r, P, "job", "workspace runs need Claude Code", None);
+        assert_eq!(g.from, "builtin");
+        assert_eq!(
+            g.skipped[0]["why"],
+            "runs codex; workspace runs need Claude Code"
+        );
     }
 }

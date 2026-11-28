@@ -3372,11 +3372,6 @@ pub struct ServerTree {
     pub bundled: String,
 }
 
-/// `isSeedPath()` (index.ts): under the launch root's incubator seeds.
-fn is_seed_path(root: &str, path: &str) -> bool {
-    path.starts_with(&format!("{}/", join(root, "_incubator")))
-}
-
 impl TriggerTree for ServerTree {
     fn repo(&self, r: String) -> BoxFut<Option<Repo>> {
         let result = self.result.clone();
@@ -3405,7 +3400,7 @@ impl TriggerTree for ServerTree {
                 .filter(|r| {
                     r.host.as_deref().is_none_or(str::is_empty)
                         && !truthy(r.forge.as_ref())
-                        && !is_seed_path(&root, &r.path)
+                        && !canopy_core::scan::is_seed_path(&root, &r.path)
                 })
                 .cloned()
                 .collect()

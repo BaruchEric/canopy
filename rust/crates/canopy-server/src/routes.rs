@@ -3,12 +3,11 @@
 //! agent routing, kept shells, people) are read the way the Bun server
 //! reads them; quick notes have a module of their own (`notes.rs`). The devices list and where each browser is come
 //! from the pages' event streams, as they do there. The other live lists
-//! (runs, flows, fleets, jobs, helpers, agent pulses) are state the Bun
-//! server holds for the work it runs; this port runs none yet, so they
-//! answer what a Bun server that runs nothing answers. Where that answer
-//! would not be true (the kept runs), the route answers 501, and so does
-//! any other method on these paths. The shells and the kept shells are
-//! `terms.rs`'s.
+//! (flows, fleets, jobs, helpers, agent pulses) are state the Bun server
+//! holds for the work it runs; this port runs none of those yet, so they
+//! answer what a Bun server that runs nothing answers, and any other method
+//! on these paths is 501. The runs are `runs.rs`'s, the shells and the
+//! kept shells `terms.rs`'s.
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -32,6 +31,25 @@ use crate::gate::GateCaller;
 pub async fn not_ported(method: Method, uri: Uri) -> Response {
     let body = json!({ "error": format!("{method} {} is not in the Rust port yet", uri.path()) });
     (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
+}
+
+/// Why `object_body` refused a body.
+pub(crate) enum BodyRefusal {
+    /// bad JSON, null or an array: the Bun server's 400 "malformed body"
+    Malformed,
+    /// JSON that JavaScript reads and serde cannot hold, which this port
+    /// does not answer
+    Unheld,
+}
+
+/// `objectBody()` (index.ts): `req.json().catch(() => null)` when it is an
+/// object.
+pub(crate) fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, BodyRefusal> {
+    match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
+        Err(canopy_core::jsjson::Unheld) => Err(BodyRefusal::Unheld),
+        Ok(Some(Value::Object(m))) => Ok(m),
+        _ => Err(BodyRefusal::Malformed),
+    }
 }
 
 /// A GET handler, with every other method still the Bun server's.
@@ -77,18 +95,6 @@ async fn launchers(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusa
 
 async fn agents(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusal> {
     Ok(Json(Routing::from_config(&config(&s).await?).routes()))
-}
-
-/// `GET /api/runs`: no live run here. `?kept=1` is the runs kept in the run
-/// log, which this port does not read yet.
-async fn runs(method: Method, uri: Uri) -> Response {
-    let kept = form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
-        .find(|(k, _)| k == "kept")
-        .is_some_and(|(_, v)| v == "1");
-    if kept {
-        return not_ported(method, uri).await;
-    }
-    Json(json!([])).into_response()
 }
 
 /// The empty list a backend that runs nothing answers.
@@ -263,7 +269,6 @@ pub fn first_load() -> Router<Arc<AppState>> {
         .route("/api/client", read(client))
         .route("/api/verdict", read(verdict))
         .route("/api/agents/pulse", read(pulse))
-        .route("/api/runs", read(runs))
         .route("/api/flows", read(flows))
         .route("/api/fleets", read(flows))
         .route("/api/jobs", read(none))

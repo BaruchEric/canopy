@@ -583,5 +583,18 @@ pub fn hand_off_flag(path: &str) -> Option<&'static str> {
     None
 }
 
+/// a url anywhere in a string: up to whitespace, a quote or an angle bracket
+static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"[a-zA-Z][a-zA-Z0-9+.-]*://{}+", not_ws("\"'<>"))).unwrap()
+});
+
+/// `textWithoutSecrets`: free text with every url in it passed through
+/// `urlWithoutSecret`.
+pub fn text_without_secrets(text: &str) -> String {
+    URL_IN_TEXT
+        .replace_all(text, |c: &regex::Captures| url_without_secret(&c[0]))
+        .into_owned()
+}
+
 #[cfg(test)]
 mod tests;

@@ -547,4 +547,71 @@ mod tests {
         assert!(is_opener_id("herdr"));
         assert!(!is_opener_id("emacs"));
     }
+
+    /// actions.test.ts's statusFingerprint case.
+    #[test]
+    fn ignores_file_order_but_not_file_state_position_or_head() {
+        let file = |path: &str, untracked: bool| RepoFile {
+            path: path.into(),
+            orig: None,
+            index: ".".into(),
+            worktree: "M".into(),
+            untracked,
+            conflicted: false,
+            mtime: None,
+        };
+        let base = RepoStatus {
+            branch: "main".into(),
+            upstream: Some("origin/main".into()),
+            ahead: 1,
+            behind: 0,
+            files: vec![file("a.ts", false), file("b.ts", true)],
+            last_commit: Some(LastCommit {
+                hash: "abc".into(),
+                subject: "x".into(),
+                at: 1,
+            }),
+            user: None,
+            tip: None,
+            elsewhere: None,
+            lines: None,
+        };
+        let mut swapped = base.clone();
+        swapped.files.reverse();
+        assert_eq!(
+            status_fingerprint(Some(&swapped)),
+            status_fingerprint(Some(&base))
+        );
+        assert_ne!(
+            status_fingerprint(Some(&RepoStatus {
+                ahead: 0,
+                ..base.clone()
+            })),
+            status_fingerprint(Some(&base))
+        );
+        assert_ne!(
+            status_fingerprint(Some(&RepoStatus {
+                files: vec![file("a.ts", false)],
+                ..base.clone()
+            })),
+            status_fingerprint(Some(&base))
+        );
+        let moved = RepoStatus {
+            last_commit: Some(LastCommit {
+                hash: "def".into(),
+                subject: "x".into(),
+                at: 1,
+            }),
+            ..base.clone()
+        };
+        assert_ne!(
+            status_fingerprint(Some(&moved)),
+            status_fingerprint(Some(&base))
+        );
+        // JSON.stringify's own text, key order kept
+        assert_eq!(
+            status_fingerprint(Some(&base)),
+            r#"{"files":["a.ts:.M","b.ts:.M?"],"ahead":1,"behind":0,"head":"abc"}"#
+        );
+    }
 }

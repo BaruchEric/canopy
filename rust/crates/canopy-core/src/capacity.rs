@@ -108,17 +108,22 @@ pub enum CapacitySource {
 }
 
 /// A window as a harness counted it on a run's own stream.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HeardWindow {
     /// the share spent, 0 to 1; it may pass 1
     pub used: f64,
     pub resets_at: f64,
 }
 
-/// The windows one event named; a window the account lacks is None.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// The windows one event named; a window the account lacks is None (and
+/// left out of the object, as the TypeScript's `Heard` leaves it).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Heard {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub five_hour: Option<HeardWindow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub weekly: Option<HeardWindow>,
 }
 

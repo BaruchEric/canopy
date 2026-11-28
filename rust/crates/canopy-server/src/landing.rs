@@ -58,6 +58,9 @@
 //! The routes, kept or not:
 //! - `GET /api/landing`: the hub's info with `groups: []`, as index.ts
 //!   answers it (the groups hub's info is empty with no group record).
+//!   While two live runs are at work in one repo (`runs.rs`) it answers
+//!   501: the Bun server lists their collisions here, and this port does
+//!   not work them out.
 //! - `GET /api/landing/diff?id=&path=`: one file of a run's sorted diff.
 //! - `POST /api/landing/land`, `land-all`, `seen`, `drop`, `orphan`: in full.
 //! - `POST /api/landing/fix` and `/api/landing/followup`: every refusal
@@ -3214,15 +3217,14 @@ fn param(query: &str, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// `req.json().catch(() => null)` as an object, or the answer that refuses
-/// it; a body JavaScript reads but serde cannot is not this port's to
-/// answer.
+/// `objectBody()` (`routes.rs`), or the answer that refuses it; a body
+/// JavaScript reads but serde cannot is not this port's to answer.
 fn object_body(body: &[u8]) -> Result<Map<String, Value>, Reply> {
-    match jsjson::parse(&String::from_utf8_lossy(body)) {
-        Err(Unheld) => Err(Reply::NotPorted),
-        Ok(Some(Value::Object(m))) => Ok(m),
-        _ => Err(error(400, "malformed body")),
-    }
+    use crate::routes::BodyRefusal;
+    crate::routes::object_body(body).map_err(|e| match e {
+        BodyRefusal::Unheld => Reply::NotPorted,
+        BodyRefusal::Malformed => error(400, "malformed body"),
+    })
 }
 
 /// `LandingHub.handle()` with index.ts's own landing routes ahead of it:
@@ -3367,6 +3369,11 @@ async fn landing_route(
 ) -> Response {
     // only the server that keeps the records answers for them
     if !s.landing.keeping() || s.landing.unsure() {
+        return not_ported(method, uri).await;
+    }
+    // two runs at work in one checkout may write the same files, which the
+    // Bun server's collisions hub reports here and this port does not
+    if method == Method::GET && uri.path() == "/api/landing" && crate::runs::shared_checkout(&s) {
         return not_ported(method, uri).await;
     }
     match handle(

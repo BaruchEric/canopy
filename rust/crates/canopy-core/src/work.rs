@@ -120,6 +120,57 @@ pub fn state_of<'a>(state: &'a str, closed: bool, facts: &WorkFacts) -> &'a str 
     "open"
 }
 
+/// `WORK_TRAILER`: the commit trailer that ties a commit to its item.
+pub const WORK_TRAILER: &str = "Canopy-Work";
+/// how much of an item's notes a later run on its branch is handed
+pub const HANDOFF_CHARS: usize = 3000;
+/// the line that opens the fenced notes in a later run's message
+pub const HANDOFF_LEAD: &str = "What the last hands left on this work:";
+/// the heading an agent leaves its handoff under
+pub const HANDOFF_HEADING: &str = "## Handoff";
+
+/// `trailerLine()`: `Canopy-Work: <id>`.
+pub fn trailer_line(id: &str) -> String {
+    format!("{WORK_TRAILER}: {id}")
+}
+
+/// `WorkNote`: one dated line on an item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkNote {
+    /// unix ms
+    pub at: f64,
+    pub by: String,
+    pub text: String,
+}
+
+/// `oneLine`: a note's lines joined by single spaces, trimmed.
+fn one_line(text: &str) -> String {
+    static BREAK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let s = crate::pathx::JS_S;
+        regex::Regex::new(&format!(r"{s}*\n{s}*")).unwrap()
+    });
+    crate::pathx::js_trim(&BREAK.replace_all(text, " ")).to_string()
+}
+
+/// `handoffFence()`: an item's notes fenced as data for a later run's
+/// message, newest kept when they run past `HANDOFF_CHARS`. "" with none.
+pub fn handoff_fence(notes: &[WorkNote]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let mut body = notes
+        .iter()
+        .map(|n| format!("{} {}: {}", note_stamp(n.at), n.by, one_line(&n.text)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let units: Vec<u16> = body.encode_utf16().collect();
+    if units.len() > HANDOFF_CHARS {
+        let tail = &units[units.len() - HANDOFF_CHARS..];
+        body = format!("…{}", String::from_utf16_lossy(tail));
+    }
+    format!("{HANDOFF_LEAD}\n<<<\n{body}\n>>>")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

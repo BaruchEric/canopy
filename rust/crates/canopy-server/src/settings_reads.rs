@@ -379,7 +379,7 @@ async fn ranger(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Res
 
 /// `kitPath()`: `CANOPY_KIT` (empty counts as set, as `??` has it), else
 /// `~/.claude/kit.json`.
-fn kit_path() -> String {
+pub(crate) fn kit_path() -> String {
     env_raw("CANOPY_KIT").unwrap_or_else(|| join(&home(), ".claude/kit.json"))
 }
 

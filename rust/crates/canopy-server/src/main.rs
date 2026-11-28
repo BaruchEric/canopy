@@ -8,7 +8,9 @@
 //! (`triggers.rs`), which keeps its events once this server takes the
 //! flows lock after the bind, as the Bun server does, and lets go of it on
 //! SIGINT or SIGTERM. Health's checks and the capacity readings run here
-//! too (`selfcheck.rs`, `capacity.rs`).
+//! too (`selfcheck.rs`, `capacity.rs`), as do the landing queue
+//! (`landing.rs`) and runs on Claude Code with their routes, frames and
+//! transcripts (`runs.rs`).
 //! The rest of the API answers 501;
 //! docs/rust-port.md has the ledger.
 //!
@@ -31,6 +33,7 @@ mod presence;
 mod pty;
 mod repohealth;
 mod routes;
+mod runs;
 mod scenarios;
 mod selfcheck;
 mod settings_reads;

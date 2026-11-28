@@ -3,6 +3,9 @@
 //! to land at a repo, the browser's name for a shell, where it was opened,
 //! the scrollback a plain pty keeps for the next socket, whether an input
 //! frame is a person at the keyboard, and the environment a shell gets.
+//! Beside them, what core/envnames.ts keeps out of a run's, a stage's and a
+//! landing gate's process (`work_env`, `stage_env`, `gate_env`) and the
+//! trigger rules' secrets taken from the server's env.
 //! `shell_handle` is `shellHandle` from `src/core/tailchan.ts`, the one
 //! piece of that module a shell needs.
 //!
@@ -339,6 +342,22 @@ pub fn trigger_secrets(
         .collect()
 }
 
+/// `workEnv`: the env without the server's own `NODE_ENV`.
+pub fn work_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter()
+        .filter(|(k, _)| k != "NODE_ENV")
+        .cloned()
+        .collect()
+}
+
+/// `stageEnv`: the env without what a stage's process never gets.
+pub fn stage_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter()
+        .filter(|(k, _)| !stage_drops(k))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +627,65 @@ mod tests {
         assert_eq!(
             got.get("CANOPY_TRIGGER_SHOP_SECRET").map(String::as_str),
             Some("s3cret")
+        );
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// envnames.test.ts: "keeps everything but the server's NODE_ENV and
+    /// unset names" (an env here holds no unset name).
+    #[test]
+    fn keeps_everything_but_the_servers_node_env_and_unset_names() {
+        assert_eq!(
+            work_env(&env(&[
+                ("NODE_ENV", "production"),
+                ("PATH", "/bin"),
+                ("GH_TOKEN", "t")
+            ])),
+            env(&[("PATH", "/bin"), ("GH_TOKEN", "t")])
+        );
+    }
+
+    /// envnames.test.ts: the stage half of "a gate would drop one left
+    /// behind anyway; a stage drops what it lists".
+    #[test]
+    fn a_gate_would_drop_one_left_behind_anyway_a_stage_drops_what_it_lists() {
+        assert!(!stage_drops("PATH"));
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "SSH_AUTH_SOCK",
+            "CANOPY_API",
+            "CANOPY_VAULT_TOKEN",
+            "CANOPY_TAILCHAN_ANSWER_TOKEN",
+            "TAILCHAN_AS",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_12",
+        ] {
+            assert!(stage_drops(name), "{name}");
+        }
+        for name in [
+            "GIT_CONFIG_KEY_",
+            "GIT_CONFIG_KEY_x",
+            "GIT_CONFIG_GLOBAL",
+            "CANOPY_RUN",
+            "HOME",
+        ] {
+            assert!(!stage_drops(name), "{name}");
+        }
+        assert_eq!(
+            stage_env(&env(&[
+                ("PATH", "/bin"),
+                ("GH_TOKEN", "t"),
+                ("CANOPY_RUN", "r")
+            ])),
+            env(&[("PATH", "/bin"), ("CANOPY_RUN", "r")])
         );
     }
 }

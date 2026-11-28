@@ -83,7 +83,7 @@ pub fn claude_rate_limits_file() -> String {
 
 /// `workEnv(process.env)`: the server's environment without `NODE_ENV`.
 fn work_env() -> Vec<(String, String)> {
-    std::env::vars().filter(|(k, _)| k != "NODE_ENV").collect()
+    canopy_core::term::work_env(&std::env::vars().collect::<Vec<_>>())
 }
 
 /// `os.tmpdir()`

@@ -83,6 +83,10 @@ pub struct AppState {
     /// the landing queue (`landing.rs`), which keeps its records where
     /// `not_kept_why` finds nothing in the way
     pub landing: Arc<crate::landing::LandingHub>,
+    /// the runner and its transcripts (`runs.rs`)
+    pub runs: Arc<crate::runs::Runs>,
+    /// this state, for the runner's hooks, which come back to it
+    pub me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>,
 }
 
 /// The config as the Bun server reads it.
@@ -174,7 +178,7 @@ impl AppState {
         {
             return Err(e);
         }
-        let (events, _) = broadcast::channel(64);
+        let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         let result = Arc::new(RwLock::new(result));
         let triggers = crate::triggers::server_hub(
@@ -191,6 +195,19 @@ impl AppState {
             events.clone(),
             s.gates.evaluator,
         );
+        let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
+        let backend = canopy_core::backends::self_name(
+            canopy_core::backends::config_self(&cfg.raw).as_deref(),
+            &hostname(),
+        );
+        let runs = Arc::new(crate::runs::Runs::new(
+            &s.config_dir,
+            events.clone(),
+            backend,
+            crate::runs::status_hook(me.clone()),
+        ));
+        runs.recover().await;
+        tokio::spawn(crate::runs::watch_stalls(runs.clone()));
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
@@ -211,6 +228,8 @@ impl AppState {
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
             landing,
+            runs,
+            me,
         })
     }
 
@@ -447,6 +466,7 @@ async fn events(
 }
 
 pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Router {
+    let _ = state.me.set(Arc::downgrade(&state));
     let page = ServeDir::new(web).fallback(ServeFile::new(format!("{web}/index.html")));
     Router::new()
         .route("/api/tree", get(tree))
@@ -459,6 +479,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::landing::routes())
         .merge(crate::notes::routes())
         .merge(crate::triggers::routes())
+        .merge(crate::runs::routes())
         .merge(crate::terms::routes(&state, &keeper))
         .merge(crate::selfcheck::routes())
         .merge(crate::capacity::routes())
@@ -698,7 +719,7 @@ mod tests {
         };
         let s = serve_with(CallersMode::Log, &[], tmux).await;
         let addr = s.addr.as_str();
-        for path in ["/api/runs?kept=1", "/api/verdict", "/api/agents/pulse"] {
+        for path in ["/api/verdict", "/api/agents/pulse"] {
             let r = get(addr, path, 1 << 14).await;
             assert!(r.starts_with("HTTP/1.1 501"), "{path}: {r}");
         }
@@ -720,6 +741,9 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 404"), "{r}");
         let r = get(addr, "/api/runs?kept=0", 1 << 14).await;
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        // the run log is runs.rs's: nothing kept on a scratch config dir
+        let r = get(addr, "/api/runs?kept=1", 1 << 14).await;
+        assert!(r.starts_with("HTTP/1.1 200") && r.ends_with("[]"), "{r}");
     }
 
     #[tokio::test]
