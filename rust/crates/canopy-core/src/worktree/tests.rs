@@ -282,3 +282,367 @@ async fn remove_run_tree_stops_before_pruning_or_deleting_the_branch_after_owner
             .contains(&ghost)
     );
 }
+
+fn real(p: &str) -> String {
+    std::fs::canonicalize(p)
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| p.to_string())
+}
+
+#[tokio::test]
+async fn a_warm_tree_moves_onto_a_run_branch_and_keeps_ignored_setup_files() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    commit(&r, ".gitignore", "node_modules/\n").await;
+    let wts = join(&root, "wts-warm");
+    let warm = join(&join(&wts, &repo_key(&r)), "warm-1");
+    let base = rev_of(&r, "main").await.unwrap();
+    detached_tree(&r, &warm, &base, None).await.unwrap();
+    assert_eq!(current_branch(&warm).await, None);
+    std::fs::create_dir_all(join(&warm, "node_modules")).unwrap();
+    std::fs::write(join(&warm, "node_modules/x"), "x").unwrap();
+    let tip = commit(&r, "c.txt", "c\n").await;
+    let dir = run_tree_dir(&r, "run9", &wts);
+    take_warm(&r, &warm, &dir, "run/x-run9", &tip, None)
+        .await
+        .unwrap();
+    assert!(!Path::new(&warm).exists());
+    assert_eq!(current_branch(&dir).await.as_deref(), Some("run/x-run9"));
+    assert_eq!(rev_of(&dir, "HEAD").await, Some(tip));
+    assert_eq!(
+        std::fs::read_to_string(join(&dir, "node_modules/x")).unwrap(),
+        "x"
+    );
+    assert!(Path::new(&join(&dir, "c.txt")).exists());
+    assert!(dirty_files(&dir).await.unwrap().is_empty());
+    assert!(
+        sh(&r, &["worktree", "list", "--porcelain"])
+            .await
+            .contains(&format!("worktree {}", real(&dir)))
+    );
+    assert!(tree_size(&dir).await > 0.0);
+    assert_eq!(tree_size(&join(&root, "nowhere")).await, 0.0);
+    assert!(!mid_rebase(&dir).await);
+}
+
+#[tokio::test]
+async fn move_failures_keep_source_and_destination_ownership_intact() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    let wts = join(&root, "wts-move-fail");
+    let key = join(&wts, &repo_key(&r));
+    let warm = join(&key, "warm-1");
+    let base = rev_of(&r, "main").await.unwrap();
+    detached_tree(&r, &warm, &base, None).await.unwrap();
+    let occupied = join(&key, "run-occupied");
+    std::fs::create_dir_all(&occupied).unwrap();
+    std::fs::write(join(&occupied, "keep.txt"), "keep").unwrap();
+    assert!(
+        take_warm(&r, &warm, &occupied, "run/occupied", &base, None)
+            .await
+            .is_err()
+    );
+    assert!(Path::new(&warm).exists());
+    assert_eq!(
+        std::fs::read_to_string(join(&occupied, "keep.txt")).unwrap(),
+        "keep"
+    );
+    assert!(
+        sh(&r, &["worktree", "list", "--porcelain"])
+            .await
+            .contains(&format!("worktree {}", real(&warm)))
+    );
+    let moved = join(&key, "run-bad-ref");
+    assert!(
+        take_warm(&r, &warm, &moved, "run/bad-ref", "missing-ref", None)
+            .await
+            .is_err()
+    );
+    assert!(!Path::new(&warm).exists());
+    assert_eq!(current_branch(&moved).await, None);
+    assert_eq!(rev_of(&moved, "HEAD").await, Some(base.clone()));
+    assert!(
+        sh(&r, &["worktree", "list", "--porcelain"])
+            .await
+            .contains(&format!("worktree {}", real(&moved)))
+    );
+    let never = join(&wts, "never-made");
+    assert!(
+        take_warm(
+            &r,
+            &join(&wts, "missing"),
+            &never,
+            "run/missing",
+            &base,
+            None
+        )
+        .await
+        .is_err()
+    );
+    assert!(!Path::new(&never).exists());
+}
+
+#[tokio::test]
+async fn a_warm_take_refuses_an_existing_run_ref_without_moving_its_commit() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    let wts = join(&root, "wts-existing-ref");
+    let warm = join(&join(&wts, &repo_key(&r)), "warm-1");
+    let base = rev_of(&r, "main").await.unwrap();
+    detached_tree(&r, &warm, &base, None).await.unwrap();
+    let other = commit(&r, "unrelated.txt", "other branch's work\n").await;
+    sh(&r, &["branch", "run/existing", &other]).await;
+    let to = run_tree_dir(&r, "existing", &wts);
+    assert!(
+        take_warm(&r, &warm, &to, "run/existing", &base, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(rev_of(&r, "run/existing").await, Some(other));
+    assert!(!Path::new(&warm).exists());
+    assert_eq!(current_branch(&to).await, None);
+    assert_eq!(rev_of(&to, "HEAD").await, Some(base));
+    assert!(
+        sh(&r, &["worktree", "list", "--porcelain"])
+            .await
+            .contains(&format!("worktree {}", real(&to)))
+    );
+}
+
+#[tokio::test]
+async fn a_repos_warm_slots_are_listed_in_slot_order() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    let wts = join(&root, "wts-list");
+    let key = join(&wts, &repo_key(&r));
+    for d in ["warm-2", "warm-1", "warm-0", "run1"] {
+        std::fs::create_dir_all(join(&key, d)).unwrap();
+    }
+    assert_eq!(
+        list_warm_tree_dirs(&r, &wts),
+        vec![join(&key, "warm-1"), join(&key, "warm-2")]
+    );
+    assert!(list_warm_tree_dirs(&join(&root, "other"), &wts).is_empty());
+}
+
+/// `withRemote()`: a repo pushed to a bare remote of its own.
+async fn with_remote(root: &str, name: &str, remote: &str) -> (String, String) {
+    let r = repo(root, name).await;
+    let bare = join(root, &format!("{name}.git"));
+    let x = exec(
+        &["git", "init", "-q", "--bare", &bare],
+        &ExecOptions::default(),
+    )
+    .await;
+    assert_eq!(x.code, 0);
+    sh(&r, &["remote", "add", remote, &bare]).await;
+    sh(&r, &["push", "-q", remote, "main"]).await;
+    (r, bare)
+}
+
+async fn clone_of(root: &str, name: &str, bare: &str, branch: &str) -> String {
+    let other = join(root, name);
+    let x = exec(
+        &["git", "clone", "-q", "-b", branch, bare, &other],
+        &ExecOptions::default(),
+    )
+    .await;
+    assert_eq!(x.code, 0, "{}", x.stderr);
+    sh(&other, &["config", "user.email", "t@t"]).await;
+    sh(&other, &["config", "user.name", "t"]).await;
+    other
+}
+
+#[tokio::test]
+async fn pushes_the_branch_under_its_own_name_and_refuses_a_push_that_is_not_a_fast_forward() {
+    let (_t, root) = temp();
+    let (r, bare) = with_remote(&root, "r", "origin").await;
+    let dir = run_tree_dir(&r, "p1", &join(&root, "wts-push"));
+    add_run_tree(&r, &dir, "run/p-p1", "main").await.unwrap();
+    let head = commit(&dir, "b.txt", "b\n").await;
+    assert_eq!(push_branch(&dir, "origin", "run/p-p1").await, Push::Ok);
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/run/p-p1"]).await, head);
+    let other = clone_of(&root, "clone", &bare, "run/p-p1").await;
+    commit(&other, "c.txt", "c\n").await;
+    sh(&other, &["push", "-q", "origin", "run/p-p1"]).await;
+    commit(&dir, "d.txt", "d\n").await;
+    assert!(matches!(
+        push_branch(&dir, "origin", "run/p-p1").await,
+        Push::Rejected(_)
+    ));
+}
+
+/// `rebased()`: a run branch pushed, then main moved under it and the
+/// branch rebased onto main in its worktree, as the PR watch does.
+async fn rebased(root: &str) -> (String, String, String) {
+    let (r, bare) = with_remote(root, "r", "origin").await;
+    let dir = run_tree_dir(&r, "p1", &join(root, "wts-lease"));
+    add_run_tree(&r, &dir, "run/p-p1", "main").await.unwrap();
+    let pushed = commit(&dir, "b.txt", "b\n").await;
+    assert_eq!(push_branch(&dir, "origin", "run/p-p1").await, Push::Ok);
+    commit(&r, "m.txt", "m\n").await;
+    sh(&dir, &["rebase", "main"]).await;
+    assert_ne!(sh(&dir, &["rev-parse", "HEAD"]).await, pushed);
+    (bare, dir, pushed)
+}
+
+#[tokio::test]
+async fn push_branch_lease_pushes_a_rebased_branch_while_the_remote_is_at_the_sha_canopy_pushed() {
+    let (_t, root) = temp();
+    let (bare, dir, pushed) = rebased(&root).await;
+    assert_eq!(
+        push_branch_lease(&dir, "origin", "run/p-p1", &pushed).await,
+        Push::Ok
+    );
+    assert_eq!(
+        sh(&bare, &["rev-parse", "refs/heads/run/p-p1"]).await,
+        sh(&dir, &["rev-parse", "HEAD"]).await
+    );
+}
+
+#[tokio::test]
+async fn refused_with_stale_info_once_another_clone_moved_the_remote_branch_and_push_branch_refuses_the_same_push_without_a_lease()
+ {
+    let (_t, root) = temp();
+    let (bare, dir, pushed) = rebased(&root).await;
+    let other = clone_of(&root, "clone", &bare, "run/p-p1").await;
+    let theirs = commit(&other, "c.txt", "c\n").await;
+    sh(&other, &["push", "-q", "origin", "run/p-p1"]).await;
+    match push_branch_lease(&dir, "origin", "run/p-p1", &pushed).await {
+        Push::Rejected(why) => assert!(why.contains("stale info"), "{why}"),
+        Push::Ok => panic!("the lease let it through"),
+    }
+    assert!(matches!(
+        push_branch(&dir, "origin", "run/p-p1").await,
+        Push::Rejected(_)
+    ));
+    assert_eq!(
+        sh(&bare, &["rev-parse", "refs/heads/run/p-p1"]).await,
+        theirs
+    );
+}
+
+#[tokio::test]
+async fn refused_when_the_remote_branch_is_gone() {
+    let (_t, root) = temp();
+    let (bare, dir, pushed) = rebased(&root).await;
+    sh(&bare, &["update-ref", "-d", "refs/heads/run/p-p1"]).await;
+    assert!(matches!(
+        push_branch_lease(&dir, "origin", "run/p-p1", &pushed).await,
+        Push::Rejected(_)
+    ));
+    assert!(rev_of(&bare, "refs/heads/run/p-p1").await.is_none());
+}
+
+#[tokio::test]
+async fn push_remote_the_targets_upstream_remote_else_origin_else_the_only_one_else_none() {
+    let (_t, root) = temp();
+    let (r, _bare) = with_remote(&root, "r", "up").await;
+    assert_eq!(push_remote(&r, "main").await.as_deref(), Some("up"));
+    sh(&r, &["branch", "-q", "--set-upstream-to=up/main", "main"]).await;
+    sh(
+        &r,
+        &["remote", "add", "origin", &join(&root, "nowhere.git")],
+    )
+    .await;
+    assert_eq!(push_remote(&r, "main").await.as_deref(), Some("up"));
+    sh(&r, &["branch", "-q", "--unset-upstream", "main"]).await;
+    assert_eq!(push_remote(&r, "main").await.as_deref(), Some("origin"));
+    assert_eq!(push_remote(&repo(&root, "lone").await, "main").await, None);
+}
+
+#[tokio::test]
+async fn show_at_head_reads_a_file_as_head_holds_it_not_as_the_folder_does() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    commit(&r, ".canopy/prs.json", "{\"autoMerge\": true}").await;
+    std::fs::write(join(&r, ".canopy/prs.json"), "{}").unwrap();
+    assert_eq!(
+        show_at_head(&r, ".canopy/prs.json").await.as_deref(),
+        Some("{\"autoMerge\": true}")
+    );
+    assert_eq!(show_at_head(&r, ".canopy/none.json").await, None);
+}
+
+#[tokio::test]
+async fn subjects_since_lists_the_branchs_commit_subjects_oldest_first() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    sh(&r, &["checkout", "-q", "-b", "topic"]).await;
+    commit(&r, "x.txt", "x").await;
+    commit(&r, "y.txt", "y").await;
+    assert_eq!(subjects_since(&r, "main").await, vec!["c x.txt", "c y.txt"]);
+}
+
+#[tokio::test]
+async fn take_warm_stops_after_its_move_when_ownership_is_revoked_before_checkout() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    let warm = join(&root, "guard-take/warm-1");
+    let to = join(&root, "guard-take/run");
+    detached_tree(&r, &warm, "main", None).await.unwrap();
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    let guard = || {
+        if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == 2 {
+            Err("ownership revoked".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let e = take_warm(&r, &warm, &to, "run/guarded", "main", Some(&guard))
+        .await
+        .unwrap_err();
+    assert_eq!(e, "ownership revoked");
+    assert!(!Path::new(&warm).exists());
+    assert_eq!(current_branch(&to).await, None);
+    assert_eq!(rev_of(&r, "refs/heads/run/guarded").await, None);
+    assert!(
+        sh(&r, &["worktree", "list", "--porcelain"])
+            .await
+            .contains(&real(&to))
+    );
+}
+
+#[tokio::test]
+async fn detached_tree_checks_ownership_after_prune_and_before_adding_a_checkout() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    let dir = join(&root, "guard-create/warm-1");
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    // four boundaries: remove, mkdir, prune, then add
+    let guard = || {
+        if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 >= 4 {
+            Err("ownership revoked".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let e = detached_tree(&r, &dir, "main", Some(&guard))
+        .await
+        .unwrap_err();
+    assert_eq!(e, "ownership revoked");
+    assert!(!Path::new(&join(&dir, ".git")).exists());
+    assert!(
+        !sh(&r, &["worktree", "list", "--porcelain"])
+            .await
+            .contains(&dir)
+    );
+}
+
+#[tokio::test]
+async fn rewritten_under_finds_mains_amended_commits_under_a_branch_and_none_without() {
+    let (_t, root) = temp();
+    let r = repo(&root, "r").await;
+    commit(&r, "m.txt", "m\n").await;
+    sh(&r, &["checkout", "-q", "-b", "topic"]).await;
+    let own = commit(&r, "t.txt", "t\n").await;
+    assert_eq!(rewritten_under(&r, "main").await, None);
+    sh(&r, &["checkout", "-q", "main"]).await;
+    std::fs::write(join(&r, "m.txt"), "m amended\n").unwrap();
+    sh(&r, &["add", "-A"]).await;
+    sh(&r, &["commit", "-q", "--amend", "--no-edit"]).await;
+    sh(&r, &["checkout", "-q", "topic"]).await;
+    let (from, dropped) = rewritten_under(&r, "main").await.unwrap();
+    assert_eq!(dropped, 1);
+    assert_eq!(sh(&r, &["rev-parse", &format!("{own}~1")]).await, from);
+}

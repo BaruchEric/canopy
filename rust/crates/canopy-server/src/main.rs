@@ -41,6 +41,11 @@ mod terms;
 mod tree;
 mod triggers;
 mod work_reads;
+// branch runs, the landing queue's runs, the work ledger and the live
+// collisions
+mod branches;
+mod collisions;
+mod work;
 
 use app::{AppState, Setup, about, read_config, rescan_every};
 use canopy_core::pathx::resolve;
@@ -214,13 +219,17 @@ async fn main() -> std::process::ExitCode {
         },
     );
     let _ = state.health.set(health);
-    let readings = capacity::CapacityHub::new(capacity::CapacityDeps::new(
+    let mut readings = capacity::CapacityDeps::new(
         state.events.clone(),
         &state.config_dir,
         Arc::new(|| {
             read_config().map(|c| canopy_core::capacity::normalize_capacity(c.raw.get("capacity")))
         }),
-    ));
+    );
+    // the starts the landing queue and the trigger engine hold, woken when
+    // the readings change and started by "start anyway" (`branches.rs`)
+    branches::wire_capacity(&state, &mut readings);
+    let readings = capacity::CapacityHub::new(readings);
     let _ = state.capacity.set(readings.clone());
     tokio::spawn(async move {
         if let Err(e) = readings.start().await {

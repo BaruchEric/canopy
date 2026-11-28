@@ -7,12 +7,11 @@
 //! on a branch `run/<work id>-<slug>`; the landing queue rebases it,
 //! fast-forwards the main checkout to it, and removes both.
 //!
-//! Ported: `repoKey`, `runTreeDir`, `defaultBranch`, `currentBranch`,
-//! `revOf`, `addRunTree`, `midRebase`, `removeRunTree`, `listRunTreeDirs`,
-//! `treeRepo`, `repoAtPath`, `aheadOf`, `dirtyFiles`, `treeState`,
-//! `rebaseOnto`, `overwrittenFiles` and `ffMain`. The warm slots, the
-//! pull request builds, the pushes and `rewrittenUnder` wait for the
-//! modules that call them.
+//! A warm slot is `<configDir>/worktrees/<repo key>/warm-<n>`, detached,
+//! with `setup` run, ready for the next branch run (`detachedTree` makes
+//! one, `takeWarm` moves it onto a run's branch).
+//!
+//! Every function of the TypeScript module is here, with its tests.
 
 use crate::exec::{ExecResult, GitTimeout, git_with};
 use crate::pathx::{basename, dirname, join, js_cmp, resolve, resolve_from};
@@ -390,6 +389,264 @@ pub async fn ff_main(repo: &str, branch: &str) -> FastForward {
         return FastForward::Moved;
     }
     FastForward::Error(why(&r, "git merge --ff-only"))
+}
+
+/// `detachedTree()`: a detached worktree at `head`, or an existing one
+/// moved there: a warm slot, and the launcher's pull request builds. The
+/// lines it ran, for a job's log. `assert_owner` fences every mutation.
+pub async fn detached_tree(
+    repo: &str,
+    dir: &str,
+    head: &str,
+    assert_owner: Option<AssertOwner<'_>>,
+) -> Result<Vec<String>, String> {
+    let check = || assert_owner.map_or(Ok(()), |f| f());
+    let short: String = head.chars().take(10).collect();
+    if Path::new(&join(dir, ".git")).exists() {
+        check()?;
+        let co = git(dir, &["checkout", "--detach", head], 30_000).await;
+        if co.code != 0 {
+            let e = co.stderr.trim();
+            return Err(if e.is_empty() {
+                "checkout failed".into()
+            } else {
+                e.into()
+            });
+        }
+        return Ok(vec![format!(
+            "$ git checkout --detach {short} (in the worktree)"
+        )]);
+    }
+    check()?;
+    rm_rf(dir).await;
+    check()?;
+    tokio::fs::create_dir_all(dirname(dir))
+        .await
+        .map_err(|e| e.to_string())?;
+    check()?;
+    git(repo, &["worktree", "prune"], 30_000).await;
+    check()?;
+    let wt = git(repo, &["worktree", "add", "--detach", dir, head], 120_000).await;
+    if wt.code != 0 {
+        let e = wt.stderr.trim();
+        return Err(if e.is_empty() {
+            "worktree add failed".into()
+        } else {
+            e.into()
+        });
+    }
+    Ok(vec![format!("$ git worktree add --detach {dir} {short}")])
+}
+
+/// `takeWarm()`: a detached warm tree moved to a run's path, then the run's
+/// new branch made at `base`. `-b` refuses an existing ref rather than
+/// resetting it. A failed ownership check after the move leaves a detached
+/// destination.
+pub async fn take_warm(
+    repo: &str,
+    from: &str,
+    to: &str,
+    branch: &str,
+    base: &str,
+    assert_owner: Option<AssertOwner<'_>>,
+) -> Result<(), String> {
+    let check = || assert_owner.map_or(Ok(()), |f| f());
+    if Path::new(to).exists() {
+        return Err(format!("worktree destination already exists: {to}"));
+    }
+    check()?;
+    let moved = git(repo, &["worktree", "move", from, to], 60_000).await;
+    if moved.code != 0 {
+        return Err(why(&moved, "git worktree move"));
+    }
+    check()?;
+    let checked = git(to, &["checkout", "-q", "-b", branch, base], 120_000).await;
+    if checked.code != 0 {
+        return Err(why(&checked, "git checkout"));
+    }
+    Ok(())
+}
+
+/// `treeSize()`: a folder's size in bytes, or 0 when `du` cannot read it.
+pub async fn tree_size(dir: &str) -> f64 {
+    let r = crate::exec::exec(&["du", "-sk", dir], &crate::exec::ExecOptions::default()).await;
+    if r.code != 0 {
+        return 0.0;
+    }
+    let first = r.stdout.split_whitespace().next().unwrap_or("");
+    let kb = crate::js::number_of(first);
+    let bytes = kb * 1024.0;
+    let safe = |n: f64| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0;
+    if safe(kb) && kb >= 0.0 && safe(bytes) {
+        bytes
+    } else {
+        0.0
+    }
+}
+
+/// `listWarmTreeDirs()`: a repo's warm slot folders on disk, in slot name
+/// order.
+pub fn list_warm_tree_dirs(repo_path: &str, root: &str) -> Vec<String> {
+    let repo_dir = join(root, &repo_key(repo_path));
+    let Some(names) = names_in(&repo_dir) else {
+        return vec![];
+    };
+    let mut dirs: Vec<String> = names
+        .into_iter()
+        .filter(|n| is_warm_name(n))
+        .map(|n| join(&repo_dir, &n))
+        .filter(|d| std::fs::metadata(d).is_ok_and(|m| m.is_dir()))
+        .collect();
+    dirs.sort_by(|a, b| js_cmp(a, b));
+    dirs
+}
+
+/// `PushResult`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Push {
+    Ok,
+    Rejected(String),
+}
+
+/// `pushBranch()`: a run's branch pushed to `remote` under its own name,
+/// never with force: a remote branch someone else moved refuses it.
+pub async fn push_branch(dir: &str, remote: &str, branch: &str) -> Push {
+    let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    let r = git(dir, &["push", "--porcelain", remote, &spec], 120_000).await;
+    if r.code == 0 {
+        Push::Ok
+    } else {
+        Push::Rejected(why(&r, "git push"))
+    }
+}
+
+/// `pushBranchLease()`: a branch rebased in its own worktree pushed with
+/// force, but only while the remote branch is still at `expect`. A push
+/// from anyone else since, or a branch that is gone, refuses it, in git's
+/// own words for the ref.
+pub async fn push_branch_lease(dir: &str, remote: &str, branch: &str, expect: &str) -> Push {
+    let reference = format!("refs/heads/{branch}");
+    let lease = format!("--force-with-lease={reference}:{expect}");
+    let spec = format!("{reference}:{reference}");
+    let r = git(
+        dir,
+        &["push", "--porcelain", &lease, remote, &spec],
+        120_000,
+    )
+    .await;
+    if r.code == 0 {
+        return Push::Ok;
+    }
+    // with --porcelain the ref's own line is on stdout:
+    // "!\t<from>:<to>\t[rejected] (stale info)"
+    let reason = r
+        .stdout
+        .split('\n')
+        .find(|l| l.starts_with('!'))
+        .and_then(|l| l.split('\t').nth(2));
+    Push::Rejected(match reason {
+        Some(x) => format!("git push: {x}"),
+        None => why(&r, "git push"),
+    })
+}
+
+/// `pushRemote()`: the remote a run's branch is pushed to: the one
+/// `target`'s upstream names, else `origin`, else the only remote; None
+/// when there is none.
+pub async fn push_remote(repo: &str, target: &str) -> Option<String> {
+    let key = format!("branch.{target}.remote");
+    let up = git(repo, &["config", "--get", &key], 30_000).await;
+    let named = out(&up);
+    let listed = git(repo, &["remote"], 30_000).await;
+    let list: Vec<&str> = listed
+        .stdout
+        .split('\n')
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !named.is_empty() && list.contains(&named.as_str()) {
+        return Some(named);
+    }
+    if list.contains(&"origin") {
+        return Some("origin".into());
+    }
+    (list.len() == 1).then(|| list[0].to_string())
+}
+
+/// `showAtHead()`: a file's text as HEAD holds it, not as the folder does;
+/// None when HEAD has no such file.
+pub async fn show_at_head(repo: &str, path: &str) -> Option<String> {
+    let spec = format!("HEAD:{path}");
+    let r = git(repo, &["show", &spec], 30_000).await;
+    (r.code == 0).then_some(r.stdout)
+}
+
+/// `subjectsSince()`: the subjects of the commits `dir`'s HEAD has that
+/// `base` has not, oldest first.
+pub async fn subjects_since(dir: &str, base: &str) -> Vec<String> {
+    let range = format!("{base}..HEAD");
+    let r = git(dir, &["log", "--reverse", "--format=%s", &range], 30_000).await;
+    if r.code != 0 {
+        return vec![];
+    }
+    r.stdout
+        .split('\n')
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `rewrittenUnder()`: the commits under the branch's own that it took from
+/// `base` and the base has since rewritten (an amend or a rebase on main
+/// after the tree's last sync). `from` is where the branch's own work
+/// starts, for `rebase --onto <base> <from>`. None when there is nothing to
+/// drop, or when one of those commits has no twin on the base (the same
+/// subject, author and author time).
+pub async fn rewritten_under(dir: &str, base: &str) -> Option<(String, usize)> {
+    use crate::stalecopy::{COMMIT_FORMAT, parse_commits, subject_of};
+    let (a, b) = (
+        ["merge-base", base, "HEAD"],
+        ["merge-base", "--fork-point", base, "HEAD"],
+    );
+    let (mb, fp) = tokio::join!(git(dir, &a, 30_000), git(dir, &b, 30_000));
+    let (merge, fork) = (out(&mb), out(&fp));
+    if mb.code != 0 || fp.code != 0 || merge.is_empty() || fork.is_empty() || fork == merge {
+        return None;
+    }
+    if git(dir, &["merge-base", "--is-ancestor", &merge, &fork], 30_000)
+        .await
+        .code
+        != 0
+    {
+        return None;
+    }
+    let format = format!("--format={COMMIT_FORMAT}");
+    let since = |to: String| {
+        let (merge, format) = (merge.clone(), format.clone());
+        async move {
+            let range = format!("{merge}..{to}");
+            git(
+                dir,
+                &["log", "--no-show-signature", &format, &range],
+                30_000,
+            )
+            .await
+        }
+    };
+    let (held, now) = tokio::join!(since(fork.clone()), since(base.to_string()));
+    if held.code != 0 || now.code != 0 {
+        return None;
+    }
+    let old = parse_commits(&held.stdout);
+    let theirs = parse_commits(&now.stdout);
+    let twin = |c: &crate::stalecopy::CommitFacts| {
+        theirs
+            .iter()
+            .any(|t| t.at == c.at && t.email == c.email && subject_of(t) == subject_of(c))
+    };
+    if old.is_empty() || !old.iter().all(twin) {
+        return None;
+    }
+    Some((fork, old.len()))
 }
 
 #[cfg(test)]

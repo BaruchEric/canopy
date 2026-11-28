@@ -31,10 +31,19 @@
 # the scratch paths, repo keys, notice ids and this run's clocks masked.
 # It counts the steps that came out the same and exits 1 if any did not.
 #
-# No step starts a run: "fix it" and a follow-up are asked only where the
-# Bun server refuses them, since canopy-server answers 501 where the Bun
-# server would start one. Both servers run under env -i with a scratch
-# HOME and a PATH whose only claude is the fake one.
+# Then branch runs on the fake claude, in a third repo `jobs` whose gates'
+# setup line commits a numbered file in each new worktree (a second one
+# also writes bad.txt, which the test gate refuses; a third writes a
+# script, which never lands unseen): a branch run that finishes, joins the
+# queue on its own and lands; one landed by hand that comes back red, its
+# "fix it" run and the fix's end; a ready branch's follow-up and a resume;
+# two runs in the checkout that write the same file, their collision and
+# their stops; and a dismissal. Each such step waits for the runs and the
+# queue to settle, and the run records are compared at the end. Run ids,
+# branch ids and work ids, which each side mints, are masked in the order
+# they appeared. Both servers run under env -i with a scratch HOME and a
+# PATH whose only claude is the fake one, which reads its mode from a file
+# and refuses the run namer's call, so no run takes a model's name.
 #
 #   bash scripts/rust-landing-parity.sh
 #
@@ -63,7 +72,12 @@ fi
 
 # the only claude either server finds is the fake one, and no codex or agy
 mkdir -p "$S/bin" "$S/home"
-printf '#!/bin/sh\nexec %s %s "$@"\n' "$bun" "$here/src/core/testdata/fake-claude.ts" >"$S/bin/claude"
+echo job >"$S/mode"
+cat >"$S/bin/claude" <<SH
+#!/bin/sh
+for a in "\$@"; do [ "\$a" = --no-session-persistence ] && exit 1; done
+FAKE_CLAUDE_MODE=\$(cat "$S/mode") exec "$bun" "$here/src/core/testdata/fake-claude.ts" "\$@"
+SH
 chmod +x "$S/bin/claude"
 spath="$S/bin:$(dirname "$bun"):/usr/local/bin:/usr/bin:/bin"
 found=$(env PATH="$spath" which -a claude codex agy 2>/dev/null || true)
@@ -130,6 +144,16 @@ seed() {
   g -C "$web" add -A
   g -C "$web" commit -q -m first
   run "$side" web w-judge ready f.txt 'f\n'
+  # jobs: each branch run's setup commits a numbered file in its worktree,
+  # counted in the repo's own git folder so both sides number alike
+  local jobs="$S/root-$side/jobs"
+  g init -q -b main "$jobs"
+  put "$jobs/a.txt" 'jobs\n'
+  put "$jobs/.canopy/gates.json" '{"setup": "sh .canopy/work.sh", "gates": [{"name": "test", "run": "test ! -f bad.txt"}]}\n'
+  put "$jobs/.canopy/review.json" '{"autoLand": ["docs"]}\n'
+  put "$jobs/.canopy/work.sh" 'c="$(git rev-parse --git-common-dir)/canopy-count"\nn=$(cat "$c" 2>/dev/null || echo 0)\nn=$((n + 1))\necho "$n" >"$c"\ncase $n in\n  2) echo bad >bad.txt; echo "work $n" >"work-$n.md" ;;\n  3) echo "echo $n" >"code-$n.sh" ;;\n  *) echo "work $n" >"work-$n.md" ;;\nesac\ngit add -A\ngit commit -q -m "work $n"\n'
+  g -C "$jobs" add -A
+  g -C "$jobs" commit -q -m first
   local set="$cfg/scenarios/$(key_of "$web")"
   put "$set/smoke.md" '---\nname: smoke\nkind: command\nrun: test -f a.txt\n---\n'
   put "$set/refund.md" '---\nname: refund\nkind: judge\n---\nA customer asks for a refund and gets it.\n'
@@ -139,6 +163,13 @@ kb_app=$(key_of "$S/root-bun/app")
 kr_app=$(key_of "$S/root-rs/app")
 kb_web=$(key_of "$S/root-bun/web")
 kr_web=$(key_of "$S/root-rs/web")
+KB_JOBS=$(key_of "$S/root-bun/jobs")
+KR_JOBS=$(key_of "$S/root-rs/jobs")
+KB_APP=$kb_app
+KR_APP=$kr_app
+KB_WEB=$kb_web
+KR_WEB=$kr_web
+export KB_JOBS KR_JOBS KB_APP KR_APP KB_WEB KR_WEB
 
 free() { "$bun" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);'; }
 bp=$(free)
@@ -173,11 +204,25 @@ fi
 # mask.py <side> <file>: rs's paths and repo keys as bun's, the scratch
 # folder as <S>, a notice's minted id as <id>, this run's clocks as <ms>
 cat >"$S/mask.py" <<'PY'
-import re, sys
+import os, re, sys
 S, t0, kb_app, kr_app, kb_web, kr_web = sys.argv[1:7]
-text = open(sys.argv[7], encoding="utf-8", errors="replace").read()
-for a, b in (("/root-rs/", "/root-bun/"), ("/root-rs\"", "/root-bun\""), ("/config-rs/", "/config-bun/"), (kr_app, kb_app), (kr_web, kb_web)):
+path = sys.argv[7]
+text = open(path, encoding="utf-8", errors="replace").read()
+for a, b in (("/root-rs/", "/root-bun/"), ("/root-rs\"", "/root-bun\""), ("/config-rs/", "/config-bun/"), (kr_app, kb_app), (kr_web, kb_web), (os.environ["KR_JOBS"], os.environ["KB_JOBS"])):
     text = text.replace(a, b)
+# the runs and branches each side minted, in the order they appeared
+side = "rs" if os.path.basename(path).startswith("rs.") else "bun"
+for kind, word in (("runs", "run"), ("branches", "br")):
+    f = f"{S}/{side}.{kind}"
+    if os.path.exists(f):
+        for n, i in enumerate([l.strip() for l in open(f) if l.strip()], 1):
+            text = text.replace(i, f"<{word}{n}>")
+text = re.sub(r"(?<![a-z0-9])w-[a-z2-7]{8}(?![a-z0-9])", "<work>", text)
+# a pair's id sorts its two run ids, which each side mints at random
+text = re.sub(r"<run(\d+)>\+<run(\d+)>", lambda m: "+".join(f"<run{n}>" for n in sorted((m.group(1), m.group(2)), key=int)), text)
+# a kept run's record redacts the repo's name, so a key's hash goes on its own
+for k in ("APP", "WEB", "JOBS"):
+    text = text.replace(os.environ[f"KR_{k}"].rsplit("-", 1)[1], os.environ[f"KB_{k}"].rsplit("-", 1)[1])
 text = text.replace(S, "<S>")
 text = re.sub(r'("id": ?)"[0-9a-f]{8}"', r'\1"<id>"', text)
 t0 = int(t0)
@@ -223,28 +268,73 @@ settle() {
 # state <side>: the record files as written, each copy's git, and the
 # worktrees on disk
 state() {
-  local side=$1 cfg="$S/config-$1"
-  (
-    cd "$cfg/landing" 2>/dev/null || exit 0
-    find . -type f | LC_ALL=C sort | while read -r f; do
-      echo "== $f"
-      cat "$f"
-      echo
-    done
-  )
-  for repo in app web; do
-    local rp="$S/root-$side/$repo"
-    echo "== git $repo"
-    git -C "$rp" log --all --format='%H %P %s%d' | LC_ALL=C sort
-    git -C "$rp" branch --format='%(refname:short) %(objectname)'
-    git -C "$rp" worktree list --porcelain | grep -v '^$'
-    echo "== status $repo"
-    git -C "$rp" status --porcelain=v1 -uall
-  done
-  echo "== worktrees"
-  # folders only: the Bun server's warm pool keeps a warm.json beside them
-  (cd "$cfg/worktrees" && find . -maxdepth 2 -mindepth 2 -type d | LC_ALL=C sort)
+  python3 "$S/state.py" "$S" "$1"
 }
+
+# state.py <S> <side>: the record files under landing/ and the work items
+# as written, each copy's git (every commit with its refs, the branches,
+# the worktrees, the status) and the worktrees on disk. Whatever is listed
+# in an order its names decide is ordered by the names as masked, so a
+# branch or work id each side mints alike sorts alike; work items tie on
+# their names and go by when they were made.
+cat >"$S/state.py" <<'PY'
+import json, os, re, subprocess, sys
+S, side = sys.argv[1:3]
+cfg = f"{S}/config-{side}"
+ids = []
+for kind, word in (("runs", "run"), ("branches", "br")):
+    f = f"{S}/{side}.{kind}"
+    if os.path.exists(f):
+        ids += [(i, f"<{word}{n}>") for n, i in enumerate([l.strip() for l in open(f) if l.strip()], 1)]
+keys = [(os.environ[f"KR_{k}"], os.environ[f"KB_{k}"]) for k in ("APP", "WEB", "JOBS")]
+def masked(t):
+    t = t.replace("/root-rs/", "/root-bun/").replace("/config-rs/", "/config-bun/")
+    for a, b in keys + ids:
+        t = t.replace(a, b)
+    return re.sub(r"(?<![a-z0-9])w-[a-z2-7]{8}(?![a-z0-9])", "<work>", t)
+def made(path):
+    try:
+        v = json.load(open(path))
+        return v.get("createdAt") or v.get("startedAt") or 0 if isinstance(v, dict) else 0
+    except Exception:
+        return 0
+def files(base, shown):
+    out = []
+    for dirpath, _, names in os.walk(base):
+        for n in names:
+            full = os.path.join(dirpath, n)
+            out.append((shown + os.path.relpath(full, base), full))
+    out.sort(key=lambda x: (masked(x[0]), made(x[1])))
+    for name, full in out:
+        print(f"== {name}")
+        print(open(full, encoding="utf-8", errors="replace").read())
+def git(rp, *args):
+    return subprocess.run(["git", "-C", rp, *args], capture_output=True, text=True).stdout
+files(f"{cfg}/landing", "./")
+files(f"{cfg}/work", "work/")
+for repo in ("app", "web", "jobs"):
+    rp = f"{S}/root-{side}/{repo}"
+    print(f"== git {repo}")
+    for line in sorted(git(rp, "log", "--all", "--format=%H %P %s%d").splitlines()):
+        print(line)
+    for line in sorted(git(rp, "branch", "--format=%(refname:short) %(objectname)").splitlines(), key=masked):
+        print(line)
+    blocks = [b for b in git(rp, "worktree", "list", "--porcelain").split("\n\n") if b.strip()]
+    for b in blocks[:1] + sorted(blocks[1:], key=masked):
+        print(b.strip())
+    print(f"== status {repo}")
+    sys.stdout.write(git(rp, "status", "--porcelain=v1", "-uall"))
+print("== worktrees")
+# folders only: the Bun server's warm pool keeps a warm.json beside them
+tw = f"{cfg}/worktrees"
+dirs = []
+if os.path.isdir(tw):
+    for k in os.listdir(tw):
+        if os.path.isdir(f"{tw}/{k}"):
+            dirs += [f"./{k}/{d}" for d in os.listdir(f"{tw}/{k}") if os.path.isdir(f"{tw}/{k}/{d}")]
+for d in sorted(dirs, key=masked):
+    print(d)
+PY
 
 # frames <side>: the landing frames that side's stream heard since the last step
 # (two plain counters, not an associative array: a Mac's bash is 3.2)
@@ -264,6 +354,72 @@ frames() {
   sed -n "$((prev + 1)),${n}p" "$S/$side.events" | grep '^data: {"type":"landing"' || true
 }
 
+# collect.py <answer> <side>: the run an answer carries (a start's run, or
+# a follow-up's {run}), its id and its branch's id added to that side's
+# lists, each once
+cat >"$S/collect.py" <<'PY'
+import json, sys
+body, side = sys.argv[1:3]
+try:
+    v = json.load(open(body))
+except Exception:
+    sys.exit(0)
+run = v.get("run") if isinstance(v, dict) and isinstance(v.get("run"), dict) else v
+if not isinstance(run, dict) or not isinstance(run.get("id"), str) or not all(k in run for k in ("repoId", "action", "steps")):
+    sys.exit(0)
+def add(kind, value):
+    f = f"{side}.{kind}"
+    try:
+        have = [l.strip() for l in open(f)]
+    except FileNotFoundError:
+        have = []
+    if value and value not in have:
+        open(f, "a").write(value + "\n")
+add("runs", run["id"])
+add("branches", (run.get("branch") or {}).get("origin"))
+PY
+# sub.py <side> <text>: @RUNn and @BRn as that side's nth run and branch
+cat >"$S/sub.py" <<'PY'
+import re, sys
+side, text = sys.argv[1:3]
+def nth(kind, n):
+    try:
+        return [l.strip() for l in open(f"{side}.{kind}") if l.strip()][int(n) - 1]
+    except (FileNotFoundError, IndexError):
+        return "none"
+text = re.sub(r"@RUN(\d+)", lambda m: nth("runs", m.group(1)), text)
+text = re.sub(r"@BR(\d+)", lambda m: nth("branches", m.group(1)), text)
+sys.stdout.write(text)
+PY
+# until.py <port> <side> <expr>: whether the expression holds over that
+# server's landing info, runs and work items, @RUNn and @BRn substituted
+cat >"$S/until.py" <<'PY'
+import json, re, subprocess, sys, urllib.request
+port, side, expr = sys.argv[1:4]
+expr = subprocess.run([sys.executable, sys.argv[0].replace("until.py", "sub.py"), side, expr], capture_output=True, text=True).stdout
+get = lambda p: json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}{p}", timeout=10))
+info, runs, work = get("/api/landing"), get("/api/runs"), get("/api/work")
+quiet = lambda: not any(r["status"] == "working" or (r.get("branch") or {}).get("state") == "working" for r in runs)
+entry = lambda i: next((e for e in info["entries"] if e["id"] == i), {})
+rec = lambda i: next((r for r in info["runs"] if r["id"] == i), {})
+run = lambda i: next((r for r in runs if r["id"] == i), {})
+def notes(i):
+    w = rec(i).get("work")
+    item = next((x for x in work["items"] if x["id"] == w), {})
+    return [n["text"] for n in item.get("notes", [])]
+sys.exit(0 if eval(expr) else 1)
+PY
+until_both() {
+  local _
+  for _ in $(seq 1 240); do
+    if python3 "$S/until.py" "$bp" "$S/bun" "$1" && python3 "$S/until.py" "$rp" "$S/rs" "$1"; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "timed out waiting for: $1" >&2
+}
+
 nsame=0
 nsteps=0
 differ=()
@@ -276,11 +432,16 @@ step() {
     port=$bp
     [ $side = rs ] && port=$rp
     b=${body//@WT/$S/config-$side/worktrees/$(key_of "$S/root-$side/app")}
+    b=$(python3 "$S/sub.py" "$S/$side" "$b")
+    local p
+    p=$(python3 "$S/sub.py" "$S/$side" "$path")
     local args=(-s -o "$S/$side.$name.body" -w '%{http_code}' -X "$method")
     [ -n "$b" ] && args+=(-H 'Content-Type: application/json' --data-binary "$b")
-    code=$(curl "${args[@]}" "http://127.0.0.1:$port$path")
+    code=$(curl "${args[@]}" "http://127.0.0.1:$port$p")
+    python3 "$S/collect.py" "$S/$side.$name.body" "$S/$side"
     { echo "status $code"; python3 "$S/pretty.py" "$S/$side.$name.body"; } >"$S/$side.$name.raw-answer"
   done
+  [ -n "${UNTIL:-}" ] && until_both "$UNTIL"
   settle
   for side in bun rs; do
     mask "$S/$side.$name.raw-answer" >"$S/$side.$name.answer"
@@ -370,6 +531,63 @@ step put PUT /api/landing
 step post-nowhere POST /api/landing/nowhere '{}'
 step malformed POST /api/landing/drop 'not json'
 step last GET /api/landing
+
+# branch runs on the fake claude in `jobs`: one that finishes, joins the
+# queue on its own (its file is docs) and lands
+echo chat >"$S/mode"
+UNTIL='quiet() and entry("@BR1").get("state") == "landed"' \
+  step job-start POST '/api/repos/run?id=jobs' '{"action": "ask", "note": "add work", "branch": true}'
+# one whose bad.txt waits for a person, landed by hand, and sent back red
+UNTIL='quiet() and any(n.startswith("branch ready") for n in notes("@BR2"))' \
+  step job-red-start POST '/api/repos/run?id=jobs' '{"action": "ask", "note": "add more", "branch": true}'
+UNTIL='entry("@BR2").get("state") == "red"' \
+  step land-red-job POST /api/landing/land '{"run": "@RUN2"}'
+# "fix it": a run that resumes the branch's session, ends, and is weighed again
+UNTIL='quiet() and not entry("@BR2").get("fixing") and any(n.startswith("fix ready") for n in notes("@BR2"))' \
+  step fix-job POST /api/landing/fix '{"id": "@BR2"}'
+UNTIL='quiet()' step after-fix GET /api/landing
+# a ready branch outside the queue (a script never lands unseen): a
+# follow-up with words, then one with none, each a later run on the branch
+UNTIL='quiet() and any(n.startswith("branch ready") for n in notes("@BR3"))' \
+  step job-third-start POST '/api/repos/run?id=jobs' '{"action": "ask", "note": "a third", "branch": true}'
+UNTIL='quiet() and len([n for n in notes("@BR3") if n.startswith("branch ready")]) >= 2' \
+  step followup-job POST /api/landing/followup '{"id": "@BR3", "note": "  one more thing  "}'
+UNTIL='quiet() and len([n for n in notes("@BR3") if n.startswith("branch ready")]) >= 3' \
+  step resume-job POST /api/landing/followup '{"id": "@BR3"}'
+step followup-landed-job POST /api/landing/followup '{"id": "@BR1", "note": "again"}'
+# two runs in the checkout that write the same file: the collision on both
+# timelines, the queue's notice and its list, then their stops
+echo job >"$S/mode"
+UNTIL='run("@RUN7").get("status") == "waiting"' \
+  step collide-a POST '/api/repos/run?id=jobs' '{"action": "ask", "note": "edit it one way"}'
+UNTIL='run("@RUN8").get("status") == "waiting" and len(info["collisions"]) == 1' \
+  step collide-b POST '/api/repos/run?id=jobs' '{"action": "ask", "note": "edit it another way"}'
+UNTIL='run("@RUN7").get("status") == "stopped"' \
+  step collide-stop-a POST /api/runs/stop '{"id": "@RUN7"}'
+UNTIL='quiet() and not info["collisions"]' \
+  step collide-stop-b POST /api/runs/stop '{"id": "@RUN8"}'
+# a dismissal of an ended branch run: its record and tree stay
+step dismiss-job DELETE '/api/runs?id=@RUN3'
+step last-jobs GET /api/landing
+
+# the run records the jobs steps made, each as written
+for side in bun rs; do
+  {
+    while read -r id; do
+      echo "== run"
+      cat "$S/config-$side/runs/$id/run.json" 2>/dev/null || echo "(no run.json)"
+      echo
+    done <"$S/$side.runs"
+  } >"$S/$side.runs-raw"
+  mask "$S/$side.runs-raw" >"$S/$side.run-records"
+done
+nsteps=$((nsteps + 1))
+if diff -q "$S/bun.run-records" "$S/rs.run-records" >/dev/null; then
+  nsame=$((nsame + 1))
+else
+  differ+=("run-records")
+  diff "$S/bun.run-records" "$S/rs.run-records" | head -30 || true
+fi
 
 echo "landing steps same: $nsame of $nsteps"
 if [ ${#differ[@]} -gt 0 ]; then

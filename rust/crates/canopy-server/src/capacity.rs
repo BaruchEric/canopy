@@ -9,14 +9,14 @@
 //! Which way each route goes (`routes()`):
 //! - `GET /api/capacity`, `POST /api/capacity/read` and `POST
 //!   /api/capacity/release` answer as the Bun server's while canopy-server
-//!   can say what it holds: no record on disk could bring back a start the
-//!   pumps hold (no flow record, queued trigger event, landing run, queue or
-//!   group, or PR record; coordinator cards come only from live coordinate
-//!   runs, which this port does not run), and the ledger's estimate is not
-//!   asked for (no `observedFiveHourUsd`, or no month file under `costs/`,
-//!   whose rows this port does not read yet). Otherwise they answer 501.
-//!   The held list is a parameter (`held`) the next wave wires to the work
-//!   hubs; until then it is empty, which those conditions make true.
+//!   can say what it holds: the held list (`held`, wired in `branches.rs`)
+//!   is the landing queue's fixes and the trigger engine's events, so no
+//!   record on disk may bring back a start another pump holds (no flow
+//!   record or PR record, and no landing record the landing hub here does
+//!   not keep; coordinator cards come only from live coordinate runs,
+//!   which this port does not run), and the ledger's estimate is not asked
+//!   for (no `observedFiveHourUsd`, or no month file under `costs/`, whose
+//!   rows this port does not read yet). Otherwise they answer 501.
 //! - `POST /api/capacity` checks the patch as the Bun server does (400 with
 //!   its words) and then needs `save_settings`, the config write, which is
 //!   not ported byte for byte: with none wired it answers 501.
@@ -612,8 +612,6 @@ impl CapacityHub {
     /// `onRun()`: a run change. A new limited mark becomes its harness's
     /// hit; a finished run or turn on a harness with a CLI reader reads that
     /// harness's count again. The runs port calls it with the run's JSON.
-    // a hook the runs port calls; until then only the tests do
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_run(&self, run: &Value) {
         let id = run.get("id").and_then(Value::as_str).unwrap_or("");
         let Some(harness) = run
@@ -682,8 +680,6 @@ impl CapacityHub {
     /// `onHeard()`: a harness's own count of its windows, heard on the
     /// stream of a run here: the reading while no endpoint gives one, kept
     /// across a restart.
-    // a hook the runs port calls; until then only the tests do
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_heard(&self, harness: &str, heard: &Heard) {
         let Some(harness) = harness_of(harness) else {
             return;
@@ -736,8 +732,6 @@ impl CapacityHub {
 
     /// `may()`: the governor for one start: interactive always goes,
     /// anything else as `decide` reads this harness now.
-    // a hook the runs port calls; until then only the tests do
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn may(&self, harness: &str, priority: &str) -> Decision {
         decide_in(
             &self.get(harness),
@@ -749,8 +743,6 @@ impl CapacityHub {
     }
 
     /// a held start appeared or went: the frame says so, once the burst is over
-    // a hook the runs port calls; until then only the tests do
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn touch(&self) {
         self.changed();
     }
@@ -1207,8 +1199,10 @@ impl CapacityHub {
 /// Why the readings or the held list would not be the Bun server's here,
 /// or None: a record that could bring back a held start, or the ledger's
 /// estimate asked for with rows this port does not read.
-pub fn unknown_why(config_dir: &str, raw: &Value) -> Option<&'static str> {
-    if !crate::work_reads::nothing_comes_back(config_dir) {
+pub fn unknown_why(config_dir: &str, raw: &Value, landing_keeps: bool) -> Option<&'static str> {
+    let has = |sub: &str| crate::routes::has_json(&join(config_dir, sub));
+    let landing = has("landing/runs") || has("landing/queue") || has("landing/groups");
+    if has("flows") || has("prs") || (landing && !landing_keeps) {
         return Some("the starts the work hubs hold are not in the Rust port yet");
     }
     let figure = canopy_core::capacity::normalize_capacity(raw.get("capacity"))
@@ -1240,7 +1234,7 @@ async fn capacity_route(
         Ok(c) => c.raw,
         Err(e) => return answer(500, json!({ "error": e })),
     };
-    if let Some(why) = unknown_why(&s.config_dir, &raw) {
+    if let Some(why) = unknown_why(&s.config_dir, &raw, s.landing.keeping()) {
         let words = format!("{method} {} is not in the Rust port yet: {why}", uri.path());
         return answer(501, json!({ "error": words }));
     }

@@ -3,9 +3,11 @@
 //! side's name, and a tool step's written paths as the step carries them
 //! (`rel_path`, `tool_touch`, which the claude fold reads). The landing
 //! queue marks an entry with the first live run whose set overlaps its
-//! sort (`enqueue` in landing.rs). The collision
-//! pairs (`collide`) and their words stay in the TypeScript until the live
-//! collisions are ported.
+//! sort (`enqueue` in landing.rs). The live collisions (canopy-server's
+//! `collisions.rs`) fold a run's set against the others' (`collide`) and
+//! word each pair (`collision_line`, `collision_notice`, `collision_say`).
+//! A collision is the JSON the TypeScript's `Collision` is, keys in its
+//! order: `{id, repoId, run, name, with, paths, at}`.
 
 use crate::js::{field, str_at};
 use crate::pathx::js_cmp;
@@ -13,6 +15,10 @@ use serde_json::Value;
 
 /// `TOUCH_MAX`: past this many paths a set is full and matches nothing.
 pub const TOUCH_MAX: usize = 500;
+/// `COLLISION_RESAY`: a pair is said again after this many more paths.
+pub const COLLISION_RESAY: usize = 5;
+/// `PATHS_SHOWN`: how many paths a line names before "and n more".
+pub const PATHS_SHOWN: usize = 5;
 
 /// `Touched`: one run's (or one branch's) paths and folders, in the order
 /// first seen.
@@ -125,6 +131,21 @@ pub fn from_files(
     t
 }
 
+/// `fromStatus()`: the main checkout's set from its status's files.
+pub fn from_status(files: &[Value]) -> Touched {
+    let mut t = Touched {
+        run: "checkout".into(),
+        name: "your uncommitted changes".into(),
+        ..Touched::default()
+    };
+    for f in files {
+        if let Some(p) = str_at(f, "path") {
+            add_path(&mut t, p, false);
+        }
+    }
+    t
+}
+
 /// `touchedWords()`: "n files", or "500 files and more" once full.
 pub fn touched_words(t: &Touched) -> String {
     let count = t.paths.len() + t.dirs.len();
@@ -214,6 +235,224 @@ pub fn with_name(w: &Value) -> String {
         Some("branch") => field(w, "branch"),
         _ => field(w, "name"),
     }
+}
+
+/// `Side`: one side a run is compared with: its set, and the collision's
+/// `with` for it.
+#[derive(Debug, Clone)]
+pub struct Side {
+    pub touched: Touched,
+    pub with: Value,
+}
+
+/// `pairId()`: the pair's id, the same from either side: the two run ids
+/// sorted, `<run>+branch:<origin>`, `<run>+checkout`.
+pub fn pair_id(run: &str, w: &Value) -> String {
+    match w.get("kind").and_then(Value::as_str) {
+        Some("checkout") => format!("{run}+checkout"),
+        Some("branch") => format!("{run}+branch:{}", field(w, "origin")),
+        _ => {
+            let mut two = [run.to_string(), field(w, "run")];
+            two.sort_by(|a, b| js_cmp(a, b));
+            two.join("+")
+        }
+    }
+}
+
+/// `flipped()`: the same collision from the other run's view (a run's
+/// only; `verb` is that run's).
+pub fn flipped(c: &Value, verb: &str) -> Value {
+    let w = c.get("with").cloned().unwrap_or(Value::Null);
+    if w.get("kind").and_then(Value::as_str) != Some("run") {
+        return c.clone();
+    }
+    let mut out = c.as_object().cloned().unwrap_or_default();
+    out.insert("run".into(), w.get("run").cloned().unwrap_or(Value::Null));
+    out.insert("name".into(), w.get("name").cloned().unwrap_or(Value::Null));
+    let mut with = serde_json::Map::new();
+    with.insert("kind".into(), Value::from("run"));
+    with.insert("run".into(), c.get("run").cloned().unwrap_or(Value::Null));
+    with.insert("verb".into(), Value::from(verb));
+    with.insert("name".into(), c.get("name").cloned().unwrap_or(Value::Null));
+    if crate::js::truthy_at(&w, "shared") {
+        with.insert("shared".into(), Value::Bool(true));
+    }
+    out.insert("with".into(), Value::Object(with));
+    Value::Object(out)
+}
+
+/// What `collide` folds out: the live list, the pairs new to it, and the
+/// pairs grown enough to be said again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Collided {
+    pub live: Vec<Value>,
+    pub fresh: Vec<Value>,
+    pub grown: Vec<Value>,
+}
+
+/// `collide()`: `me` folded against each side into the live list, each
+/// pair kept in its first orientation and said again only after
+/// `COLLISION_RESAY` more paths than were said.
+pub fn collide(
+    live: &[Value],
+    me: &Touched,
+    sides: &[Side],
+    repo_id: &str,
+    now: f64,
+    said_at: &std::collections::HashMap<String, usize>,
+) -> Collided {
+    let involves_me = |c: &Value| {
+        str_at(c, "run") == Some(me.run.as_str())
+            || (c
+                .get("with")
+                .and_then(|w| w.get("kind"))
+                .and_then(Value::as_str)
+                == Some("run")
+                && c.get("with").and_then(|w| str_at(w, "run")) == Some(me.run.as_str()))
+    };
+    let mut out = Collided {
+        live: live.iter().filter(|c| !involves_me(c)).cloned().collect(),
+        ..Collided::default()
+    };
+    let mut seen: Vec<String> = vec![];
+    for side in sides {
+        let paths = overlap(me, &side.touched);
+        if paths.is_empty() {
+            continue;
+        }
+        let id = pair_id(&me.run, &side.with);
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id.clone());
+        let previous = live.iter().find(|c| str_at(c, "id") == Some(id.as_str()));
+        let collision = match previous {
+            Some(p) => {
+                let mut m = p.as_object().cloned().unwrap_or_default();
+                m.insert("paths".into(), serde_json::json!(paths));
+                Value::Object(m)
+            }
+            None => serde_json::json!({
+                "id": id, "repoId": repo_id, "run": me.run, "name": me.name,
+                "with": side.with, "paths": paths, "at": crate::js::num(now),
+            }),
+        };
+        out.live.push(collision.clone());
+        if previous.is_none() {
+            out.fresh.push(collision);
+        } else if let Some(said) = said_at.get(&id)
+            && paths.len() >= said + COLLISION_RESAY
+        {
+            out.grown.push(collision);
+        }
+    }
+    out
+}
+
+fn paths_of(c: &Value) -> Vec<String> {
+    crate::js::list_at(c, "paths")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect()
+}
+
+/// `pathList()`: the first `PATHS_SHOWN` paths, "and n more" after.
+pub fn path_list(paths: &[String]) -> String {
+    let shown = paths
+        .iter()
+        .take(PATHS_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > PATHS_SHOWN {
+        format!("{shown} and {} more", paths.len() - PATHS_SHOWN)
+    } else {
+        shown
+    }
+}
+
+/// `noteLine()`: "also being edited by <verb> run <id>: <paths>".
+pub fn note_line(verb: &str, run: &str, paths: &[String]) -> String {
+    format!(
+        "also being edited by {verb} run {run}: {}",
+        path_list(paths)
+    )
+}
+
+/// `collisionLine()`: the note on the touching run's timeline.
+pub fn collision_line(c: &Value) -> String {
+    let w = c.get("with").cloned().unwrap_or(Value::Null);
+    let paths = paths_of(c);
+    match w.get("kind").and_then(Value::as_str) {
+        Some("run") if crate::js::truthy_at(&w, "shared") => format!(
+            "also being edited in this checkout by {}: {}",
+            field(&w, "name"),
+            path_list(&paths)
+        ),
+        Some("run") => note_line(&field(&w, "verb"), &field(&w, "run"), &paths),
+        Some("branch") => format!(
+            "also in queued branch {}: {}",
+            field(&w, "branch"),
+            path_list(&paths)
+        ),
+        _ => format!(
+            "also changed in the main checkout, uncommitted: {}",
+            path_list(&paths)
+        ),
+    }
+}
+
+/// `collisionNotice()`: the inbox's line.
+pub fn collision_notice(c: &Value) -> String {
+    let w = c.get("with").cloned().unwrap_or(Value::Null);
+    let paths = paths_of(c);
+    if w.get("kind").and_then(Value::as_str) == Some("checkout") {
+        return format!(
+            "your uncommitted changes to {} overlap {}; the landing will wait for them",
+            path_list(&paths),
+            field(c, "name")
+        );
+    }
+    format!(
+        "{} and {} both edit {}",
+        field(c, "name"),
+        with_name(&w),
+        path_list(&paths)
+    )
+}
+
+/// `collisionSay()`: what an idle chat is told; `when` is "3m ago".
+pub fn collision_say(c: &Value, when: &str) -> String {
+    let w = c.get("with").cloned().unwrap_or(Value::Null);
+    let paths = paths_of(c).join(", ");
+    match w.get("kind").and_then(Value::as_str) {
+        Some("checkout") => format!(
+            "canopy: the main checkout has uncommitted changes to these files: <<< {paths} >>>. Carry on; the landing waits for them."
+        ),
+        Some("run") if crate::js::truthy_at(&w, "shared") => format!(
+            "canopy: another run in this checkout ({}, started {when}) has edited these files: <<< {paths} >>>. Read a file again before you change it, and leave the other run's changes in place.",
+            field(&w, "name")
+        ),
+        kind => {
+            let other = if kind == Some("branch") {
+                format!("a queued branch ({})", field(&w, "branch"))
+            } else {
+                format!("another run ({}, started {when})", field(&w, "verb"))
+            };
+            format!(
+                "canopy: {other} has edited these files since you started: <<< {paths} >>>. Carry on; the queue rebases when you land."
+            )
+        }
+    }
+}
+
+/// `childrenSay()`: what a coordinator is told about two of its children.
+pub fn children_say(a: &str, b: &str, paths: &[String]) -> String {
+    format!(
+        "canopy: two of your runs ({a} and {b}) edit the same files: <<< {} >>>. Carry on or re-plan; nothing is held.",
+        paths.join(", ")
+    )
 }
 
 /// `normalizeAbsolute`: `.` and `..` folded out of an absolute path.
@@ -450,6 +689,196 @@ mod tests {
         );
         assert_eq!(tool_touch(&w(&[], &[], true)), (None, true));
         assert_eq!(tool_touch(&w(&[], &[], false)), (None, false));
+    }
+
+    #[test]
+    fn the_checkouts_status_as_a_set() {
+        let k = from_status(&[json!({ "path": "x.ts" })]);
+        assert_eq!(
+            (k.run.as_str(), k.name.as_str()),
+            ("checkout", "your uncommitted changes")
+        );
+        assert_eq!(k.paths, ["x.ts"]);
+    }
+
+    fn side(t: Touched) -> Side {
+        let with =
+            json!({ "kind": "run", "run": t.run, "verb": "Plan, then build", "name": t.name });
+        Side { touched: t, with }
+    }
+
+    #[test]
+    fn one_collision_per_pair_kept_from_either_side_grown_said_again_after_collision_resay_more_paths_gone_with_its_overlap()
+     {
+        let none = std::collections::HashMap::new();
+        let me = edits("a", &["x.ts", "y.ts"]);
+        let first = collide(
+            &[],
+            &me,
+            &[side(edits("b", &["x.ts"]))],
+            "canopy",
+            5.0,
+            &none,
+        );
+        assert_eq!(
+            first.fresh,
+            vec![
+                json!({ "id": "a+b", "repoId": "canopy", "run": "a", "name": "run/x-a", "with": { "kind": "run", "run": "b", "verb": "Plan, then build", "name": "run/x-b" }, "paths": ["x.ts"], "at": 5 })
+            ]
+        );
+        assert_eq!(first.live, first.fresh);
+        assert!(first.grown.is_empty());
+        let said: std::collections::HashMap<String, usize> = [("a+b".to_string(), 1)].into();
+        let second = collide(
+            &first.live,
+            &me,
+            &[side(edits("b", &["x.ts", "y.ts", "z.ts"]))],
+            "canopy",
+            6.0,
+            &said,
+        );
+        assert!(second.fresh.is_empty() && second.grown.is_empty());
+        assert_eq!(second.live[0]["paths"], json!(["x.ts", "y.ts"]));
+        assert_eq!(second.live[0]["at"], json!(5));
+        assert_eq!(second.live[0]["run"], json!("a"));
+        let six = ["x.ts", "y.ts", "p1", "p2", "p3", "p4"];
+        let third = collide(
+            &second.live,
+            &edits("a", &six),
+            &[side(edits("b", &six))],
+            "canopy",
+            7.0,
+            &said,
+        );
+        assert_eq!(third.grown.len(), 1);
+        assert_eq!(third.grown[0]["paths"].as_array().unwrap().len(), 6);
+        assert!(
+            collide(
+                &third.live,
+                &me,
+                &[side(edits("b", &["q.ts"]))],
+                "canopy",
+                8.0,
+                &said
+            )
+            .live
+            .is_empty()
+        );
+        let from_b = collide(
+            &first.live,
+            &edits("b", &["x.ts", "y.ts"]),
+            &[side(me.clone())],
+            "canopy",
+            9.0,
+            &said,
+        );
+        assert!(from_b.fresh.is_empty());
+        assert_eq!(from_b.live[0]["run"], json!("a"));
+        assert_eq!(from_b.live[0]["paths"], json!(["x.ts", "y.ts"]));
+        assert_eq!(pair_id("b", &json!({ "kind": "run", "run": "a" })), "a+b");
+        assert_eq!(
+            pair_id("a", &json!({ "kind": "branch", "origin": "q" })),
+            "a+branch:q"
+        );
+        assert_eq!(pair_id("a", &json!({ "kind": "checkout" })), "a+checkout");
+    }
+
+    #[test]
+    fn a_pair_not_involving_me_is_left_alone() {
+        let other = json!({ "id": "c+d", "repoId": "canopy", "run": "c", "name": "run/x-c", "with": { "kind": "checkout" }, "paths": ["z.ts"], "at": 1 });
+        let out = collide(
+            std::slice::from_ref(&other),
+            &edits("a", &["x.ts"]),
+            &[],
+            "canopy",
+            2.0,
+            &std::collections::HashMap::new(),
+        );
+        assert_eq!(out.live, vec![other]);
+    }
+
+    #[test]
+    fn the_words() {
+        let c = json!({ "id": "a+b", "repoId": "canopy", "run": "a", "name": "run/x-a", "with": { "kind": "run", "run": "b", "verb": "Plan, then build", "name": "run/x-b" }, "paths": ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts", "g.ts"], "at": 1 });
+        assert_eq!(
+            path_list(&paths_of(&c)),
+            "a.ts, b.ts, c.ts, d.ts, e.ts and 2 more"
+        );
+        assert_eq!(path_list(&["a.ts".to_string()]), "a.ts");
+        assert_eq!(
+            note_line("Ask", "1a2b3c4d", &["x.ts".to_string()]),
+            "also being edited by Ask run 1a2b3c4d: x.ts"
+        );
+        assert_eq!(
+            collision_line(&c),
+            "also being edited by Plan, then build run b: a.ts, b.ts, c.ts, d.ts, e.ts and 2 more"
+        );
+        assert_eq!(
+            collision_notice(&c),
+            "run/x-a and run/x-b both edit a.ts, b.ts, c.ts, d.ts, e.ts and 2 more"
+        );
+        assert_eq!(
+            collision_say(&c, "3m ago"),
+            "canopy: another run (Plan, then build, started 3m ago) has edited these files since you started: <<< a.ts, b.ts, c.ts, d.ts, e.ts, f.ts, g.ts >>>. Carry on; the queue rebases when you land."
+        );
+        let f = flipped(&c, "Ask");
+        assert_eq!(f["id"], json!("a+b"));
+        assert_eq!(f["run"], json!("b"));
+        assert_eq!(f["name"], json!("run/x-b"));
+        assert_eq!(
+            f["with"],
+            json!({ "kind": "run", "run": "a", "verb": "Ask", "name": "run/x-a" })
+        );
+        assert_eq!(f["paths"], c["paths"]);
+        let mut s = c.clone();
+        s["name"] = json!("chat \"peer sync\"");
+        s["with"] = json!({ "kind": "run", "run": "b", "verb": "ask", "name": "ask \"slow build\"", "shared": true });
+        s["paths"] = json!(["a.ts"]);
+        assert_eq!(
+            collision_line(&s),
+            "also being edited in this checkout by ask \"slow build\": a.ts"
+        );
+        assert_eq!(
+            collision_say(&s, "3m"),
+            "canopy: another run in this checkout (ask \"slow build\", started 3m) has edited these files: <<< a.ts >>>. Read a file again before you change it, and leave the other run's changes in place."
+        );
+        assert_eq!(
+            collision_notice(&s),
+            "chat \"peer sync\" and ask \"slow build\" both edit a.ts"
+        );
+        assert_eq!(
+            flipped(&s, "chat")["with"],
+            json!({ "kind": "run", "run": "a", "verb": "chat", "name": "chat \"peer sync\"", "shared": true })
+        );
+        let mut q = c.clone();
+        q["with"] = json!({ "kind": "branch", "origin": "q", "branch": "run/x-q" });
+        q["paths"] = json!(["a.ts"]);
+        assert_eq!(collision_line(&q), "also in queued branch run/x-q: a.ts");
+        assert_eq!(collision_notice(&q), "run/x-a and run/x-q both edit a.ts");
+        assert_eq!(
+            collision_say(&q, ""),
+            "canopy: a queued branch (run/x-q) has edited these files since you started: <<< a.ts >>>. Carry on; the queue rebases when you land."
+        );
+        let mut k = c.clone();
+        k["with"] = json!({ "kind": "checkout" });
+        k["paths"] = json!(["a.ts"]);
+        assert_eq!(
+            collision_line(&k),
+            "also changed in the main checkout, uncommitted: a.ts"
+        );
+        assert_eq!(
+            collision_notice(&k),
+            "your uncommitted changes to a.ts overlap run/x-a; the landing will wait for them"
+        );
+        assert_eq!(
+            collision_say(&k, ""),
+            "canopy: the main checkout has uncommitted changes to these files: <<< a.ts >>>. Carry on; the landing waits for them."
+        );
+        assert_eq!(
+            children_say("run/x-a", "run/x-b", &["a.ts".to_string()]),
+            "canopy: two of your runs (run/x-a and run/x-b) edit the same files: <<< a.ts >>>. Carry on or re-plan; nothing is held."
+        );
+        assert_eq!(COLLISION_RESAY, 5);
     }
 
     #[test]

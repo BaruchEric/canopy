@@ -346,9 +346,10 @@ async fn the_checkout_is_full_at_the_cap_and_another_repos_is_not() {
         )
     );
     start(&s, "lib", json!({"action": "ask", "note": "elsewhere"})).await;
-    // while two runs share a checkout, the landing queue's collisions are not this port's
-    let (status, _) = call(&s.addr, "GET", "/api/landing", "").await;
-    assert_eq!(status, 501);
+    // the live collisions of runs sharing a checkout are this port's too
+    let (status, text) = call(&s.addr, "GET", "/api/landing", "").await;
+    assert_eq!(status, 200);
+    assert_eq!(json_of(&text)["collisions"], json!([]));
     stop_all(&s).await;
 }
 
@@ -399,14 +400,16 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
     for body in [
         json!({"action": "ask", "note": "x", "branch": true, "times": 2}),
         json!({"action": "coordinate", "note": "x"}),
-        json!({"action": "ask", "note": "x", "branch": true}),
-        json!({"action": "propose", "note": "x"}),
-        json!({"action": "ask", "note": "x", "priority": "low"}),
         json!({"action": "ask", "note": "x", "loadout": "docs"}),
+        json!({"action": "ask", "note": "x", "branch": true, "pr": true}),
+        json!({"action": "ask", "note": "x", "branch": true, "devTask": true}),
+        json!({"action": "ask", "note": "#12 fix it", "branch": true}),
     ] {
         let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
         assert_eq!(got, 501, "{body}: {text}");
     }
+    // nothing was written for a start this port declined
+    assert!(!std::path::Path::new(&format!("{}/work", s.state.config_dir)).exists());
     let (got, text) = call(
         &s.addr,
         "POST",
@@ -419,6 +422,25 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
         (404, Some("unknown repo: nope"))
     );
     assert!(s.state.runs.runner.list().is_empty());
+    // a branch run, a propose run (on a branch by default) and a low
+    // priority run start, the capacity hub saying go
+    for body in [
+        json!({"action": "ask", "note": "x", "branch": true}),
+        json!({"action": "propose", "note": "x"}),
+        json!({"action": "ask", "note": "x", "priority": "low"}),
+    ] {
+        let run = start(&s, "app", body.clone()).await;
+        assert_eq!(run["status"], json!("working"), "{body}");
+    }
+    let runs = s.state.runs.runner.list();
+    assert_eq!(runs.iter().filter(|r| r.branch.is_some()).count(), 2);
+    assert_eq!(
+        runs.iter()
+            .filter(|r| r.priority.as_deref() == Some("low"))
+            .count(),
+        1
+    );
+    stop_all(&s).await;
 }
 
 #[tokio::test]

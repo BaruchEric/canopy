@@ -85,6 +85,9 @@ pub struct AppState {
     pub landing: Arc<crate::landing::LandingHub>,
     /// the runner and its transcripts (`runs.rs`)
     pub runs: Arc<crate::runs::Runs>,
+    /// branch runs' side: the work ledger, the live collisions and the
+    /// runner's ordered hooks (`branches.rs`)
+    pub branches: Arc<crate::branches::Branches>,
     /// this state, for the runner's hooks, which come back to it
     pub me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>,
 }
@@ -189,13 +192,15 @@ impl AppState {
             events.clone(),
         );
         tokio::spawn(tick_every(triggers.clone(), tick));
+        let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
         let landing = crate::landing::new_hub(
             &s.config_dir,
             result.clone(),
             events.clone(),
             s.gates.evaluator,
+            me.clone(),
         );
-        let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
+        let branches = crate::branches::Branches::new(me.clone(), &s.config_dir, events.clone());
         let backend = canopy_core::backends::self_name(
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
             &hostname(),
@@ -205,6 +210,10 @@ impl AppState {
             events.clone(),
             backend,
             crate::runs::status_hook(me.clone()),
+            crate::runs::RunWire {
+                me: me.clone(),
+                hooks: branches.queue(),
+            },
         ));
         runs.recover().await;
         tokio::spawn(crate::runs::watch_stalls(runs.clone()));
@@ -229,6 +238,7 @@ impl AppState {
             shells: std::sync::OnceLock::new(),
             landing,
             runs,
+            branches,
             me,
         })
     }
@@ -247,6 +257,9 @@ impl AppState {
                     .flows_lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
+                // the work ledger first, so a run a restored record starts
+                // is written on its item
+                self.branches.work.adopt().await;
                 self.triggers.adopt().await;
                 true
             }
@@ -274,6 +287,7 @@ impl AppState {
     pub async fn stop(&self) {
         self.triggers.detach();
         self.triggers.idle().await;
+        self.branches.work.detach().await;
         let held = self
             .flows_lock
             .lock()

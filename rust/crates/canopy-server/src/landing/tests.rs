@@ -3425,11 +3425,7 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
             r#"{"events":[{"id":"e","key":"k","status":"queued"}]}"#,
         ),
         ("landing/notices.json", "["),
-        ("landing/runs/w.json", r#"{"id":"w","work":"w-test2345"}"#),
-        (
-            "landing/queue/z.json",
-            r#"[{"id":"z","waiting":"waiting for capacity"}]"#,
-        ),
+        ("landing/runs/p.json", r#"{"id":"p","openPr":true}"#),
     ] {
         let u = tempfile::tempdir().unwrap();
         let cu = u.path().to_str().unwrap().to_string();
@@ -3438,6 +3434,13 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         std::fs::write(p, text).unwrap();
         assert!(not_kept_why(&cu).is_some(), "{rel}");
     }
+    // the work ledger and the governor's wake run here: a branch with a
+    // work item and a fix waiting on capacity leave the queue to this server
+    put("landing/runs/w.json", r#"{"id":"w","work":"w-test2345"}"#);
+    put(
+        "landing/queue/z.json",
+        r#"[{"id":"z","waiting":"waiting for capacity"}]"#,
+    );
     // an empty push list and a stopped trigger event leave the queue alone
     put("push/subscriptions.json", "[]");
     put(
@@ -3477,8 +3480,8 @@ async fn a_branch_in_the_landing_queue_answers_409_and_starts_nothing() {
     ready_run(&w, "fu2", "a.txt", "one\nX\nthree\n").await;
     w.hub.idle().await;
     let post = |body: Value| reply(&w.hub, Method::POST, "/api/landing/followup", Some(body));
-    // a branch outside the queue takes one: that starts a run, which is
-    // the runner's and not here yet
+    // a branch outside the queue takes one: that starts a run, which these
+    // deps leave to the trait's default, 501 (branches/tests.rs starts it)
     assert_eq!(
         post(json!({ "id": "fu1", "note": "carry on" })).await.0,
         501
@@ -3535,11 +3538,12 @@ async fn a_frame_carries_the_info_with_its_groups() {
     let (tx, _) = tokio::sync::broadcast::channel(8);
     let keyed = ServerDeps::new(Arc::new(tokio::sync::RwLock::new(empty_scan())), tx, true);
     assert!(keyed.judge().is_some());
+    // with no server behind it, a fix is refused as the server stopping
     let fix = keyed
         .start_fix(&json!({}), &json!({}), FixHow::default())
         .await
         .unwrap_err();
-    assert_eq!(fix.status, 501);
+    assert_eq!(fix.status, 503);
 }
 
 #[tokio::test]

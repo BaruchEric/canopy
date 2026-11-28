@@ -16,13 +16,17 @@
 //!   no flows lock is held by another canopy (this server takes its own at
 //!   its start, as a Bun server in its place would). Otherwise its
 //!   fields are the runner's hello and the keeper's live queue: 501.
-//! - `/api/prs` is `[]` while nothing would bring a branch run back or
-//!   start one (no landing run, queue or group record, no flow record and
-//!   no trigger event queued) and with no `prs/` record; a record's watch
-//!   is read from GitHub on the keeper's loop.
-//! - `/api/work` is the ledger under `work/` under the same quiet, where
-//!   every item's facts are empty: the items as stored, unless an open one
-//!   holds a state other than "open", which the keeper would rewrite.
+//! - `/api/prs` is `[]` while nothing would open a PR watch (no landing
+//!   record that opens a PR, no flow record and no trigger event queued)
+//!   and with no `prs/` record; a record's watch is read from GitHub on the
+//!   keeper's loop. A branch run started here never asks for a PR (that
+//!   start answers 501).
+//! - `/api/work` and the routes under it are the work ledger's
+//!   (`work.rs`) while it keeps the records. Otherwise `GET /api/work` is
+//!   the ledger under `work/` while no flow, trigger event or landing
+//!   record would move it, where every item's facts are empty: the items as
+//!   stored, unless an open one holds a state other than "open", which the
+//!   keeper would rewrite.
 //! - `/api/trees` is the kept trees (core/branchtrees.ts) where the keeper's
 //!   adopt would change no record (every tree's folder there and listed by
 //!   git, none caught preparing or merging, no unrecorded worktree on a
@@ -34,8 +38,8 @@
 //! - `/api/health` is `selfcheck.rs`'s, which answers it while each of its
 //!   checks says what the Bun server's would and 501 otherwise.
 //!
-//! Every other method on these paths, and `/api/incubator/one` and
-//! `/api/work/one`, answer 501. The landing queue is `landing.rs`'s.
+//! Every other method on these paths, and `/api/incubator/one`, answer
+//! 501. The landing queue is `landing.rs`'s.
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -199,14 +203,32 @@ async fn advice(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Res
 
 /* ---------- the PR watch ---------- */
 
-/// Nothing on disk would bring back a run, a landing or a PR watch: the
-/// quiet the PR watch, its health check and the held starts answer under.
-pub(crate) fn nothing_comes_back(config_dir: &str) -> bool {
-    quiet(config_dir) && !landing_records(config_dir) && !has_json(&join(config_dir, "prs"))
+/// Whether a landing record opens a PR once it settles, which the PR watch
+/// does.
+pub(crate) fn landing_opens_pr(config_dir: &str) -> bool {
+    let runs = join(config_dir, "landing/runs");
+    std::fs::read_dir(&runs).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.ends_with(".json")
+                && jsjson::read_text(&join(&runs, &name))
+                    .ok()
+                    .and_then(|t| jsjson::parse(&t).ok().flatten())
+                    .is_some_and(|v| {
+                        canopy_core::js::truthy_at(&v, "openPr") && v.get("pr").is_none()
+                    })
+        })
+    })
+}
+
+/// Nothing on disk would bring back or open a PR watch: the quiet the PR
+/// watch's list and its health check answer under.
+pub(crate) fn pr_watch_idle(config_dir: &str) -> bool {
+    quiet(config_dir) && !landing_opens_pr(config_dir) && !has_json(&join(config_dir, "prs"))
 }
 
 fn prs_answer(config_dir: &str) -> Answer {
-    nothing_comes_back(config_dir).then(|| json!([]))
+    pr_watch_idle(config_dir).then(|| json!([]))
 }
 
 async fn prs(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
@@ -266,7 +288,7 @@ fn param(uri: &Uri, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-async fn work(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+pub(crate) async fn work(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     let state = param(&uri, "state");
     if let Some(st) = &state
         && !WORK_STATES.contains(&st.as_str())
@@ -431,7 +453,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/incubator/stages", read(stages))
         .route("/api/incubator/advice", read(advice))
         .route("/api/prs", read(prs))
-        .route("/api/work", read(work))
+        .route("/api/work", axum::routing::any(crate::work::route))
+        .route("/api/work/{*rest}", axum::routing::any(crate::work::route))
         .route("/api/trees", read(trees))
 }
 

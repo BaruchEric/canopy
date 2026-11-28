@@ -6,8 +6,9 @@
 # Exits 1 when canopy-server did something other than what the Bun server
 # did; a step it answers 501 is listed and passes.
 #
-# Each server gets a copy of one seeded config dir, the same scan root (one
-# git repo, app) and a PATH of a scratch bin folder, /usr/local/bin,
+# Each server gets a copy of one seeded config dir, a copy of one scan root
+# (one git repo, app, copied whole so both hold the same commits) and a
+# PATH of a scratch bin folder, /usr/local/bin,
 # /usr/bin and /bin, where the scratch bin's `claude` runs
 # src/core/testdata/fake-claude.ts under bun, in the FAKE_CLAUDE_MODE the
 # file `mode` names at the moment it starts, logging to the server's own
@@ -25,12 +26,14 @@
 # question beside a chat with another model picked for it, the refusals of
 # every route, a dismiss, the lists live and kept, an export, and
 # canopy-rs's `runs` verbs (ls, the kept list, show, export, name, say,
-# stop). `canopy run` itself starts a branch run, which canopy-server does
-# not run yet, so it is not among them.
+# stop). Last, canopy-rs's `canopy run` starts a branch run on each server:
+# its answer, its record and work item, its end, its dismissal, and each
+# copy's branches and worktrees after it.
 #
-# Run ids, which each side mints, are masked in order of their start;
-# clocks this run made are masked; canopy-server's config dir and fake log
-# are named as the Bun server's. The wire's tick lines, which mark a quiet
+# Run ids, which each side mints, are masked in order of their start, and
+# so are a branch's id and its work item's; clocks this run made are
+# masked; canopy-server's config dir, scan root, repo key and fake log are
+# named as the Bun server's. The wire's tick lines, which mark a quiet
 # of 250 ms and so follow the machine's load, are left out of its diff.
 #
 #   bash scripts/rust-run-parity.sh
@@ -61,6 +64,11 @@ fi
 mkdir -p "$S/root" "$S/home" "$S/seed" "$S/bin" "$S/bun" "$S/rs"
 git init -q -b main "$S/root/app"
 git -C "$S/root/app" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
+cp -a "$S/root" "$S/root-rs"
+key_of() { python3 -c 'import hashlib, os, sys; p = sys.argv[1]; print((os.path.basename(p) or "repo") + "-" + hashlib.sha1(p.encode()).hexdigest()[:8])' "$1"; }
+KB=$(key_of "$S/root/app")
+KR=$(key_of "$S/root-rs/app")
+export KB KR
 printf '{"self": "scratch"}\n' >"$S/seed/config.json"
 cp -r "$S/seed" "$S/config-bun"
 cp -r "$S/seed" "$S/config-rs"
@@ -93,7 +101,7 @@ env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" FAKE_CLAUDE_LOG="$S/bun/
   "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
 pids+=($!)
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" FAKE_CLAUDE_LOG="$S/rs/fake.log" \
-  "$server" "$S/root" --port "$rp" --web "$here/dist/web" >"$S/rs.log" 2>&1 &
+  "$server" "$S/root-rs" --port "$rp" --web "$here/dist/web" >"$S/rs.log" 2>&1 &
 pids+=($!)
 up=0
 for _ in $(seq 1 120); do
@@ -372,6 +380,34 @@ runs_cli("stop-ended", "run", "stop", cli_chat)
 runs_cli("name-unknown", "run", "name", "nope", "x")
 time.sleep(1)
 snap("cli-done", cli_chat)
+
+# canopy-rs's `canopy run`: a branch run on the stand-in, in a worktree of
+# its own with a work item, its end (nothing committed), its record in the
+# landing queue, and its dismissal, which leaves the tree
+mode("chat")
+runs_cli("run-branch", "run", "app", "ask", "-m", "work on a branch")
+code, live = call("GET", "/api/runs")
+br = next((r for r in json.loads(live) if (r.get("branch") or {}).get("work") and r["id"] not in ids), None)
+if br:
+    ids.append(br["id"])
+    with open(os.path.join(out, "ids"), "a") as f:
+        f.write(br["id"] + "\n")
+    with open(os.path.join(out, "origins"), "a") as f:
+        f.write(br["branch"]["origin"] + "\n")
+    wait(br["id"], lambda r: done(r) and (r.get("branch") or {}).get("state") != "working", "the branch run's end")
+    time.sleep(1)
+    snap("branch-done", br["id"])
+    step("branch-landing", "GET", "/api/landing")
+    step("branch-work", "GET", "/api/work")
+    step("branch-work-one", "GET", f"/api/work/one?id={br['branch']['work']}")
+    runs_cli("run-ls-branch", "run", "ls")
+    step("branch-dismiss", "DELETE", f"/api/runs?id={br['id']}")
+    step("branch-one-dismissed", "GET", f"/api/runs/{br['id']}")
+    step("branch-list", "GET", "/api/runs")
+    step("branch-landing-after", "GET", "/api/landing")
+else:
+    with open(os.path.join(out, "timeouts"), "a") as f:
+        f.write("canopy run started no branch run\n")
 PY
 
 mkdir -p "$S/cli-home/config"
@@ -389,7 +425,7 @@ sleep 1
 # pretty-printed with its keys sorted (a run's keys follow the order its
 # fields were set in, which is the runtime's; run.json is compared as it is)
 cat >"$S/mask.py" <<'PY'
-import json, re, sys
+import json, os, re, sys
 t0 = int(sys.argv[1]); side = sys.argv[2]; S = sys.argv[3]; path = sys.argv[4]
 ids = [l.strip() for l in open(f"{S}/{side}/ids") if l.strip()]
 text = open(path, encoding="utf-8", errors="replace").read()
@@ -400,8 +436,15 @@ if text.startswith("status "):
     except Exception:
         pass
 text = text.replace("/config-rs", "/config-bun").replace(f"{S}/rs/", f"{S}/bun/")
+# a kept record redacts the repo's name, so the key's hash goes on its own
+kb, kr = os.environ["KB"].rsplit("-", 1)[1], os.environ["KR"].rsplit("-", 1)[1]
+text = text.replace("/root-rs/", "/root/").replace(f"{S}/root-rs", f"{S}/root").replace(kr, kb)
 for n, i in enumerate(ids, 1):
     text = text.replace(i, f"<run{n}>")
+origins = [l.strip() for l in open(f"{S}/{side}/origins") if l.strip()] if os.path.exists(f"{S}/{side}/origins") else []
+for n, i in enumerate(origins, 1):
+    text = text.replace(i, f"<branch{n}>")
+text = re.sub(r"(?<![a-z0-9])w-[a-z2-7]{8}(?![a-z0-9])", "<work>", text)
 def clock(m):
     return "<ms>" if t0 <= float(m.group(0)) <= t0 + 7_200_000 else m.group(0)
 text = re.sub(r"(?<![0-9.])[0-9]{13}(?:\.[0-9]+)?(?![0-9])", clock, text)
@@ -429,7 +472,7 @@ compare() {
 }
 
 # each step's answer
-for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^events$' -e '^fake.log$'); do
+for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^origins$' -e '^events$' -e '^fake.log$'); do
   if [ ! -f "$S/rs/$f" ]; then
     differ+=("$f (canopy-server never got to it)")
     continue
@@ -493,6 +536,29 @@ for side in bun rs; do
   mask $side "$S/$side/fake.log" >"$S/$side.fake"
 done
 compare fake
+
+# the branch run's work item and landing record as written, and each
+# copy's commits, branches and worktrees
+for side in bun rs; do
+  root="$S/root"
+  [ $side = rs ] && root="$S/root-rs"
+  {
+    for f in "$S/config-$side"/work/*.json "$S/config-$side"/landing/runs/*.json; do
+      [ -f "$f" ] || continue
+      echo "== ${f#$S/config-$side/}"
+      cat "$f"
+      echo
+    done
+    echo "== git"
+    git -C "$root/app" log --all --format='%H %P %s%d' | LC_ALL=C sort
+    git -C "$root/app" branch --format='%(refname:short) %(objectname)' | LC_ALL=C sort
+    git -C "$root/app" worktree list --porcelain | grep -v '^$'
+    echo "== worktrees"
+    (cd "$S/config-$side" && { find worktrees -maxdepth 2 -mindepth 2 -type d 2>/dev/null || true; } | LC_ALL=C sort)
+  } >"$S/$side.branchstate.raw"
+  mask $side "$S/$side.branchstate.raw" >"$S/$side.branchstate"
+done
+compare branchstate
 
 echo "run steps same: $same of $steps"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"

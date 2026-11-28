@@ -1714,8 +1714,11 @@ impl Runner {
         let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |t: &str| ctx.note(t));
         let runner = self.clone();
         let live = live.clone();
+        // called here, as the TypeScript's async prepare runs to its first
+        // await at once: what it says first is on the run the start answers
+        let preparing = prepare(say);
         tokio::spawn(async move {
-            let out = prepare(say).await;
+            let out = preparing.await;
             live.st().preparing = false;
             match out {
                 Ok(()) => {

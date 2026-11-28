@@ -200,6 +200,7 @@ fn drive(mode: &str, message: &str, o: Opts) -> Drive {
         steer_grace_ms: o.steer_grace_ms,
         request_ms: o.request_ms,
         base_env: Some(clean_env()),
+        drained: None,
     });
     assert_eq!(driver.check(), None);
     driver.start(ctx.clone(), message.into());

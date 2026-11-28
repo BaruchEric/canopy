@@ -22,12 +22,15 @@
 //! `drop` with a why), the live collisions (`collisions`, `working`), the
 //! repo tasks (`stop_tree`, `tree_busy`), the work ledger (`work_note`,
 //! `work_close`), the warm pool (`tree_removed`) and the capacity words
-//! (`limited_words`). canopy-server's own (`ServerDeps`) holds no runs,
-//! flows, PRs, groups, tasks or work items, so it answers for each what a
-//! Bun server holding none answers: nothing runs, nothing is held, no
-//! collision. Starting a run is the one thing it cannot do: "fix it" and a
-//! follow-up get past every refusal the Bun server makes and then answer
-//! 501.
+//! (`limited_words`). canopy-server's own (`ServerDeps`) reaches the
+//! runner, the work ledger and the live collisions through `branches.rs`:
+//! whether a run still goes (`run_going`, followed past a stall's resume),
+//! the side questions in a folder, "fix it" and a follow-up's runs on the
+//! branch, the collisions and each live run's touched set, the ledger's
+//! lines, and the capacity words. It holds no flows, PRs, groups or tasks,
+//! so it answers for each what a Bun server holding none answers. Its
+//! frames also reach the trigger engine, the work ledger, the live
+//! collisions and the capacity frame, as index.ts sends them.
 //!
 //! Only the server that keeps the records works the queue. The Bun server
 //! keeps them while it holds the flows lock (`flows/owner.lock`), and with
@@ -37,34 +40,33 @@
 //! only where `not_kept_why` finds the Bun server's other keepers would
 //! leave the queue alone and no lock says another canopy keeps them: no
 //! flows lock, no flow record, no queued trigger event, no group or PR
-//! record, no branch record with a work item, no fix waiting on capacity,
-//! no push subscription, and a `notices.json` the Bun server's start reads.
+//! record, no branch record that opens a PR once ready, no push
+//! subscription, and a `notices.json` the Bun server's start reads.
 //! It takes no lock itself (as the quick notes take none, `notes.rs`): it
 //! runs on a config dir of its own until the cutover, and the lock is the
 //! triggers agent's `flowslock.rs`, which the next wave wires in place of
 //! `not_kept_why`'s lock check. Where it does not keep them, every landing
 //! route answers 501, as before.
 //!
-//! What waits on the next wave, behind `LandingDeps` and the hub's own
-//! methods: the runner calls `on_run`, `hand_over`, `record`, `count_stall`
-//! and `held_starts`/`wake`, and gives `run_active`, `sides_in`,
-//! `start_fix` (and the follow-up's start); the PR watch calls `mark_pr`,
-//! `forget` and `queue_hold` and gives `open_pr`, `pr_held` and `dropped`;
-//! best-of-N groups call `dry_gates`, `land` and `drop_branch` with a why
-//! and give `group_bulk_eligible`; the live collisions call
-//! `remember_overlap` and `republish` and give `collisions` and `working`;
-//! the capacity port gives `limited_words`.
+//! The runner's changes reach `on_run`, the stall hub calls `record` and
+//! `count_stall`, the capacity hub `held_starts`, `wake` and `fix`, and the
+//! live collisions `remember_overlap`, `notice` and `republish`
+//! (`branches.rs`). What still waits on other parts: the flows call
+//! `hand_over`; the PR watch calls `mark_pr`, `forget` and `queue_hold` and
+//! gives `open_pr`, `pr_held` and `dropped`; best-of-N groups call
+//! `dry_gates`, `land` and `drop_branch` with a why and give
+//! `group_bulk_eligible`.
 //!
 //! The routes, kept or not:
 //! - `GET /api/landing`: the hub's info with `groups: []`, as index.ts
-//!   answers it (the groups hub's info is empty with no group record).
-//!   While two live runs are at work in one repo (`runs.rs`) it answers
-//!   501: the Bun server lists their collisions here, and this port does
-//!   not work them out.
+//!   answers it (the groups hub's info is empty with no group record),
+//!   the live collisions in it.
 //! - `GET /api/landing/diff?id=&path=`: one file of a run's sorted diff.
 //! - `POST /api/landing/land`, `land-all`, `seen`, `drop`, `orphan`: in full.
 //! - `POST /api/landing/fix` and `/api/landing/followup`: every refusal
-//!   as the Bun server makes it, then 501 where it would start the run.
+//!   as the Bun server makes it, then the run on the branch, in the name
+//!   of who asked (`branches::WHO`), or 501 for a part a fix needs that
+//!   this port does not have (a loadout, canopy's tools).
 //! - any other method or path under `/api/landing`: the Bun server's 404.
 //!
 //! The hub also stops answering (501 on every route) once it meets what it
@@ -216,6 +218,28 @@ pub trait LandingDeps: Send + Sync + 'static {
     fn limited_words(&self, _limited: Option<&Value>, _now: f64) -> String {
         "waiting for capacity".into()
     }
+    /// `branchBusy()`: whether a writer works on the branch, or is about to
+    fn branch_busy(&self, _origin: &str) -> bool {
+        false
+    }
+    /// whether a stopped flow is kept on the branch
+    fn flow_stopped(&self, _origin: &str) -> bool {
+        false
+    }
+    /// a follow-up's run on a branch, past its refusals, with Eric's words
+    /// (or none, to resume); the run, or the refusal
+    fn follow_up<'a>(
+        &'a self,
+        _rec: &'a Value,
+        _said: &'a str,
+    ) -> Fut<'a, Result<Value, LandError>> {
+        Box::pin(async {
+            Err(LandError::with(
+                "POST /api/landing/followup is not in the Rust port yet",
+                501,
+            ))
+        })
+    }
 }
 
 /// Where the hub keeps its records and finds its trees.
@@ -362,7 +386,6 @@ pub async fn whole_of(rec: &Value) -> Value {
     }
 }
 
-#[allow(dead_code)]
 /// `LandingHub.stateOf()`: what a branch's worktree holds once its run
 /// ends: ready when it has commits its target has not and nothing left
 /// over.
@@ -389,9 +412,8 @@ fn run_active_status(run: &Value) -> bool {
     )
 }
 
-// The runner, the PR watch, best-of-N groups, the collisions and the
-// governor call much of this once the next wave wires them; until then
-// only the tests do.
+// The PR watch, best-of-N groups and the flows call some of this once
+// their ports wire them; until then only the tests do.
 #[allow(dead_code)]
 impl LandingHub {
     pub fn new(deps: Arc<dyn LandingDeps>, places: HubPlaces) -> Arc<Self> {
@@ -1814,17 +1836,23 @@ impl LandingHub {
                 .filter(|e| str_at(e, "repoId") == Some(repo_id))
                 .map(id_of)
                 .collect();
-            let mut ready: Vec<Value> = st
-                .runs
+            st.runs
                 .iter()
                 .filter(|r| {
                     str_at(r, "repoId") == Some(repo_id)
                         && str_at(r, "state") == Some("ready")
                         && r.get("pr").is_none()
                         && !has.contains(&id_of(r))
-                        && !self.deps.run_active(&field(r, "runId"))
                 })
                 .cloned()
+                .collect::<Vec<Value>>()
+        };
+        // whether a run still goes is asked with the records let go: the
+        // runner's answer reads them too
+        let ready: Vec<Value> = {
+            let mut ready: Vec<Value> = ready
+                .into_iter()
+                .filter(|r| !self.deps.run_active(&field(r, "runId")))
                 .collect();
             let when = |r: &Value| {
                 r.get("endedAt")
@@ -2970,13 +2998,16 @@ impl ScenarioJudge for JevNotPorted {
 }
 
 /// canopy-server's deps: the scan's repos, the event stream, gates and
-/// scenario lines run here, and nothing of the runs, flows, PRs, groups,
-/// tasks or work items it does not hold.
+/// scenario lines run here, and once served (`me`) the runner, the work
+/// ledger and the live collisions (`branches.rs`). Nothing of the flows,
+/// PRs, groups or tasks it does not hold.
 pub struct ServerDeps {
     pub repos: Arc<tokio::sync::RwLock<canopy_core::types::ScanResult>>,
     pub events: tokio::sync::broadcast::Sender<String>,
     /// a gateway key is set, so the Bun server would judge with Jev
     pub evaluator: bool,
+    /// the served state, for the runner's parts
+    pub me: crate::branches::Me,
     runner: RunScenario,
     jev: JevNotPorted,
 }
@@ -2991,9 +3022,14 @@ impl ServerDeps {
             repos,
             events,
             evaluator,
+            me: Arc::default(),
             runner: RunScenario,
             jev: JevNotPorted,
         }
+    }
+
+    fn state(&self) -> Option<Arc<AppState>> {
+        self.me.get().and_then(Weak::upgrade)
     }
 }
 
@@ -3005,8 +3041,71 @@ pub fn with_groups(info: Value) -> Value {
 
 impl LandingDeps for ServerDeps {
     fn broadcast(&self, info: Value) {
-        let frame = json!({ "type": "landing", "landing": with_groups(info) });
+        let frame = json!({ "type": "landing", "landing": with_groups(info.clone()) });
         let _ = self.events.send(jsjson::to_js(&frame).to_string());
+        if let Some(s) = self.state() {
+            crate::branches::landing_heard(&s, &info);
+        }
+    }
+
+    fn sides_in(&self, dir: &str) -> usize {
+        self.state().map_or(0, |s| s.runs.runner.sides_in(dir))
+    }
+
+    fn run_active(&self, id: &str) -> bool {
+        self.state()
+            .is_some_and(|s| crate::branches::run_going(&s, id))
+    }
+
+    fn work_note(&self, id: &str, text: &str) {
+        if let Some(s) = self.state() {
+            s.branches.work.note(id, text, "canopy");
+        }
+    }
+
+    fn work_close(&self, id: &str, state: &str, text: &str) {
+        if let Some(s) = self.state() {
+            s.branches.work.close(id, state, text, "canopy");
+        }
+    }
+
+    fn collisions(&self) -> Vec<Value> {
+        self.state()
+            .map(|s| s.branches.collisions.list())
+            .unwrap_or_default()
+    }
+
+    fn working(&self, repo_id: &str) -> Vec<Touched> {
+        self.state()
+            .map(|s| s.branches.collisions.working(repo_id))
+            .unwrap_or_default()
+    }
+
+    fn limited_words(&self, limited: Option<&Value>, now: f64) -> String {
+        let l = limited.and_then(canopy_core::capacity::Limited::from_value);
+        canopy_core::capacity::limited_words(l.as_ref(), now)
+    }
+
+    fn branch_busy(&self, origin: &str) -> bool {
+        self.state()
+            .is_some_and(|s| crate::branches::branch_busy(&s, origin))
+    }
+
+    fn flow_stopped(&self, origin: &str) -> bool {
+        self.state()
+            .is_some_and(|s| s.branches.flows.get().is_some_and(|f| f.stopped_on(origin)))
+    }
+
+    fn follow_up<'a>(&'a self, rec: &'a Value, said: &'a str) -> Fut<'a, Result<Value, LandError>> {
+        Box::pin(async move {
+            let Some(s) = self.state() else {
+                return Err(LandError::with("the server is stopping", 503));
+            };
+            crate::branches::start_followup_run(&s, rec, said)
+                .await
+                .map(|run| serde_json::to_value(run).unwrap_or(Value::Null))
+                .map_err(|e| e.land_error())
+        })
     }
 
     fn repo<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Repo>> {
@@ -3034,15 +3133,18 @@ impl LandingDeps for ServerDeps {
 
     fn start_fix<'a>(
         &'a self,
-        _rec: &'a Value,
-        _entry: &'a Value,
-        _how: FixHow,
+        rec: &'a Value,
+        entry: &'a Value,
+        how: FixHow,
     ) -> Fut<'a, Result<Value, LandError>> {
-        Box::pin(async {
-            Err(LandError::with(
-                "POST /api/landing/fix is not in the Rust port yet",
-                501,
-            ))
+        Box::pin(async move {
+            let Some(s) = self.state() else {
+                return Err(LandError::with("the server is stopping", 503));
+            };
+            crate::branches::landing_fix(&s, rec, entry, how.priority)
+                .await
+                .map(|run| serde_json::to_value(run).unwrap_or(Value::Null))
+                .map_err(|e| e.land_error())
         })
     }
 
@@ -3097,10 +3199,8 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
             }
             match jsjson::read_text(&join(&runs, &name)).map(|t| jsjson::parse(&t)) {
                 Ok(Err(Unheld)) => return Some("a branch record holds what serde cannot read"),
-                Ok(Ok(Some(v))) if truthy_at(&v, "work") => {
-                    return Some(
-                        "a branch record has a work item, whose ledger takes a line on each move",
-                    );
+                Ok(Ok(Some(v))) if truthy_at(&v, "openPr") && v.get("pr").is_none() => {
+                    return Some("a branch record opens a PR once ready, which the PR watch does");
                 }
                 _ => {}
             }
@@ -3113,16 +3213,10 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
             if !name.ends_with(".json") {
                 continue;
             }
-            match jsjson::read_text(&join(&queue, &name)).map(|t| jsjson::parse(&t)) {
-                Ok(Err(Unheld)) => return Some("a queue record holds what serde cannot read"),
-                Ok(Ok(Some(Value::Array(list))))
-                    if list.iter().any(|x| x.get("waiting").is_some()) =>
-                {
-                    return Some(
-                        "a fix waits on capacity, which the governor's wake starts as a run",
-                    );
-                }
-                _ => {}
+            if let Ok(Err(Unheld)) =
+                jsjson::read_text(&join(&queue, &name)).map(|t| jsjson::parse(&t))
+            {
+                return Some("a queue record holds what serde cannot read");
             }
         }
     }
@@ -3164,8 +3258,11 @@ pub fn new_hub(
     repos: Arc<tokio::sync::RwLock<canopy_core::types::ScanResult>>,
     events: tokio::sync::broadcast::Sender<String>,
     evaluator: bool,
+    me: crate::branches::Me,
 ) -> Arc<LandingHub> {
-    let deps = Arc::new(ServerDeps::new(repos, events, evaluator));
+    let mut deps = ServerDeps::new(repos, events, evaluator);
+    deps.me = me;
+    let deps = Arc::new(deps);
     LandingHub::new(
         deps,
         HubPlaces {
@@ -3241,7 +3338,7 @@ pub async fn handle(
     }
     if path == "/api/landing/followup" && method == Method::POST {
         return match object_body(body) {
-            Ok(b) => followup(hub, &b),
+            Ok(b) => followup(hub, &b).await,
             Err(r) => r,
         };
     }
@@ -3334,11 +3431,10 @@ pub async fn handle(
 }
 
 /// `startFollowup()`: a later run on a branch that settled outside the
-/// queue, refused as the Bun server refuses it. canopy-server holds no
-/// runs or flows and no PR record (`not_kept_why`), so no writer is busy
-/// on the branch, no flow is stopped on it and no PR watch holds it; past
-/// the refusals the start is the runner's, which is not ported.
-fn followup(hub: &LandingHub, b: &Map<String, Value>) -> Reply {
+/// queue, refused as the Bun server refuses it (a writer busy on the
+/// branch, a stopped flow kept on it, a PR watch holding it, a landing
+/// entry), then started through `follow_up`.
+async fn followup(hub: &LandingHub, b: &Map<String, Value>) -> Reply {
     let id = match b.get("id") {
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         _ => return error(400, "id is required"),
@@ -3349,20 +3445,36 @@ fn followup(hub: &LandingHub, b: &Map<String, Value>) -> Reply {
     let rec = hub.record(&id);
     let origin = rec.as_ref().map(id_of).unwrap_or_else(|| id.clone());
     let entry = hub.entry_for_branch(&origin);
+    let holds = FollowupHolds {
+        pr: hub.deps.pr_held(&origin),
+        flow_stopped: hub.deps.flow_stopped(&origin),
+    };
     if let Some((status, words)) = followup_refusal(
         rec.as_ref(),
         entry.as_ref(),
-        false,
+        hub.deps.branch_busy(&origin),
         &id,
-        FollowupHolds::default(),
+        holds,
     ) {
         return error(status, &words);
     }
-    Reply::NotPorted
+    let Some(rec) = rec else {
+        return error(404, &format!("canopy holds no branch {id}"));
+    };
+    let said = b
+        .get("note")
+        .and_then(Value::as_str)
+        .map(|n| canopy_core::pathx::js_trim(n).to_string())
+        .unwrap_or_default();
+    match hub.deps.follow_up(&rec, &said).await {
+        Ok(run) => Reply::Json(201, json!({ "run": run })),
+        Err(e) => refusal(e),
+    }
 }
 
 async fn landing_route(
     State(s): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::gate::GateCaller>>,
     method: Method,
     uri: Uri,
     body: Bytes,
@@ -3371,20 +3483,19 @@ async fn landing_route(
     if !s.landing.keeping() || s.landing.unsure() {
         return not_ported(method, uri).await;
     }
-    // two runs at work in one checkout may write the same files, which the
-    // Bun server's collisions hub reports here and this port does not
-    if method == Method::GET && uri.path() == "/api/landing" && crate::runs::shared_checkout(&s) {
-        return not_ported(method, uri).await;
-    }
-    match handle(
-        &s.landing,
-        &method,
-        uri.path(),
-        uri.query().unwrap_or(""),
-        &body,
-    )
-    .await
-    {
+    // a fix or a follow-up starts its run in the name of who asked
+    let who = Some(crate::runs::by_whom(&crate::runs::caller_of(&caller)));
+    let answer = crate::branches::WHO.scope(
+        who,
+        handle(
+            &s.landing,
+            &method,
+            uri.path(),
+            uri.query().unwrap_or(""),
+            &body,
+        ),
+    );
+    match answer.await {
         Reply::Json(status, v) => (
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Json(jsjson::to_js(&v)),

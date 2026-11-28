@@ -8,52 +8,53 @@
 //! - `GET /api/runs` lists the live runs; `?kept=1` the kept transcripts,
 //!   newest end first. `DELETE /api/runs?id=` dismisses an ended run.
 //! - `GET /api/runs/<id>` is a live run, else its kept record (404 when
-//!   neither). `/export` is its markdown while no landing record, flow
-//!   record or PR record is on disk (the export says where a landed or
-//!   PR'd branch went, from hubs this port does not run), else 501.
+//!   neither). `/export` is its markdown, with where a landed or sent-back
+//!   branch went from the landing hub, while that hub keeps the records
+//!   (or none is on disk) and no flow or PR record is on disk (the PR
+//!   watch says where a PR'd branch went, and flows hand branches over),
+//!   else 501.
 //!   `/replay` answers its 404 and 409 and is otherwise 501: the replay
 //!   folds a kept wire (wirereplay.ts), which is not ported.
 //! - `POST /api/runs/prune` prunes the kept transcripts past the sweep's
 //!   transcript span under the same quiet (the runs it holds are the live
 //!   runs and the transcripts still being written), else 501.
-//! - `POST /api/repos/run?id=` starts a plain run in a repo's checkout on
-//!   Claude Code. It answers 501 where the start needs a part canopy-server
-//!   does not have yet: a group (`times` over 1), a coordinator, a run on a
-//!   branch of its own (the landing queue; a propose run goes on a branch by
-//!   default where the repo has a main or master to cut from), an incubator
-//!   seed's stage, a route to codex or Antigravity (their drivers are the
-//!   next wave's), a loadout (named, or inherited while kit.json exists),
-//!   canopy's tools for the run (a run token and its mcp.json), a priority
-//!   other than interactive (the capacity governor), and remembered rules
-//!   on file (`remembered.json`, which would answer some prompts).
+//! - `POST /api/repos/run?id=` starts a run on Claude Code, in the repo's
+//!   checkout or on a branch of its own (`branches.rs`: a propose run goes
+//!   on one by default where the repo has a main or master to cut from). A
+//!   priority other than interactive asks the capacity hub's governor. It
+//!   answers 501 where the start needs a part canopy-server does not have
+//!   yet: a group (`times` over 1), a coordinator, an incubator seed's
+//!   stage, a route to codex or Antigravity (their drivers are another
+//!   agent's), a loadout (named, or inherited while kit.json exists),
+//!   canopy's tools for the run (a run token and its mcp.json), remembered
+//!   rules on file (`remembered.json`, which would answer some prompts),
+//!   and on a branch what `branch_refusal` names (a PR, a dev task, the warm
+//!   pool, a gates file that is not JSON, a note naming a GitHub issue).
 //! - `POST /api/runs/answer` settles a prompt; an allow that remembers a
 //!   rule answers 501. `stop`, `say`, `interrupt`, `name` and `model` are
 //!   the runner's, with the Bun server's refusals and statuses. `side`
 //!   starts a side question under the same conditions as a start. `child`
-//!   answers its refusals and is otherwise 501, since a child is a branch
-//!   run. `fork` is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
+//!   starts a branch run in the parent's repo at low priority, under a
+//!   start's conditions (501 for a parent holding canopy's tools). `fork`
+//!   is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
 //! - A body that must be an object (`objectBody`, read through
 //!   `routes.rs`'s `object_body` as the landing routes read theirs) answers
 //!   501 where JavaScript reads it and serde cannot hold it: a lone
 //!   surrogate, a number past what a double holds.
 //!
 //! The stall watchdog runs every minute, as the Bun server's `StallHub`
-//! does (`watch_stalls`); its resume of a stopped branch run is not here,
-//! since no branch run is.
+//! does (`watch_stalls`); the hub's resume of a stopped branch run is the
+//! stall port's, through `branches.rs`'s `start_branch_fix`.
 //!
-//! Left out on a run's change, from the Bun server's `onChange`: the cost
-//! ledger's row per result, the capacity hub's reading, keep-awake's
-//! count, the landing, groups, collisions, PR, trigger, coordinator, work
-//! and repo-health hubs, and tailchan's card. The capacity hub, the
-//! landing queue and the trigger engine run here (`capacity.rs`,
-//! `landing.rs`, `triggers.rs`) but the runner does not call them yet; the
-//! others do not run here yet.
-//! The collisions hub is the one a run's own record shows: where two runs
-//! at work in one checkout write the same file, the Bun server notes it on
-//! their timelines, and this port does not. While two runs are at work in
-//! one repo, `/api/landing` (which lists those collisions) answers 501.
+//! A run's change goes to the hubs as the Bun server's `onChange` sends it
+//! (`branches.rs`): the capacity hub, the landing queue, the live
+//! collisions, the trigger engine, the work ledger and the repos' checks.
+//! Left out: the cost ledger's row per result, keep-awake's count, the
+//! flows, groups, PR and coordinator hubs, and tailchan's card, none of
+//! which runs here.
 //! A run's end reads its repo's status again and sends the card as a
-//! `repo` frame, as `freshStatus` does, without the own remotes' tips.
+//! `repo` frame, as `freshStatus` does, without the own remotes' tips; the
+//! live collisions hear the fresh status.
 //! The SSE channel holds 1,024 frames for a slow page, where it held 64.
 
 use axum::extract::{Path, State};
@@ -70,9 +71,7 @@ use canopy_core::runlog::{
     DiskRunLogger, DiskRunLoggerOpts, RunLogger, is_run_id, list_kept, prune_kept, read_kept_run,
 };
 use canopy_core::runnamer::{Namer, NamerOpts};
-use canopy_core::runner::{
-    Decision, RunError, Runner, RunnerHooks, RunnerOptions, StartArgs, StartExtras,
-};
+use canopy_core::runner::{RunError, Runner, RunnerHooks, RunnerOptions, StartArgs, StartExtras};
 use canopy_core::runtypes::{Run, RunAnswer, parse_answer};
 use canopy_core::types::Repo;
 use serde_json::{Value, json};
@@ -98,6 +97,13 @@ pub struct Runs {
 
 /// A stand-in driver factory, set by a test.
 pub type DriverSlot = Arc<std::sync::Mutex<Option<canopy_core::runner::DriverFactory>>>;
+
+/// What the runner's hooks come back to (`branches.rs`): the served state
+/// and the ordered task that hears each change.
+pub struct RunWire {
+    pub me: crate::branches::Me,
+    pub hooks: Arc<crate::branches::HookQueue>,
+}
 
 fn refuse(status: u16, error: impl Into<String>) -> Response {
     (
@@ -139,6 +145,7 @@ impl Runs {
         events: broadcast::Sender<String>,
         backend: String,
         status: canopy_core::runner::StatusHook,
+        wire: RunWire,
     ) -> Runs {
         let dir = canopy_core::pathx::join(config_dir, "runs");
         let logger = Arc::new(DiskRunLogger::new(DiskRunLoggerOpts {
@@ -147,16 +154,19 @@ impl Runs {
             ..Default::default()
         }));
         let (changes, gone) = (events.clone(), events);
+        let RunWire { me, hooks: queue } = wire;
+        let drained = crate::branches::HookQueue::drain_fn(&queue);
+        let change_me = me.clone();
         let hooks = RunnerHooks {
             on_change: Arc::new(move |run: &Run| {
-                let _ = changes.send(json!({ "type": "run", "run": run }).to_string());
+                crate::branches::on_run_change(&change_me, &changes, &queue, run);
             }),
             on_gone: Arc::new(move |id: &str| {
                 let _ = gone.send(json!({ "type": "run-gone", "id": id }).to_string());
             }),
-            on_heard: None,
+            on_heard: Some(crate::branches::on_heard(me.clone())),
             status: Some(status),
-            branch_state: None,
+            branch_state: Some(crate::branches::branch_state()),
         };
         let names_off = std::env::var("CANOPY_RUN_NAMES").is_ok_and(|v| v == "0");
         let namer: Option<canopy_core::runner::NamerFn> = (!names_off).then(|| {
@@ -177,14 +187,17 @@ impl Runs {
                     let swapped = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     match swapped {
                         Some(make) => make(h),
-                        None => Arc::new(ClaudeDriver::new(ClaudeOptions::default())),
+                        None => Arc::new(ClaudeDriver::new(ClaudeOptions {
+                            drained: Some(drained.clone()),
+                            ..Default::default()
+                        })),
                     }
                 })),
                 backend: Some(backend),
                 version: None,
                 stage: None,
                 remembered: None,
-                may: Some(Arc::new(|_h: &str, _p: &str| Decision::Go)),
+                may: Some(crate::branches::may(me)),
                 namer,
                 workflow: None,
             },
@@ -218,9 +231,9 @@ impl Runs {
 }
 
 /// The stall watchdog's tick (`StallHub`): every `STALL_EVERY` the
-/// runner's pass tells a quiet job to wrap up and stops one quiet again. A
-/// stopped branch run is resumed by the Bun server's hub; this port runs no
-/// branch run, and a job in the checkout is only stopped there too.
+/// runner's pass tells a quiet job to wrap up and stops one quiet again.
+/// The Bun server's hub resumes a stopped branch run, which is the stall
+/// port's; here a stopped run is only stopped.
 pub async fn watch_stalls(runs: Arc<Runs>) {
     let every = std::time::Duration::from_millis(canopy_core::stall::STALL_EVERY as u64);
     let mut tick = tokio::time::interval(every);
@@ -250,6 +263,8 @@ pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::ty
     let _ = s
         .events
         .send(json!({ "type": "repo", "repo": &next }).to_string());
+    s.branches
+        .changed(crate::branches::Change::Repo(Box::new(next.clone())));
     next.status
 }
 
@@ -268,17 +283,39 @@ pub fn status_hook(
     )
 }
 
-/// Whether two runs are at work in one repo, where the Bun server's
-/// collisions hub weighs the files each writes against the other's.
-pub fn shared_checkout(s: &AppState) -> bool {
-    let mut seen: Vec<String> = vec![];
-    for r in s.runs.runner.list().into_iter().filter(Run::active) {
-        if seen.contains(&r.repo_id) {
-            return true;
-        }
-        seen.push(r.repo_id);
+/// Whether the export's line on where a branch went is this port's to
+/// give: the landing hub keeps the records (or there are none), and no
+/// flow or PR record is on disk, whose hubs this port does not run.
+fn export_known(s: &AppState) -> bool {
+    let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(&s.config_dir, sub));
+    let landing =
+        has("landing") || has("landing/runs") || has("landing/queue") || has("landing/groups");
+    !has("flows") && !has("prs") && (s.landing.keeping() || !landing)
+}
+
+/// `where` in the export: a branch landed or sent back, from the queue.
+fn export_place(s: &AppState, run: &Run) -> Option<String> {
+    let origin = run
+        .branch
+        .as_ref()
+        .map_or_else(|| run.id.clone(), |b| b.origin.clone());
+    let info = s.landing.info();
+    let entry = canopy_core::js::list_at(&info, "entries")
+        .iter()
+        .find(|e| canopy_core::js::field(e, "id") == origin)
+        .cloned()?;
+    if canopy_core::js::str_at(&entry, "state") == Some("landed") {
+        return Some(format!(
+            "landed on {}",
+            canopy_core::js::field(&entry, "target")
+        ));
     }
-    false
+    canopy_core::landing::sent_back(&entry).then(|| {
+        format!(
+            "sent back: {}",
+            canopy_core::js::str_at(&entry, "reason").unwrap_or("")
+        )
+    })
 }
 
 /// Whether a record some hub of the Bun server's keeps is on disk: a
@@ -316,7 +353,7 @@ fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
     serde_json::from_slice::<Value>(body).map_err(|_| Box::new(refuse(500, "Failed to parse JSON")))
 }
 
-fn caller_of(c: &Option<Extension<GateCaller>>) -> Option<canopy_auth::Caller> {
+pub(crate) fn caller_of(c: &Option<Extension<GateCaller>>) -> Option<canopy_auth::Caller> {
     c.as_ref().and_then(|Extension(GateCaller(c, _))| c.clone())
 }
 
@@ -326,7 +363,7 @@ fn is_person(c: &Option<canopy_auth::Caller>) -> bool {
 }
 
 /// `byWhom`: the person a call is made by.
-fn by_whom(c: &Option<canopy_auth::Caller>) -> String {
+pub(crate) fn by_whom(c: &Option<canopy_auth::Caller>) -> String {
     c.as_ref()
         .and_then(|c| c.user.clone())
         .unwrap_or_else(|| canopy_core::people::OWNER_ID.to_string())
@@ -411,7 +448,7 @@ async fn one(
             not_ported(method, uri).await
         }
         _ => {
-            if !hubs_quiet(&s.config_dir) {
+            if !export_known(&s) {
                 return not_ported(method, uri).await;
             }
             let secrets = match s.runs.logger.current_secrets(&[]) {
@@ -432,7 +469,7 @@ async fn one(
                 &secrets,
                 &canopy_core::export::ExportInfo {
                     repo_name,
-                    place: None,
+                    place: export_place(&s, &run),
                     now: None,
                 },
             );
@@ -498,7 +535,7 @@ fn missing_part(s: &AppState, raw: &Value) -> Option<&'static str> {
 }
 
 /// Whether `remembered.json` holds a rule.
-fn remembered_rules(config_dir: &str) -> bool {
+pub(crate) fn remembered_rules(config_dir: &str) -> bool {
     let file = canopy_core::pathx::join(config_dir, "remembered.json");
     std::fs::read_to_string(file)
         .ok()
@@ -765,9 +802,12 @@ pub async fn start_run(
         );
     }
     if on_branch {
-        return part_refusal("a run on a branch of its own (the landing queue)");
-    }
-    if let Some(full) = s.runs.runner.checkout_refusal(&repo, None) {
+        // a branch run shares nothing with the checkout, so the cap there
+        // does not stop one; the repo's branch slots do
+        if let Some(full) = crate::branches::slots_refusal(&s, &repo) {
+            return refuse(409, full);
+        }
+    } else if let Some(full) = s.runs.runner.checkout_refusal(&repo, None) {
         return refuse(409, full);
     }
     if seed {
@@ -792,21 +832,59 @@ pub async fn start_run(
         Ok(r) => r,
         Err(r) => return *r,
     };
-    if priority.as_deref().is_some_and(|p| p != "interactive") {
-        return part_refusal("the capacity governor");
-    }
     let caller = caller_of(&caller);
     let by = device_name_of(&s, b.get("client"));
+    let harness = routed
+        .agent
+        .get("harness")
+        .and_then(Value::as_str)
+        .unwrap_or("claude")
+        .to_string();
+    let priority = priority.unwrap_or_else(|| "interactive".into());
+    if let Err(e) = crate::branches::need_capacity(&s, &harness, &priority) {
+        return e.response();
+    }
     let spec = action_spec(action).expect("a run action");
-    let mut args = StartArgs::new(repo, action, spec, &note, routed.agent);
-    args.by = by;
-    args.extras = StartExtras {
+    let extras = StartExtras {
         who: Some(by_whom(&caller)),
         name,
+        priority: (priority != "interactive").then_some(priority),
         ..Default::default()
     };
+    if on_branch {
+        if let Some(what) = crate::branches::branch_refusal(&raw, &repo, &note, pr, dev_task) {
+            return part_refusal(what);
+        }
+        let work = crate::branches::WorkStart::of_note(&note);
+        return match crate::branches::start_branch_run(
+            &s,
+            &repo,
+            action,
+            &note,
+            routed.agent,
+            by,
+            pr,
+            spec,
+            extras,
+            work,
+            None,
+        )
+        .await
+        {
+            Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+            Err(e) => e.response(),
+        };
+    }
+    let mut args = StartArgs::new(repo, action, spec, &note, routed.agent);
+    args.by = by;
+    args.extras = extras;
     match s.runs.runner.start(args) {
-        Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Ok(run) => {
+            // the hooks hear the start's change before the answer, as the
+            // TypeScript calls them inside the start
+            s.branches.queue().drained().await;
+            created(serde_json::to_value(run).unwrap_or(Value::Null))
+        }
         Err(e) => run_error(e, false),
     }
 }
@@ -1048,13 +1126,11 @@ async fn side(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respon
     }
 }
 
-/// `POST /api/runs/child`: the refusals a child's start answers before it
-/// is cut a branch; past them, 501, since a child is a branch run.
+/// `POST /api/runs/child` (`startChildRun`): one branch run in the parent's
+/// repo, at low priority, started in the parent's name.
 async fn child(
     State(s): State<Arc<AppState>>,
     caller: Option<Extension<GateCaller>>,
-    method: Method,
-    uri: Uri,
     body: axum::body::Bytes,
 ) -> Response {
     let b = match object_body(&body) {
@@ -1105,7 +1181,98 @@ async fn child(
     if let Some(r) = s.runs.runner.child_refusal(Some(&parent_id)) {
         return refuse(409, r);
     }
-    not_ported(method, uri).await
+    let repo = {
+        let result = s.result.read().await;
+        result
+            .repos
+            .iter()
+            .find(|r| r.id == parent.repo_id)
+            .cloned()
+    };
+    let Some(repo) = repo else {
+        return refuse(404, format!("{} is not in the tree", parent.repo_id));
+    };
+    if parent.canopy_tools {
+        return part_refusal("canopy's tools for a run");
+    }
+    // startRepoRun, on a branch at low priority, in the parent's name
+    if let Some(host) = &repo.host {
+        return refuse(
+            400,
+            format!(
+                "agent runs only work on this machine; {} is on {host}",
+                repo.name
+            ),
+        );
+    }
+    if repo.forge.is_some() {
+        return refuse(
+            400,
+            format!(
+                "{} is on the forge; an agent runs in a folder on this machine",
+                repo.name
+            ),
+        );
+    }
+    if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
+        return refuse(
+            400,
+            "an incubator seed's runs work in the seed, not on a branch",
+        );
+    }
+    if let Some(full) = crate::branches::slots_refusal(&s, &repo) {
+        return refuse(409, full);
+    }
+    let raw = match crate::routes::config(&s).await {
+        Ok(raw) => raw,
+        Err(e) => return e.into_response(),
+    };
+    if let Some(what) = missing_part(&s, &raw) {
+        return part_refusal(what);
+    }
+    let picked = action.as_str().unwrap_or("ask").to_string();
+    let routed = match route_for(&s, &repo, &picked, &raw, None).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let harness = routed
+        .agent
+        .get("harness")
+        .and_then(Value::as_str)
+        .unwrap_or("claude")
+        .to_string();
+    if let Err(e) = crate::branches::need_capacity(&s, &harness, "low") {
+        return e.response();
+    }
+    if let Some(what) = crate::branches::branch_refusal(&raw, &repo, note, false, false) {
+        return part_refusal(what);
+    }
+    let spec = action_spec(&picked).expect("a child's action");
+    let extras = StartExtras {
+        priority: Some("low".into()),
+        parent: Some(parent_id.clone()),
+        child: true,
+        ..Default::default()
+    };
+    let work = crate::branches::WorkStart::of_note(note);
+    match crate::branches::start_branch_run(
+        &s,
+        &repo,
+        &picked,
+        note,
+        routed.agent,
+        Some("run".into()),
+        false,
+        spec,
+        extras,
+        work,
+        None,
+    )
+    .await
+    {
+        Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
+    }
 }
 
 pub fn routes() -> Router<Arc<AppState>> {

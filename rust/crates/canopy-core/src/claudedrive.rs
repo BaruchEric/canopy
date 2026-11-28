@@ -15,6 +15,12 @@
 //! answer. The driver's state sits behind one mutex, always taken before
 //! the run's own, never the other way round.
 //!
+//! The TypeScript calls the server's hooks on each change as it happens,
+//! so they have heard a line's changes before the next line is read. The
+//! runner's hooks here go to a task of the server's, which the read loop
+//! waits on after each line when `ClaudeOptions::drained` is set (a
+//! collision's note, for one, lands before what the next line adds).
+//!
 //! Left out: `noteCliCommands` (the init's slash commands for the page's
 //! mention menu, which mentions.ts keeps and this port does not have yet).
 
@@ -305,7 +311,14 @@ pub struct ClaudeOptions {
     /// the env the process starts from, in place of this process's own
     /// (`process.env`); tests hand in a clean one
     pub base_env: Option<Env>,
+    /// awaited after each stdout line: settles once the server's hooks
+    /// have heard every change that line made (the TypeScript calls them
+    /// as each change happens, before the next line)
+    pub drained: Option<DrainFn>,
 }
+
+/// The server's hooks heard every change so far.
+pub type DrainFn = Arc<dyn Fn() -> BoxFut<()> + Send + Sync>;
 
 /// How the CLI answered one of canopy's own control requests.
 type RequestReply = Result<Map<String, Value>, String>;
@@ -1028,7 +1041,9 @@ impl Shared {
                     Ok(n) => n,
                 };
                 for raw in split.push(&chunk[..n]) {
-                    match self.line(&ctx, &raw) {
+                    let more = self.line(&ctx, &raw);
+                    self.drain().await;
+                    match more {
                         Ok(true) => self.acked().await,
                         Ok(false) => break 'read,
                         Err(e) => {
@@ -1040,7 +1055,9 @@ impl Shared {
             }
             if failure.is_none() {
                 for raw in split.flush() {
-                    match self.line(&ctx, &raw) {
+                    let more = self.line(&ctx, &raw);
+                    self.drain().await;
+                    match more {
                         Ok(true) => self.acked().await,
                         Ok(false) => break,
                         Err(e) => {
@@ -1109,6 +1126,12 @@ impl Shared {
     }
 
     /// Waits while the code a reply was just handed to acts on it.
+    async fn drain(&self) {
+        if let Some(d) = &self.opts.drained {
+            d().await;
+        }
+    }
+
     async fn acked(&self) {
         let rx = self.lock().ack.take();
         if let Some(rx) = rx {
