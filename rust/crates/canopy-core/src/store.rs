@@ -852,6 +852,12 @@ pub fn stored_sources(raw: &Value) -> Vec<crate::types::Source> {
         .collect()
 }
 
+/// `providersDir()`: this machine's folder of Claude provider settings
+/// files, `<configDir>/providers`.
+pub fn providers_dir() -> String {
+    crate::pathx::join(&config_dir(), "providers")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

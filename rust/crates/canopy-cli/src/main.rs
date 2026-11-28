@@ -9,20 +9,20 @@
 //! `workflow`, `health`, `run`, `runs`, `auth`, `coordinator`, `secrets`,
 //! `new`, `incubator`, `ranger` and `mcp` (an MCP server on stdio) over
 //! HTTP, `tenant` on this host, `fr` on a repo's own git, `library` (the
-//! Library's Python adapter, and `library sync` over HTTP), `helper`'s
-//! arguments, refusals and `--pair` (its loop still goes to the
-//! TypeScript), `push test|ls` (web push, over HTTP), `source` (the
-//! listing, add and rm, writing config.json as `saveConfig` does), `spec`
-//! (status, sync, check, and drift over HTTP), and every verb's `--help`,
-//! with output byte for byte the TypeScript CLI's. A verb that reads the
-//! config goes to the TypeScript CLI when config.json holds JSON
-//! JavaScript reads and serde_json cannot (`store::config_unheld`).
+//! Library's Python adapter, and `library sync` over HTTP), `helper` (its
+//! arguments, refusals, `--pair` and the loop that runs the desktop
+//! openers), `push test|ls` (web push, over HTTP), `source` (the listing,
+//! add and rm, writing config.json as `saveConfig` does), `spec` (status,
+//! sync, check, and drift over HTTP), and every verb's `--help`, with
+//! output byte for byte the TypeScript CLI's. A verb that reads the config
+//! goes to the TypeScript CLI when config.json holds JSON JavaScript reads
+//! and serde_json cannot (`store::config_unheld`).
 //! `HTTP_VERBS` lists the HTTP verbs and `fr`: each gets `--backend` in
 //! its own arguments, as in index.ts, and `fr` refuses it with its usage.
 //! `--token` is read for every verb, as index.ts reads it. Every other
 //! verb, and a local verb with a flag the port does not read yet
-//! (`--backend` on tree or status, or in front of the repo, `commit --ai`,
-//! `secrets recover`), still goes
+//! (`--backend` on tree or status, or in front of the repo, `commit --ai`),
+//! still goes
 //! to the TypeScript CLI (`bun bin/canopy.ts`) until it is ported, so the
 //! binary can stand in for `canopy` today. docs/rust-port.md has the
 //! ledger.
@@ -45,6 +45,7 @@ mod groups;
 mod health;
 mod help;
 mod helper;
+mod helperd;
 mod incubator;
 mod issues;
 mod jsdate;
@@ -338,13 +339,6 @@ fn plan(args: &[String]) -> Plan {
             return Plan::Help {
                 verb: rest.first().cloned(),
             };
-        }
-        // secrets recover opens and reseals values with age, which is not
-        // ported, so it goes to the TypeScript CLI whole
-        Some("secrets")
-            if rest.iter().find(|a| *a != "--json").map(String::as_str) == Some("recover") =>
-        {
-            return Plan::Delegate;
         }
         Some(verb) if HTTP_VERBS.contains(&verb) => {
             return Plan::Http {
@@ -766,8 +760,7 @@ async fn library_verb(
     }
 }
 
-/// `canopy helper`: its refusals and `--pair` here, then the loop in the
-/// TypeScript CLI with what is left of the arguments.
+/// `canopy helper`: its refusals, `--pair`, then the loop until a signal.
 async fn helper_verb(
     args: &[String],
     token: Option<String>,
@@ -779,15 +772,14 @@ async fn helper_verb(
         Ok(p) => p,
         Err(e) => return finish(Err(e)),
     };
-    let planned = helper::plan(args, &p, env_backend.as_deref(), &caller);
-    if planned.pair {
-        let client = ask::Client::new(caller);
-        let paint = render::Paint { color: use_color() };
-        if let Err(e) = helper::pair_now(&p, &client, paint).await {
-            return finish(Err(e));
-        }
+    let client = ask::Client::new(caller);
+    let paint = render::Paint { color: use_color() };
+    if p.pair
+        && let Err(e) = helper::pair_now(&p, &client, paint).await
+    {
+        return finish(Err(e));
     }
-    delegate(&planned.delegate)
+    finish(helper::run_loop(&p, client, paint).await)
 }
 
 /// A verb's kept stdout, then its failure as `finish` says it, or exit 1
@@ -807,7 +799,7 @@ fn finish_out(o: out::Out, r: Result<(), String>) -> ExitCode {
 /// Hand the arguments to the TypeScript CLI. bun takes this process's
 /// place (exec), so a signal sent to canopy-rs reaches it and its exit
 /// code, a signal's included, is the command's: a long-running verb
-/// (`helper`'s loop, `ui`) stops on Ctrl-C or SIGTERM as the TypeScript's
+/// (`ui`) stops on Ctrl-C or SIGTERM as the TypeScript's
 /// own would, and leaves no child behind.
 fn delegate(args: &[String]) -> ExitCode {
     use std::io::Write as _;
@@ -1114,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_new_incubator_and_ranger_run_here_and_secrets_recover_goes_to_typescript() {
+    fn secrets_new_incubator_and_ranger_run_here_secrets_recover_too() {
         for verb in ["secrets", "new", "incubator", "ranger"] {
             assert!(
                 matches!(plan(&args(&[verb])), Plan::Http { verb: v, .. } if v == verb),
@@ -1125,13 +1117,18 @@ mod tests {
             plan(&args(&["secrets", "--json", "status"])),
             Plan::Http { .. }
         ));
-        assert_eq!(
+        assert!(matches!(
             plan(&args(&["secrets", "recover", "x", "--out", "d"])),
-            Plan::Delegate
-        );
+            Plan::Http { verb, .. } if verb == "secrets"
+        ));
         assert_eq!(
             plan(&args(&["secrets", "--json", "--token", "t", "recover"])),
-            Plan::Delegate
+            Plan::Http {
+                verb: "secrets".into(),
+                rest: args(&["--json", "recover"]),
+                token: Some("t".into()),
+                home_base: None,
+            }
         );
         assert_eq!(
             plan(&args(&["new", "x", "--backend", "http://b:1"])),

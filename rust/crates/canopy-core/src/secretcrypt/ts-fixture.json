@@ -1,0 +1,17 @@
+{
+  "a": {
+    "identity": "AGE-SECRET-KEY-1SZQM2UD2SJ4CXWN4KALGCEFM8NKTPN5VDN37WUNTMEGY2NUPKQHQWL00KX",
+    "recipient": "age1k5y5lzy093xjgx7s692nu9ty22hrjdz8srkayldklqyvgv0ewaaqculkj7"
+  },
+  "b": {
+    "identity": "AGE-SECRET-KEY-1PWUTHPMDSJR99YNCL60L5HKP5JJLKKK8W7KPUUTD345RWYETCE8SPD8Y6W",
+    "recipient": "age1cm70q4rx79dsqlfv7ygndaya644l4cj6ulcgthkt8r6nje50epeqp8kwkj"
+  },
+  "sealed": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA3QXMyclBPUlNlZUxYTkdR\nbDByV1BDTTJEL1phN29xMFR0Q3NadHIwUUUwCkJrOW0vcEw5QmxGTTBCYmRDekVo\ndmN6Nk4xQ3E5aE5NcDZja0dpMzd3TjAKLT4gWDI1NTE5IGNmUmhzWHdLZG5LUEdI\neFpzVXpnUDh6LzlqaTIreVFack16ZTBzdmMwdzQKaFI4M0VtNmZ6R05ybm1STU10\ndWhqY015UUkwbklGSm5KRFpaRTkvUEI0TQotLS0gQWFwRlA4OVdTTUhtT2RZT0xW\nOWdUNWdOU2VsT2Ftem1FUS9lTCt1ckMvUQrjDXrmki0Qkvysm1vPMIuQ0eMq3Ycl\nX/qKaPItJh9Q875lpUu25rJYzxZpq2Vgy4OwdS1FthwBmnTF4qbF2zWi0k3hJfTc\n8LUygF5zJKnHgMPwzBxa/1+Gq+lh6lm0cu6E2F11mfew5SV9mX+BXZRq0O5NcWpI\nyA==\n-----END AGE ENCRYPTED FILE-----\n",
+  "wrapped": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCA2aFl0YVM0RGdFaFgzMG9J\nLzhTWTNBIDEwCmxYdkdsK0FyRjE2RkRzeS9TdGRUU1dyM0llYmpZWVB6dWlWV0lD\nREhURlkKLS0tIFNWT1ZnRHEwcUpHNFhZd2RXNmJjNEZQd1hXL3hMNHFpbWN5cUs5\nWkEwY0EKeGEFfOyR3uYpO9DmKOUqnePkzAQxP4wEVjcCD8PYnd3QYR1canFTipZs\nMyPSCnSbRHNH1ByoAWI2NnTG3eG3K3UsIKaa6ympuYqa/EFACrxMctWwAKm3DwBM\nmSTE0YgceljJrQxK00BCKQ==\n-----END AGE ENCRYPTED FILE-----\n",
+  "signing": {
+    "privateB64": "MC4CAQAwBQYDK2VwBCIEIIz0Y7makJhUqcVOZwCCf7PSW+zyTW9+mbiHQTzqzrSe",
+    "publicB64": "FWhdKnikvJwMDcv5jIa2ixOttVlAk8J8ymfJzvTh/mE="
+  },
+  "signed": "{\n  \"keys\": {\n    \"breakglass\": \"age1cm70q4rx79dsqlfv7ygndaya644l4cj6ulcgthkt8r6nje50epeqp8kwkj\",\n    \"mini\": \"age1k5y5lzy093xjgx7s692nu9ty22hrjdz8srkayldklqyvgv0ewaaqculkj7\"\n  },\n  \"secrets\": {\n    \"cf_token\": {\n      \"allow\": [],\n      \"created\": \"2026-10-14T12:00:00.000Z\",\n      \"description\": \"dns edits\",\n      \"rotated\": \"2026-10-14T12:00:00.000Z\",\n      \"tags\": [\n        \"dns\"\n      ],\n      \"to\": [\n        \"breakglass\",\n        \"mini\"\n      ],\n      \"value\": \"-----BEGIN AGE ENCRYPTED FILE-----\\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA3QXMyclBPUlNlZUxYTkdR\\nbDByV1BDTTJEL1phN29xMFR0Q3NadHIwUUUwCkJrOW0vcEw5QmxGTTBCYmRDekVo\\ndmN6Nk4xQ3E5aE5NcDZja0dpMzd3TjAKLT4gWDI1NTE5IGNmUmhzWHdLZG5LUEdI\\neFpzVXpnUDh6LzlqaTIreVFack16ZTBzdmMwdzQKaFI4M0VtNmZ6R05ybm1STU10\\ndWhqY015UUkwbklGSm5KRFpaRTkvUEI0TQotLS0gQWFwRlA4OVdTTUhtT2RZT0xW\\nOWdUNWdOU2VsT2Ftem1FUS9lTCt1ckMvUQrjDXrmki0Qkvysm1vPMIuQ0eMq3Ycl\\nX/qKaPItJh9Q875lpUu25rJYzxZpq2Vgy4OwdS1FthwBmnTF4qbF2zWi0k3hJfTc\\n8LUygF5zJKnHgMPwzBxa/1+Gq+lh6lm0cu6E2F11mfew5SV9mX+BXZRq0O5NcWpI\\nyA==\\n-----END AGE ENCRYPTED FILE-----\\n\"\n    }\n  },\n  \"seq\": 0,\n  \"signature\": {\n    \"alg\": \"ed25519\",\n    \"by\": \"mini\",\n    \"sig\": \"PVDV+HlqB8ZZ1RvSHRNqqBD66aQ6/oqb5EStqahk8+YvptdhA1Ca9kfbpEUFmgVknR8gK9VPNHtsk74N81ByBg==\"\n  },\n  \"sinks\": {},\n  \"version\": 1\n}\n"
+}

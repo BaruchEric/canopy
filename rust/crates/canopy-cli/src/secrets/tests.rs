@@ -949,3 +949,6 @@ async fn pin_keeps_the_key_and_the_remote_as_the_typescript_writes_them() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// breakglassIdentity and recoverFile
+mod recover_tests;

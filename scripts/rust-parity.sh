@@ -80,8 +80,11 @@
 # only the TypeScript CLI's seed changes it. helper's refusals ask nothing;
 # its pairing asks the scratch server, which refuses a wrong first code and
 # is approved by curl as its loopback owner for the other, and the loop that
-# follows (still the TypeScript's) registers there and is stopped. Each
-# side's helper token goes to a config dir of its own.
+# follows registers there and is stopped. Each side's helper token goes to
+# a config dir of its own. At the end, each side's loop runs again on a
+# scratch PATH whose kitty, code and xdg-open are stand-ins that log their
+# words and open nothing, and takes opens of each kind from the scratch
+# server before SIGTERM ends it.
 # coordinator, mcp, tenant and auth run last (their block says what each
 # step touches): a new goal the scratch server refuses for want of a
 # coordinator, an MCP session piped in on stdin that only reads or is
@@ -91,7 +94,9 @@
 # reader keeps a key in its scratch config dir: off the Mac, the TypeScript
 # CLI makes one under a scratch passphrase and both CLIs replace, unlock and
 # forget it there (never a real store, and no keychain); pin writes each
-# side's own config dir. The incubator takes back four seeded projects, none
+# side's own config dir. recover runs at the end on scratch stores each side
+# makes with keys made for the step, its files compared with what is made
+# anew held to its length, and each side's recovery read by the other. The incubator takes back four seeded projects, none
 # queued, and has no stages, so nothing starts: each step is a listing, a
 # refusal, or a stop of a project already stopped. The ranger stays off: its
 # status, and refusals only.
@@ -1271,8 +1276,8 @@ hcheck libsync-down library sync --status --backend "$down"
 hcheck libsync-name library sync --status --backend http://x/y
 
 # helper: its refusals, a pair the scratch server refuses (a wrong first
-# code) and one it approves, after which the loop (still the TypeScript's)
-# registers with the scratch server and is stopped. Each side keeps its
+# code) and one it approves, after which the loop registers with the
+# scratch server and is stopped. Each side keeps its
 # helper token in a config dir of its own; the time, the pair code and the
 # token are masked, and its file's mode and line count printed.
 hcheck helper-scheme helper --backend ftp://x
@@ -1718,8 +1723,8 @@ hcheck auth-logout-url auth logout --backend notaurl
 # Keychain), the TypeScript CLI makes a key there with a scratch
 # passphrase, both CLIs replace it in turn (the random recipient masked),
 # then refuse a second key, take a wrong passphrase, unlock and forget. pin
-# writes each side's own config dir, compared byte for byte; recover goes
-# to the TypeScript CLI whole.
+# writes each side's own config dir, compared byte for byte; recover has a
+# block of its own at the end.
 printf 'scratch passphrase 1\nscratch passphrase 1\n' >"$scratch/pass.txt"
 printf 'scratch passphrase 1\nscratch passphrase 2\n' >"$scratch/pass-differ.txt"
 printf 'short\nshort\n' >"$scratch/pass-short.txt"
@@ -1854,3 +1859,244 @@ hcheck ranger-usage ranger what
 hcheck ranger-backend ranger --backend
 hcheck ranger-origin ranger --backend http://x/y
 hcheck ranger-down ranger --backend "$down"
+
+# ---- secrets recover: the break-glass recovery, on scratch stores ----
+# Every store here is made for the step, with keys made for it, in the
+# scratch dir: never a real store or key. The TypeScript
+# (scripts/rust-parity-secrets.ts) and Rust (canopy-core's example
+# secretstore) each make one with the same names, stamps, values and sinks;
+# each is compared with what is made anew held to its length (the
+# recipients, the signature, every armored value's base64), so the layout
+# is what is compared. Then every refusal, on the TypeScript's store, and a
+# full recovery of each store by each CLI on a copy of its own: the words,
+# the new keys' files and modes, and secrets.json held the same way. Each
+# side's recovery is then read by the other side's code and by its own
+# (the signature against the new signing.pub, every value opened with the
+# new mini key, the break-glass key and the Mac's, and not with the old
+# mini key), and an identity wrapped under the scratch passphrase by each
+# side is unwrapped by the other.
+(cd "$here/rust" && cargo build -q -p canopy-core --example secretstore)
+store_rs="$here/rust/target/debug/examples/secretstore"
+store_ts=("$bun" "$here/scripts/rust-parity-secrets.ts")
+rec=$scratch/recover
+mkdir -p "$rec"
+"${store_ts[@]}" make "$rec/made-ts"
+"$store_rs" make "$rec/made-rs"
+for m in ts rs; do
+  "${store_ts[@]}" mask "$rec/made-$m/checkout/secrets.json" | sed -E 's/age1[02-9ac-hj-np-z]{58}/<age>/g' >"$scratch/$m.recover-made"
+done
+same recover-made "$scratch/ts.recover-made" "$scratch/rs.recover-made" "secrets recover's scratch store, made by each side"
+R=$rec/made-ts
+# broken copies of the TypeScript's store, one fault each
+bad() {
+  local name=$1 js=$2
+  mkdir -p "$rec/$name"
+  "$bun" -e "
+    const f = JSON.parse(await Bun.file('$R/checkout/secrets.json').text());
+    $js
+    await Bun.write('$rec/$name/secrets.json', JSON.stringify(f, null, 2) + '\n');"
+}
+bad no-breakglass 'delete f.keys.breakglass;'
+bad version-2 'f.version = 2;'
+bad nas-sink 'f.sinks.nas = { machine: "nas", path: "/share/.env", format: "dotenv", keys: { CF: "cf_token" } };'
+# a key of the right shape whose checksum is wrong: it parses, and sealing to it throws
+bad mac-checksum 'const k = f.keys.mac; f.keys.mac = k.slice(0, -1) + (k.endsWith("q") ? "p" : "q");'
+mkdir -p "$rec/not-json" "$rec/taken"
+printf '{\n' >"$rec/not-json/secrets.json"
+: >"$rec/taken/mini.age"
+idline=$(grep '^AGE-SECRET-KEY-1' "$R/breakglass.txt")
+last=${idline: -1}
+if [ "$last" = Q ]; then flip=P; else flip=Q; fi
+printf '%s%s\n' "${idline%?}" "$flip" >"$rec/checksum.txt"
+hcheck recover-usage-out secrets recover "$R/checkout" --breakglass "$R/breakglass.txt"
+hcheck recover-usage-bg secrets recover "$R/checkout" --out "$rec/o" --breakglass
+hcheck recover-usage-empty secrets recover "" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-checkout-flag secrets recover --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-bg-missing secrets recover "$R/checkout" --breakglass "$rec/nosuch.txt" --out "$rec/o"
+hcheck recover-bg-dir secrets recover "$R/checkout" --breakglass "$R" --out "$rec/o"
+hcheck recover-bg-none secrets recover "$R/checkout" --breakglass "$R/values.json" --out "$rec/o"
+hcheck recover-no-store secrets recover "$rec" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-not-json secrets recover "$rec/not-json" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-version secrets recover "$rec/version-2" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-no-breakglass secrets recover "$rec/no-breakglass" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-wrong-key secrets recover "$R/checkout" --breakglass "$R/wrong.txt" --out "$rec/o"
+hcheck recover-bad-identity secrets recover "$R/checkout" --breakglass "$rec/checksum.txt" --out "$rec/o"
+hcheck recover-no-key secrets recover "$rec/nas-sink" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-key-checksum secrets recover "$rec/mac-checksum" --breakglass "$R/breakglass.txt" --out "$rec/o"
+hcheck recover-out-file secrets recover "$R/checkout" --breakglass "$R/breakglass.txt" --out "$R/values.json"
+hcheck recover-out-under-file secrets recover "$R/checkout" --breakglass "$R/breakglass.txt" --out "$R/values.json/keys"
+hcheck recover-out-taken secrets recover "$R/checkout" --breakglass "$R/breakglass.txt" --out "$rec/taken"
+hcheck recover-json-flag secrets --json recover "$R/checkout" --breakglass "$R/breakglass.txt" --out "$rec/taken"
+if [ -e "$rec/o" ]; then
+  echo "differs (recover-refusals): a refused recovery made $rec/o" >&2
+  exit 1
+fi
+# modes <dir>: each entry's mode and size, the dir's own first
+modes() {
+  local f
+  for f in "$1" "$1"/*; do
+    echo "$(stat -c '%a %s' "$f" 2>/dev/null || stat -f '%Lp %z' "$f") ${f#"$1"}"
+  done
+}
+for m in ts rs; do
+  for side in ts rs; do
+    d=$scratch/$side/rec-$m
+    mkdir -p "$scratch/$side"
+    cp -R "$rec/made-$m" "$d"
+    out="$scratch/$side.recover-$m"
+    if [ "$side" = ts ]; then cli=("$bun" "$ts"); else cli=("$rs"); fi
+    "${cli[@]}" secrets recover "$d/checkout" --breakglass "$d/breakglass.txt" --out "$d/keys/new" >"$out.1" 2>"$out.2" && code=0 || code=$?
+    {
+      cat "$out.1"
+      echo "--- stderr"
+      cat "$out.2"
+      echo "--- exit $code"
+      echo "--- keys"
+      modes "$d/keys/new"
+      echo "--- mini.age"
+      sed -E 's/^(AGE-SECRET-KEY-1)[0-9A-Z]{58}$/\1<58>/' "$d/keys/new/mini.age"
+      echo "--- signing.key"
+      sed -E 's#^(MC4CAQAwBQYDK2VwBCIEI)[A-Za-z0-9+/]{43}$#\1<43>#' "$d/keys/new/signing.key"
+      echo "--- signing.pub"
+      sed -E 's#^[A-Za-z0-9+/]{43}=$#<44>#' "$d/keys/new/signing.pub"
+      echo "--- secrets.json"
+      "${store_ts[@]}" mask "$d/checkout/secrets.json"
+    } >"$out"
+  done
+  sed -E -i.bak -e 's/^(new mini recipient +)age1[02-9ac-hj-np-z]{58}$/\1<age>/' \
+    -e 's#^(new signing key +)[A-Za-z0-9+/]{43}=$#\1<pub>#' -e 's#(canopy secrets pin )[A-Za-z0-9+/]{43}=$#\1<pub>#' \
+    "$scratch/ts.recover-$m" "$scratch/rs.recover-$m"
+  same "recover-$m" "$scratch/ts.recover-$m" "$scratch/rs.recover-$m" "secrets recover on the store the $m side made: words, keys and secrets.json"
+  for side in ts rs; do
+    d=$scratch/$side/rec-$m
+    "${store_ts[@]}" check "$d" "$d/keys/new" >"$scratch/$side.recover-$m-read-ts" 2>&1
+    "$store_rs" check "$d" "$d/keys/new" >"$scratch/$side.recover-$m-read-rs" 2>&1
+    for reader in ts rs; do
+      if ! grep -q '^signature: verifies' "$scratch/$side.recover-$m-read-$reader" ||
+        ! grep -q "^the mini key is mini.age's: yes" "$scratch/$side.recover-$m-read-$reader" ||
+        grep -q 'another value\|^problems: [^n]' "$scratch/$side.recover-$m-read-$reader"; then
+        echo "differs (recover-$m-read): the $side side's recovery does not read back in $reader:" >&2
+        cat "$scratch/$side.recover-$m-read-$reader" >&2
+        exit 1
+      fi
+    done
+  done
+  same "recover-$m-cross" "$scratch/ts.recover-$m-read-rs" "$scratch/rs.recover-$m-read-ts" "secrets recover ($m store): the TypeScript's recovery read in Rust, and Rust's read in the TypeScript"
+  same "recover-$m-own" "$scratch/ts.recover-$m-read-ts" "$scratch/rs.recover-$m-read-rs" "secrets recover ($m store): each side's recovery read by its own code"
+done
+"${store_ts[@]}" wrap "$R/mac.txt" "$scratch/ts.recover-wrapped"
+"$store_rs" wrap "$R/mac.txt" "$scratch/rs.recover-wrapped"
+"$store_rs" unwrap "$R/mac.txt" "$scratch/ts.recover-wrapped" >"$scratch/ts.recover-unwrap" 2>&1
+"${store_ts[@]}" unwrap "$R/mac.txt" "$scratch/rs.recover-wrapped" >"$scratch/rs.recover-unwrap" 2>&1
+same recover-unwrap "$scratch/ts.recover-unwrap" "$scratch/rs.recover-unwrap" "an identity the TypeScript wrapped unwrapped in Rust, and Rust's in the TypeScript"
+for side in ts rs; do
+  awk '/^-----/ { print; next } { gsub(/./, "x"); print }' "$scratch/$side.recover-wrapped" >"$scratch/$side.recover-wrapped-shape"
+done
+same recover-wrapped "$scratch/ts.recover-wrapped-shape" "$scratch/rs.recover-wrapped-shape" "an identity wrapped by each side, its base64 held to its length"
+
+# ---- the helper's loop, against the scratch server ----
+# Each CLI's loop in turn, under the same name, on a scratch PATH whose
+# kitty, code and xdg-open are stand-ins that log their words and open
+# nothing (a marker file makes them fail, for the error path); claude,
+# codex and agy are not on that PATH, and the agent's opener only hands its
+# line to the stand-in kitty. The scratch server has no desktop, so each
+# open below becomes an intent on the helper's socket: it registers (the
+# server's list read back, its time masked), takes opens of each kind,
+# a file, two workspaces and a failing opener, writes the workspace files
+# into its own scratch config dir, and ends on SIGTERM; the server's list
+# is empty again before the next side starts. What each request answered,
+# the loop's lines (the time masked), the stand-ins' log and the workspace
+# files are compared.
+fakebin=$scratch/fake-openers
+mkdir -p "$fakebin"
+for b in kitty code xdg-open; do
+  cat >"$fakebin/$b" <<'EOF'
+#!/bin/sh
+# a stand-in desktop opener: it logs its words and opens nothing
+if [ -e "$FAKE_OPEN_FAIL" ]; then
+  echo "$(basename "$0"): no display here" >&2
+  exit 3
+fi
+{
+  printf '%s' "$(basename "$0")"
+  for a in "$@"; do printf ' [%s]' "$a"; done
+  echo
+} >>"$FAKE_OPEN_LOG"
+EOF
+  chmod +x "$fakebin/$b"
+done
+hpath="$fakebin:$(dirname "$bun"):/usr/local/bin:/usr/bin:/bin"
+for b in kitty code xdg-open; do
+  if [ "$(env PATH="$hpath" sh -c "command -v $b")" != "$fakebin/$b" ]; then
+    echo "differs (helper-loop): $b on the scratch PATH is not the stand-in" >&2
+    exit 1
+  fi
+done
+if env PATH="$hpath" sh -c 'command -v claude || command -v codex || command -v agy' >/dev/null; then
+  echo "differs (helper-loop): a real harness is on the scratch PATH" >&2
+  exit 1
+fi
+helpers() {
+  curl -s "$CANOPY_API/api/helpers" | sed -E 's/"since":[0-9]+/"since":<since>/g'
+}
+# hreq <label> <path> [body]: one request, its status and its answer
+hreq() {
+  local status
+  if [ -n "${3:-}" ]; then
+    status=$(curl -s -o "$scratch/hreq.out" -w '%{http_code}' -X POST -H 'content-type: application/json' -d "$3" "$CANOPY_API$2")
+  else
+    status=$(curl -s -o "$scratch/hreq.out" -w '%{http_code}' "$CANOPY_API$2")
+  fi
+  echo "$1: $status $(cat "$scratch/hreq.out")"
+}
+for side in ts rs; do
+  cfg=$scratch/$side/loopcfg
+  out=$scratch/$side.helper-loop
+  mkdir -p "$cfg" "$scratch/$side/loophome"
+  : >"$scratch/$side.opened"
+  if [ "$side" = ts ]; then cli=("$bun" "$ts"); else cli=("$rs"); fi
+  env -i HOME="$scratch/$side/loophome" PATH="$hpath" SHELL=/bin/bash LANG=C.UTF-8 NO_COLOR=1 \
+    CANOPY_CONFIG_DIR="$cfg" FAKE_OPEN_LOG="$scratch/$side.opened" FAKE_OPEN_FAIL="$scratch/open-fails" \
+    "${cli[@]}" helper --backend "$CANOPY_API" --name parity-loop >"$out.1" 2>"$out.2" &
+  helper=$!
+  for _ in $(seq 1 60); do grep -q "registered" "$out.1" && break; sleep 0.25; done
+  for _ in $(seq 1 40); do helpers | grep -q parity-loop && break; sleep 0.25; done
+  {
+    echo "helpers: $(helpers)"
+    hreq finder '/api/repos/open?id=app' '{"app": "finder", "helper": "parity-loop"}'
+    hreq code '/api/repos/open?id=app' '{"app": "code", "helper": "parity-loop"}'
+    hreq kitty '/api/repos/open?id=plain' '{"app": "kitty", "helper": "parity-loop"}'
+    hreq agent '/api/repos/open?id=app' '{"app": "agent", "helper": "parity-loop"}'
+    hreq file '/api/repos/openfile?id=app' '{"file": "src/a.ts", "line": 7, "helper": "parity-loop"}'
+    hreq workspace '/api/workspaces' '{"name": "parity ws", "repos": ["app", "plain"]}'
+    hreq group-code '/api/workspaces/open' '{"name": "parity ws", "app": "code", "helper": "parity-loop"}'
+    hreq group-kitty '/api/workspaces/open' '{"name": "parity ws", "app": "kitty", "helper": "parity-loop"}'
+    hreq group-agent '/api/workspaces/open' '{"name": "parity ws", "app": "agent", "helper": "parity-loop"}'
+    hreq terminal '/api/repos/open?id=app' '{"app": "terminal", "helper": "parity-loop"}'
+    hreq herdr '/api/repos/open?id=app' '{"app": "herdr", "helper": "parity-loop"}'
+    hreq emulator '/api/repos/emulator?id=app' '{"kind": "ios", "device": "1A627B96-6489-42B5-B90F-8DF99F59A631", "port": 5173, "path": "/", "helper": "parity-loop"}'
+    : >"$scratch/open-fails"
+    hreq fails '/api/repos/open?id=app' '{"app": "finder", "helper": "parity-loop"}'
+    rm -f "$scratch/open-fails"
+  } >"$out.3"
+  kill -TERM "$helper"
+  wait "$helper" && code=0 || code=$?
+  for _ in $(seq 1 40); do [ "$(helpers)" = "[]" ] && break; sleep 0.25; done
+  {
+    cat "$out.1"
+    echo "--- stderr"
+    cat "$out.2"
+    echo "--- exit $code"
+    echo "--- requests"
+    cat "$out.3"
+    echo "helpers after: $(helpers)"
+    echo "--- opened"
+    cat "$scratch/$side.opened"
+    for f in "$cfg/workspaces"/*; do
+      echo "--- ${f#"$cfg"/}"
+      cat "$f"
+    done
+  } >"$out"
+done
+sed -E -i.bak "$stamp" "$scratch/ts.helper-loop" "$scratch/rs.helper-loop"
+same helper-loop "$scratch/ts.helper-loop" "$scratch/rs.helper-loop" "helper's loop: registered, opens of each kind through stand-in openers, then SIGTERM"

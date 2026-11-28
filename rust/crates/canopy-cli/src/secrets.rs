@@ -6,9 +6,14 @@
 //! address; a sealed value goes from one answer into the next request and
 //! nowhere else.
 //!
-//! `recover` (the break-glass recovery) opens and reseals every value with
-//! age and signs the file with ed25519 (core/secretcrypt.ts and
-//! secretfile.ts, not ported), so main hands it to the TypeScript CLI.
+//! `recover` is the break-glass recovery, on this machine alone: every
+//! value of a checkout's secrets.json opened with the break-glass identity
+//! and sealed again under a new mini key (canopy-core `secretcrypt.rs`,
+//! age), the file signed by a new ed25519 key (`secretfile.rs`), the new
+//! keys written to DIR 0400 and 0444 where no file of their name is, and
+//! the same words, files and exit codes as the TypeScript's. A refusal of
+//! its own reads "recovery stopped: ..."; a fault thrown past it (a key in
+//! the file that is not bech32) reads as Bun's top level prints it.
 //!
 //! The home backend's calls go through `Ask::fetch` and are read as
 //! secretsCommand's own `fetch` reads them: "<home> did not answer" with no
@@ -20,11 +25,19 @@ use crate::api::Caller;
 use crate::ask::{Ask, Body, Target, targets_of};
 use crate::out::Out;
 use crate::render::Paint;
+use canopy_core::fserr::bun_message;
 use canopy_core::js::{
     field, join, keys, list_at, num, num_at, number_of, number_string, pretty, str_at, template,
     truthy, truthy_at,
 };
-use canopy_core::pathx::{dirname, join as path_join, js_len, pad_end};
+use canopy_core::pathx::{dirname, join as path_join, js_len, js_trim, pad_end};
+use canopy_core::secretcrypt::{
+    new_identity, new_signing_key, open_value, seal_value, signing_key,
+};
+use canopy_core::secretfile::{
+    SecretEntry, SecretFile, parse_secret_file, recipient_keys, recipients_for, serialize_file,
+    sign_file, with_key,
+};
 use canopy_core::secretwire::{PASSPHRASE, PROPOSALS, ProposeCount, proposed_words, skipped_words};
 use serde_json::{Map, Value, json};
 
@@ -932,8 +945,148 @@ pub(crate) async fn secrets_cmd(
             }
             Ok(())
         }
+        "recover" => recover(&mut rest, out),
         _ => Err(SECRETS_USAGE.into()),
     }
+}
+
+/// `breakglassIdentity()`: the AGE-SECRET-KEY line of an age identity file.
+pub fn breakglass_identity(text: &str) -> Option<String> {
+    text.split('\n')
+        .map(js_trim)
+        .find(|l| l.starts_with("AGE-SECRET-KEY-1"))
+        .map(String::from)
+}
+
+/// What `recoverFile()` hands back: the file resealed and signed, the new
+/// mini identity and recipient, and the new signing key's halves.
+pub struct Recovered {
+    pub file: SecretFile,
+    pub identity: String,
+    pub recipient: String,
+    pub private_b64: String,
+    pub public_b64: String,
+}
+
+/// Why a recovery did not finish: one it refuses (the TypeScript's
+/// `{ error }`, said as "recovery stopped: ..."), or one thrown past it, as
+/// a value sealed to a key that is not bech32.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoverError {
+    Stopped(String),
+    Thrown(String),
+}
+
+/// `recoverFile()`: every value opened with the break-glass identity and
+/// sealed again under a new mini key, the file signed by a new signing
+/// key. The old signature is not checked: a recovery is for when that key
+/// is gone.
+pub fn recover_file(text: &str, breakglass: &str) -> Result<Recovered, RecoverError> {
+    use RecoverError::{Stopped, Thrown};
+    let parsed = parse_secret_file(text).map_err(Stopped)?;
+    let (identity, recipient) = new_identity();
+    let (private_b64, public_b64) = new_signing_key();
+    let mut next = SecretFile {
+        seq: parsed.seq + 1,
+        keys: with_key(&parsed.keys, "mini", &recipient),
+        signature: None,
+        ..parsed.clone()
+    };
+    for (i, (name, e)) in parsed.secrets.iter().enumerate() {
+        let value = open_value(&e.value, breakglass, name, &e.rotated).map_err(Stopped)?;
+        let to = recipients_for(&next, name);
+        let keys = recipient_keys(&next, &to).map_err(|missing| {
+            Stopped(format!(
+                "{name} needs the {} key in the file",
+                missing.join(", ")
+            ))
+        })?;
+        let sealed = seal_value(name, &value, &e.rotated, &keys).map_err(Thrown)?;
+        next.secrets[i].1 = SecretEntry {
+            to,
+            value: sealed,
+            ..e.clone()
+        };
+    }
+    let key = signing_key(&private_b64).map_err(Thrown)?;
+    Ok(Recovered {
+        file: sign_file(&next, &key, "mini"),
+        identity,
+        recipient,
+        private_b64,
+        public_b64,
+    })
+}
+
+/// `readFile(path, "utf8")` with Bun's words for a failure: the open's
+/// with the path, the read's without.
+fn read_utf8(path: &str) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(|e| bun_message(&e, "open", path))?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)
+        .map_err(|e| bun_message(&e, "read", ""))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `canopy secrets recover <checkout> --breakglass FILE --out DIR`: the new
+/// keys in DIR, each made only where no file of its name is, and
+/// secrets.json resealed and signed in the checkout. It commits nothing.
+fn recover(rest: &mut Vec<String>, out: &mut Out) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    let checkout = rest.get(1).cloned().unwrap_or_default();
+    let bg_file = take(rest, "--breakglass").unwrap_or_default();
+    let dir = take(rest, "--out").unwrap_or_default();
+    if checkout.is_empty() || bg_file.is_empty() || dir.is_empty() {
+        return Err(SECRETS_USAGE.into());
+    }
+    let identity = breakglass_identity(&read_utf8(&bg_file)?)
+        .ok_or_else(|| format!("{bg_file} holds no AGE-SECRET-KEY line"))?;
+    let file = path_join(&checkout, "secrets.json");
+    let r = match recover_file(&read_utf8(&file)?, &identity) {
+        Ok(r) => r,
+        Err(RecoverError::Stopped(e)) => return Err(format!("recovery stopped: {e}")),
+        Err(RecoverError::Thrown(e)) => return Err(e),
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| bun_message(&e, "mkdir", &dir))?;
+    for (name, text, mode) in [
+        ("mini.age", format!("{}\n", r.identity), 0o400),
+        ("signing.key", format!("{}\n", r.private_b64), 0o400),
+        ("signing.pub", format!("{}\n", r.public_b64), 0o444),
+    ] {
+        let path = path_join(&dir, name);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .map_err(|e| bun_message(&e, "open", &path))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| bun_message(&e, "chmod", &path))?;
+    }
+    std::fs::write(&file, serialize_file(&r.file)).map_err(|e| bun_message(&e, "open", &file))?;
+    out.line(
+        [
+            format!("new mini recipient   {}", r.recipient),
+            format!("new signing key      {}", r.public_b64),
+            String::new(),
+            "next:".into(),
+            format!("  1. put {dir}/mini.age, signing.key and signing.pub in the secrets-data volume's keys/ folder, replacing the old ones"),
+            format!("  2. commit and push {checkout}/secrets.json to eric/secrets from this machine"),
+            "  3. restart the secrets service; it fast-forwards to that commit".into(),
+            format!("  4. on every other backend: canopy secrets pin {}", r.public_b64),
+            "  5. if the volume was lost, the service prints a first-passkey code: register a passkey again".into(),
+            format!("  6. delete {dir} once the files are in place"),
+        ]
+        .join("\n"),
+    );
+    Ok(())
 }
 
 /// `if (info)`: a JSON answer that is not null, false, 0 or "".
