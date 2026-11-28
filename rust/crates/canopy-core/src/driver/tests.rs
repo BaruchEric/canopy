@@ -218,7 +218,7 @@ fn a_refusal_from_the_rate_limit_event_rides_on_the_mark_an_allowed_word_after_i
     let a = plain();
     a.ctx.rate_limit(&RateLimitInfo {
         status: "rejected".into(),
-        resets_at: Some(1793026800_000.0),
+        resets_at: Some(1_793_026_800_000.0),
         window: Some("fiveHour".into()),
         windows: None,
     });
@@ -226,12 +226,12 @@ fn a_refusal_from_the_rate_limit_event_rides_on_the_mark_an_allowed_word_after_i
     let l = a.ctx.run().limited.unwrap();
     assert_eq!(
         (l.resets_at, l.window.as_deref()),
-        (Some(1793026800_000.0), Some("fiveHour"))
+        (Some(1_793_026_800_000.0), Some("fiveHour"))
     );
     let b = plain();
     b.ctx.rate_limit(&RateLimitInfo {
         status: "rejected".into(),
-        resets_at: Some(1793026800_000.0),
+        resets_at: Some(1_793_026_800_000.0),
         window: Some("weekly".into()),
         windows: None,
     });
@@ -257,7 +257,7 @@ fn the_harnesss_own_count_of_its_windows_goes_to_the_runner_with_the_run_and_cha
         five_hour: None,
         weekly: Some(crate::capacity::HeardWindow {
             used: 0.56,
-            resets_at: 1793286000_000.0,
+            resets_at: 1_793_286_000_000.0,
         }),
     };
     m.ctx.windows(&heard);

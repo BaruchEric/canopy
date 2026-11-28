@@ -298,6 +298,25 @@ pub struct ClaudeOptions {
 /// How the CLI answered one of canopy's own control requests.
 type RequestReply = Result<Map<String, Value>, String>;
 
+/// A reply to one of canopy's own requests. The read loop waits to read
+/// the CLI's next line until the reply is dropped: whatever the waiting
+/// code does at once with it (a note on the timeline, the next request)
+/// lands before what the CLI sent after it, as the TypeScript's promise
+/// continuations do.
+pub struct Reply {
+    pub result: RequestReply,
+    _ack: Option<oneshot::Sender<()>>,
+}
+
+impl Reply {
+    fn ended(why: &str) -> Reply {
+        Reply {
+            result: Err(why.to_string()),
+            _ack: None,
+        }
+    }
+}
+
 enum WriteOp {
     Line(String),
     End,
@@ -327,7 +346,10 @@ struct St {
     cut: bool,
     held_cut: bool,
     woke: bool,
-    asked: HashMap<String, oneshot::Sender<RequestReply>>,
+    asked: HashMap<String, oneshot::Sender<(RequestReply, oneshot::Sender<()>)>>,
+    /// a reply just handed to the code waiting on it, which the read loop
+    /// lets act before it reads on
+    ack: Option<oneshot::Receiver<()>>,
     asks: u64,
     follow_ups: usize,
     closed: bool,
@@ -487,13 +509,13 @@ impl Shared {
 
     /// A control request from canopy to the CLI, settled by its
     /// control_response, an error, or the wait without one.
-    fn request(self: &Arc<Self>, subtype: &str, body: Map<String, Value>) -> BoxFut<RequestReply> {
+    fn request(self: &Arc<Self>, subtype: &str, body: Map<String, Value>) -> BoxFut<Reply> {
         let ms = self.opts.request_ms.unwrap_or(REQUEST_MS);
         let (tx, rx) = oneshot::channel();
         let id = {
             let mut st = self.lock();
             if st.closed || st.tx.is_none() {
-                return Box::pin(async { Err("the run ended".to_string()) });
+                return Box::pin(async { Reply::ended("the run ended") });
             }
             st.asks += 1;
             let id = format!("canopy-{}", st.asks);
@@ -510,15 +532,14 @@ impl Shared {
         let me = self.clone();
         Box::pin(async move {
             let reply = match tokio::time::timeout(Duration::from_millis(ms), rx).await {
-                Ok(Ok(r)) => r,
-                Ok(Err(_)) => Err("the run ended".to_string()),
+                Ok(Ok((result, ack))) => Reply {
+                    result,
+                    _ack: Some(ack),
+                },
+                Ok(Err(_)) => Reply::ended("the run ended"),
                 Err(_) => {
-                    let removed = me.lock().asked.remove(&id);
-                    me.quiet.notify_waiters();
-                    match removed {
-                        Some(_) => Err("no answer".to_string()),
-                        None => Err("no answer".to_string()),
-                    }
+                    me.lock().asked.remove(&id);
+                    Reply::ended("no answer")
                 }
             };
             me.quiet.notify_waiters();
@@ -545,11 +566,16 @@ impl Shared {
             b.insert("mode".into(), Value::String(m.into()));
             b
         };
-        if auto {
-            match self
-                .request("set_permission_mode", mode("bypassPermissions"))
-                .await
-            {
+        let first = if auto {
+            Some(
+                self.request("set_permission_mode", mode("bypassPermissions"))
+                    .await,
+            )
+        } else {
+            None
+        };
+        if let Some(r) = &first {
+            match &r.result {
                 Ok(_) => return,
                 Err(e) => say(
                     self,
@@ -557,10 +583,10 @@ impl Shared {
                 ),
             }
         }
-        if let Err(e) = self
-            .request("set_permission_mode", mode("acceptEdits"))
-            .await
-        {
+        let edits = self.request("set_permission_mode", mode("acceptEdits"));
+        drop(first);
+        let r = edits.await;
+        if let Err(e) = &r.result {
             say(
                 self,
                 format!("could not switch to acceptEdits ({e}); every edit will ask"),
@@ -798,7 +824,10 @@ impl Shared {
                         e => e.to_string(),
                     })
                 };
-                let _ = tx.send(reply);
+                let (ack, acked) = oneshot::channel();
+                if tx.send((reply, ack)).is_ok() {
+                    st.ack = Some(acked);
+                }
                 self.quiet.notify_waiters();
             }
             return Ok(true);
@@ -988,7 +1017,7 @@ impl Shared {
                 };
                 for raw in split.push(&chunk[..n]) {
                     match self.line(&ctx, &raw) {
-                        Ok(true) => {}
+                        Ok(true) => self.acked().await,
                         Ok(false) => break 'read,
                         Err(e) => {
                             failure = Some(e);
@@ -1000,7 +1029,7 @@ impl Shared {
             if failure.is_none() {
                 for raw in split.flush() {
                     match self.line(&ctx, &raw) {
-                        Ok(true) => {}
+                        Ok(true) => self.acked().await,
                         Ok(false) => break,
                         Err(e) => {
                             failure = Some(e);
@@ -1026,7 +1055,7 @@ impl Shared {
             // no reply comes now; a follow-up waiting on one gives up at once
             st.closed = true;
             for (_, tx) in st.asked.drain() {
-                let _ = tx.send(Err("the run ended".into()));
+                let _ = tx.send((Err("the run ended".into()), oneshot::channel().0));
             }
             let held = st.held.take();
             let cut = std::mem::take(&mut st.held_cut);
@@ -1065,6 +1094,14 @@ impl Shared {
             error: None,
         });
         self.finally();
+    }
+
+    /// Waits while the code a reply was just handed to acts on it.
+    async fn acked(&self) {
+        let rx = self.lock().ack.take();
+        if let Some(rx) = rx {
+            let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+        }
     }
 
     /// One raw stdout line: trimmed, tapped, parsed and handled.
@@ -1196,7 +1233,9 @@ impl RunDriver for ClaudeDriver {
             st.cut = true;
         }
         let asked = self.me.request("interrupt", Map::new());
-        tokio::spawn(asked);
+        tokio::spawn(async move {
+            let _ = asked.await;
+        });
         true
     }
 
@@ -1221,7 +1260,7 @@ impl RunDriver for ClaudeDriver {
         let mut body = Map::new();
         body.insert("model".into(), Value::String(model));
         let asked = self.me.request("set_model", body);
-        Box::pin(async move { asked.await.err() })
+        Box::pin(async move { asked.await.result.err() })
     }
 
     fn stop(&self) {

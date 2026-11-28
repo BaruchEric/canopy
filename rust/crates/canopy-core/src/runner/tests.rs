@@ -101,7 +101,11 @@ impl Quiet {
 
 impl RunDriver for Quiet {
     fn harness(&self) -> &'static str {
-        if self.harness.is_empty() { "claude" } else { self.harness }
+        if self.harness.is_empty() {
+            "claude"
+        } else {
+            self.harness
+        }
     }
     fn label(&self) -> &'static str {
         "fake"
@@ -199,7 +203,10 @@ fn the_default_is_the_bypass_mode_ask_goes_through_the_prompt_tool() {
 fn the_repos_settings_ride_along_yolo_becomes_the_bypass_mode() {
     let a = json!({"harness": "claude", "model": "opus", "effort": "high", "yolo": true, "extra": "--name x"});
     let args = cli_args(&drive_spec(&spec("chat")), &a, false);
-    assert_eq!(args[args.len() - 6..], ["--model", "opus", "--effort", "high", "--name", "x"]);
+    assert_eq!(
+        args[args.len() - 6..],
+        ["--model", "opus", "--effort", "high", "--name", "x"]
+    );
     assert!(args.contains(&"bypassPermissions".to_string()));
     assert!(!args.contains(&"--dangerously-skip-permissions".to_string()));
     assert!(args.contains(&"--permission-prompt-tool".to_string()));
@@ -220,18 +227,22 @@ async fn a_run_keeps_the_resolved_settings_snapshot_for_its_accounting_row() {
 }
 
 #[tokio::test]
-async fn a_held_priority_refuses_with_capacityheld_interactive_and_an_unmarked_start_are_never_asked() {
+async fn a_held_priority_refuses_with_capacityheld_interactive_and_an_unmarked_start_are_never_asked()
+ {
     let asked = Arc::new(StdMutex::new(Vec::<String>::new()));
     let a = asked.clone();
     let runner = Runner::new(
         hooks(),
         RunnerOptions {
-            driver: Some(Arc::new(|_h: &str| -> Arc<dyn RunDriver> { Quiet::new("claude") })),
+            driver: Some(Arc::new(|_h: &str| -> Arc<dyn RunDriver> {
+                Quiet::new("claude")
+            })),
             may: Some(Arc::new(move |h: &str, p: &str| {
                 a.lock().unwrap().push(format!("{h} {p}"));
                 if p == "low" {
                     Decision::Hold {
-                        why: "waiting for capacity: the 5-hour window is spent (resets 15:00)".into(),
+                        why: "waiting for capacity: the 5-hour window is spent (resets 15:00)"
+                            .into(),
                         until: Some(42.0),
                     }
                 } else {
@@ -254,7 +265,10 @@ async fn a_held_priority_refuses_with_capacityheld_interactive_and_an_unmarked_s
         }
     );
     assert!(runner.list().is_empty());
-    assert_eq!(start("b", Some("normal")).unwrap().priority.as_deref(), Some("normal"));
+    assert_eq!(
+        start("b", Some("normal")).unwrap().priority.as_deref(),
+        Some("normal")
+    );
     start("c", Some("interactive")).unwrap();
     start("d", None).unwrap();
     assert_eq!(*asked.lock().unwrap(), vec!["claude low", "claude normal"]);
@@ -273,12 +287,17 @@ async fn runner_note_adds_a_timeline_remark_only_to_a_live_known_run() {
         },
         with_driver(Quiet::new("codex")),
     );
-    let run = runner.start(args(&repo("api", "/r/api"), "chat", "")).unwrap();
+    let run = runner
+        .start(args(&repo("api", "/r/api"), "chat", ""))
+        .unwrap();
     let before = changes.load(Ordering::Relaxed);
     runner.note(&run.id, "also editing x.ts");
     let now = runner.get(&run.id).unwrap();
     let last = now.steps.last().unwrap();
-    assert_eq!((last.kind, last.text.as_deref()), (StepKind::Note, Some("also editing x.ts")));
+    assert_eq!(
+        (last.kind, last.text.as_deref()),
+        (StepKind::Note, Some("also editing x.ts"))
+    );
     assert_eq!(changes.load(Ordering::Relaxed), before + 1);
     let known = now.steps.len();
     runner.note("missing", "not recorded");
@@ -405,7 +424,11 @@ async fn frees_its_repo_at_once_while_its_process_still_runs_its_exit_hooks() {
     let lingering = runner.get(&first.id).unwrap().status;
     let holder = runner.active_for(&r.id).map(|r| r.id);
     let second = runner.start(args(&r, "chat", ""));
-    until(|| runner.get(&first.id).unwrap().status != RunStatus::Idle, "the end").await;
+    until(
+        || runner.get(&first.id).unwrap().status != RunStatus::Idle,
+        "the end",
+    )
+    .await;
     assert_eq!(lingering, RunStatus::Idle);
     assert_eq!(holder, None);
     assert!(second.is_ok());
@@ -419,10 +442,12 @@ async fn stopandwait_stops_a_terminal_members_lingering_process_and_awaits_its_a
     let driver = Quiet::new("claude");
     let runner = Runner::new(
         RunnerHooks {
-            branch_state: Some(Arc::new(move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
-                s.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async { Ok(RunBranchState::Ready) })
-            })),
+            branch_state: Some(Arc::new(
+                move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
+                    s.fetch_add(1, Ordering::Relaxed);
+                    Box::pin(async { Ok(RunBranchState::Ready) })
+                },
+            )),
             ..hooks()
         },
         with_driver(driver.clone()),
@@ -491,7 +516,10 @@ impl WireDriver {
     }
     fn turn(&self, problem: Option<&str>) {
         if let Some(c) = self.c() {
-            c.wire(WireDir::Out, &json!({"type": "result", "text": "ok"}).to_string());
+            c.wire(
+                WireDir::Out,
+                &json!({"type": "result", "text": "ok"}).to_string(),
+            );
             c.result(result("ok"), problem.map(String::from));
         }
     }
@@ -531,7 +559,10 @@ impl RunDriver for WireDriver {
             WireDir::In,
             &json!({"type": "user", "text": message, "env": env}).to_string(),
         );
-        ctx.wire(WireDir::Out, r#"{"type":"system","subtype":"init","session_id":"session-1"}"#);
+        ctx.wire(
+            WireDir::Out,
+            r#"{"type":"system","subtype":"init","session_id":"session-1"}"#,
+        );
         ctx.session("session-1");
         if self.auto {
             self.turn(None);
@@ -542,7 +573,10 @@ impl RunDriver for WireDriver {
     }
     fn say(&self, text: String) {
         if let Some(c) = self.c() {
-            c.wire(WireDir::In, &json!({"type": "user", "text": text}).to_string());
+            c.wire(
+                WireDir::In,
+                &json!({"type": "user", "text": text}).to_string(),
+            );
         }
         self.turn(None);
     }
@@ -566,7 +600,12 @@ fn disk() -> Disk {
     let log = DiskRunLogger::new(DiskRunLoggerOpts {
         dir: Some(dir.clone()),
         env: Some(Arc::new(Vec::new)),
-        applied_file: Some(root.path().join("absent-applied").to_string_lossy().into_owned()),
+        applied_file: Some(
+            root.path()
+                .join("absent-applied")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         ..Default::default()
     });
     Disk {
@@ -620,23 +659,45 @@ async fn a_job_records_argv_both_wires_and_redacted_run_env_then_keeps_its_final
     assert_eq!(wire[0]["run"], run.id.as_str());
     assert_eq!(wire[0]["repo"], "replay-repo");
     assert_eq!(wire[0]["harness"], "claude");
-    let argv: Vec<&str> = wire[0]["argv"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let argv: Vec<&str> = wire[0]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     assert!(argv.contains(&"claude") && argv.contains(&"-p"));
     let incoming = wire[1]["line"].as_str().unwrap();
     assert!(incoming.contains(r#""CANOPY_BACKEND":"<redacted:CANOPY_BACKEND>""#));
     assert!(incoming.contains(r#""CANOPY_REPLAY":"<redacted:CANOPY_REPLAY>""#));
     assert_eq!(wire[2]["session_id"], "session-1");
     let n = wire.len();
-    assert_eq!(wire[n - 2], json!({"type": "final", "text": "after result"}));
-    assert_eq!((wire[n - 1]["canopy"].as_str(), wire[n - 1]["status"].as_str()), (Some("end"), Some("done")));
+    assert_eq!(
+        wire[n - 2],
+        json!({"type": "final", "text": "after result"})
+    );
+    assert_eq!(
+        (
+            wire[n - 1]["canopy"].as_str(),
+            wire[n - 1]["status"].as_str()
+        ),
+        (Some("end"), Some("done"))
+    );
     let kept = read_kept_run(&d.dir, &run.id).unwrap();
-    assert_eq!((kept.status, kept.session.as_deref()), (RunStatus::Done, Some("session-1")));
+    assert_eq!(
+        (kept.status, kept.session.as_deref()),
+        (RunStatus::Done, Some("session-1"))
+    );
     assert_eq!(kept.result.unwrap().text, "ok");
-    assert!(!runner.get(&run.id).unwrap().steps.iter().any(|s| s.text.as_deref().is_some_and(|t| t.starts_with("transcript stopped:"))));
+    assert!(!runner.get(&run.id).unwrap().steps.iter().any(|s| {
+        s.text
+            .as_deref()
+            .is_some_and(|t| t.starts_with("transcript stopped:"))
+    }));
 }
 
 #[tokio::test]
-async fn a_terminal_result_keeps_collecting_protocol_until_actual_exit_and_preserves_final_branch_attribution() {
+async fn a_terminal_result_keeps_collecting_protocol_until_actual_exit_and_preserves_final_branch_attribution()
+ {
     let d = disk();
     let driver = WireDriver::new(false);
     let reads = Arc::new(AtomicUsize::new(0));
@@ -646,11 +707,19 @@ async fn a_terminal_result_keeps_collecting_protocol_until_actual_exit_and_prese
     let runner = Runner::new(
         RunnerHooks {
             on_change: Arc::new(move |r: &Run| ch.lock().unwrap().push(r.clone())),
-            branch_state: Some(Arc::new(move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
-                rd.fetch_add(1, Ordering::Relaxed);
-                let ready = ae.load(Ordering::Relaxed) > 0;
-                Box::pin(async move { Ok(if ready { RunBranchState::Ready } else { RunBranchState::Working }) })
-            })),
+            branch_state: Some(Arc::new(
+                move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
+                    rd.fetch_add(1, Ordering::Relaxed);
+                    let ready = ae.load(Ordering::Relaxed) > 0;
+                    Box::pin(async move {
+                        Ok(if ready {
+                            RunBranchState::Ready
+                        } else {
+                            RunBranchState::Working
+                        })
+                    })
+                },
+            )),
             ..hooks()
         },
         logged(driver.clone(), &d.log),
@@ -669,8 +738,14 @@ async fn a_terminal_result_keeps_collecting_protocol_until_actual_exit_and_prese
     let run = runner.start(a).unwrap();
     {
         let first = &changes.lock().unwrap()[0];
-        assert_eq!((first.group.as_deref(), first.priority.as_deref()), (Some("batch-route"), Some("low")));
-        assert_eq!(first.branch.as_ref().unwrap().group.as_deref(), Some("batch-route"));
+        assert_eq!(
+            (first.group.as_deref(), first.priority.as_deref()),
+            (Some("batch-route"), Some("low"))
+        );
+        assert_eq!(
+            first.branch.as_ref().unwrap().group.as_deref(),
+            Some("batch-route")
+        );
     }
     driver.turn(None);
     assert_eq!(runner.get(&run.id).unwrap().status, RunStatus::Done);
@@ -680,25 +755,41 @@ async fn a_terminal_result_keeps_collecting_protocol_until_actual_exit_and_prese
     after_exit.store(1, Ordering::Relaxed);
     driver.exit();
     let wire = lines(&d.dir, &run.id).await;
-    let argv: Vec<&str> = wire[0]["argv"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let argv: Vec<&str> = wire[0]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     let at = argv.iter().position(|a| *a == "--resume").unwrap();
     assert_eq!(argv[at + 1], "resume-fixture");
     let n = wire.len();
     assert_eq!(wire[n - 2]["type"], "final");
     assert_eq!(wire[n - 1]["canopy"], "end");
     let kept = read_kept_run(&d.dir, &run.id).unwrap();
-    assert_eq!((kept.group.as_deref(), kept.priority.as_deref()), (Some("batch-route"), Some("low")));
+    assert_eq!(
+        (kept.group.as_deref(), kept.priority.as_deref()),
+        (Some("batch-route"), Some("low"))
+    );
     let kb = kept.branch.unwrap();
-    assert_eq!((kb.group.as_deref(), kb.state), (Some("batch-route"), RunBranchState::Ready));
+    assert_eq!(
+        (kb.group.as_deref(), kb.state),
+        (Some("batch-route"), RunBranchState::Ready)
+    );
     assert_eq!(kept.outcome, Some(Outcome::Changed));
     assert_eq!(reads.load(Ordering::Relaxed), 1);
     driver.exit();
-    let ends = lines(&d.dir, &run.id).await.into_iter().filter(|l| l["canopy"] == "end").count();
+    let ends = lines(&d.dir, &run.id)
+        .await
+        .into_iter()
+        .filter(|l| l["canopy"] == "end")
+        .count();
     assert_eq!(ends, 1);
 }
 
 #[tokio::test]
-async fn stopandwait_waits_for_a_terminal_drivers_actual_exit_without_cycling_through_log_settlement() {
+async fn stopandwait_waits_for_a_terminal_drivers_actual_exit_without_cycling_through_log_settlement()
+ {
     let d = disk();
     let driver = WireDriver::slow();
     let runner = Runner::new(hooks(), logged(driver.clone(), &d.log));
@@ -717,7 +808,10 @@ async fn stopandwait_waits_for_a_terminal_drivers_actual_exit_without_cycling_th
     stopping.await.unwrap();
     assert_eq!(returned.load(Ordering::Relaxed), 1);
     let last = lines(&d.dir, &run.id).await.pop().unwrap();
-    assert_eq!((last["canopy"].as_str(), last["status"].as_str()), (Some("end"), Some("done")));
+    assert_eq!(
+        (last["canopy"].as_str(), last["status"].as_str()),
+        (Some("end"), Some("done"))
+    );
 }
 
 #[tokio::test]
@@ -743,7 +837,10 @@ async fn an_empty_chat_and_a_failed_branch_prepare_settle_without_starting_a_pro
     let runner = Runner::new(hooks(), logged(driver.clone(), &d.log));
     let chat = runner.start(args(&log_repo(), "chat", "")).unwrap();
     runner.stop(&chat.id, Some("by the sweep")).unwrap();
-    assert_eq!(lines(&d.dir, &chat.id).await.last().unwrap()["status"], "done");
+    assert_eq!(
+        lines(&d.dir, &chat.id).await.last().unwrap()["status"],
+        "done"
+    );
     let steps: Vec<(StepKind, Option<String>)> = runner
         .get(&chat.id)
         .unwrap()
@@ -751,13 +848,21 @@ async fn an_empty_chat_and_a_failed_branch_prepare_settle_without_starting_a_pro
         .into_iter()
         .map(|s| (s.kind, s.text))
         .collect();
-    assert_eq!(steps, vec![(StepKind::Note, Some("ended by the sweep".into()))]);
+    assert_eq!(
+        steps,
+        vec![(StepKind::Note, Some("ended by the sweep".into()))]
+    );
     let mut a = args(&log_repo(), "ask", "inspect");
     let mut b = branch_of("setup");
-    b.prepare = Some(Box::new(|_say| Box::pin(async { Err("fixture setup error".to_string()) })));
+    b.prepare = Some(Box::new(|_say| {
+        Box::pin(async { Err("fixture setup error".to_string()) })
+    }));
     a.branch = Some(b);
     let failed = runner.start(a).unwrap();
-    assert_eq!(lines(&d.dir, &failed.id).await.last().unwrap()["status"], "failed");
+    assert_eq!(
+        lines(&d.dir, &failed.id).await.last().unwrap()["status"],
+        "failed"
+    );
     assert_eq!(driver.starts.load(Ordering::Relaxed), 0);
 }
 
@@ -774,11 +879,19 @@ async fn deferred_preparation(logging: bool) {
     };
     let runner = Runner::new(
         RunnerHooks {
-            branch_state: Some(Arc::new(move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
-                let ready = p.load(Ordering::Relaxed) > 0;
-                rd.lock().unwrap().push(ready);
-                Box::pin(async move { Ok(if ready { RunBranchState::Ready } else { RunBranchState::Nothing }) })
-            })),
+            branch_state: Some(Arc::new(
+                move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
+                    let ready = p.load(Ordering::Relaxed) > 0;
+                    rd.lock().unwrap().push(ready);
+                    Box::pin(async move {
+                        Ok(if ready {
+                            RunBranchState::Ready
+                        } else {
+                            RunBranchState::Nothing
+                        })
+                    })
+                },
+            )),
             ..hooks()
         },
         opts,
@@ -811,7 +924,10 @@ async fn deferred_preparation(logging: bool) {
         assert!(reads.lock().unwrap().is_empty());
     } else {
         assert_eq!(*reads.lock().unwrap(), vec![false]);
-        assert_eq!(runner.get(&run.id).unwrap().branch.unwrap().state, RunBranchState::Nothing);
+        assert_eq!(
+            runner.get(&run.id).unwrap().branch.unwrap().state,
+            RunBranchState::Nothing
+        );
     }
     let _ = tx.send(());
     stopping.await.unwrap();
@@ -822,12 +938,26 @@ async fn deferred_preparation(logging: bool) {
     assert_eq!(now.branch.unwrap().state, RunBranchState::Ready);
     assert_eq!(now.outcome, Some(Outcome::Changed));
     if logging {
-        until(|| read_kept_run(&d.dir, &run.id).is_some_and(|k| k.branch.is_some_and(|b| b.state == RunBranchState::Ready)), "the kept record").await;
+        until(
+            || {
+                read_kept_run(&d.dir, &run.id)
+                    .is_some_and(|k| k.branch.is_some_and(|b| b.state == RunBranchState::Ready))
+            },
+            "the kept record",
+        )
+        .await;
         let kept = read_kept_run(&d.dir, &run.id).unwrap();
         assert_eq!(kept.status, RunStatus::Stopped);
         assert_eq!(kept.outcome, Some(Outcome::Changed));
-        assert!(kept.steps.iter().any(|s| s.text.as_deref() == Some("late preparation note")));
-        assert_eq!(lines(&d.dir, &run.id).await.last().unwrap()["status"], "stopped");
+        assert!(
+            kept.steps
+                .iter()
+                .any(|s| s.text.as_deref() == Some("late preparation note"))
+        );
+        assert_eq!(
+            lines(&d.dir, &run.id).await.last().unwrap()["status"],
+            "stopped"
+        );
     }
 }
 
@@ -849,7 +979,10 @@ async fn a_limited_job_keeps_its_limited_status_after_driver_exit() {
     let run = runner.start(args(&log_repo(), "ask", "inspect")).unwrap();
     driver.turn(Some("usage limit reached"));
     driver.exit();
-    assert_eq!(lines(&d.dir, &run.id).await.last().unwrap()["status"], "limited");
+    assert_eq!(
+        lines(&d.dir, &run.id).await.last().unwrap()["status"],
+        "limited"
+    );
     let kept = read_kept_run(&d.dir, &run.id).unwrap();
     assert_eq!(kept.status, RunStatus::Limited);
     assert_eq!(kept.limited.unwrap().text, "usage limit reached");
@@ -858,7 +991,11 @@ async fn a_limited_job_keeps_its_limited_status_after_driver_exit() {
 fn transcript_notes(run: &Run) -> usize {
     run.steps
         .iter()
-        .filter(|s| s.text.as_deref().is_some_and(|t| t.starts_with("transcript stopped:")))
+        .filter(|s| {
+            s.text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("transcript stopped:"))
+        })
         .count()
 }
 
@@ -884,7 +1021,13 @@ async fn a_real_disk_open_failure_records_one_note_and_never_blocks_startup() {
 struct Failing(bool);
 
 impl RunLogger for Failing {
-    fn open(&self, _run: &Run, _argv: &[String], _env: &[(String, String)], on_error: OnError) -> Option<Arc<RunLog>> {
+    fn open(
+        &self,
+        _run: &Run,
+        _argv: &[String],
+        _env: &[(String, String)],
+        on_error: OnError,
+    ) -> Option<Arc<RunLog>> {
         if self.0 {
             on_error("synthetic open error".into());
         } else {
@@ -912,7 +1055,13 @@ async fn a_throwing_logger_and_repeated_synchronous_error_callbacks_produce_one_
 async fn a_branch_startup_hint_stays_first_when_its_logger_fails_synchronously() {
     struct OpenFails;
     impl RunLogger for OpenFails {
-        fn open(&self, _: &Run, _: &[String], _: &[(String, String)], on_error: OnError) -> Option<Arc<RunLog>> {
+        fn open(
+            &self,
+            _: &Run,
+            _: &[String],
+            _: &[(String, String)],
+            on_error: OnError,
+        ) -> Option<Arc<RunLog>> {
             on_error("synthetic open failure".into());
             None
         }
@@ -931,7 +1080,13 @@ async fn a_branch_startup_hint_stays_first_when_its_logger_fails_synchronously()
     let run = runner.start(a).unwrap();
     runner.stop_and_wait(&run.id).await;
     let now = runner.get(&run.id).unwrap();
-    let notes: Vec<String> = now.steps.iter().filter(|s| s.kind == StepKind::Note).filter_map(|s| s.text.clone()).take(3).collect();
+    let notes: Vec<String> = now
+        .steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Note)
+        .filter_map(|s| s.text.clone())
+        .take(3)
+        .collect();
     assert_eq!(
         notes,
         vec![
@@ -969,7 +1124,9 @@ async fn shutdown_drains(how: &str) {
         runner.dismiss(&run.id).unwrap();
     } else {
         for _ in 0..62 {
-            runner.start(args(&log_repo(), "ask", "another finished run")).unwrap();
+            runner
+                .start(args(&log_repo(), "ask", "another finished run"))
+                .unwrap();
         }
     }
     assert!(runner.get(&run.id).is_none());
@@ -1010,9 +1167,11 @@ async fn pending_transcript_retention_holds_both_id_and_branch_origin_until_stor
     let driver = WireDriver::new(false);
     let runner = Runner::new(
         RunnerHooks {
-            branch_state: Some(Arc::new(|_r: Run| -> BoxFut<Result<RunBranchState, String>> {
-                Box::pin(async { Ok(RunBranchState::Nothing) })
-            })),
+            branch_state: Some(Arc::new(
+                |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
+                    Box::pin(async { Ok(RunBranchState::Nothing) })
+                },
+            )),
             ..hooks()
         },
         logged(driver.clone(), &d.log),
@@ -1024,7 +1183,9 @@ async fn pending_transcript_retention_holds_both_id_and_branch_origin_until_stor
     let run = runner.start(a).unwrap();
     driver.turn(None);
     runner.dismiss(&run.id).unwrap();
-    let want: std::collections::HashSet<String> = [run.id.clone(), "branch-origin".into()].into_iter().collect();
+    let want: std::collections::HashSet<String> = [run.id.clone(), "branch-origin".into()]
+        .into_iter()
+        .collect();
     assert_eq!(runner.pending_log_holds(), want);
     driver.exit();
     assert_eq!(runner.pending_log_holds(), want);
@@ -1073,8 +1234,16 @@ fn fr_043_startargv_follows_each_harness_and_stage_settings() {
     for want in ["claude", "-p", "--resume", "fixture-session"] {
         assert!(argv.contains(&want.to_string()));
     }
-    let staged = start_argv("claude", &drive_spec(&spec("ask")), &agent_with("yolo", json!(false)), true);
-    let at = staged.iter().position(|a| a == "--setting-sources").unwrap();
+    let staged = start_argv(
+        "claude",
+        &drive_spec(&spec("ask")),
+        &agent_with("yolo", json!(false)),
+        true,
+    );
+    let at = staged
+        .iter()
+        .position(|a| a == "--setting-sources")
+        .unwrap();
     assert_eq!(staged[at + 1], "user");
 }
 
@@ -1134,7 +1303,8 @@ fn startargv_puts_fork_session_after_resume_for_a_fork() {
 }
 
 #[tokio::test]
-async fn a_branch_starts_fork_reaches_the_drivers_spec_with_its_resume_and_the_run_carries_forkof() {
+async fn a_branch_starts_fork_reaches_the_drivers_spec_with_its_resume_and_the_run_carries_forkof()
+{
     let driver = Arc::new(SpecDriver::default());
     let runner = Runner::new(hooks(), with_driver(driver.clone()));
     let r = repo("fork-repo", "/owned/fork-repo");
@@ -1151,7 +1321,10 @@ async fn a_branch_starts_fork_reaches_the_drivers_spec_with_its_resume_and_the_r
         how: "cut".into(),
     });
     let run = runner.start(a).unwrap();
-    assert_eq!(*driver.specs.lock().unwrap(), vec![(Some("sess-1".to_string()), true)]);
+    assert_eq!(
+        *driver.specs.lock().unwrap(),
+        vec![(Some("sess-1".to_string()), true)]
+    );
     assert_eq!(
         serde_json::to_value(run.fork_of).unwrap(),
         json!({"run": "ab12cd34", "step": "s2", "at": 2, "how": "cut"})
@@ -1164,7 +1337,10 @@ async fn a_branch_starts_fork_reaches_the_drivers_spec_with_its_resume_and_the_r
     b.message = Some("go on".into());
     a.branch = Some(b);
     other.start(a).unwrap();
-    assert_eq!(*plain.specs.lock().unwrap(), vec![(Some("sess-1".to_string()), false)]);
+    assert_eq!(
+        *plain.specs.lock().unwrap(),
+        vec![(Some("sess-1".to_string()), false)]
+    );
 }
 
 #[tokio::test]
@@ -1179,10 +1355,12 @@ async fn the_cleanup_hook_runs_once_the_run_has_ended_and_a_throw_in_it_is_swall
                     o.push("done".into());
                 }
             }),
-            branch_state: Some(Arc::new(move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
-                o2.lock().unwrap().push("settle".into());
-                Box::pin(async { Ok(RunBranchState::Nothing) })
-            })),
+            branch_state: Some(Arc::new(
+                move |_r: Run| -> BoxFut<Result<RunBranchState, String>> {
+                    o2.lock().unwrap().push("settle".into());
+                    Box::pin(async { Ok(RunBranchState::Nothing) })
+                },
+            )),
             ..hooks()
         },
         with_driver(Arc::new(SpecDriver::default())),
@@ -1197,7 +1375,11 @@ async fn the_cleanup_hook_runs_once_the_run_has_ended_and_a_throw_in_it_is_swall
         })
     }));
     runner.start(a).unwrap();
-    until(|| order.lock().unwrap().contains(&"settle".to_string()), "the settle").await;
+    until(
+        || order.lock().unwrap().contains(&"settle".to_string()),
+        "the settle",
+    )
+    .await;
     assert_eq!(*order.lock().unwrap(), vec!["done", "cleanup", "settle"]);
 }
 
@@ -1229,13 +1411,19 @@ async fn a_child_takes_its_parent_and_the_next_depth_a_coordinators_card_keeps_d
     let parent = parent_of(&runner, spec("ask"));
     assert_eq!(parent.depth, None);
     let kid = child(&runner, &parent.id, 1).unwrap();
-    assert_eq!((kid.parent.as_deref(), kid.depth), (Some(parent.id.as_str()), Some(1)));
+    assert_eq!(
+        (kid.parent.as_deref(), kid.depth),
+        (Some(parent.id.as_str()), Some(1))
+    );
     let mut a = args(&app(), "ask", "a card");
     a.by = Some("coordinator".into());
     a.branch = Some(branch_of("card"));
     a.extras.parent = Some("coord123".into());
     let card = runner.start(a).unwrap();
-    assert_eq!((card.parent.as_deref(), card.depth), (Some("coord123"), None));
+    assert_eq!(
+        (card.parent.as_deref(), card.depth),
+        (Some("coord123"), None)
+    );
 }
 
 #[tokio::test]
@@ -1243,17 +1431,35 @@ async fn a_child_at_run_depth_is_refused_however_it_is_asked() {
     let runner = quiet_runner();
     let parent = parent_of(&runner, spec("ask"));
     let kid = child(&runner, &parent.id, 1).unwrap();
-    assert!(matches!(child(&runner, &kid.id, 2), Err(RunError::ChildRefused(_))));
-    assert!(runner.child_refusal(Some(&kid.id)).unwrap().contains("a child does not start children"));
+    assert!(matches!(
+        child(&runner, &kid.id, 2),
+        Err(RunError::ChildRefused(_))
+    ));
+    assert!(
+        runner
+            .child_refusal(Some(&kid.id))
+            .unwrap()
+            .contains("a child does not start children")
+    );
 }
 
 #[tokio::test]
 async fn the_fourth_live_child_is_refused_and_an_ended_one_gives_its_place_back() {
     let runner = quiet_runner();
     let parent = runner.start(args(&app(), "chat", "")).unwrap();
-    let kids: Vec<Run> = (1..=3).map(|n| child(&runner, &parent.id, n).unwrap()).collect();
-    assert!(kids.iter().all(|k| k.parent.as_deref() == Some(parent.id.as_str())));
-    assert!(child(&runner, &parent.id, 4).unwrap_err().message().contains("3 children going"));
+    let kids: Vec<Run> = (1..=3)
+        .map(|n| child(&runner, &parent.id, n).unwrap())
+        .collect();
+    assert!(
+        kids.iter()
+            .all(|k| k.parent.as_deref() == Some(parent.id.as_str()))
+    );
+    assert!(
+        child(&runner, &parent.id, 4)
+            .unwrap_err()
+            .message()
+            .contains("3 children going")
+    );
     runner.ctx(&kids[0].id).unwrap().lock().run.status = RunStatus::Done;
     assert_eq!(runner.child_refusal(Some(&parent.id)), None);
 }
@@ -1265,8 +1471,18 @@ async fn an_unattended_run_and_a_run_that_is_gone_are_refused_a_child() {
     s.unattended = Some("no one answers".into());
     let parent = parent_of(&runner, s);
     assert!(parent.unattended);
-    assert!(child(&runner, &parent.id, 1).unwrap_err().message().contains("unattended"));
-    assert!(child(&runner, "nope", 2).unwrap_err().message().contains("gone"));
+    assert!(
+        child(&runner, &parent.id, 1)
+            .unwrap_err()
+            .message()
+            .contains("unattended")
+    );
+    assert!(
+        child(&runner, "nope", 2)
+            .unwrap_err()
+            .message()
+            .contains("gone")
+    );
 }
 
 #[tokio::test]
@@ -1277,7 +1493,10 @@ async fn a_fix_of_a_child_keeps_its_depth_and_takes_no_check() {
     a.extras.parent = Some("gone1234".into());
     a.extras.depth = Some(1);
     let fix = runner.start(a).unwrap();
-    assert_eq!((fix.parent.as_deref(), fix.depth), (Some("gone1234"), Some(1)));
+    assert_eq!(
+        (fix.parent.as_deref(), fix.depth),
+        (Some("gone1234"), Some(1))
+    );
 }
 
 #[tokio::test]
@@ -1297,7 +1516,8 @@ async fn a_start_with_the_file_reaches_the_driver_and_marks_the_run_one_without_
 }
 
 #[tokio::test]
-async fn a_loadouts_settings_file_servers_and_equip_reach_the_driver_and_the_run_its_mcp_json_alone_is_not_canopys_tools() {
+async fn a_loadouts_settings_file_servers_and_equip_reach_the_driver_and_the_run_its_mcp_json_alone_is_not_canopys_tools()
+ {
     let driver = Quiet::new("claude");
     let runner = Runner::new(hooks(), with_driver(driver.clone()));
     let equip = RunEquip {

@@ -279,9 +279,16 @@ fn harness_of(s: &Value) -> &str {
 }
 
 /// `settle`: what a pick names, or why it names nothing a role can use.
-fn settle(profiles: &Map<String, Value>, role: &str, pick: &Value) -> Result<(Value, Option<String>), (String, Option<String>)> {
+fn settle(
+    profiles: &Map<String, Value>,
+    role: &str,
+    pick: &Value,
+) -> Result<(Value, Option<String>), (String, Option<String>)> {
     if let Some(name) = pick.get("profile").and_then(Value::as_str) {
-        let s = profiles.get(name).cloned().or_else(|| (name == DEFAULT_PROFILE).then(default_agent));
+        let s = profiles
+            .get(name)
+            .cloned()
+            .or_else(|| (name == DEFAULT_PROFILE).then(default_agent));
         let Some(s) = s else {
             return Err((format!("no profile named {name}"), Some(name.to_string())));
         };
@@ -297,16 +304,35 @@ fn settle(profiles: &Map<String, Value>, role: &str, pick: &Value) -> Result<(Va
 }
 
 /// `layers`: the routed layers for a repo and role, in order.
-fn layers(r: &Routing, profiles: &Map<String, Value>, path: &str, role: &str, scope: Option<&AgentScope>) -> Vec<(String, Value)> {
+fn layers(
+    r: &Routing,
+    profiles: &Map<String, Value>,
+    path: &str,
+    role: &str,
+    scope: Option<&AgentScope>,
+) -> Vec<(String, Value)> {
     let repo = r.repos.get(path);
     let mut out: Vec<(String, Value)> = vec![];
     if let Some(sc) = scope
         && is_agent_scope_name(&sc.name)
-        && ((sc.kind == "workflow" && (role == "flow" || role == "job")) || (sc.kind == "task" && role == "job"))
+        && ((sc.kind == "workflow" && (role == "flow" || role == "job"))
+            || (sc.kind == "task" && role == "job"))
     {
-        let key = if sc.kind == "workflow" { "workflows" } else { "tasks" };
-        let local = repo.and_then(|x| x.get(key)).and_then(|x| x.get(&sc.name)).cloned();
-        let global = if key == "workflows" { r.workflows.get(&sc.name) } else { r.tasks.get(&sc.name) }.cloned();
+        let key = if sc.kind == "workflow" {
+            "workflows"
+        } else {
+            "tasks"
+        };
+        let local = repo
+            .and_then(|x| x.get(key))
+            .and_then(|x| x.get(&sc.name))
+            .cloned();
+        let global = if key == "workflows" {
+            r.workflows.get(&sc.name)
+        } else {
+            r.tasks.get(&sc.name)
+        }
+        .cloned();
         let (local_layer, global_layer) = if sc.kind == "workflow" {
             ("repo-workflow", "workflow")
         } else {
@@ -319,7 +345,11 @@ fn layers(r: &Routing, profiles: &Map<String, Value>, path: &str, role: &str, sc
             out.push((global_layer.into(), g));
         }
         if sc.kind == "workflow" && role == "job" {
-            if let Some(l) = repo.and_then(|x| x.get("tasks")).and_then(|x| x.get("ask")).cloned() {
+            if let Some(l) = repo
+                .and_then(|x| x.get("tasks"))
+                .and_then(|x| x.get("ask"))
+                .cloned()
+            {
                 out.push(("repo-task".into(), l));
             }
             if let Some(t) = r.tasks.get("ask").cloned() {
@@ -327,7 +357,11 @@ fn layers(r: &Routing, profiles: &Map<String, Value>, path: &str, role: &str, sc
             }
         }
     }
-    if let Some(rr) = repo.and_then(|x| x.get("roles")).and_then(|x| x.get(role)).cloned() {
+    if let Some(rr) = repo
+        .and_then(|x| x.get("roles"))
+        .and_then(|x| x.get(role))
+        .cloned()
+    {
         out.push(("repo-role".into(), rr));
     }
     if let Some(all) = repo.and_then(|x| x.get("all")).cloned() {
@@ -344,11 +378,24 @@ fn layers(r: &Routing, profiles: &Map<String, Value>, path: &str, role: &str, sc
 
 /// `routed`: the layers' resolution with no launch pick; with `only_claude`
 /// a layer naming another harness is passed over.
-fn routed(r: &Routing, profiles: &Map<String, Value>, path: &str, role: &str, skipped: &mut Vec<Value>, scope: Option<&AgentScope>, only_claude: Option<&str>) -> ResolvedAgent {
+fn routed(
+    r: &Routing,
+    profiles: &Map<String, Value>,
+    path: &str,
+    role: &str,
+    skipped: &mut Vec<Value>,
+    scope: Option<&AgentScope>,
+    only_claude: Option<&str>,
+) -> ResolvedAgent {
     for (from, pick) in layers(r, profiles, path, role, scope) {
         match settle(profiles, role, &pick) {
             Ok((s, profile)) if only_claude.is_none_or(|_| harness_of(&s) == "claude") => {
-                return ResolvedAgent { settings: s, from, profile, skipped: vec![] };
+                return ResolvedAgent {
+                    settings: s,
+                    from,
+                    profile,
+                    skipped: vec![],
+                };
             }
             Ok((s, profile)) => {
                 let why = format!("runs {}; {}", harness_of(&s), only_claude.unwrap_or(""));
@@ -367,7 +414,12 @@ fn routed(r: &Routing, profiles: &Map<String, Value>, path: &str, role: &str, sk
             }
         }
     }
-    ResolvedAgent { settings: default_agent(), from: "builtin".into(), profile: None, skipped: vec![] }
+    ResolvedAgent {
+        settings: default_agent(),
+        from: "builtin".into(),
+        profile: None,
+        skipped: vec![],
+    }
 }
 
 /// `claudeOnlyTask`: why a task's job runs on Claude Code whatever its route.
@@ -378,7 +430,13 @@ pub fn claude_only_task(role: &str, scope: Option<&AgentScope>) -> Option<&'stat
 
 /// `resolveAgent`: the settings a repo gets for a role, where they came
 /// from, and what was passed over. `forSuggest` and `forCoordinate` apply.
-pub fn resolve_agent(r: &Routing, path: &str, role: &str, explicit: Option<&LaunchPick>, scope: Option<&AgentScope>) -> ResolvedAgent {
+pub fn resolve_agent(
+    r: &Routing,
+    path: &str,
+    role: &str,
+    explicit: Option<&LaunchPick>,
+    scope: Option<&AgentScope>,
+) -> ResolvedAgent {
     let profiles = with_default_profile(&r.profiles);
     let mut skipped: Vec<Value> = vec![];
     let done = |mut out: ResolvedAgent, skipped: Vec<Value>| -> ResolvedAgent {
@@ -391,19 +449,33 @@ pub fn resolve_agent(r: &Routing, path: &str, role: &str, explicit: Option<&Laun
                 s["provider"] = p;
             }
             out.settings = s;
-        } else if role == "coordinate" && out.settings.get("effort").and_then(Value::as_str) == Some("default") {
+        } else if role == "coordinate"
+            && out.settings.get("effort").and_then(Value::as_str) == Some("default")
+        {
             out.settings["effort"] = json!("low");
         }
         out.skipped = skipped;
         out
     };
     match explicit {
-        Some(LaunchPick::Profile(name)) => match settle(&profiles, role, &json!({ "profile": name })) {
-            Ok((s, _)) => {
-                return done(ResolvedAgent { settings: s, from: "explicit".into(), profile: Some(name.clone()), skipped: vec![] }, skipped);
+        Some(LaunchPick::Profile(name)) => {
+            match settle(&profiles, role, &json!({ "profile": name })) {
+                Ok((s, _)) => {
+                    return done(
+                        ResolvedAgent {
+                            settings: s,
+                            from: "explicit".into(),
+                            profile: Some(name.clone()),
+                            skipped: vec![],
+                        },
+                        skipped,
+                    );
+                }
+                Err((why, _)) => {
+                    skipped.push(json!({ "from": "explicit", "why": why, "profile": name }))
+                }
             }
-            Err((why, _)) => skipped.push(json!({ "from": "explicit", "why": why, "profile": name })),
-        },
+        }
         Some(LaunchPick::Harness(h)) => {
             if !role_takes(role, h) {
                 skipped.push(json!({ "from": "explicit", "why": role_refusal(role, h) }));
@@ -412,10 +484,21 @@ pub fn resolve_agent(r: &Routing, path: &str, role: &str, explicit: Option<&Laun
                     if let Ok((s, profile)) = settle(&profiles, role, &pick)
                         && harness_of(&s) == h
                     {
-                        return done(ResolvedAgent { settings: s, from: "explicit".into(), profile, skipped: vec![] }, skipped);
+                        return done(
+                            ResolvedAgent {
+                                settings: s,
+                                from: "explicit".into(),
+                                profile,
+                                skipped: vec![],
+                            },
+                            skipped,
+                        );
                     }
                 }
-                let mut first: Vec<(&String, &Value)> = profiles.iter().filter(|(_, s)| harness_of(s) == h).collect();
+                let mut first: Vec<(&String, &Value)> = profiles
+                    .iter()
+                    .filter(|(_, s)| harness_of(s) == h)
+                    .collect();
                 first.sort_by(|(a, _), (b, _)| {
                     if a.as_str() == DEFAULT_PROFILE {
                         std::cmp::Ordering::Less
@@ -426,11 +509,27 @@ pub fn resolve_agent(r: &Routing, path: &str, role: &str, explicit: Option<&Laun
                     }
                 });
                 if let Some((name, s)) = first.first() {
-                    return done(ResolvedAgent { settings: (*s).clone(), from: "explicit".into(), profile: Some((*name).clone()), skipped: vec![] }, skipped);
+                    return done(
+                        ResolvedAgent {
+                            settings: (*s).clone(),
+                            from: "explicit".into(),
+                            profile: Some((*name).clone()),
+                            skipped: vec![],
+                        },
+                        skipped,
+                    );
                 }
                 let mut s = default_agent();
                 s["harness"] = json!(h);
-                return done(ResolvedAgent { settings: s, from: "explicit".into(), profile: None, skipped: vec![] }, skipped);
+                return done(
+                    ResolvedAgent {
+                        settings: s,
+                        from: "explicit".into(),
+                        profile: None,
+                        skipped: vec![],
+                    },
+                    skipped,
+                );
             }
         }
         None => {}
@@ -441,7 +540,13 @@ pub fn resolve_agent(r: &Routing, path: &str, role: &str, explicit: Option<&Laun
 }
 
 /// `resolveClaude`: the route for work only Claude Code can do.
-pub fn resolve_claude(r: &Routing, path: &str, role: &str, why: &str, scope: Option<&AgentScope>) -> ResolvedAgent {
+pub fn resolve_claude(
+    r: &Routing,
+    path: &str,
+    role: &str,
+    why: &str,
+    scope: Option<&AgentScope>,
+) -> ResolvedAgent {
     let profiles = with_default_profile(&r.profiles);
     let mut skipped: Vec<Value> = vec![];
     let mut out = routed(r, &profiles, path, role, &mut skipped, scope, Some(why));

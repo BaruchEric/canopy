@@ -20,12 +20,15 @@ fn agent(yolo: bool) -> Value {
     json!({"harness": "claude", "model": "default", "effort": "default", "yolo": yolo, "extra": ""})
 }
 
+type OnWire = Arc<dyn Fn(&Run, &str) + Send + Sync>;
+type Seen = (Option<String>, Option<String>);
+
 #[derive(Default)]
 struct Opts {
     chat: Option<bool>,
     unattended: Option<String>,
     spawn: Option<SpawnFn>,
-    on_wire: Option<Arc<dyn Fn(&Run, &str) + Send + Sync>>,
+    on_wire: Option<OnWire>,
     held_grace_ms: Option<u64>,
     steer_grace_ms: Option<u64>,
     request_ms: Option<u64>,
@@ -1447,8 +1450,7 @@ async fn wire_includes_non_json_stdout_and_a_final_unterminated_result() {
         json!({"type": "result", "subtype": "success", "result": "tail é", "num_turns": 1})
             .to_string();
     let bytes = format!("  chatter  \n{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"tail-session\"}}\n{result}").into_bytes();
-    let before: Arc<StdMutex<Vec<(Option<String>, Option<String>)>>> =
-        Arc::new(StdMutex::new(vec![]));
+    let before: Arc<StdMutex<Vec<Seen>>> = Arc::new(StdMutex::new(vec![]));
     let b = before.clone();
     let h = drive(
         "job",

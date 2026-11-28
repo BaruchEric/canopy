@@ -173,7 +173,12 @@ impl Runs {
         let logger = self.logger.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(privacy) = logger.current_secrets(&[]) {
-                canopy_core::runlog::close_open(&dir, &|_id: &str| None, &privacy, canopy_core::types::now_ms());
+                canopy_core::runlog::close_open(
+                    &dir,
+                    &|_id: &str| None,
+                    &privacy,
+                    canopy_core::types::now_ms(),
+                );
             }
         })
         .await;
@@ -222,7 +227,11 @@ pub fn status_hook(
 /// Bun server holds no run that this one does not.
 fn hubs_quiet(config_dir: &str) -> bool {
     let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(config_dir, sub));
-    !has("landing") && !has("landing/runs") && !has("landing/groups") && !has("flows") && !has("prs")
+    !has("landing")
+        && !has("landing/runs")
+        && !has("landing/groups")
+        && !has("flows")
+        && !has("prs")
 }
 
 fn query(uri: &Uri, key: &str) -> Option<String> {
@@ -232,17 +241,17 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
 }
 
 /// `objectBody`: a JSON object, else the Bun server's 400.
-fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Response> {
+fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Box<Response>> {
     match serde_json::from_slice::<Value>(body) {
         Ok(Value::Object(m)) => Ok(m),
-        _ => Err(refuse(400, "malformed body")),
+        _ => Err(Box::new(refuse(400, "malformed body"))),
     }
 }
 
 /// `req.json()` read as the routes that take it unchecked read it: a body
 /// that is not JSON is Bun's 500.
-fn json_body(body: &[u8]) -> Result<Value, Response> {
-    serde_json::from_slice::<Value>(body).map_err(|_| refuse(500, "Failed to parse JSON"))
+fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
+    serde_json::from_slice::<Value>(body).map_err(|_| Box::new(refuse(500, "Failed to parse JSON")))
 }
 
 fn caller_of(c: &Option<Extension<GateCaller>>) -> Option<canopy_auth::Caller> {
@@ -278,7 +287,7 @@ async fn list(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
         let mut heads = tokio::task::spawn_blocking(move || list_kept(&dir))
             .await
             .unwrap_or_default();
-        heads.sort_by(|a, b| b.ended.cmp(&a.ended));
+        heads.sort_by_key(|h| std::cmp::Reverse(h.ended));
         return ok(serde_json::to_value(heads).unwrap_or(Value::Null));
     }
     ok(serde_json::to_value(s.runs.runner.list()).unwrap_or(Value::Null))
@@ -286,7 +295,11 @@ async fn list(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
 
 /// `DELETE /api/runs?id=`.
 async fn dismiss(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
-    match s.runs.runner.dismiss(&query(&uri, "id").unwrap_or_default()) {
+    match s
+        .runs
+        .runner
+        .dismiss(&query(&uri, "id").unwrap_or_default())
+    {
         Ok(()) => ok(json!({ "ok": true })),
         Err(e) => run_error(e, false),
     }
@@ -362,7 +375,10 @@ async fn one(
                 },
             );
             (
-                [(axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    "text/markdown; charset=utf-8",
+                )],
                 text,
             )
                 .into_response()
@@ -417,24 +433,34 @@ fn is_seed_path(root: &str, path: &str) -> bool {
 /// `defaultBranch`: the branch a run's branch would be cut from.
 async fn default_branch(repo: &str) -> Option<String> {
     use canopy_core::exec::git;
-    let sym = git(repo, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).await;
+    let sym = git(
+        repo,
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .await;
     if sym.code == 0 {
         let name = canopy_core::pathx::js_trim(&sym.stdout)
             .trim_start_matches("origin/")
             .to_string();
         if !name.is_empty()
-            && git(repo, &["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")])
-                .await
-                .code
+            && git(
+                repo,
+                &["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")],
+            )
+            .await
+            .code
                 == 0
         {
             return Some(name);
         }
     }
     for name in ["main", "master"] {
-        if git(repo, &["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")])
-            .await
-            .code
+        if git(
+            repo,
+            &["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")],
+        )
+        .await
+        .code
             == 0
         {
             return Some(name.into());
@@ -472,9 +498,15 @@ fn remembered_rules(config_dir: &str) -> bool {
 
 /// Whether kit.json is there, whose defaults may hand a start a loadout.
 fn kit_present() -> bool {
-    let path = std::env::var("CANOPY_KIT").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| {
-        canopy_core::pathx::join(&std::env::var("HOME").unwrap_or_default(), ".claude/kit.json")
-    });
+    let path = std::env::var("CANOPY_KIT")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| {
+            canopy_core::pathx::join(
+                &std::env::var("HOME").unwrap_or_default(),
+                ".claude/kit.json",
+            )
+        });
     std::path::Path::new(&path).exists()
 }
 
@@ -495,7 +527,7 @@ async fn route_for(
     action: &str,
     raw: &Value,
     explicit: Option<&LaunchPick>,
-) -> Result<Routed, Response> {
+) -> Result<Routed, Box<Response>> {
     let routing = Routing::from_config(raw);
     let role = if action == "chat" { "chat" } else { "job" };
     let scope = AgentScope {
@@ -508,7 +540,7 @@ async fn route_for(
     };
     let _ = resolve_claude;
     if route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
-        return Err(part_refusal("canopy's tools for a run"));
+        return Err(Box::new(part_refusal("canopy's tools for a run")));
     }
     let harness = route
         .settings
@@ -517,7 +549,7 @@ async fn route_for(
         .unwrap_or("claude")
         .to_string();
     if action == "propose" && harness != "claude" {
-        return Err(refuse(400, "plan, then build needs Claude Code"));
+        return Err(Box::new(refuse(400, "plan, then build needs Claude Code")));
     }
     let have = s.backend();
     let installed = have
@@ -529,10 +561,13 @@ async fn route_for(
             canopy_core::backends::config_self(raw).as_deref(),
             &s.hostname,
         );
-        return Err(refuse(400, format!("{harness} is not installed on {me}")));
+        return Err(Box::new(refuse(
+            400,
+            format!("{harness} is not installed on {me}"),
+        )));
     }
     if harness != "claude" {
-        return Err(part_refusal(&format!("a run on {harness}")));
+        return Err(Box::new(part_refusal(&format!("a run on {harness}"))));
     }
     Ok(Routed {
         agent: route.settings,
@@ -564,19 +599,26 @@ pub async fn start_run(
             400,
             match clone {
                 None => format!("{} is only on the forge — clone it before run", repo.name),
-                Some(c) => format!("{} is the forge's copy — run belongs to the clone, {c}", repo.name),
+                Some(c) => format!(
+                    "{} is the forge's copy — run belongs to the clone, {c}",
+                    repo.name
+                ),
             },
         );
     }
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let action = b.get("action").and_then(Value::as_str).unwrap_or("");
     if !["ask", "chat", "propose", "coordinate"].contains(&action) {
         return refuse(400, "unknown action");
     }
-    let note = b.get("note").and_then(Value::as_str).unwrap_or("").to_string();
+    let note = b
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let boolish = |k: &str| b.get(k).is_some_and(|v| !v.is_boolean());
     if boolish("branch") {
         return refuse(400, "branch must be true or false");
@@ -601,7 +643,10 @@ pub async fn start_run(
         return refuse(400, "autoLand must be true or false");
     }
     if b.contains_key("profiles") && times == 1.0 {
-        return refuse(400, "profiles pick a group's members; a single run takes a loadout");
+        return refuse(
+            400,
+            "profiles pick a group's members; a single run takes a loadout",
+        );
     }
     if let Some(p) = b.get("profiles") {
         let fits = p.as_array().is_some_and(|a| {
@@ -649,7 +694,10 @@ pub async fn start_run(
     };
     let none = canopy_core::coordinator::NO_LOADOUT;
     if loadout.as_deref().is_some_and(|l| l != none) && times > 1.0 {
-        return refuse(400, "a loadout starts one run; a group picks a profile per member");
+        return refuse(
+            400,
+            "a loadout starts one run; a group picks a profile per member",
+        );
     }
     if loadout.as_deref().is_some_and(|l| l != none) && action == "coordinate" {
         return refuse(400, "a coordinator starts without a loadout");
@@ -670,7 +718,10 @@ pub async fn start_run(
     }
     if action == "coordinate" {
         if b.get("branch") == Some(&Value::Bool(true)) || b.get("pr") == Some(&Value::Bool(true)) {
-            return refuse(400, "a coordinator works on no branch; each of its tasks gets one");
+            return refuse(
+                400,
+                "a coordinator works on no branch; each of its tasks gets one",
+            );
         }
         return part_refusal("the coordinator");
     }
@@ -678,7 +729,10 @@ pub async fn start_run(
     if let Some(host) = &repo.host {
         return refuse(
             400,
-            format!("agent runs only work on this machine; {} is on {host}", repo.name),
+            format!(
+                "agent runs only work on this machine; {} is on {host}",
+                repo.name
+            ),
         );
     }
     let seed = is_seed_path(&s.root, &repo.path);
@@ -688,7 +742,10 @@ pub async fn start_run(
         on_branch = false;
     }
     if on_branch && seed {
-        return refuse(400, "an incubator seed's runs work in the seed, not on a branch");
+        return refuse(
+            400,
+            "an incubator seed's runs work in the seed, not on a branch",
+        );
     }
     let pr = b.get("pr") == Some(&Value::Bool(true));
     if pr && !on_branch {
@@ -727,7 +784,7 @@ pub async fn start_run(
     }
     let routed = match route_for(&s, &repo, action, &raw, None).await {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if priority.as_deref().is_some_and(|p| p != "interactive") {
         return part_refusal("the capacity governor");
@@ -767,7 +824,7 @@ async fn answer(
 ) -> Response {
     let b = match json_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let answer = b.get("answer").and_then(parse_answer);
     let (Some(id), Some(prompt), Some(answer)) = (
@@ -808,7 +865,7 @@ async fn stop(
 ) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(id) = b.get("id").and_then(Value::as_str) else {
         return refuse(400, "missing run id");
@@ -828,7 +885,7 @@ async fn say(
 ) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let (Some(id), Some(text)) = (
         b.get("id").and_then(Value::as_str),
@@ -847,7 +904,10 @@ async fn say(
             _ => false,
         };
         if !kin {
-            return refuse(403, "a run's token says only to its own parent and children");
+            return refuse(
+                403,
+                "a run's token says only to its own parent and children",
+            );
         }
     }
     match s.runs.runner.say(id, text, is_person(&caller)) {
@@ -864,7 +924,7 @@ async fn interrupt(
 ) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let id = b.get("id").and_then(Value::as_str);
     let text = b.get("text");
@@ -887,7 +947,7 @@ async fn interrupt(
 async fn name(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let (Some(id), Some(name)) = (
         b.get("id").and_then(Value::as_str),
@@ -905,7 +965,7 @@ async fn name(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respon
 async fn model(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let (Some(id), Some(model)) = (
         b.get("id").and_then(Value::as_str),
@@ -923,7 +983,7 @@ async fn model(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respo
 async fn side(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let id = b.get("id").and_then(Value::as_str).unwrap_or("");
     if !is_run_id(id) {
@@ -945,7 +1005,11 @@ async fn side(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respon
     }
     let repo = {
         let result = s.result.read().await;
-        result.repos.iter().find(|r| r.id == parent.repo_id).cloned()
+        result
+            .repos
+            .iter()
+            .find(|r| r.id == parent.repo_id)
+            .cloned()
     };
     let Some(repo) = repo else {
         return refuse(404, format!("{} is not in the last scan", parent.repo_id));
@@ -965,7 +1029,7 @@ async fn side(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respon
     let pick = LaunchPick::Harness(parent.harness.clone());
     let routed = match route_for(&s, &repo, "chat", &raw, Some(&pick)).await {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let mut agent = routed.agent;
     if let Some(m) = model.and_then(Value::as_str) {
@@ -989,7 +1053,7 @@ async fn child(
 ) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let caller = caller_of(&caller);
     let own = caller
@@ -1015,13 +1079,20 @@ async fn child(
     if let Some(r) = b.get("repo")
         && r.as_str() != Some(parent.repo_id.as_str())
     {
-        return refuse(403, format!("a child works in its parent's repo, {}", parent.repo_id));
+        return refuse(
+            403,
+            format!("a child works in its parent's repo, {}", parent.repo_id),
+        );
     }
     let action = b.get("action").cloned().unwrap_or(json!("ask"));
     if !matches!(action.as_str(), Some("ask") | Some("propose")) {
         return refuse(400, "a child's action is one of ask, propose");
     }
-    let note = b.get("note").and_then(Value::as_str).map(canopy_core::pathx::js_trim).unwrap_or("");
+    let note = b
+        .get("note")
+        .and_then(Value::as_str)
+        .map(canopy_core::pathx::js_trim)
+        .unwrap_or("");
     if note.is_empty() {
         return refuse(400, "a child's note must say what it should do");
     }
@@ -1033,10 +1104,7 @@ async fn child(
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(
-            "/api/runs",
-            get(list).delete(dismiss).fallback(not_ported),
-        )
+        .route("/api/runs", get(list).delete(dismiss).fallback(not_ported))
         .route("/api/runs/{*rest}", get(one).fallback(not_ported))
         .route("/api/runs/prune", post(prune).fallback(not_ported))
         .route("/api/runs/answer", post(answer).fallback(not_ported))

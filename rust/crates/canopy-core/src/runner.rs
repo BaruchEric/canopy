@@ -237,6 +237,10 @@ impl StartArgs {
 }
 
 pub type ChangeHook = Arc<dyn Fn(&Run) + Send + Sync>;
+pub type HeardFn = Arc<dyn Fn(&Run, &Heard) + Send + Sync>;
+pub type StageFn = Arc<dyn Fn(&Repo) -> bool + Send + Sync>;
+pub type MayFn = Arc<dyn Fn(&str, &str) -> Decision + Send + Sync>;
+pub type WorkflowFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type GoneHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type StatusHook = Arc<dyn Fn(String) -> BoxFut<Option<RepoStatus>> + Send + Sync>;
 pub type BranchStateHook = Arc<dyn Fn(Run) -> BoxFut<Result<RunBranchState, String>> + Send + Sync>;
@@ -247,7 +251,7 @@ pub struct RunnerHooks {
     pub on_change: ChangeHook,
     pub on_gone: GoneHook,
     /// a run's harness counted the plan's windows on its stream
-    pub on_heard: Option<Arc<dyn Fn(&Run, &Heard) + Send + Sync>>,
+    pub on_heard: Option<HeardFn>,
     /// a fresh git status for the repo, read when a run ends
     pub status: Option<StatusHook>,
     /// what a branch run's worktree holds once it ends
@@ -271,15 +275,15 @@ pub struct RunnerOptions {
     /// canopy's version
     pub version: Option<String>,
     /// whether a repo's runs are an incubator stage's
-    pub stage: Option<Arc<dyn Fn(&Repo) -> bool + Send + Sync>>,
+    pub stage: Option<StageFn>,
     /// the remembered rules' say over one run's permissions
     pub remembered: Option<RememberFactory>,
     /// the capacity governor: whether a start at this priority may go
-    pub may: Option<Arc<dyn Fn(&str, &str) -> Decision + Send + Sync>>,
+    pub may: Option<MayFn>,
     /// a better name for a run than the one cut from its first message
     pub namer: Option<NamerFn>,
     /// the verb of the workflow going in a repo's checkout, if one is
-    pub workflow: Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    pub workflow: Option<WorkflowFn>,
 }
 
 /// `defaultDriver`: the driver a harness gets when nothing is swapped in.
@@ -592,7 +596,13 @@ impl Runner {
             .and_then(Value::as_str)
             .unwrap_or("claude")
             .to_string();
-        let text = |k: &str| settings.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let text = |k: &str| {
+            settings
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
         let coordinate = is_coordinate(&action);
         let held = lock(&self.me.starting);
         if let Some(id) = &extras.id
@@ -612,7 +622,9 @@ impl Runner {
                     "a coordinator starts at a repo, not on a workspace or a branch".into(),
                 ));
             }
-            if !crate::coordinator::is_goal_anchor(&repo.id) && self.coordinator_for(&repo.id).is_some() {
+            if !crate::coordinator::is_goal_anchor(&repo.id)
+                && self.coordinator_for(&repo.id).is_some()
+            {
                 return Err(RunError::Plain(format!(
                     "{} already has a coordinator going",
                     repo.name
@@ -647,7 +659,9 @@ impl Runner {
             && branch_message.is_none()
             && spec.message.is_none()
         {
-            return Err(RunError::Plain("write what the agent should do first".into()));
+            return Err(RunError::Plain(
+                "write what the agent should do first".into(),
+            ));
         }
         if let (Some(p), Some(may)) = (&extras.priority, &self.me.opts.may)
             && p != "interactive"
@@ -808,7 +822,8 @@ impl Runner {
             .as_ref()
             .and_then(|b| b.resume.clone())
             .or_else(|| extras.resume.clone());
-        let mut add_dirs: Vec<String> = scope.as_ref().map(|s| s.others.clone()).unwrap_or_default();
+        let mut add_dirs: Vec<String> =
+            scope.as_ref().map(|s| s.others.clone()).unwrap_or_default();
         add_dirs.extend(extras.add_dirs.clone().unwrap_or_default());
         let drive_spec = DriveSpec {
             allowed_tools: spec.allowed_tools.clone(),
@@ -817,8 +832,7 @@ impl Runner {
             plugin_dirs: extras.plugin_dirs.clone().filter(|d| !d.is_empty()),
             unattended: spec.unattended.clone(),
             permission_mode: spec.permission_mode.clone(),
-            fork: resume.is_some()
-                && (branch.as_ref().is_some_and(|b| b.fork) || extras.fork),
+            fork: resume.is_some() && (branch.as_ref().is_some_and(|b| b.fork) || extras.fork),
             resume,
             mcp_config: extras.mcp_config.clone(),
             canopy: extras.mcp_config.is_some() && extras.canopy,
@@ -861,9 +875,9 @@ impl Runner {
         let process = Arc::new(Mutex::new(ProcState::Idle));
         let live_cell: Arc<OnceLock<Weak<Live>>> = Arc::new(OnceLock::new());
         let hooks = self.ctx_hooks(&process, &live_cell);
-        let wire: Option<WireTap> = log.clone().map(|l| -> WireTap {
-            Arc::new(move |dir: WireDir, line: &str| l.wire(dir, line))
-        });
+        let wire: Option<WireTap> = log
+            .clone()
+            .map(|l| -> WireTap { Arc::new(move |dir: WireDir, line: &str| l.wire(dir, line)) });
         let ctx = RunCtx::new(
             run,
             RunCtxInit {
@@ -886,7 +900,11 @@ impl Runner {
         if extras.brief.is_some() {
             live_spec.brief = extras.brief.clone();
         }
-        let before = repo.status.as_ref().map(status_fingerprint).unwrap_or_default();
+        let before = repo
+            .status
+            .as_ref()
+            .map(status_fingerprint)
+            .unwrap_or_default();
         let start_note = branch.as_ref().and_then(|b| b.start_note.clone());
         let live = Arc::new(Live {
             ctx: ctx.clone(),
@@ -930,10 +948,7 @@ impl Runner {
             )));
         }
         if let Some(b) = &branch_run {
-            ctx.step(NewStep::note(format!(
-                "on branch {} in {}",
-                b.name, b.dir
-            )));
+            ctx.step(NewStep::note(format!("on branch {} in {}", b.name, b.dir)));
         }
         if let Some(side) = &extras.side_of {
             ctx.step(NewStep::note(side_note(&side.title)));
@@ -1077,8 +1092,7 @@ impl Runner {
         if let Some(b) = branch {
             return branch_prompt(&live.repo, &live.spec, note, &b);
         }
-        let shared =
-            !self.workflows_beside(live).is_empty() || !self.runs_beside(live).is_empty();
+        let shared = !self.workflows_beside(live).is_empty() || !self.runs_beside(live).is_empty();
         build_prompt(
             &live.repo,
             &live.spec,
@@ -1170,7 +1184,13 @@ impl Runner {
 
     /// `side`: a side question beside a live run, a chat forked from its
     /// session in the folder it works in.
-    pub fn side(&self, id: &str, text: &str, agent: Value, by: Option<String>) -> Result<Run, RunError> {
+    pub fn side(
+        &self,
+        id: &str,
+        text: &str,
+        agent: Value,
+        by: Option<String>,
+    ) -> Result<Run, RunError> {
         let live = self
             .live(id)
             .ok_or_else(|| RunError::UnknownRun(id.to_string()))?;
@@ -1188,7 +1208,11 @@ impl Runner {
         if let Some(r) = refused {
             return Err(RunError::Steer(r));
         }
-        let mut add_dirs: Vec<String> = live.scope.as_ref().map(|s| s.others.clone()).unwrap_or_default();
+        let mut add_dirs: Vec<String> = live
+            .scope
+            .as_ref()
+            .map(|s| s.others.clone())
+            .unwrap_or_default();
         add_dirs.extend(parent.add_dirs.clone().unwrap_or_default());
         let mut agent = agent;
         if let Some(m) = agent.as_object_mut() {
@@ -1227,8 +1251,11 @@ impl Runner {
             return Err(RunError::Steer("the run has ended".into()));
         }
         if !crate::harness::takes_model(&run.harness, model) {
-            let label = crate::harness::harness(&run.harness).map_or(run.harness.as_str(), |h| h.id);
-            return Err(RunError::Steer(format!("{label} takes no model named {model}")));
+            let label =
+                crate::harness::harness(&run.harness).map_or(run.harness.as_str(), |h| h.id);
+            return Err(RunError::Steer(format!(
+                "{label} takes no model named {model}"
+            )));
         }
         if run.status != RunStatus::Idle {
             return Err(RunError::Steer(
@@ -1252,7 +1279,8 @@ impl Runner {
         if let Some(a) = live.ctx.lock().run.agent_settings.as_mut() {
             a.model = model.to_string();
         }
-        live.ctx.note(&format!("model: {model}, from the next message on"));
+        live.ctx
+            .note(&format!("model: {model}, from the next message on"));
         Ok(live.ctx.run())
     }
 
@@ -1287,7 +1315,11 @@ impl Runner {
                 RunCtx::step_in(&mut st, NewStep::user(message.clone()));
                 st.run.status = RunStatus::Working;
             }
-            if run.name.is_none() && !is_coordinate(&run.action) && run.flow_step.is_none() && !live.stage {
+            if run.name.is_none()
+                && !is_coordinate(&run.action)
+                && run.flow_step.is_none()
+                && !live.stage
+            {
                 let model = !run.unattended
                     && run.group.is_none()
                     && run.parent.is_none()
@@ -1434,7 +1466,8 @@ impl Runner {
 
     /// `waiting`.
     pub fn waiting(&self, id: &str, prompt_id: &str) -> bool {
-        self.live(id).is_some_and(|l| l.ctx.waiting(prompt_id).is_some())
+        self.live(id)
+            .is_some_and(|l| l.ctx.waiting(prompt_id).is_some())
     }
 
     /// `misfit`.
@@ -1451,7 +1484,9 @@ impl Runner {
         answer: RunAnswer,
     ) -> Result<Run, crate::driver::AnswerError> {
         let Some(live) = self.live(id) else {
-            return Err(crate::driver::AnswerError::Misfit(format!("unknown run: {id}")));
+            return Err(crate::driver::AnswerError::Misfit(format!(
+                "unknown run: {id}"
+            )));
         };
         live.ctx.answer(prompt_id, answer)?;
         Ok(live.ctx.run())
@@ -1515,7 +1550,8 @@ impl Runner {
             }
             match stall_step(&run, now, after) {
                 Some(StallStep::Warn) => {
-                    let told = live.driver.caps().nudge && live.driver.nudge(&wrap_up_message(after));
+                    let told =
+                        live.driver.caps().nudge && live.driver.nudge(&wrap_up_message(after));
                     live.ctx.lock().run.stall = Some(RunStall {
                         warned: now,
                         stopped: None,
@@ -1549,7 +1585,10 @@ impl Runner {
 
     /// `whenEnded`: settles once a run has ended and its end is read.
     pub fn when_ended(&self, id: &str) -> Option<BoxFut<()>> {
-        let live = lock(&self.me.owned).get(id).cloned().or_else(|| self.live(id))?;
+        let live = lock(&self.me.owned)
+            .get(id)
+            .cloned()
+            .or_else(|| self.live(id))?;
         Some(Box::pin(async move { live.ended.wait().await }))
     }
 
@@ -1575,7 +1614,10 @@ impl Runner {
     /// `stopAndWait`: stops a run and waits until its process, setup and
     /// final state no longer touch its folder.
     pub async fn stop_and_wait(&self, id: &str) {
-        let Some(live) = self.live(id).or_else(|| lock(&self.me.owned).get(id).cloned()) else {
+        let Some(live) = self
+            .live(id)
+            .or_else(|| lock(&self.me.owned).get(id).cloned())
+        else {
             return;
         };
         let active = live.ctx.status().active();
@@ -1753,7 +1795,9 @@ impl Runner {
         let Some(read) = self.me.hooks.status.clone() else {
             return;
         };
-        let after = read(run.repo_id.clone()).await.map(|s| status_fingerprint(&s));
+        let after = read(run.repo_id.clone())
+            .await
+            .map(|s| status_fingerprint(&s));
         let mut st = live.ctx.lock();
         let Some(after) = after else { return };
         if st.run.active() {
