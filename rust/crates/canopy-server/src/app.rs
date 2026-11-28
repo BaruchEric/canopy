@@ -215,7 +215,15 @@ impl AppState {
             crate::runs::status_hook(me.clone()),
         ));
         runs.recover().await;
-        tokio::spawn(crate::runs::watch_stalls(runs.clone()));
+        // the stall watchdog, whose stopped runs the trigger engine follows
+        let stalls = crate::stalls::StallHub::new(
+            Arc::new(crate::stalls::ServerStalls {
+                me: me.clone(),
+                runner: runs.runner.clone(),
+            }),
+            None,
+        );
+        tokio::spawn(crate::stalls::watch(stalls.clone()));
         let flows = crate::flows::FlowsHub::new(crate::flows::FlowsSetup {
             root: s.root.clone(),
             config_dir: s.config_dir.clone(),
@@ -228,11 +236,14 @@ impl AppState {
         // every change of the runner's reaches the flows and the trigger
         // engine through the hub's feed, and a run starting in a checkout
         // hears of the workflow going there from the flows as last sent
+        let _ = flows.stalls.set(stalls.clone());
         let feed = flows.feed.clone();
         let _ = runs
             .slots
             .after
-            .set(Arc::new(move |run: &canopy_core::runtypes::Run| feed.push(run)));
+            .set(Arc::new(move |run: &canopy_core::runtypes::Run| {
+                feed.push(run)
+            }));
         let seen = flows.seen.clone();
         let _ = runs
             .slots
@@ -780,7 +791,10 @@ mod tests {
         std::fs::write(flows.join("f-1.json"), "{}").unwrap();
         for path in ["/api/flows", "/api/fleets"] {
             let r = get(addr, path, 1 << 14).await;
-            assert!(r.starts_with("HTTP/1.1 200") && r.ends_with("[]"), "{path}: {r}");
+            assert!(
+                r.starts_with("HTTP/1.1 200") && r.ends_with("[]"),
+                "{path}: {r}"
+            );
         }
         let r = get(addr, "/api/people/at", 1 << 14).await;
         assert!(r.starts_with("HTTP/1.1 404"), "{r}");

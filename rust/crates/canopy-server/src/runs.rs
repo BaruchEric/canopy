@@ -8,9 +8,9 @@
 //! - `GET /api/runs` lists the live runs; `?kept=1` the kept transcripts,
 //!   newest end first. `DELETE /api/runs?id=` dismisses an ended run.
 //! - `GET /api/runs/<id>` is a live run, else its kept record (404 when
-//!   neither). `/export` is its markdown while no landing record, flow
-//!   record or PR record is on disk (the export says where a landed or
-//!   PR'd branch went, from hubs this port does not run), else 501.
+//!   neither). `/export` is its markdown while no landing record or PR
+//!   record is on disk (the export says where a landed or PR'd branch
+//!   went, from hubs this port does not run), else 501.
 //!   `/replay` answers its 404 and 409 and is otherwise 501: the replay
 //!   folds a kept wire (wirereplay.ts), which is not ported.
 //! - `POST /api/runs/prune` prunes the kept transcripts past the sweep's
@@ -38,8 +38,7 @@
 //!   surrogate, a number past what a double holds.
 //!
 //! The stall watchdog runs every minute, as the Bun server's `StallHub`
-//! does (`watch_stalls`); its resume of a stopped branch run is not here,
-//! since no branch run is.
+//! does (`stalls.rs`, with its resume of a stopped branch run).
 //!
 //! Left out on a run's change, from the Bun server's `onChange`: the cost
 //! ledger's row per result, the capacity hub's reading, keep-awake's
@@ -244,20 +243,6 @@ impl Runs {
     }
 }
 
-/// The stall watchdog's tick (`StallHub`): every `STALL_EVERY` the
-/// runner's pass tells a quiet job to wrap up and stops one quiet again. A
-/// stopped branch run is resumed by the Bun server's hub; this port runs no
-/// branch run, and a job in the checkout is only stopped there too.
-pub async fn watch_stalls(runs: Arc<Runs>) {
-    let every = std::time::Duration::from_millis(canopy_core::stall::STALL_EVERY as u64);
-    let mut tick = tokio::time::interval(every);
-    tick.tick().await;
-    loop {
-        tick.tick().await;
-        runs.runner.watchdog_now();
-    }
-}
-
 /// `freshStatus`: the repo's status read again, put on its card and sent as
 /// a `repo` frame; None when the repo is gone or will not read.
 pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::types::RepoStatus> {
@@ -309,15 +294,12 @@ pub fn shared_checkout(s: &AppState) -> bool {
 }
 
 /// Whether a record some hub of the Bun server's keeps is on disk: a
-/// landing run, queue or group, a flow, or a PR watch. While none is, the
-/// Bun server holds no run that this one does not.
+/// landing run, queue or group, or a PR watch. While none is, the Bun
+/// server holds no run that this one does not; the flows are this
+/// server's own (flows.rs), and a prune holds their steps' runs.
 fn hubs_quiet(config_dir: &str) -> bool {
     let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(config_dir, sub));
-    !has("landing")
-        && !has("landing/runs")
-        && !has("landing/groups")
-        && !has("flows")
-        && !has("prs")
+    !has("landing") && !has("landing/runs") && !has("landing/groups") && !has("prs")
 }
 
 fn query(uri: &Uri, key: &str) -> Option<String> {
@@ -492,12 +474,37 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
         .filter(|n| n.is_finite() && *n > 0.0)
         .unwrap_or(30.0 * 24.0 * 3_600_000.0);
     let mut held: HashSet<String> = s.runs.runner.pending_log_holds();
-    for r in s.runs.runner.list() {
+    let all = s.runs.runner.list();
+    for r in &all {
         if r.active() {
             if let Some(b) = &r.branch {
                 held.insert(b.origin.clone());
             }
-            held.insert(r.id);
+            held.insert(r.id.clone());
+        }
+    }
+    // an active flow's steps' runs, as sweepFacts holds them
+    s.flows.feed.drain();
+    for f in s.flows.flows.list() {
+        if !canopy_core::types::is_flow_active(&f) {
+            continue;
+        }
+        for st in f
+            .get("steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(r) = st.get("runId").and_then(Value::as_str) {
+                held.insert(r.to_string());
+            }
+        }
+    }
+    for r in &all {
+        if held.contains(&r.id)
+            && let Some(b) = &r.branch
+        {
+            held.insert(b.origin.clone());
         }
     }
     let dir = s.runs.dir.clone();

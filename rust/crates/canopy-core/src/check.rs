@@ -239,7 +239,12 @@ pub async fn gate_tools(repo_path: &str) -> Vec<String> {
         Ok(read) => read
             .gates
             .iter()
-            .map(|g| format!("Bash({})", g.get("run").and_then(Value::as_str).unwrap_or("")))
+            .map(|g| {
+                format!(
+                    "Bash({})",
+                    g.get("run").and_then(Value::as_str).unwrap_or("")
+                )
+            })
             .collect(),
         Err(_) => vec![],
     }
@@ -273,12 +278,7 @@ pub async fn run_gate_in(dir: &str, command: &str, base: Vec<(String, String)>) 
 
 /// `runScenario()`: a scenario's line in a branch run's worktree: `runGate`'s
 /// environment with `SCENARIO_DIR` laid over it, under the set's own limit.
-pub async fn run_scenario(
-    dir: &str,
-    command: &str,
-    set_dir: &str,
-    timeout_ms: u64,
-) -> CheckResult {
+pub async fn run_scenario(dir: &str, command: &str, set_dir: &str, timeout_ms: u64) -> CheckResult {
     let r = exec(
         &led_line(command),
         &ExecOptions {

@@ -99,7 +99,11 @@ async fn the_committed_gates_file_in_order_stopping_at_the_first_red_one_with_it
 
 #[tokio::test]
 async fn every_gate_green_passes() {
-    let dir = repo(&[(".canopy/gates.json", gates_file(&[("ok", "true")]))], &[]).await;
+    let dir = repo(
+        &[(".canopy/gates.json", gates_file(&[("ok", "true")]))],
+        &[],
+    )
+    .await;
     let r = run(&dir).await;
     assert_eq!(
         (r.exit, r.output.as_str()),

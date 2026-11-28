@@ -260,7 +260,13 @@ async fn flows_outlive_the_server() {
         rec("abcdef01", &root, "app", "gated", None),
         rec("abcdef02", &root, "gone", "working", None),
         rec("abcdef03", &root, "app2", "gated", None),
-        rec("abcdef05", &root, "an-id-from-before", "gated", Some(format!("{root}/app3"))),
+        rec(
+            "abcdef05",
+            &root,
+            "an-id-from-before",
+            "gated",
+            Some(format!("{root}/app3")),
+        ),
         stopped_on_branch("abcdef07", &root, "app"),
     ] {
         let id = r["flow"]["id"].as_str().unwrap().to_string();
@@ -352,7 +358,10 @@ async fn flows_outlive_the_server() {
     assert_eq!(post(json!(7)).await.0, 400);
     // a null body is a 400 too, never a 500 from reading a field off it
     let (status, bare) = call(&s.addr, "POST", "/api/flows/pickup", "null").await;
-    assert_eq!((status, bare["error"].as_str()), (400, Some("malformed body")));
+    assert_eq!(
+        (status, bare["error"].as_str()),
+        (400, Some("malformed body"))
+    );
 
     // stopping the server leaves a gated record gated
     assert_eq!(
@@ -360,7 +369,10 @@ async fn flows_outlive_the_server() {
         "gated"
     );
     s.state.stop().await;
-    assert_eq!(on_disk(&flows, "abcdef03").unwrap()["flow"]["status"], "gated");
+    assert_eq!(
+        on_disk(&flows, "abcdef03").unwrap()["flow"]["status"],
+        "gated"
+    );
 }
 
 /// Two step workflow files and three repos whose committed modes say one
@@ -376,7 +388,9 @@ async fn modes_scratch() -> (tempfile::TempDir, String, String) {
     for (name, mode) in [("graph-modes", "auto"), ("file-manual", "manual")] {
         std::fs::write(
             format!("{config}/workflows/{name}.md"),
-            format!("---\nblurb: test\n---\n\n## Work\nmode: {mode}\ntools: read\n\nDo the work.\n"),
+            format!(
+                "---\nblurb: test\n---\n\n## Work\nmode: {mode}\ntools: read\n\nDo the work.\n"
+            ),
         )
         .unwrap();
     }
@@ -529,7 +543,10 @@ async fn fleet_modes_resolve_per_repo_before_refusal_and_broken_files_skip_only_
     assert_eq!(repos[1]["repoId"], "auto");
     assert!(repos[1]["flowId"].is_string());
     assert_eq!(repos[2]["repoId"], "broken");
-    assert_eq!(repos[2]["skipped"], ".canopy/workflows.json must be an object");
+    assert_eq!(
+        repos[2]["skipped"],
+        ".canopy/workflows.json must be an object"
+    );
 }
 
 #[tokio::test]
@@ -581,7 +598,10 @@ async fn a_malformed_repo_policy_marks_only_its_trigger_rule_and_refuses_firing_
     let rules = body["rules"].as_array().unwrap();
     assert_eq!(rules[0]["name"], "healthy-rule");
     assert!(rules[0].get("problem").is_none());
-    assert_eq!(rules[1]["problem"], ".canopy/workflows.json must be an object");
+    assert_eq!(
+        rules[1]["problem"],
+        ".canopy/workflows.json must be an object"
+    );
     // the Bun server cuts the healthy rule's branch and starts its run;
     // with no branch runs here the event waits on the queue, and the list
     // says that is not its answer
@@ -627,7 +647,7 @@ async fn a_trigger_events_resume_picks_its_stopped_branch_flow_up() {
     let list = flow_list(&s).await;
     assert_eq!(find(&list, "abcdef07").unwrap()["status"], "working");
     until("the step's run on the branch", async || {
-        s.starts.lock().unwrap().iter().any(|c| *c == app)
+        s.starts.lock().unwrap().contains(&app)
     })
     .await;
     s.state.stop().await;

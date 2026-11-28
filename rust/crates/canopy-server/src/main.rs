@@ -38,6 +38,7 @@ mod runs;
 mod scenarios;
 mod selfcheck;
 mod settings_reads;
+mod stalls;
 mod terms;
 mod tree;
 mod triggers;
@@ -231,15 +232,17 @@ async fn main() -> std::process::ExitCode {
     // the governor the runner asks before a start at a priority below
     // interactive: a flow's later steps, a trigger's run
     let governor = readings.clone();
-    let _ = state.runs.slots.may.set(Arc::new(move |h: &str, p: &str| {
-        match governor.may(h, p) {
+    let _ = state
+        .runs
+        .slots
+        .may
+        .set(Arc::new(move |h: &str, p: &str| match governor.may(h, p) {
             canopy_core::capacity::Decision::Go => canopy_core::runner::Decision::Go,
             canopy_core::capacity::Decision::Hold(hold) => canopy_core::runner::Decision::Hold {
                 why: canopy_core::capacity::hold_words(&hold),
                 until: hold.until,
             },
-        }
-    }));
+        }));
     tokio::spawn(async move {
         if let Err(e) = readings.start().await {
             eprintln!("canopy: capacity {e}");

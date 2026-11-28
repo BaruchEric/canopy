@@ -10,13 +10,13 @@
 //! - `GET /api/capacity`, `POST /api/capacity/read` and `POST
 //!   /api/capacity/release` answer as the Bun server's while canopy-server
 //!   can say what it holds: no record on disk could bring back a start the
-//!   pumps hold (no flow record, queued trigger event, landing run, queue or
+//!   pumps hold that this port does not list (no landing run, queue or
 //!   group, or PR record; coordinator cards come only from live coordinate
 //!   runs, which this port does not run), and the ledger's estimate is not
 //!   asked for (no `observedFiveHourUsd`, or no month file under `costs/`,
 //!   whose rows this port does not read yet). Otherwise they answer 501.
-//!   The held list is a parameter (`held`) the next wave wires to the work
-//!   hubs; until then it is empty, which those conditions make true.
+//!   The held list (`held`) is the flows' and the trigger events' own,
+//!   with their wake and "Start anyway" (`flows::wire_capacity`).
 //! - `POST /api/capacity` checks the patch as the Bun server does (400 with
 //!   its words) and then needs `save_settings`, the config write, which is
 //!   not ported byte for byte: with none wired it answers 501.
@@ -1208,7 +1208,7 @@ impl CapacityHub {
 /// or None: a record that could bring back a held start, or the ledger's
 /// estimate asked for with rows this port does not read.
 pub fn unknown_why(config_dir: &str, raw: &Value) -> Option<&'static str> {
-    if !crate::work_reads::nothing_comes_back(config_dir) {
+    if !crate::work_reads::hubs_hold_nothing(config_dir) {
         return Some("the starts the work hubs hold are not in the Rust port yet");
     }
     let figure = canopy_core::capacity::normalize_capacity(raw.get("capacity"))

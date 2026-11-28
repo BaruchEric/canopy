@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::app::AppState;
-use crate::flows::{BranchRefusal, BranchRunArgs, claude_step_agent, has_profile, harness_refusal};
+use crate::flows::{BranchRefusal, BranchRunArgs, claude_step_agent, harness_refusal, has_profile};
 use crate::health::{CheckDef, HealthHub};
 use crate::triggers::{
     AgentSay, IssueWrite, LinearInstall, OutsideError, Probe, Resumed, StartOutcome, TriggerError,
@@ -64,7 +64,7 @@ const LOST_LOCK: &str = "the trigger no longer holds the flows lock";
 /// spec its branch run starts with; anything more is a flow on a branch.
 pub enum TriggerSpec {
     Run {
-        spec: ActionSpec,
+        spec: Box<ActionSpec>,
         profile: Option<String>,
     },
     Flow(Value),
@@ -72,7 +72,11 @@ pub enum TriggerSpec {
 
 /// `triggerSpec()`, read from the bundled and user workflows only, with the
 /// repo's committed modes laid over. Err is why it cannot run.
-pub async fn trigger_spec(config_dir: &str, name: &str, repo: &Repo) -> Result<TriggerSpec, String> {
+pub async fn trigger_spec(
+    config_dir: &str,
+    name: &str,
+    repo: &Repo,
+) -> Result<TriggerSpec, String> {
     let (bundled, c) = (bundled_dir(), config_dir.to_string());
     let entries = tokio::task::spawn_blocking(move || load_workflows(&bundled, &c, None))
         .await
@@ -106,7 +110,10 @@ pub async fn trigger_spec(config_dir: &str, name: &str, repo: &Repo) -> Result<T
                 .as_str()
                 .filter(|a| !a.is_empty())
                 .map(String::from);
-            Ok(TriggerSpec::Run { spec, profile })
+            Ok(TriggerSpec::Run {
+                spec: Box::new(spec),
+                profile,
+            })
         }
     }
 }
@@ -193,7 +200,12 @@ async fn start_trigger_run(
             .into_iter()
             .flatten()
             .filter(|st| canopy_core::js::truthy(st.get("body")))
-            .map(|st| st["agent"].as_str().filter(|a| !a.is_empty()).map(String::from))
+            .map(|st| {
+                st["agent"]
+                    .as_str()
+                    .filter(|a| !a.is_empty())
+                    .map(String::from)
+            })
             .collect(),
     };
     for p in profiles.iter().flatten() {
@@ -246,12 +258,9 @@ async fn start_trigger_run(
                 action: "ask".into(),
                 note,
                 agent: select(profile.as_deref()),
-                by: Some(format!(
-                    "trigger {}",
-                    event["rule"].as_str().unwrap_or("")
-                )),
+                by: Some(format!("trigger {}", event["rule"].as_str().unwrap_or(""))),
                 pr,
-                spec,
+                spec: *spec,
                 priority: extras_priority,
                 work,
                 valid: Some(valid.clone()),
@@ -309,8 +318,9 @@ async fn start_trigger_run(
                         cut.branch["name"].as_str().unwrap_or("").to_string(),
                     );
                     let remove = |path: String| async move {
-                        let _ = canopy_core::worktree::remove_run_tree(&path, &dir, Some(&name), None)
-                            .await;
+                        let _ =
+                            canopy_core::worktree::remove_run_tree(&path, &dir, Some(&name), None)
+                                .await;
                     };
                     if !job_valid() {
                         undo(&hub, LOST_LOCK);
@@ -441,7 +451,8 @@ impl TriggerWork for ServerWork {
     }
 
     fn run_known(&self, id: &str) -> bool {
-        self.state().is_some_and(|s| s.runs.runner.get(id).is_some())
+        self.state()
+            .is_some_and(|s| s.runs.runner.get(id).is_some())
     }
 
     fn stops_flows(&self) -> bool {
@@ -458,7 +469,11 @@ impl TriggerWork for ServerWork {
         self.state().is_some_and(|s| s.flows.seen.known(id))
     }
 
-    fn follow_up(&self, event: Value, text: String) -> Option<BoxFuture<Result<Value, TriggerError>>> {
+    fn follow_up(
+        &self,
+        event: Value,
+        text: String,
+    ) -> Option<BoxFuture<Result<Value, TriggerError>>> {
         let s = self.state()?;
         Some(Box::pin(async move {
             let hub = s.flows.clone();
@@ -494,11 +509,14 @@ impl TriggerWork for ServerWork {
     }
 }
 
+/// The rules named and the poll reports made before the health hub exists.
+type Early = (Option<Vec<String>>, Vec<(String, Probe)>);
+
 /// The outside services, unwired, with the rules' poll checks on health.
 pub struct ServerOutside {
     pub me: Arc<OnceLock<Weak<AppState>>>,
     /// the rules last named, and the reports made, before health existed
-    early: Mutex<(Option<Vec<String>>, Vec<(String, Probe)>)>,
+    early: Mutex<Early>,
     unwired: UnwiredOutside,
 }
 
@@ -585,7 +603,11 @@ impl TriggerOutside for ServerOutside {
     fn answers_sessions(&self) -> bool {
         self.unwired.answers_sessions()
     }
-    fn list_issues(&self, rule: TriggerRule, repo: Repo) -> BoxFuture<Result<Vec<Incoming>, String>> {
+    fn list_issues(
+        &self,
+        rule: TriggerRule,
+        repo: Repo,
+    ) -> BoxFuture<Result<Vec<Incoming>, String>> {
         self.unwired.list_issues(rule, repo)
     }
     fn read_issue(
@@ -608,10 +630,20 @@ impl TriggerOutside for ServerOutside {
     fn missing_from(&self, repo: Repo, target: String, head: String) -> BoxFuture<Option<String>> {
         self.unwired.missing_from(repo, target, head)
     }
-    fn resolve(&self, rule: TriggerRule, event: Value, token: String) -> BoxFuture<Result<(), String>> {
+    fn resolve(
+        &self,
+        rule: TriggerRule,
+        event: Value,
+        token: String,
+    ) -> BoxFuture<Result<(), String>> {
         self.unwired.resolve(rule, event, token)
     }
-    fn link(&self, rule: TriggerRule, event: Value, token: String) -> BoxFuture<Result<(), String>> {
+    fn link(
+        &self,
+        rule: TriggerRule,
+        event: Value,
+        token: String,
+    ) -> BoxFuture<Result<(), String>> {
         self.unwired.link(rule, event, token)
     }
     fn note(

@@ -82,9 +82,10 @@
 //!   the flow engine's `BranchStart` (the branch as `RunBranch` JSON in the
 //!   TypeScript's key order, the startup note, the setup line as
 //!   `prepare`). Its HttpErrors as `Http(status, message)`.
-//! - `branch_busy(origin)`: the half of `branchBusy` this hub cannot see: a
-//!   start marked on the branch (`state.branchStarting`) or a live run on it
-//!   or one the stall watchdog is resuming. The flows half is added here.
+//! - `branch_busy(origin)`: the part of `branchBusy` this hub cannot see: a
+//!   start marked on the branch (`state.branchStarting`). The runs on it,
+//!   live or being resumed by the stall watchdog (stalls.rs), and the flows
+//!   on it are added here.
 //! - `prs_holds(origin)`: `state.prs.holds(origin)`.
 //! - `start_branch_fix(rec, reason, note, queue_line, priority)`:
 //!   `startingOn(state, rec.id, () => startBranchFix(state, rec, reason,
@@ -315,6 +316,8 @@ pub struct FlowsHub {
     pub runner: Runner,
     pub seen: Seen,
     pub branches: Arc<dyn BranchStarts>,
+    /// the stall watchdog, whose resumes count as writers on their branch
+    pub stalls: OnceLock<Arc<crate::stalls::StallHub>>,
     files: Arc<Mutex<Option<FlowFiles>>>,
     /// records left on disk, not taken back (the header says which)
     left: Mutex<Vec<String>>,
@@ -346,7 +349,11 @@ fn words() -> FlowWords {
         capacity_held_error: canopy_core::capacity::CAPACITY_HELD_ERROR,
         run_title: |r| {
             let s = |k: &str| r.get(k).and_then(Value::as_str);
-            canopy_core::runname::title_of(s("name"), s("note").unwrap_or(""), s("verb").unwrap_or(""))
+            canopy_core::runname::title_of(
+                s("name"),
+                s("note").unwrap_or(""),
+                s("verb").unwrap_or(""),
+            )
         },
     }
 }
@@ -504,9 +511,7 @@ impl FlowsHub {
                         .and_then(|b| b.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("no branch");
-                    eprintln!(
-                        "flows: {id} ended on {on} with no run to hand the branch over by"
-                    );
+                    eprintln!("flows: {id} ended on {on} with no run to hand the branch over by");
                     return;
                 };
                 if let Some(m) = run.as_object_mut() {
@@ -541,6 +546,7 @@ impl FlowsHub {
             runner: s.runner,
             seen,
             branches: Arc::new(UnwiredBranches),
+            stalls: OnceLock::new(),
             files,
             left: Mutex::new(vec![]),
             root: s.root,
@@ -599,22 +605,13 @@ impl FlowsHub {
         }
     }
 
-    /// Every record write asked for so far, done.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub async fn idle(&self) {
-        let files = self
-            .files
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(f) = files {
-            f.idle().await;
-        }
-    }
-
     /// Whether a record is left on disk that this port does not take back.
     pub fn leaves_records(&self) -> bool {
-        !self.left.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self
+            .left
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// `branchBusy(state, origin)`: a writer on the branch, or one about
@@ -623,14 +620,17 @@ impl FlowsHub {
         if self.branches.branch_busy(origin) {
             return true;
         }
+        let resuming = |id: &str| self.stalls.get().is_some_and(|s| s.starting(id));
         if self.runner.list().iter().any(|r| {
-            r.active() && r.branch.as_ref().is_some_and(|b| b.origin == origin)
+            r.branch.as_ref().is_some_and(|b| b.origin == origin) && (r.active() || resuming(&r.id))
         }) {
             return true;
         }
         self.flows.list().iter().any(|f| {
             is_flow_active(f)
-                && f.get("branch").and_then(|b| b.get("origin")).and_then(Value::as_str)
+                && f.get("branch")
+                    .and_then(|b| b.get("origin"))
+                    .and_then(Value::as_str)
                     == Some(origin)
         })
     }
@@ -717,9 +717,7 @@ pub fn wire_capacity(state: &Arc<AppState>, deps: &mut crate::capacity::Capacity
         let Some(cap) = s.capacity.get().cloned() else {
             return;
         };
-        let go = |h: &str, p: &str| {
-            matches!(cap.may(h, p), canopy_core::capacity::Decision::Go)
-        };
+        let go = |h: &str, p: &str| matches!(cap.may(h, p), canopy_core::capacity::Decision::Go);
         s.flows.feed.drain();
         s.flows.flows.resume_capacity_parks(go);
         s.triggers.wake(&|| go("claude", "low"));
@@ -741,10 +739,7 @@ pub fn wire_capacity(state: &Arc<AppState>, deps: &mut crate::capacity::Capacity
                     .map_err(|e| e.message),
                 "flow" => {
                     s.flows.feed.drain();
-                    s.flows
-                        .flows
-                        .resume(key, FlowChoice::Continue)
-                        .map(|_| ())
+                    s.flows.flows.resume(key, FlowChoice::Continue).map(|_| ())
                 }
                 _ => Err(format!("no held start {id}")),
             }
@@ -767,7 +762,9 @@ pub fn step_agent_for(raw: &Value, path: &str) -> StepAgent {
         });
         let pick = profile.map(|p| LaunchPick::Profile(p.to_string()));
         if role != "job" {
-            return Ok(resolve_agent(&routing, &path, "flow", pick.as_ref(), scope.as_ref()).settings);
+            return Ok(
+                resolve_agent(&routing, &path, "flow", pick.as_ref(), scope.as_ref()).settings,
+            );
         }
         let agent = claude_step_agent(
             &routing,
@@ -776,7 +773,10 @@ pub fn step_agent_for(raw: &Value, path: &str) -> StepAgent {
             scope.as_ref(),
             "a trigger workflow needs Claude Code",
         );
-        let harness = agent.get("harness").and_then(Value::as_str).unwrap_or("claude");
+        let harness = agent
+            .get("harness")
+            .and_then(Value::as_str)
+            .unwrap_or("claude");
         if harness != "claude" {
             return Err(format!(
                 "profile {} runs {harness}; a trigger workflow needs Claude Code",
@@ -797,7 +797,14 @@ pub fn claude_step_agent(
 ) -> Value {
     match profile {
         Some(p) => {
-            resolve_agent(routing, path, "job", Some(&LaunchPick::Profile(p.into())), scope).settings
+            resolve_agent(
+                routing,
+                path,
+                "job",
+                Some(&LaunchPick::Profile(p.into())),
+                scope,
+            )
+            .settings
         }
         None => resolve_claude(routing, path, "job", why, scope).settings,
     }
@@ -963,7 +970,14 @@ fn field<'a>(b: &'a Value, k: &str) -> Option<&'a Value> {
 
 async fn repo_of(s: &AppState, uri: &Uri) -> Result<Repo, Box<Response>> {
     let id = query(uri, "id").unwrap_or_default();
-    let found = s.result.read().await.repos.iter().find(|r| r.id == id).cloned();
+    let found = s
+        .result
+        .read()
+        .await
+        .repos
+        .iter()
+        .find(|r| r.id == id)
+        .cloned();
     found.ok_or_else(|| Box::new(refuse(404, format!("unknown repo: {id}"))))
 }
 
@@ -1041,7 +1055,14 @@ async fn pickup_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -
     }
     match hub.flows.pick_up(id) {
         Ok(f) => Json(json!(f)).into_response(),
-        Err(e) => refuse(if e.starts_with("unknown flow") { 404 } else { 409 }, e),
+        Err(e) => refuse(
+            if e.starts_with("unknown flow") {
+                404
+            } else {
+                409
+            },
+            e,
+        ),
     }
 }
 
@@ -1081,7 +1102,10 @@ async fn fleet_route(
     let hub = hub_of(&s).clone();
     hub.feed.drain();
     if method == Method::DELETE {
-        return match hub.flows.dismiss_fleet(&query(&uri, "id").unwrap_or_default()) {
+        return match hub
+            .flows
+            .dismiss_fleet(&query(&uri, "id").unwrap_or_default())
+        {
             Ok(()) => Json(json!({ "ok": true })).into_response(),
             Err(e) => refuse(400, e),
         };
@@ -1109,19 +1133,32 @@ async fn fleet_route(
     if let Some(r) = &request
         && let Some(again) = hub.flows.fleet_for_request(r)
     {
-        for entry in again.get("repos").and_then(Value::as_array).into_iter().flatten() {
+        for entry in again
+            .get("repos")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(f) = entry["flowId"].as_str() {
                 hub.flows.when_started(Some(f)).await;
             }
         }
-        let id = again.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = again
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let now = hub.flows.get_fleet(&id).unwrap_or(again);
         return Json(Value::Object(now)).into_response();
     }
     let all = s.result.read().await.repos.clone();
     let repos: Vec<Repo> = ids
         .iter()
-        .filter_map(|id| all.iter().find(|r| Some(r.id.as_str()) == id.as_str()).cloned())
+        .filter_map(|id| {
+            all.iter()
+                .find(|r| Some(r.id.as_str()) == id.as_str())
+                .cloned()
+        })
         .collect();
     if repos.is_empty() {
         return refuse(400, "no known repos in ids");
@@ -1136,7 +1173,10 @@ async fn fleet_route(
     if wf.get("listed") == Some(&Value::Bool(false)) {
         return refuse(
             400,
-            format!("{} runs only inside the incubator", wf["name"].as_str().unwrap_or("")),
+            format!(
+                "{} runs only inside the incubator",
+                wf["name"].as_str().unwrap_or("")
+            ),
         );
     }
     let note = field(&b, "note")
@@ -1158,17 +1198,21 @@ async fn fleet_route(
         .filter(|r| fleet_skip_reason(r, &wf).is_none())
         .cloned()
         .collect();
-    if eligible.iter().any(|r| canopy_core::scan::is_seed_path(&s.root, &r.path)) {
+    if eligible
+        .iter()
+        .any(|r| canopy_core::scan::is_seed_path(&s.root, &r.path))
+    {
         return part_refusal("an incubator stage's flow");
     }
     let mut by_repo: Vec<(String, Result<Value, String>)> = vec![];
     for repo in &eligible {
         by_repo.push((repo.id.clone(), with_repo_modes(repo, &wf).await));
     }
-    if by_repo
-        .iter()
-        .any(|(_, r)| r.as_ref().err().is_some_and(|e| e.starts_with(MODES_NOT_JSON)))
-    {
+    if by_repo.iter().any(|(_, r)| {
+        r.as_ref()
+            .err()
+            .is_some_and(|e| e.starts_with(MODES_NOT_JSON))
+    }) {
         return part_refusal("a modes file that is not JSON");
     }
     let runnable: Vec<String> = eligible
@@ -1194,23 +1238,33 @@ async fn fleet_route(
         step_agent_for(&fleet_raw, &repo.path)(profile, &wname, "flow")
     });
     let resolved = by_repo;
-    let workflow_for: canopy_core::flow::WorkflowFor = Arc::new(move |repo| {
-        match resolved.iter().find(|(id, _)| *id == repo.id) {
-            Some((_, Ok(w))) => Ok(w.clone()),
-            Some((_, Err(e))) => Err(e.clone()),
-            None => Err("not resolved".into()),
-        }
-    });
+    let workflow_for: canopy_core::flow::WorkflowFor =
+        Arc::new(
+            move |repo| match resolved.iter().find(|(id, _)| *id == repo.id) {
+                Some((_, Ok(w))) => Ok(w.clone()),
+                Some((_, Err(e))) => Err(e.clone()),
+                None => Err("not resolved".into()),
+            },
+        );
     let fleet = hub
         .flows
         .start_fleet(repos, wf, &note, agent_for, request, Some(workflow_for));
-    for entry in fleet.get("repos").and_then(Value::as_array).into_iter().flatten() {
+    for entry in fleet
+        .get("repos")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(f) = entry["flowId"].as_str() {
             hub.flows.when_started(Some(f)).await;
         }
     }
     // the TypeScript answers its live fleet once its starts are made
-    let id = fleet.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let id = fleet
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let now = hub.flows.get_fleet(&id).unwrap_or(fleet);
     (StatusCode::CREATED, Json(Value::Object(now))).into_response()
 }
@@ -1254,7 +1308,10 @@ async fn start_route(
     if let Some(host) = &repo.host {
         return refuse(
             400,
-            format!("agent runs only work on this machine; {} is on {host}", repo.name),
+            format!(
+                "agent runs only work on this machine; {} is on {host}",
+                repo.name
+            ),
         );
     }
     let b = match json_body(&body) {
@@ -1281,7 +1338,11 @@ async fn start_route(
         if again.get("repoId").and_then(Value::as_str) != Some(repo.id.as_str()) {
             return refuse(409, "that request started a flow on another repo");
         }
-        let id = again.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = again
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         hub.flows.when_started(Some(&id)).await;
         return Json(Value::Object(hub.flows.get(&id).unwrap_or(again))).into_response();
     }
@@ -1296,13 +1357,16 @@ async fn start_route(
     {
         return refuse(
             400,
-            format!("{} runs only inside the incubator", w["name"].as_str().unwrap_or("")),
+            format!(
+                "{} runs only inside the incubator",
+                w["name"].as_str().unwrap_or("")
+            ),
         );
     }
     let Some(wf) = wf else {
-        let broken = entries.iter().find(|e| {
-            !truthy(e.get("ok")) && canopy_core::workflows::entry_name(e) == workflow
-        });
+        let broken = entries
+            .iter()
+            .find(|e| !truthy(e.get("ok")) && canopy_core::workflows::entry_name(e) == workflow);
         return refuse(
             400,
             match broken {
@@ -1348,7 +1412,11 @@ async fn start_route(
     match hub.flows.start(repo, modes, &note, agent, opts) {
         Ok(flow) => {
             // the TypeScript answers its live flow once its start is made
-            let id = flow.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let id = flow
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             hub.flows.when_started(Some(&id)).await;
             let now = hub.flows.get(&id).unwrap_or(flow);
             (StatusCode::CREATED, Json(Value::Object(now))).into_response()
@@ -1390,7 +1458,9 @@ async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Ur
     };
     let listed: Vec<Value> = entries
         .into_iter()
-        .filter(|e| !truthy(e.get("ok")) || e["workflow"].get("listed") != Some(&Value::Bool(false)))
+        .filter(|e| {
+            !truthy(e.get("ok")) || e["workflow"].get("listed") != Some(&Value::Bool(false))
+        })
         .map(|mut e| {
             if truthy(e.get("ok")) {
                 let graph = canopy_core::flowgraph::workflow_graph(&e["workflow"], &modes);

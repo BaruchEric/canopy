@@ -185,6 +185,8 @@ impl RunDriver for Driver {
 }
 
 type Drivers = Arc<Mutex<Vec<Arc<Driver>>>>;
+/// each branch handoff: the run id and the released run
+type Handed = Arc<Mutex<Vec<(String, Option<Value>)>>>;
 
 struct Setup {
     feed: RunFeed,
@@ -193,7 +195,7 @@ struct Setup {
     drivers: Drivers,
     saved: Arc<Mutex<Vec<Value>>>,
     reads: Arc<Mutex<Vec<String>>>,
-    handed: Arc<Mutex<Vec<(String, Option<Value>)>>>,
+    handed: Handed,
 }
 
 impl Setup {
@@ -285,7 +287,7 @@ fn setup_with(release: bool, logged: Option<String>) -> Setup {
     );
     let saved: Arc<Mutex<Vec<Value>>> = Arc::default();
     let reads: Arc<Mutex<Vec<String>>> = Arc::default();
-    let handed: Arc<Mutex<Vec<(String, Option<Value>)>>> = Arc::default();
+    let handed: Handed = Arc::default();
     let (s, r1, r2, r3, h) = (
         saved.clone(),
         reads.clone(),
@@ -319,10 +321,9 @@ fn setup_with(release: bool, logged: Option<String>) -> Setup {
             Box::pin(async { Ok("ready".to_string()) })
         }));
         hooks.on_branch_end = Some(Box::new(move |_, run_id, run| {
-            h.lock().unwrap().push((
-                run_id.unwrap_or("missing").to_string(),
-                run.cloned(),
-            ));
+            h.lock()
+                .unwrap()
+                .push((run_id.unwrap_or("missing").to_string(), run.cloned()));
         }));
     }
     let runner_dyn: Arc<dyn FlowRunner> = Arc::new(runner.clone());
@@ -384,20 +385,13 @@ async fn checkout_siblings_coexist_the_checkout_stays_open_to_other_runs_and_hel
     let id = start(&s, fan(), "", None);
     s.driver(0).end(None);
     flush().await;
-    assert_eq!(
-        s.statuses(&id),
-        ["passed", "running", "running", "pending"]
-    );
+    assert_eq!(s.statuses(&id), ["passed", "running", "running", "pending"]);
     assert_eq!(s.active(), 2);
     // a plain run may start beside the steps (FR-073); a second workflow may not
     assert_eq!(s.runner.checkout_refusal(&repo(), None), None);
-    let again = s.flows.start(
-        repo(),
-        fan(),
-        "another flow",
-        agent(),
-        StartOpts::default(),
-    );
+    let again = s
+        .flows
+        .start(repo(), fan(), "another flow", agent(), StartOpts::default());
     assert!(again.unwrap_err().contains("already has"));
     s.driver(1).end(None);
     flush().await;
@@ -440,13 +434,9 @@ async fn a_workflow_starts_beside_a_run_at_work_and_a_chat_between_turns_and_run
         .collect();
     assert!(going.contains(&job.id) && going.contains(&chat.id));
     // one workflow at a time in a checkout
-    let again = s.flows.start(
-        repo(),
-        fan(),
-        "another flow",
-        agent(),
-        StartOpts::default(),
-    );
+    let again = s
+        .flows
+        .start(repo(), fan(), "another flow", agent(), StartOpts::default());
     assert!(again.unwrap_err().contains("already has"));
     // a message into the chat mid-flow does not stop the flow's next steps
     let _ = s
@@ -466,10 +456,7 @@ async fn a_workflow_starts_beside_a_run_at_work_and_a_chat_between_turns_and_run
         .unwrap();
     d.end(None);
     flush().await;
-    assert_eq!(
-        s.statuses(&id),
-        ["passed", "running", "running", "pending"]
-    );
+    assert_eq!(s.statuses(&id), ["passed", "running", "running", "pending"]);
     s.flows.stop(&id).unwrap();
     flush().await;
     s.runner.stop_all();
@@ -524,10 +511,7 @@ async fn branch_siblings_reuse_one_origin_slot_at_the_cap_and_stop_frees_only_th
     let id = start(&s, graph, "", Some(flow_branch("flow-tree")));
     s.driver(2).end(None);
     flush().await;
-    assert_eq!(
-        s.statuses(&id),
-        ["passed", "running", "running", "running"]
-    );
+    assert_eq!(s.statuses(&id), ["passed", "running", "running", "running"]);
     assert_eq!(s.runner.branch_runs_for("graph").len(), 5);
     assert_eq!(s.runner.branch_slots_for("graph"), 3);
     assert!(
@@ -564,10 +548,7 @@ async fn restored_interrupted_checkout_siblings_regain_one_private_owner_apart_f
     let b = setup();
     b.flows
         .restore(vec![record], &|_| Some(repo()), &|_, _| agent());
-    assert_eq!(
-        b.statuses(&id),
-        ["passed", "running", "running", "pending"]
-    );
+    assert_eq!(b.statuses(&id), ["passed", "running", "running", "pending"]);
     assert_eq!(b.active(), 2);
     // unrelated work starts beside the restored steps (FR-073) and is not
     // the flow's: stopping the flow ends its steps and leaves that run going
@@ -575,10 +556,7 @@ async fn restored_interrupted_checkout_siblings_regain_one_private_owner_apart_f
     b.flows.stop(&id).unwrap();
     a.flows.stop(&id).unwrap();
     assert_eq!(b.active(), 1);
-    assert_eq!(
-        b.runner.get(&other.id).unwrap().status,
-        RunStatus::Working
-    );
+    assert_eq!(b.runner.get(&other.id).unwrap().status, RunStatus::Working);
     b.runner.stop_all();
 }
 
@@ -743,7 +721,12 @@ async fn stopping_an_active_driver_retains_the_checkout_reservation_until_actual
 async fn stop_reserves(problem: Option<&str>) {
     let dir = tempfile::tempdir().unwrap();
     let f = setup_with(true, Some(dir.path().to_string_lossy().into_owned()));
-    let id = start(&f, workflow("## First\n\nwrite\n"), "", Some(flow_branch("stopping")));
+    let id = start(
+        &f,
+        workflow("## First\n\nwrite\n"),
+        "",
+        Some(flow_branch("stopping")),
+    );
     f.flows.when_started(None).await;
     let run = step_run(&f, &id, 0);
     f.driver(0).result(problem);
@@ -788,7 +771,12 @@ async fn stop_reserves_a_terminal_step_until_its_actual_exit_limit() {
 async fn capacity_retry_cannot_replace_its_writer_before_the_old_process_releases() {
     let dir = tempfile::tempdir().unwrap();
     let f = setup_with(true, Some(dir.path().to_string_lossy().into_owned()));
-    let id = start(&f, workflow("## First\n\nwrite\n"), "", Some(flow_branch("retry")));
+    let id = start(
+        &f,
+        workflow("## First\n\nwrite\n"),
+        "",
+        Some(flow_branch("retry")),
+    );
     f.flows.when_started(None).await;
     f.driver(0)
         .result(Some("You've hit your limit · resets 3pm"));
@@ -799,9 +787,7 @@ async fn capacity_retry_cannot_replace_its_writer_before_the_old_process_release
     f.driver(0).exit(0);
     flush().await;
     assert_eq!(f.flow(&id)["parkedFor"], "capacity");
-    f.flows
-        .resume(&id, crate::flow::FlowChoice::Retry)
-        .unwrap();
+    f.flows.resume(&id, crate::flow::FlowChoice::Retry).unwrap();
     f.flows.when_started(None).await;
     assert_eq!(f.count(), 2);
     for i in 0..f.count() {

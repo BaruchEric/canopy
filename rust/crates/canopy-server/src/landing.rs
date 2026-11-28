@@ -36,7 +36,9 @@
 //! (`keep_records`, once its port is bound, as index.ts adopts only then)
 //! only where `not_kept_why` finds the Bun server's other keepers would
 //! leave the queue alone and no lock says another canopy keeps them: no
-//! flows lock, no flow record, no queued trigger event, no group or PR
+//! flows lock, no record of a flow on a branch (a flow in a checkout is
+//! canopy-server's own, flows.rs, and hands no branch over), no queued
+//! trigger event, no group or PR
 //! record, no branch record with a work item, no fix waiting on capacity,
 //! no push subscription, and a `notices.json` the Bun server's start reads.
 //! It takes no lock itself (as the quick notes take none, `notes.rs`): it
@@ -3009,8 +3011,8 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
     if canopy_core::flowslock::held_elsewhere(config_dir) {
         return Some("a flows lock is there: another canopy may keep the records");
     }
-    if has_json(&join(config_dir, "flows")) {
-        return Some("flow records come back at the Bun server's start and hand branches over");
+    if crate::work_reads::branch_flow_records(config_dir) {
+        return Some("a flow on a branch comes back and hands its branch over");
     }
     if queued_trigger_events(config_dir) {
         return Some("a queued trigger event starts a run at the Bun server's start");
