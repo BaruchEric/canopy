@@ -4,10 +4,9 @@
 //! going, name, stop, steer or interrupt one, ask a side question beside
 //! one and set its model, and prune the transcripts past their span.
 //!
-//! It holds the small pure helpers these lines need from src/core, which
-//! nothing else in the port reads yet: `RUN_ID` (runlog.ts), `runSubject`
-//! and `nameFailure` (runname.ts), `forkLine` (handoff.ts) and
-//! `isRunActive` (types.ts).
+//! `RUN_ID` (runlog.ts), `runSubject` and `nameFailure` (runname.ts) are
+//! canopy-core's, shared with the server's runs; `forkLine` (handoff.ts)
+//! is still here, since nothing else in the port reads it yet.
 
 use crate::api::Caller;
 use crate::ask::{
@@ -41,35 +40,14 @@ pub const RUN_USAGE: &str = "usage: canopy run <repo> <action> [-m note] [--time
        canopy run prune [--backend URL]
        canopy run pickup <flow> [--backend URL] [--on NAME]";
 
-/// `RUN_ID` in core/runlog.ts: `/^[A-Za-z0-9_-]{1,64}$/`.
-pub fn is_run_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
+pub use canopy_core::runlog::is_run_id;
+pub use canopy_core::runname::name_failure;
 pub use canopy_core::types::is_run_active;
 
-/// `runSubject()` in core/runname.ts: the run's name, else its note's first
-/// line, trimmed.
+/// `runSubject()` in core/runname.ts over a run as the server sends it:
+/// the run's name, else its note's first line, trimmed.
 pub fn run_subject(run: &Value) -> String {
-    if truthy_at(run, "name") {
-        return field(run, "name");
-    }
-    let note = str_at(run, "note").unwrap_or("");
-    js_trim(note.split('\n').next().unwrap_or("")).to_string()
-}
-
-/// `nameFailure()` in core/runname.ts: a backend from before run names has
-/// no rename route and answers the server's plain 404, which names
-/// nothing, so say what it means and what to do.
-pub fn name_failure(message: &str) -> String {
-    if message == "not found" {
-        "this backend runs a canopy from before run names; deploy the current one to it and try again".into()
-    } else {
-        message.into()
-    }
+    canopy_core::runname::subject_of(str_at(run, "name"), str_at(run, "note").unwrap_or(""))
 }
 
 /// `nameFailure`'s twin for side questions, from runTranscriptCommand.

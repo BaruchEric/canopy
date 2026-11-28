@@ -314,12 +314,18 @@ pub fn stage_drops(name: &str) -> bool {
 
 /// `workEnv`: the env without the server's own `NODE_ENV`.
 pub fn work_env(env: &[(String, String)]) -> Vec<(String, String)> {
-    env.iter().filter(|(k, _)| k != "NODE_ENV").cloned().collect()
+    env.iter()
+        .filter(|(k, _)| k != "NODE_ENV")
+        .cloned()
+        .collect()
 }
 
 /// `stageEnv`: the env without what a stage's process never gets.
 pub fn stage_env(env: &[(String, String)]) -> Vec<(String, String)> {
-    env.iter().filter(|(k, _)| !stage_drops(k)).cloned().collect()
+    env.iter()
+        .filter(|(k, _)| !stage_drops(k))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -575,5 +581,64 @@ mod tests {
         assert!(js_number("12px").is_nan());
         assert!(js_number("-0x10").is_nan());
         assert_eq!(js_number(".5"), 0.5);
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// envnames.test.ts: "keeps everything but the server's NODE_ENV and
+    /// unset names" (an env here holds no unset name).
+    #[test]
+    fn keeps_everything_but_the_servers_node_env_and_unset_names() {
+        assert_eq!(
+            work_env(&env(&[
+                ("NODE_ENV", "production"),
+                ("PATH", "/bin"),
+                ("GH_TOKEN", "t")
+            ])),
+            env(&[("PATH", "/bin"), ("GH_TOKEN", "t")])
+        );
+    }
+
+    /// envnames.test.ts: the stage half of "a gate would drop one left
+    /// behind anyway; a stage drops what it lists".
+    #[test]
+    fn a_gate_would_drop_one_left_behind_anyway_a_stage_drops_what_it_lists() {
+        assert!(!stage_drops("PATH"));
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "SSH_AUTH_SOCK",
+            "CANOPY_API",
+            "CANOPY_VAULT_TOKEN",
+            "CANOPY_TAILCHAN_ANSWER_TOKEN",
+            "TAILCHAN_AS",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_12",
+        ] {
+            assert!(stage_drops(name), "{name}");
+        }
+        for name in [
+            "GIT_CONFIG_KEY_",
+            "GIT_CONFIG_KEY_x",
+            "GIT_CONFIG_GLOBAL",
+            "CANOPY_RUN",
+            "HOME",
+        ] {
+            assert!(!stage_drops(name), "{name}");
+        }
+        assert_eq!(
+            stage_env(&env(&[
+                ("PATH", "/bin"),
+                ("GH_TOKEN", "t"),
+                ("CANOPY_RUN", "r")
+            ])),
+            env(&[("PATH", "/bin"), ("CANOPY_RUN", "r")])
+        );
     }
 }

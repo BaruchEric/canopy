@@ -34,9 +34,11 @@ pub fn last_heard(run: &Run) -> i64 {
 
 /// `toolOpen`: a tool call with no result yet.
 pub fn tool_open(run: &Run) -> bool {
-    run.steps
-        .iter()
-        .any(|s| s.tool.as_ref().is_some_and(|t| t.status == ToolStatus::Running))
+    run.steps.iter().any(|s| {
+        s.tool
+            .as_ref()
+            .is_some_and(|t| t.status == ToolStatus::Running)
+    })
 }
 
 /// `quiet`: a working job silent for `after` with no tool call open.
@@ -123,5 +125,120 @@ pub fn stalled_why(why: StallLeft, detail: Option<&str>) -> String {
             "it went quiet and canopy stopped it, but could not resume it{}",
             detail.filter(|d| !d.is_empty()).map(|d| format!(": {d}")).unwrap_or_default()
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// 2026-11-02 09:00 UTC
+    const T0: i64 = 1_793_610_000_000;
+
+    fn step(at: i64, tool: Option<&str>) -> Value {
+        match tool {
+            Some(status) => {
+                json!({"id": at.to_string(), "at": at, "kind": "tool", "tool": {"name": "Bash", "title": "bun test", "status": status}})
+            }
+            None => json!({"id": at.to_string(), "at": at, "kind": "text", "text": "x"}),
+        }
+    }
+
+    /// A working job heard from at T0, over the fields a test names.
+    fn run(over: Value) -> Run {
+        let mut base = json!({
+            "id": "r1", "repoId": "r", "action": "ask", "verb": "ask", "progress": "working",
+            "expectsChange": false, "chat": false, "harness": "claude", "note": "", "status": "working",
+            "startedAt": T0 - 1000, "steps": [step(T0, None)], "prompt": null
+        });
+        for (k, v) in over.as_object().unwrap() {
+            base[k] = v.clone();
+        }
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn a_working_job_heard_from_stall_after_ago_with_no_tool_open_is_quiet_a_minute_sooner_it_is_not()
+     {
+        assert!(quiet(&run(json!({})), T0 + STALL_AFTER, STALL_AFTER));
+        assert!(!quiet(
+            &run(json!({})),
+            T0 + STALL_AFTER - 60_000,
+            STALL_AFTER
+        ));
+    }
+
+    #[test]
+    fn an_open_tool_call_is_never_quiet_however_long_it_runs() {
+        let r = run(json!({"steps": [step(T0, Some("running"))]}));
+        assert!(tool_open(&r));
+        assert!(!quiet(&r, T0 + 10 * STALL_AFTER, STALL_AFTER));
+        let done = run(json!({"steps": [step(T0, Some("ok"))]}));
+        assert!(quiet(&done, T0 + STALL_AFTER, STALL_AFTER));
+    }
+
+    #[test]
+    fn a_chat_a_waiting_run_and_an_idle_one_are_never_quiet() {
+        for over in [
+            json!({"chat": true}),
+            json!({"status": "waiting"}),
+            json!({"status": "idle"}),
+        ] {
+            assert!(!quiet(&run(over), T0 + 10 * STALL_AFTER, STALL_AFTER));
+        }
+    }
+
+    #[test]
+    fn the_clock_is_the_newest_step_else_the_start() {
+        let r =
+            run(json!({"steps": [step(T0, None), step(T0 + 5000, None), step(T0 + 2000, None)]}));
+        assert_eq!(last_heard(&r), T0 + 5000);
+        assert_eq!(last_heard(&run(json!({"steps": []}))), T0 - 1000);
+    }
+
+    #[test]
+    fn warn_on_the_first_quiet_stop_on_the_next_nothing_once_stopped() {
+        let at = T0 + STALL_AFTER;
+        assert_eq!(
+            stall_step(&run(json!({})), at, STALL_AFTER),
+            Some(StallStep::Warn)
+        );
+        assert_eq!(
+            stall_step(&run(json!({"stall": {"warned": T0}})), at, STALL_AFTER),
+            Some(StallStep::Stop)
+        );
+        assert_eq!(
+            stall_step(
+                &run(json!({"stall": {"warned": T0, "stopped": T0 + 1}})),
+                at,
+                STALL_AFTER
+            ),
+            None
+        );
+        assert_eq!(stall_step(&run(json!({})), T0 + 1000, STALL_AFTER), None);
+    }
+
+    #[test]
+    fn say_the_span_the_watchdog_used() {
+        assert_eq!(quiet_words(STALL_AFTER), "20 minutes");
+        assert_eq!(quiet_words(60_000), "1 minute");
+        assert_eq!(
+            wrap_up_message(STALL_AFTER),
+            "You have been quiet for 20 minutes. Finish what you are on, commit what is sound, and end the turn."
+        );
+        assert_eq!(
+            stall_reason(STALL_AFTER),
+            "it went quiet for 20 minutes after being told to wrap up, so canopy stopped it"
+        );
+        assert!(
+            stall_resume_message(STALL_AFTER)
+                .contains("Carry on from where the last session left off")
+        );
+        assert!(stalled_why(StallLeft::Again, None).contains("went quiet twice"));
+        assert_eq!(
+            stalled_why(StallLeft::NotResumed, Some("repo gone")),
+            "it went quiet and canopy stopped it, but could not resume it: repo gone"
+        );
     }
 }
