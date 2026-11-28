@@ -8,17 +8,20 @@
 //! `capacity`, `costs`, `plugins`, `people`, `clip`, `clips`, `worktrees`,
 //! `workflow`, `health`, `run`, `runs`, `auth`, `coordinator`, `secrets`,
 //! `new`, `incubator`, `ranger` and `mcp` (an MCP server on stdio) over
-//! HTTP, `tenant` on this host, `fr` on a repo's own git, `library` (the
-//! Library's Python adapter, and `library sync` over HTTP), `helper` (its
-//! arguments, refusals, `--pair` and the loop that runs the desktop
-//! openers), `push test|ls` (web push, over HTTP), `source` (the listing,
-//! add and rm, writing config.json as `saveConfig` does), `spec` (status,
-//! sync, check, and drift over HTTP), and every verb's `--help`, with
-//! output byte for byte the TypeScript CLI's. A verb that reads the config
-//! goes to the TypeScript CLI when config.json holds JSON JavaScript reads
-//! and serde_json cannot (`store::config_unheld`).
-//! `HTTP_VERBS` lists the HTTP verbs and `fr`: each gets `--backend` in
-//! its own arguments, as in index.ts, and `fr` refuses it with its usage.
+//! HTTP, `peers` (its passes on this machine's clones, the backend asked
+//! for the root, and the gate a peer's ssh key runs), `tenant` on this
+//! host, `fr` on a repo's own git, `library` (the Library's Python adapter,
+//! and `library sync` over HTTP), `helper` (its arguments, refusals,
+//! `--pair` and the loop that runs the desktop openers), `push test|ls`
+//! (web push, over HTTP), `source` (the listing, add and rm, writing
+//! config.json as `saveConfig` does), `spec` (status, sync, check, and
+//! drift over HTTP), and every verb's `--help`, with output byte for byte
+//! the TypeScript CLI's. A verb that reads the config goes to the
+//! TypeScript CLI when config.json holds JSON JavaScript reads and
+//! serde_json cannot (`store::config_unheld`).
+//! `HTTP_VERBS` lists the HTTP verbs, `fr` and `peers`: each gets
+//! `--backend` in its own arguments, as in index.ts, and `fr` refuses it
+//! with its usage.
 //! `--token` is read for every verb, as index.ts reads it. Every other
 //! verb, and a local verb with a flag the port does not read yet
 //! (`--backend` on tree or status, or in front of the repo, `commit --ai`),
@@ -60,6 +63,7 @@ mod newargs;
 mod notes;
 mod out;
 mod pair;
+mod peers;
 mod people;
 mod plugins;
 mod prs;
@@ -262,6 +266,7 @@ const HTTP_VERBS: &[&str] = &[
     "new",
     "incubator",
     "ranger",
+    "peers",
 ];
 
 /// `flag()` in index.ts: take a bare flag out of the arguments.
@@ -732,6 +737,27 @@ async fn http_verb(
             let p = render::Paint { color: use_color() };
             ranger::ranger_cmd(rest, &caller, &client, &mut o, p).await
         }
+        "peers" => {
+            let mut rest = rest;
+            let (root, sub) = peers::split(&mut rest);
+            if sub.as_deref() == Some("gate") {
+                // git's own GIT_* channel never reaches what the gate starts
+                canopy_core::exec::forget_env_prefix("GIT_");
+                let env = peers::GateEnv::from_process();
+                return match peers::gate_cmd(root, &env, &mut o).await {
+                    Ok(Some(code)) => ExitCode::from(code.clamp(0, 255) as u8),
+                    r => finish_out(o, r.map(|_| ())),
+                };
+            }
+            match load_config() {
+                Ok(cfg) => peers::peers_cmd(rest, root, &cfg, &caller, &client, &mut o).await,
+                Err(e) => Err(canopy_core::fserr::bun_message(
+                    &e,
+                    "open",
+                    &canopy_core::store::config_path(),
+                )),
+            }
+        }
         _ => land::land_cmd(verb, rest, &caller, &client, &mut o).await,
     };
     finish_out(o, r)
@@ -947,8 +973,8 @@ mod tests {
             "the token goes, as index.ts takes it"
         );
         assert_eq!(plan(&args(&["tree", "a", "b"])), Plan::Delegate);
-        assert_eq!(plan(&args(&["peers"])), Plan::Delegate);
-        assert_eq!(plan(&args(&["peers", "--token", "t"])), Plan::Delegate);
+        assert_eq!(plan(&args(&["ui"])), Plan::Delegate);
+        assert_eq!(plan(&args(&["ui", "--token", "t"])), Plan::Delegate);
         assert_eq!(plan(&args(&["version", "--json"])), Plan::Delegate);
         assert_eq!(
             plan(&args(&["tree", "--backend", "http://x"])),
@@ -964,7 +990,7 @@ mod tests {
         assert_eq!(plan(&args(&["tree", "--help"])), help(Some("tree")));
         assert_eq!(plan(&args(&["runs", "start", "-h"])), help(Some("runs")));
         assert_eq!(
-            plan(&args(&["peers", "x", "--", "-h"])),
+            plan(&args(&["ui", "x", "--", "-h"])),
             Plan::Delegate,
             "after -- it belongs to another program"
         );
@@ -1102,7 +1128,16 @@ mod tests {
                 "{verb}"
             );
         }
-        assert_eq!(plan(&args(&["peers"])), Plan::Delegate);
+        assert_eq!(plan(&args(&["ui"])), Plan::Delegate);
+        assert_eq!(
+            plan(&args(&["peers", "gate", "--root", "dev", "--token", "t"])),
+            Plan::Http {
+                verb: "peers".into(),
+                rest: args(&["gate", "--root", "dev"]),
+                token: Some("t".into()),
+                home_base: None,
+            }
+        );
     }
 
     #[test]

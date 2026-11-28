@@ -176,6 +176,31 @@ fn new_session(c: &mut Command) {
     }
 }
 
+static FORGOTTEN: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// What `delete process.env[key]` does in the TypeScript for every key that
+/// starts with `prefix`: no command this process starts from now on sees
+/// them (the peer gate drops git's own `GIT_*` channel this way). The
+/// process's own environment stays as it is, since changing it is unsafe
+/// in Rust; every command goes through `exec`, which leaves them out.
+pub fn forget_env_prefix(prefix: &str) {
+    if let Ok(mut f) = FORGOTTEN.write() {
+        f.push(prefix.to_string());
+    }
+}
+
+/// This process's environment, less what `forget_env_prefix` dropped.
+fn live_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let gone = FORGOTTEN.read().map(|f| f.clone()).unwrap_or_default();
+    std::env::vars_os()
+        .filter(|(k, _)| {
+            !gone
+                .iter()
+                .any(|p| k.to_string_lossy().starts_with(p.as_str()))
+        })
+        .collect()
+}
+
 /// Run a command, capture output. Never fails: errors land in code/stderr.
 ///
 /// With a timeout the command runs in a session and process group of its
@@ -200,7 +225,7 @@ pub async fn exec<S: AsRef<str>>(cmd: &[S], opts: &ExecOptions) -> ExecResult {
             c.envs(base.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         }
         None => {
-            c.envs(std::env::vars_os());
+            c.envs(live_env());
         }
     }
     c.envs(opts.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));

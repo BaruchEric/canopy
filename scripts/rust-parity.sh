@@ -101,6 +101,11 @@
 # refusal, or a stop of a project already stopped. The ranger stays off: its
 # status, and refusals only.
 #
+# peers runs last, on scratch machines of its own in each side's copy: a
+# root of repos the CLIs run on and the roots of two peers beside it, with
+# ssh a stand-in on the CLIs' PATH that reaches no host and runs that
+# side's own CLI as the peer's gate. Its block says what each step compares.
+#
 # Both run against a scratch config dir, so nothing under ~/.config/canopy
 # is read or written.
 #
@@ -2100,3 +2105,247 @@ for side in ts rs; do
 done
 sed -E -i.bak "$stamp" "$scratch/ts.helper-loop" "$scratch/rs.helper-loop"
 same helper-loop "$scratch/ts.helper-loop" "$scratch/rs.helper-loop" "helper's loop: registered, opens of each kind through stand-in openers, then SIGTERM"
+# ---- peers, on scratch machines ----
+
+# canopy peers runs on "mac", a scratch root of repos in each side's own
+# copy (<root>/peers), with four peers: mini and gpd (git peers whose roots
+# are scratch repos beside it; gpd takes only proj and gpd*), nas (a
+# mirror, never asked) and gone (a name nothing answers to). ssh is a
+# stand-in first on the CLIs' PATH: it reaches no host, and runs that
+# side's own CLI as the peer's gate (canopy peers gate --root <peer>) as
+# sshd's forced command would, or says what ssh says of a name that will
+# not resolve. So each step runs one CLI on both halves of peer sync. mini
+# holds a repo mac is behind on, one each has diverged on, its own WIP
+# snapshot, an ignored .env, a repo mac lacks (with a forge origin), a
+# folder that is no repo, a repo named like a flag, and a seed with
+# canopy's mirror of it; gpd holds a repo only it has. mac holds a dirty
+# repo, a repo only it has and a linked worktree. gone comes before gpd in
+# the config: every pass asks mini, then gone, then gpd when gpd takes the
+# repo, so the order the peers are first seen in is the same on every run
+# however the passes interleave. Each step compares stdout,
+# stderr and the exit code, then every repo's HEAD, refs, local config,
+# status and files with their modes, on mac and the peers, and what mac's
+# config dir holds. mac's own WIP snapshot names the time it was made in
+# its message, so a refs/wip/* ref is compared by its tree and parent. A
+# whole-root sync prints each repo's lines when its pass ends, which is
+# not the same order twice on either side, so the dry one, where two repos
+# print, compares its lines sorted. The root is asked of the scratch server (named scratch, so
+# refused), of a port nothing listens on, and of a stand-in per side that
+# answers /api/peers with that side's root. Nothing is pushed, and no step
+# reaches a real host.
+psetup() {
+  local P=$1 cli=$2
+  mkdir -p "$P/mac" "$P/mini" "$P/gpd" "$P/cfg" "$P/mini-cfg" "$P/gpd-cfg" "$P/bad-cfg" "$P/home" "$P/bin"
+  cat >"$P/bin/ssh" <<SH
+#!/bin/sh
+# a stand-in for ssh: no host is reached; a peer's gate runs here
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    -o|-p|-l|-i|-F) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+host=\$1
+shift
+case "\$host" in
+  scratch-mini.invalid) peer=mini ;;
+  scratch-gpd.invalid) peer=gpd ;;
+  *) echo "ssh: Could not resolve hostname \$host: Name or service not known" >&2; exit 255 ;;
+esac
+SSH_ORIGINAL_COMMAND="\$*" HOME="$P/home" CANOPY_CONFIG_DIR="$P/\$peer-cfg" exec $cli peers gate --root "$P/\$peer"
+SH
+  chmod +x "$P/bin/ssh"
+  printf '{ nope\n' >"$P/bad-cfg/config.json"
+  (
+    cd "$P"
+    git init -q mini/proj && printf 'one\n' >mini/proj/a.txt && printf '.env\nsecret\n' >mini/proj/.gitignore
+    git -C mini/proj add -A && git -C mini/proj commit -q -m one
+    printf 'T=1\n' >mini/proj/.env && printf 's\n' >mini/proj/secret
+    git clone -q mini/proj mac/proj
+    printf 'two\n' >>mini/proj/a.txt && git -C mini/proj commit -qam two && git -C mini/proj branch peer-only
+    git clone -q mini/proj gpd/proj
+    # mini's own WIP of main, as its pass would have made it
+    printf 'wip\n' >mini/proj/b.txt && git -C mini/proj add b.txt
+    tree=$(git -C mini/proj write-tree) && git -C mini/proj reset -q && rm mini/proj/b.txt
+    git -C mini/proj update-ref refs/wip/main "$(git -C mini/proj commit-tree "$tree" -p HEAD -m 'wip mini 2026-01-01T00:00:00.000Z')"
+    git init -q mini/div && printf 'd\n' >mini/div/d.txt && git -C mini/div add -A && git -C mini/div commit -q -m d
+    git clone -q mini/div mac/div
+    printf 'm\n' >mini/div/m.txt && git -C mini/div add -A && git -C mini/div commit -q -m mini-side
+    printf 'c\n' >mac/div/c.txt && git -C mac/div add -A && git -C mac/div commit -q -m mac-side
+    printf 'dirty\n' >mac/div/dirty.txt
+    git init -q mini/newbie && printf '.env\n' >mini/newbie/.gitignore && git -C mini/newbie add -A && git -C mini/newbie commit -q -m n
+    git -C mini/newbie remote add origin https://github.com/x/newbie.git && printf 'N=1\n' >mini/newbie/.env
+    mkdir -p mini/bad/.git
+    git init -q mini/-evil && git -C mini/-evil commit -q --allow-empty -m e
+    git init -q mini/_incubator/coin && printf 'coin\n' >mini/_incubator/coin/c.txt
+    git -C mini/_incubator/coin add -A && git -C mini/_incubator/coin commit -q -m coin
+    git init -q --bare mini/.canopy-mirrors/coin/.git
+    git -C mini/.canopy-mirrors/coin/.git fetch -q --no-tags -- "$P/mini/_incubator/coin" '+refs/*:refs/*'
+    git -C mini/.canopy-mirrors/coin/.git update-ref --no-deref HEAD "$(git -C mini/_incubator/coin rev-parse HEAD)"
+    git init -q gpd/gpdonly && git -C gpd/gpdonly commit -q --allow-empty -m g
+    git init -q mac/lonely && git -C mac/lonely commit -q --allow-empty -m l
+    git -C mac/proj worktree add -q ../wt -b wtb
+  )
+}
+psetup "$scratch/ts/peers" "$bun $ts"
+psetup "$scratch/rs/peers" "$rs"
+
+# pconf <peerSync> - mac's config on both sides
+pconf() {
+  local side P
+  for side in ts rs; do
+    P=$scratch/$side/peers
+    printf '{"self": "mac", "peerSync": "%s", "peers": [{"name": "mini", "alias": "scratch-mini.invalid", "root": "%s/mini"}, {"name": "gone", "alias": "scratch-gone.invalid", "root": "dev"}, {"name": "gpd", "alias": "scratch-gpd.invalid", "root": "%s/gpd", "repos": ["proj", "gpd*"]}, {"name": "nas", "alias": "scratch-nas.invalid", "root": "/share", "role": "mirror"}]}\n' "$1" "$P" "$P" >"$P/cfg/config.json"
+  done
+}
+
+# pstate <P> - what mac's config dir holds, and each repo's HEAD, refs
+# (a refs/wip/* ref by its tree and parent), local config, status and files
+pstate() {
+  local P=$1 g r f
+  echo "--- state"
+  ls -A "$P/cfg"
+  (cd "$P" && find mac mini gpd -mindepth 2 -maxdepth 3 -name .git -prune -print | sort) | while read -r g; do
+    r=$P/${g%/.git}
+    echo "== ${g%/.git}"
+    git -C "$r" symbolic-ref -q HEAD 2>&1 || git -C "$r" rev-parse -q --verify HEAD 2>&1 || echo "(no HEAD)"
+    git -C "$r" for-each-ref --format='%(refname) %(objectname)' 2>&1 | grep -v '^refs/wip/' || true
+    git -C "$r" for-each-ref --format='%(refname) tree %(tree) parent %(parent)' refs/wip/ 2>&1 || true
+    git -C "$r" config --local --list 2>&1 || true
+    git -C "$r" status --porcelain -uall --ignored 2>&1 || true
+    (cd "$r" && find . -path ./.git -prune -o \( -type f -o -type l \) -print | sort | while read -r f; do
+      printf '%s %s %s\n' "$(ls -ld "$f" | cut -c1-10)" "$(cksum <"$f" | cut -d' ' -f1)" "$f"
+    done)
+  done
+}
+
+# pcheck <name> <args...> - both CLIs from their own mac root, their own
+# ssh stand-in first on PATH; @root is that side's mac and @backend that
+# side's stand-in backend. SORT=1 sorts stdout first.
+pcheck() {
+  local name=$1 side P out code a
+  shift
+  for side in ts rs; do
+    P=$scratch/$side/peers
+    local args=()
+    for a in "$@"; do
+      case $a in
+        @root) a=$P/mac ;;
+        @backend) a=$(cat "$scratch/pback-$side.url") ;;
+      esac
+      args+=("$a")
+    done
+    out=$scratch/$side.$name
+    if [ "$side" = ts ]; then
+      (cd "$P/mac" && PATH="$P/bin:$PATH" CANOPY_CONFIG_DIR="$P/cfg" bun "$ts" "${args[@]}") >"$out.1" 2>"$out.2" && code=0 || code=$?
+    else
+      (cd "$P/mac" && PATH="$P/bin:$PATH" CANOPY_CONFIG_DIR="$P/cfg" "$rs" "${args[@]}") >"$out.1" 2>"$out.2" && code=0 || code=$?
+    fi
+    if [ -n "${SORT:-}" ]; then sort -o "$out.1" "$out.1"; fi
+    { cat "$out.1"; echo "--- stderr"; cat "$out.2"; echo "--- exit $code"; pstate "$P"; } >"$out"
+  done
+  same "$name" "$scratch/ts.$name" "$scratch/rs.$name" "$*"
+}
+
+# pgate <name> <peer> <forced command> - each CLI as that peer's gate, @P
+# in the command being that side's peers folder; PCFG names another config
+# dir for the peer
+pgate() {
+  local name=$1 peer=$2 side P out code cfg cmd
+  for side in ts rs; do
+    P=$scratch/$side/peers
+    cmd=${3//@P/$P}
+    cfg=$P/${PCFG:-$peer-cfg}
+    out=$scratch/$side.$name
+    if [ "$side" = ts ]; then
+      (cd "$P" && SSH_ORIGINAL_COMMAND=$cmd HOME="$P/home" CANOPY_CONFIG_DIR="$cfg" bun "$ts" peers gate --root "$P/$peer" </dev/null) >"$out.1" 2>"$out.2" && code=0 || code=$?
+    else
+      (cd "$P" && SSH_ORIGINAL_COMMAND=$cmd HOME="$P/home" CANOPY_CONFIG_DIR="$cfg" "$rs" peers gate --root "$P/$peer" </dev/null) >"$out.1" 2>"$out.2" && code=0 || code=$?
+    fi
+    { cat "$out.1"; echo "--- stderr"; cat "$out.2"; echo "--- exit $code"; pstate "$P"; } >"$out"
+  done
+  same "$name" "$scratch/ts.$name" "$scratch/rs.$name" "peers gate $peer: $3"
+}
+
+# a stand-in backend per side, answering /api/peers as this machine with
+# that side's root
+for side in ts rs; do
+  PEERS_ROOT="$scratch/$side/peers/mac" "$bun" -e '
+    const root = process.env.PEERS_ROOT;
+    const s = Bun.serve({ port: 0, fetch: (req) => new URL(req.url).pathname === "/api/peers"
+      ? Response.json({ self: "mac", peers: [], seen: [], sync: "on", root })
+      : Response.json({ error: "not found" }, { status: 404 }) });
+    console.log(`http://127.0.0.1:${s.port}`);' >"$scratch/pback-$side.url" &
+  eval "pback_$side=\$!"
+done
+trap 'kill "${pback_ts:-0}" "${pback_rs:-0}" 2>/dev/null || true; cleanup' EXIT
+for side in ts rs; do
+  for _ in $(seq 1 40); do
+    if [ -s "$scratch/pback-$side.url" ]; then break; fi
+    sleep 0.25
+  done
+done
+
+pgate peers-gate-list mini "'canopy-peer' 'list'"
+pgate peers-gate-gpd-list gpd "'canopy-peer' 'list'"
+pgate peers-gate-seeds mini "'canopy-peer' 'seeds' 'proj'"
+pgate peers-gate-seed mini "'canopy-peer' 'seed' 'proj' '.env'"
+pgate peers-gate-unseedable mini "'canopy-peer' 'seed' 'proj' 'secret'"
+pgate peers-gate-no-repo mini "'canopy-peer' 'seeds' 'nosuch'"
+pgate peers-gate-seed-files mini "'canopy-peer' 'seeds' '_incubator/coin'"
+pgate peers-gate-shell mini "sh -c id"
+pgate peers-gate-empty mini ""
+pgate peers-gate-outside mini "git-upload-pack '/etc'"
+pgate peers-gate-receive mini "git-receive-pack '@P/mini/proj'"
+pgate peers-gate-seeds-dir mini "git-upload-pack '@P/mini/_incubator'"
+pgate peers-gate-mirror mini "git-upload-pack '@P/mini/.canopy-mirrors/coin'"
+pgate peers-gate-ended-seed mini "git-upload-pack '@P/mini/_incubator/ended'"
+pgate peers-gate-upload mini "git-upload-pack '@P/mini/proj'"
+pgate peers-gate-worktree mac "git-upload-pack '@P/mac/wt'"
+PCFG=bad-cfg pgate peers-gate-bad-config mini "'canopy-peer' 'list'"
+PCFG=bad-cfg pgate peers-gate-bad-config-refused mini "sh -c id"
+
+pconf off
+pcheck peers-status-off peers status
+pcheck peers-off peers sync
+pcheck peers-off-bare peers
+pcheck peers-off-init peers init --root @root
+for side in ts rs; do printf '{"peerSync": "on", "peers": [{"name": "mini", "alias": "m", "root": "dev"}]}\n' >"$scratch/$side/peers/cfg/config.json"; done
+pcheck peers-no-self peers status
+pconf dry
+pcheck peers-status peers status
+pcheck peers-dry-init peers init --root @root
+pcheck peers-dry-sync-proj peers sync proj --root @root
+SORT=1 pcheck peers-dry-sync peers sync --root @root
+pcheck peers-dry-seed peers seed proj --root @root
+pconf on
+pcheck peers-usage peers bogus --root @root
+pcheck peers-none peers --root @root
+pcheck peers-root-missing peers sync --root "$scratch/no-such-root"
+pcheck peers-other-machine peers sync
+pcheck peers-down peers init --backend "$down"
+pcheck peers-backend-init peers init --backend @backend
+pcheck peers-init-again peers init --root @root
+pcheck peers-sync-proj peers sync proj --root @root
+pcheck peers-sync peers sync --root @root
+pcheck peers-sync-worktree peers sync wt --root @root
+pcheck peers-sync-missing peers sync nosuch --root @root
+pcheck peers-take-usage peers take proj --root @root
+pcheck peers-take-files peers take proj mini --root @root
+pcheck peers-take-branch peers take proj mini --root @root
+pcheck peers-take-none peers take proj mini nope --root @root
+pcheck peers-take-bad-peer peers take proj Bad main --root @root
+pcheck peers-track peers track proj mini peer-only --root @root
+pcheck peers-track-again peers track proj mini peer-only --root @root
+pcheck peers-track-usage peers track proj mini --root @root
+pcheck peers-track-dash peers track proj mini -D --root @root
+pcheck peers-track-at peers track proj mini '@{-1}' --root @root
+pcheck peers-track-unknown peers track proj mini nope --root @root
+pcheck peers-seed-proj peers seed proj --root @root
+pcheck peers-seed-again peers seed proj --root @root
+pcheck peers-seed-cloned peers seed newbie --root @root
+pcheck peers-seed-usage peers seed --root @root
+kill "$pback_ts" "$pback_rs" 2>/dev/null || true
+trap cleanup EXIT

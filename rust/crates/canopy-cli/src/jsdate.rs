@@ -1,6 +1,6 @@
 //! `new Date(ms).toLocaleString()` as Bun prints it. Bun formats in en-US
 //! whatever LANG says ("11/27/2025, 7:20:00 PM", plain spaces), in the zone
-//! TZ names, else the system's. Also `toISOString()`, which is UTC.
+//! TZ names, else the system's. `toISOString()` is canopy-core's (jsdate.rs).
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -73,38 +73,6 @@ pub fn date_of(v: Option<&serde_json::Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn iso_string_is_to_iso_string() {
-        // what Bun printed for each
-        assert_eq!(
-            iso_string(1_795_165_200_000.0).as_deref(),
-            Some("2026-11-20T09:00:00.000Z")
-        );
-        assert_eq!(iso_string(0.0).as_deref(), Some("1970-01-01T00:00:00.000Z"));
-        assert_eq!(
-            iso_string(-1.5).as_deref(),
-            Some("1969-12-31T23:59:59.999Z")
-        );
-        assert_eq!(
-            iso_string(951_782_400_123.9).as_deref(),
-            Some("2000-02-29T00:00:00.123Z")
-        );
-        assert_eq!(
-            iso_string(253_402_300_800_000.0).as_deref(),
-            Some("+010000-01-01T00:00:00.000Z")
-        );
-        assert_eq!(
-            iso_string(-62_198_755_200_000.0).as_deref(),
-            Some("-000001-01-01T00:00:00.000Z")
-        );
-        assert_eq!(
-            iso_string(8.64e15).as_deref(),
-            Some("+275760-09-13T00:00:00.000Z")
-        );
-        assert_eq!(iso_string(8.64e15 + 1.0), None);
-        assert_eq!(iso_string(f64::NAN), None);
-    }
 
     #[test]
     fn en_us_in_the_zone_given() {

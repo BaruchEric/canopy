@@ -276,6 +276,7 @@ version = "0.2.0"
 dependencies = [
  "age",
  "base64 0.22.1",
+ "futures-util",
  "jiff",
  "rand 0.10.4",
  "regex",

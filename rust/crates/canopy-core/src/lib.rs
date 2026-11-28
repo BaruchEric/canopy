@@ -96,3 +96,7 @@ pub mod herdr;
 pub mod openers;
 pub mod secretcrypt;
 pub mod secretfile;
+// peer sync and what it reads beside it
+pub mod peersync;
+pub mod seedmirror;
+pub mod sessions;
