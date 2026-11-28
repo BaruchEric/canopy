@@ -79,6 +79,7 @@ pub struct Runs {
     pub logger: Arc<DiskRunLogger>,
     pub dir: String,
     /// the driver a run gets in place of Claude Code's own, for tests
+    #[cfg_attr(not(test), allow(dead_code))]
     pub driver: DriverSlot,
     /// kit.json, whose defaults may hand a start a loadout (`kit_path`)
     pub kit: std::sync::Mutex<String>,
