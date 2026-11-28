@@ -24,7 +24,9 @@
 //! step's run to the landing queue (`LandingHub::hand_over`). A step's run
 //! carries the flow's starter (`who`). There is no evaluator and no judge:
 //! Jev is not in the port, so with a gateway key set a start whose
-//! workflow has a verdict or judge gate answers 501.
+//! workflow has a verdict or judge gate answers 501. Left out of a change,
+//! since none of them runs here: the groups' recheck, tailchan's card, the
+//! incubator, the coordinator, and a card flow's files.
 //!
 //! Records are written through `FlowFiles` only while this server holds
 //! the flows lock (`keep`, called from `AppState::keep_flows` once the lock

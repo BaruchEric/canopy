@@ -295,6 +295,9 @@ impl AppState {
                 let repos = self.result.read().await.repos.clone();
                 self.flows.keep(repos).await;
                 self.triggers.adopt().await;
+                // the start's pump of the events taken back, settled before
+                // the landing queue reads them (`landing::keep_records`)
+                self.triggers.idle().await;
                 true
             }
             Ok(Ok(FlowsLock::NotOwner { holder })) => {
