@@ -19,7 +19,8 @@
 //!   keeps, while nothing would bring a branch run back or start one: no
 //!   landing run, queue or group record, no run worktree under `worktrees/`
 //!   (an orphan the keeper would look into with git), no flow record and no
-//!   trigger event queued. Collisions come from live runs, so there are none.
+//!   trigger event queued. Collisions come from live runs: while two runs are
+//!   at work in one repo (`runs.rs`), the route answers 501.
 //! - `/api/prs` is `[]` under the same quiet and with no `prs/` record; a
 //!   record's watch is read from GitHub on the keeper's loop.
 //! - `/api/work` is the ledger under `work/` under the same quiet, where
@@ -271,6 +272,11 @@ fn landing_answer(config_dir: &str) -> Answer {
 }
 
 async fn landing(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+    // two runs at work in one checkout may write the same files, which the
+    // Bun server's collisions hub reports here and this port does not
+    if crate::runs::shared_checkout(&s) {
+        return not_ported(method, uri).await;
+    }
     let dir = s.config_dir.clone();
     let a = blocking(move || landing_answer(&dir)).await;
     answer(a, method, uri).await

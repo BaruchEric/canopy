@@ -1,0 +1,623 @@
+//! The run routes over a real socket: src/server/shared-runs.test.ts's
+//! cases that need no workflow, and the start, answer and run log path of
+//! src/server/runlog.test.ts's first case, on a stand-in driver that holds
+//! a run open and on the claude driver against the stand-in `claude`.
+
+use super::*;
+use crate::app::{Setup, about, router};
+use crate::gate::Gatekeeper;
+use crate::gated::Gates;
+use crate::people::People;
+use canopy_auth::{CallerBook, CallerGate, CallersMode, OriginPolicy};
+use canopy_core::driver::{DriveExit, DriverCaps, RunCtx};
+use canopy_core::store::CanopyConfig;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+struct Served {
+    addr: String,
+    state: Arc<AppState>,
+    _root: tempfile::TempDir,
+}
+
+/// A server on a scratch root holding the repos `app` and `lib`, each a
+/// git repo with one commit, with defaults for its config.
+async fn serve() -> Served {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["app", "lib"] {
+        let dir = root.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        canopy_core::exec::git(path, &["init", "-q", "-b", "main"]).await;
+        canopy_core::exec::git(
+            path,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        )
+        .await;
+    }
+    let config_dir = root.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let config_dir = config_dir.to_str().unwrap().to_string();
+    let state = Arc::new(
+        AppState::start(Setup {
+            root: root.path().to_str().unwrap().into(),
+            config_dir: config_dir.clone(),
+            about: about("/r"),
+            config: Box::new(|| Ok(CanopyConfig::default())),
+            harnesses: Box::new(|| vec!["claude"]),
+            people: Arc::new(People::new(&config_dir)),
+            gates: Gates {
+                tmux: false,
+                chan: false,
+                voice: false,
+                evaluator: false,
+            },
+        })
+        .await
+        .unwrap(),
+    );
+    let book = CallerBook::open(root.path().join("callers.json"));
+    let keeper = Arc::new(Gatekeeper {
+        gate: CallerGate::new(Arc::new(book), CallersMode::Log, Arc::new(|_: &str| {})),
+        policy: OriginPolicy::default(),
+        beyond_loopback: false,
+        loopback_wanted: false,
+        people: Some(state.people.clone()),
+    });
+    // no kit.json, whatever the machine running the test has
+    *state.runs.kit.lock().unwrap() = root
+        .path()
+        .join("no-kit.json")
+        .to_string_lossy()
+        .into_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let app = router(state.clone(), keeper, root.path().to_str().unwrap());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    Served {
+        addr,
+        state,
+        _root: root,
+    }
+}
+
+/// One request; the status and the body.
+async fn call(addr: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+    let raw = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(raw.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).await.unwrap();
+    let status = answer[9..12].parse().unwrap();
+    let body = answer.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    (status, body)
+}
+
+fn json_of(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or(Value::Null)
+}
+
+/// Holds the run open, doing nothing, until it is stopped.
+#[derive(Default)]
+struct Holding {
+    ctx: std::sync::Mutex<Option<Arc<RunCtx>>>,
+}
+
+impl RunDriver for Holding {
+    fn harness(&self) -> &'static str {
+        "claude"
+    }
+    fn label(&self) -> &'static str {
+        "Claude Code"
+    }
+    fn caps(&self) -> DriverCaps {
+        DriverCaps::default()
+    }
+    fn check(&self) -> Option<String> {
+        None
+    }
+    fn start(&self, ctx: Arc<RunCtx>, _message: String) {
+        *self.ctx.lock().unwrap() = Some(ctx);
+    }
+    fn say(&self, _text: String) {}
+    fn stop(&self) {
+        if let Some(c) = self.ctx.lock().unwrap().clone() {
+            c.exited(DriveExit::default());
+        }
+    }
+}
+
+fn holding(s: &Served) {
+    *s.state.runs.driver.lock().unwrap() = Some(Arc::new(|_h: &str| -> Arc<dyn RunDriver> {
+        Arc::new(Holding::default())
+    }));
+}
+
+async fn start(s: &Served, repo: &str, body: Value) -> Value {
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        &format!("/api/repos/run?id={repo}"),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{text}");
+    json_of(&text)
+}
+
+async fn stop_all(s: &Served) {
+    for r in s.state.runs.runner.list().into_iter().filter(Run::active) {
+        let (status, _) = call(
+            &s.addr,
+            "POST",
+            "/api/runs/stop",
+            &json!({ "id": r.id }).to_string(),
+        )
+        .await;
+        assert_eq!(status, 200);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.state.runs.runner.list().iter().any(Run::active) {
+        assert!(Instant::now() < deadline, "the runs did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_job_and_two_chats_run_on_one_repo_at_once_each_under_a_name() {
+    let s = serve().await;
+    holding(&s);
+    let idle = start(&s, "app", json!({"action": "chat", "note": ""})).await;
+    let job = start(
+        &s,
+        "app",
+        json!({"action": "ask", "note": "Please look at why the build is slow"}),
+    )
+    .await;
+    let chat = start(
+        &s,
+        "app",
+        json!({"action": "chat", "note": "tidy the imports"}),
+    )
+    .await;
+    assert_eq!(idle["status"], "idle");
+    assert!(idle.get("name").is_none());
+    assert_eq!(
+        (job["name"].as_str(), job["nameBy"].as_str()),
+        (Some("look at why the build is slow"), Some("words"))
+    );
+    assert_eq!(
+        (chat["name"].as_str(), chat["nameBy"].as_str()),
+        (Some("tidy the imports"), Some("words"))
+    );
+    let (_, list) = call(&s.addr, "GET", "/api/runs", "").await;
+    let ids: Vec<String> = json_of(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    for r in [&idle, &job, &chat] {
+        assert!(ids.contains(&r["id"].as_str().unwrap().to_string()));
+    }
+    stop_all(&s).await;
+}
+
+#[tokio::test]
+async fn a_starts_own_name_is_kept_and_a_bad_one_is_refused() {
+    let s = serve().await;
+    holding(&s);
+    let run = start(
+        &s,
+        "app",
+        json!({"action": "ask", "note": "fix it", "name": "  the  login bug. "}),
+    )
+    .await;
+    assert_eq!(
+        (run["name"].as_str(), run["nameBy"].as_str()),
+        (Some("the login bug"), Some("hand"))
+    );
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        "/api/repos/run?id=app",
+        &json!({"action": "ask", "note": "x", "name": 5}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (400, Some("name must be text"))
+    );
+    stop_all(&s).await;
+}
+
+#[tokio::test]
+async fn post_api_runs_name_renames_a_live_run_and_refuses_the_rest() {
+    let s = serve().await;
+    holding(&s);
+    let run = start(&s, "app", json!({"action": "chat", "note": ""})).await;
+    let id = run["id"].as_str().unwrap();
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/name",
+        &json!({"id": id, "name": "  release  notes. "}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        (
+            json_of(&text)["name"].as_str(),
+            json_of(&text)["nameBy"].as_str()
+        ),
+        (Some("release notes"), Some("hand"))
+    );
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/name",
+        &json!({"id": id, "name": " ** "}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (409, Some("write a name first"))
+    );
+    let (status, _) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/name",
+        &json!({"id": "nope", "name": "x"}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/name",
+        &json!({"id": id}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 400);
+    stop_all(&s).await;
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/name",
+        &json!({"id": id, "name": "late"}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (409, Some("the run has ended"))
+    );
+}
+
+#[tokio::test]
+async fn the_checkout_is_full_at_the_cap_and_another_repos_is_not() {
+    let s = serve().await;
+    holding(&s);
+    for n in 0..canopy_core::runner::CHECKOUT_RUNS_PER_REPO {
+        start(
+            &s,
+            "app",
+            json!({"action": "ask", "note": format!("job {n}")}),
+        )
+        .await;
+    }
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        "/api/repos/run?id=app",
+        &json!({"action": "ask", "note": "one more"}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        json_of(&text)["error"].as_str(),
+        Some(
+            canopy_core::actions::checkout_full("app", canopy_core::runner::CHECKOUT_RUNS_PER_REPO)
+                .as_str()
+        )
+    );
+    start(&s, "lib", json!({"action": "ask", "note": "elsewhere"})).await;
+    // while two runs share a checkout, the landing queue's collisions are not this port's
+    let (status, _) = call(&s.addr, "GET", "/api/landing", "").await;
+    assert_eq!(status, 501);
+    stop_all(&s).await;
+}
+
+#[tokio::test]
+async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bun_server_does() {
+    let s = serve().await;
+    holding(&s);
+    let cases = [
+        (
+            json!({"action": "compare", "note": "x"}),
+            400,
+            "unknown action",
+        ),
+        (
+            json!({"action": "ask", "note": "x", "branch": "yes"}),
+            400,
+            "branch must be true or false",
+        ),
+        (
+            json!({"action": "ask", "note": "x", "times": 2}),
+            400,
+            "group settings require branch: true",
+        ),
+        (
+            json!({"action": "ask", "note": "x", "priority": "high"}),
+            400,
+            "priority must be interactive, normal or low",
+        ),
+        (
+            json!({"action": "ask", "note": "x", "pr": true, "branch": false}),
+            400,
+            "only a run on a branch of its own can open a PR",
+        ),
+        (
+            json!({"action": "ask", "note": "   "}),
+            500,
+            "write what the agent should do first",
+        ),
+    ];
+    for (body, status, error) in cases {
+        let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
+        assert_eq!(
+            (got, json_of(&text)["error"].as_str()),
+            (status, Some(error)),
+            "{body}"
+        );
+    }
+    for body in [
+        json!({"action": "ask", "note": "x", "branch": true, "times": 2}),
+        json!({"action": "coordinate", "note": "x"}),
+        json!({"action": "ask", "note": "x", "branch": true}),
+        json!({"action": "propose", "note": "x"}),
+        json!({"action": "ask", "note": "x", "priority": "low"}),
+        json!({"action": "ask", "note": "x", "loadout": "docs"}),
+    ] {
+        let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
+        assert_eq!(got, 501, "{body}: {text}");
+    }
+    let (got, text) = call(
+        &s.addr,
+        "POST",
+        "/api/repos/run?id=nope",
+        &json!({"action": "ask", "note": "x"}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (got, json_of(&text)["error"].as_str()),
+        (404, Some("unknown repo: nope"))
+    );
+    assert!(s.state.runs.runner.list().is_empty());
+}
+
+#[tokio::test]
+async fn the_steering_routes_refuse_as_the_bun_server_does() {
+    let s = serve().await;
+    holding(&s);
+    let cases = [
+        ("/api/runs/stop", json!({}), 400, "missing run id"),
+        (
+            "/api/runs/stop",
+            json!({"id": "nope"}),
+            500,
+            "unknown run: nope",
+        ),
+        (
+            "/api/runs/say",
+            json!({"id": "nope", "text": "x"}),
+            404,
+            "no such run",
+        ),
+        (
+            "/api/runs/say",
+            json!({"text": "x"}),
+            400,
+            "missing run id or text",
+        ),
+        (
+            "/api/runs/interrupt",
+            json!({"id": "nope"}),
+            404,
+            "no such run",
+        ),
+        (
+            "/api/runs/interrupt",
+            json!({"id": "x", "text": 5}),
+            400,
+            "a run id, and text to go next if any",
+        ),
+        (
+            "/api/runs/model",
+            json!({"id": "nope", "model": "x"}),
+            404,
+            "no such run",
+        ),
+        (
+            "/api/runs/answer",
+            json!({"id": "nope"}),
+            400,
+            "malformed answer",
+        ),
+        (
+            "/api/runs/answer",
+            json!({"id": "nope", "promptId": "p1", "answer": {"kind": "allow"}}),
+            404,
+            "no such run",
+        ),
+        (
+            "/api/runs/side",
+            json!({"id": "nope", "text": "x"}),
+            404,
+            "no such run",
+        ),
+        (
+            "/api/runs/child",
+            json!({"note": "x"}),
+            400,
+            "name the parent run",
+        ),
+    ];
+    for (path, body, status, error) in cases {
+        let (got, text) = call(&s.addr, "POST", path, &body.to_string()).await;
+        assert_eq!(
+            (got, json_of(&text)["error"].as_str()),
+            (status, Some(error)),
+            "{path} {body}"
+        );
+    }
+    let (got, text) = call(&s.addr, "POST", "/api/runs/stop", "[1]").await;
+    assert_eq!(
+        (got, json_of(&text)["error"].as_str()),
+        (400, Some("malformed body"))
+    );
+    let (got, _) = call(&s.addr, "POST", "/api/runs/fork", "{}").await;
+    assert_eq!(got, 501);
+}
+
+/// The claude driver against the stand-in, the way the server makes it.
+fn fake_claude(s: &Served, mode: &'static str, log: String) {
+    let fake = format!(
+        "{}/../../../src/core/testdata/fake-claude.ts",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bun = canopy_core::exec::which("bun").unwrap_or_else(|| "/usr/local/bin/bun".into());
+    *s.state.runs.driver.lock().unwrap() = Some(Arc::new(move |_h: &str| -> Arc<dyn RunDriver> {
+        Arc::new(ClaudeDriver::new(ClaudeOptions {
+            command: Some(vec![bun.clone(), fake.clone()]),
+            base_env: Some(vec![
+                ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+                ("HOME".into(), std::env::var("HOME").unwrap_or_default()),
+                ("FAKE_CLAUDE_MODE".into(), mode.into()),
+                ("FAKE_CLAUDE_LOG".into(), log.clone()),
+            ]),
+            ..Default::default()
+        }))
+    }));
+}
+
+async fn wait_for(s: &Served, id: &str, pred: impl Fn(&Value) -> bool, what: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, text) = call(&s.addr, "GET", &format!("/api/runs/{id}"), "").await;
+        let run = json_of(&text);
+        if pred(&run) {
+            return run;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {run}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[tokio::test]
+async fn live_memory_the_kept_list_export_and_validation() {
+    let s = serve().await;
+    let log = s
+        ._root
+        .path()
+        .join("fake.log")
+        .to_string_lossy()
+        .into_owned();
+    fake_claude(&s, "job", log.clone());
+    let mut frames = s.state.events.subscribe();
+    let run = start(&s, "app", json!({"action": "ask", "note": "do the thing"})).await;
+    let id = run["id"].as_str().unwrap().to_string();
+    wait_for(&s, &id, |r| r["status"] == "waiting", "the prompt").await;
+    let (status, _) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/answer",
+        &json!({"id": id, "promptId": "p9", "answer": {"kind": "allow"}}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, text) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/answer",
+        &json!({"id": id, "promptId": "p1", "answer": {"kind": "approve", "auto": false}})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (400, Some("only a plan is approved"))
+    );
+    let (status, _) = call(
+        &s.addr,
+        "POST",
+        "/api/runs/answer",
+        &json!({"id": id, "promptId": "p1", "answer": {"kind": "allow"}}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let done = wait_for(&s, &id, |r| r["status"] == "done", "the end").await;
+    assert_eq!(done["result"]["text"], format!("env:{id}").as_str());
+    // the run log settles after the process is gone
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, text) = call(&s.addr, "GET", "/api/runs?kept=1", "").await;
+        if json_of(&text)
+            .as_array()
+            .is_some_and(|a| a.iter().any(|h| h["id"] == id.as_str()))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the run was not kept");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (status, text) = call(&s.addr, "GET", &format!("/api/runs/{id}/export"), "").await;
+    assert_eq!(status, 200);
+    assert!(text.starts_with("# ask in app"), "{text}");
+    let (status, _) = call(&s.addr, "GET", "/api/runs/no.pe", "").await;
+    assert_eq!(status, 404);
+    let (status, _) = call(&s.addr, "GET", &format!("/api/runs/{id}/replay"), "").await;
+    assert_eq!(status, 501);
+    let (status, text) = call(&s.addr, "POST", "/api/runs/prune", "").await;
+    assert_eq!((status, json_of(&text)["kept"].as_u64()), (200, Some(1)));
+    // every change went down the stream as a run frame, the end among them
+    let mut ended = false;
+    while let Ok(f) = frames.try_recv() {
+        let v = json_of(&f);
+        if v["type"] == "run" && v["run"]["id"] == id.as_str() && v["run"]["status"] == "done" {
+            ended = true;
+        }
+    }
+    assert!(ended);
+    let (status, _) = call(&s.addr, "DELETE", &format!("/api/runs?id={id}"), "").await;
+    assert_eq!(status, 200);
+    assert!(s.state.runs.runner.get(&id).is_none());
+    let (status, text) = call(&s.addr, "GET", &format!("/api/runs/{id}"), "").await;
+    assert_eq!(
+        (status, json_of(&text)["kept"].as_bool()),
+        (200, Some(true))
+    );
+}

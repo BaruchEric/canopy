@@ -37,8 +37,13 @@
 //! ledger's row per result, the capacity hub's reading, keep-awake's
 //! count, the landing, groups, collisions, PR, trigger, coordinator, work
 //! and repo-health hubs, and tailchan's card. None of them runs here yet.
+//! The collisions hub is the one a run's own record shows: where two runs
+//! at work in one checkout write the same file, the Bun server notes it on
+//! their timelines, and this port does not. While two runs are at work in
+//! one repo, `/api/landing` (which lists those collisions) answers 501.
 //! A run's end reads its repo's status again and sends the card as a
 //! `repo` frame, as `freshStatus` does, without the own remotes' tips.
+//! The SSE channel holds 1,024 frames for a slow page, where it held 64.
 
 use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode, Uri};
@@ -73,7 +78,14 @@ pub struct Runs {
     pub runner: Runner,
     pub logger: Arc<DiskRunLogger>,
     pub dir: String,
+    /// the driver a run gets in place of Claude Code's own, for tests
+    pub driver: DriverSlot,
+    /// kit.json, whose defaults may hand a start a loadout (`kit_path`)
+    pub kit: std::sync::Mutex<String>,
 }
+
+/// A stand-in driver factory, set by a test.
+pub type DriverSlot = Arc<std::sync::Mutex<Option<canopy_core::runner::DriverFactory>>>;
 
 fn refuse(status: u16, error: impl Into<String>) -> Response {
     (
@@ -143,12 +155,18 @@ impl Runs {
             }) as canopy_core::runner::NamerFn
         });
         let logger_dyn: Arc<dyn RunLogger> = logger.clone();
+        let driver: DriverSlot = Arc::default();
+        let slot = driver.clone();
         let runner = Runner::new(
             hooks,
             RunnerOptions {
                 log: Some(logger_dyn),
-                driver: Some(Arc::new(|_h: &str| -> Arc<dyn RunDriver> {
-                    Arc::new(ClaudeDriver::new(ClaudeOptions::default()))
+                driver: Some(Arc::new(move |h: &str| -> Arc<dyn RunDriver> {
+                    let swapped = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    match swapped {
+                        Some(make) => make(h),
+                        None => Arc::new(ClaudeDriver::new(ClaudeOptions::default())),
+                    }
                 })),
                 backend: Some(backend),
                 version: None,
@@ -163,6 +181,8 @@ impl Runs {
             runner,
             logger,
             dir,
+            driver,
+            kit: std::sync::Mutex::new(kit_path()),
         }
     }
 
@@ -220,6 +240,19 @@ pub fn status_hook(
             })
         },
     )
+}
+
+/// Whether two runs are at work in one repo, where the Bun server's
+/// collisions hub weighs the files each writes against the other's.
+pub fn shared_checkout(s: &AppState) -> bool {
+    let mut seen: Vec<String> = vec![];
+    for r in s.runs.runner.list().into_iter().filter(Run::active) {
+        if seen.contains(&r.repo_id) {
+            return true;
+        }
+        seen.push(r.repo_id);
+    }
+    false
 }
 
 /// Whether a record some hub of the Bun server's keeps is on disk: a
@@ -475,7 +508,7 @@ fn missing_part(s: &AppState, raw: &Value) -> Option<&'static str> {
     if remembered_rules(&s.config_dir) {
         return Some("remembered rules answering a run's prompts");
     }
-    if kit_present() {
+    if std::path::Path::new(&*s.runs.kit.lock().unwrap_or_else(|e| e.into_inner())).exists() {
         return Some("a run's loadout");
     }
     let _ = raw;
@@ -496,9 +529,9 @@ fn remembered_rules(config_dir: &str) -> bool {
         })
 }
 
-/// Whether kit.json is there, whose defaults may hand a start a loadout.
-fn kit_present() -> bool {
-    let path = std::env::var("CANOPY_KIT")
+/// `kitPath()`: `$CANOPY_KIT`, else ~/.claude/kit.json.
+pub fn kit_path() -> String {
+    std::env::var("CANOPY_KIT")
         .ok()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| {
@@ -506,8 +539,7 @@ fn kit_present() -> bool {
                 &std::env::var("HOME").unwrap_or_default(),
                 ".claude/kit.json",
             )
-        });
-    std::path::Path::new(&path).exists()
+        })
 }
 
 fn part_refusal(what: &str) -> Response {
@@ -1117,3 +1149,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/child", post(child).fallback(not_ported))
         .route("/api/repos/run", post(start_run).fallback(not_ported))
 }
+
+#[cfg(test)]
+mod tests;
