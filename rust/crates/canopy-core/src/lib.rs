@@ -54,6 +54,7 @@ pub mod secretwire;
 pub mod seedgit;
 pub mod shellname;
 pub mod spec;
+pub mod specdrift;
 pub mod sprout;
 pub mod stalecopy;
 pub mod store;

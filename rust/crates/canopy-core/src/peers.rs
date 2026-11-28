@@ -1,6 +1,7 @@
 //! Peers: canopy backends that keep each machine's clones in step over git
 //! (`src/core/peers.ts`). What the git write half needs is here, and the
-//! config's peers and sync mode read back; the passes are not ported yet.
+//! config's peers, seed list and sync mode read back; the passes are not
+//! ported yet.
 
 use serde_json::{Map, Value, json};
 
@@ -78,6 +79,25 @@ pub fn normalize_peers(v: &Value) -> Vec<Value> {
     out
 }
 
+/// `DEFAULT_SEED`: the files a seed copies when the config names none.
+pub const DEFAULT_SEED: [&str; 2] = [".env", ".env.local"];
+
+/// `normalizeSeed()`: seed entries are file names or simple globs, never
+/// paths; anything but a list is the default.
+pub fn normalize_seed(v: &Value) -> Vec<Value> {
+    match v.as_array() {
+        None => DEFAULT_SEED.iter().map(|s| json!(s)).collect(),
+        Some(list) => list
+            .iter()
+            .filter(|s| {
+                s.as_str()
+                    .is_some_and(|s| !s.is_empty() && !s.contains('/'))
+            })
+            .cloned()
+            .collect(),
+    }
+}
+
 /// The config's `peerSync`, "off" for anything but a mode.
 pub fn peer_sync(raw: &Value) -> &'static str {
     let v = raw.get("peerSync").and_then(Value::as_str);
@@ -105,6 +125,16 @@ pub fn is_peer_name(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// peers.test.ts's normalizeSeed
+    #[test]
+    fn defaults_when_missing_keeps_plain_names_drops_paths() {
+        assert_eq!(normalize_seed(&Value::Null), [".env", ".env.local"]);
+        assert_eq!(
+            normalize_seed(&json!([".env", "config/.env", "", 3, ".env.*.local"])),
+            [".env", ".env.*.local"]
+        );
+    }
 
     #[test]
     fn peers_need_a_name_an_alias_and_a_root() {

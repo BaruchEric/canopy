@@ -1,7 +1,8 @@
-//! The CLI's tree as lines of toned segments (`src/core/treelines.ts`, the
-//! tree and spec listings; the drift listing waits on trigger.ts).
+//! The CLI's tree as lines of toned segments (`src/core/treelines.ts`: the
+//! tree, the spec listing and the drift listing).
 
-use crate::pathx::{js_cmp, js_len, pad_end};
+use crate::pathx::{js_cmp, js_len, locale_cmp, pad_end};
+use crate::specdrift::{DriftRow, drift_stale, drift_words};
 use crate::types::{Repo, SpecState, dirty_count};
 use std::collections::BTreeMap;
 
@@ -274,6 +275,61 @@ pub fn spec_lines(version: Option<&str>, repos: &[Repo]) -> Vec<Line> {
     lines
 }
 
+/// `canopy spec drift`: one line per repo with a converge report, stale
+/// first, then by repo id as `localeCompare` orders them, the report's
+/// items indented under each. The word is `stale` while drift waits for
+/// its fix, `fixed` once the fix landed, and `no drift` for a clean check;
+/// `all` keeps the clean ones too. `backend` names the backend after the
+/// repo when more than one answered.
+pub fn drift_lines(rows: &[DriftRow], now: f64, all: bool, backend: &str) -> Vec<Line> {
+    let id = |r: &DriftRow| crate::js::template(r.event.get("repoId"));
+    let mut kept: Vec<&DriftRow> = rows
+        .iter()
+        .filter(|r| all || r.report.drift > 0.0)
+        .collect();
+    kept.sort_by(|a, b| {
+        (i32::from(drift_stale(b)) - i32::from(drift_stale(a)))
+            .cmp(&0)
+            .then_with(|| locale_cmp(&id(a), &id(b)))
+    });
+    let mut lines: Vec<Line> = vec![];
+    for row in kept {
+        let stale = drift_stale(row);
+        let (word, tone) = if stale {
+            ("stale", Tone::Rust)
+        } else if row.report.drift > 0.0 {
+            ("fixed", Tone::Moss)
+        } else {
+            ("no drift", Tone::Dim)
+        };
+        let id = id(row);
+        let first = crate::js::num_at(&row.event, "firstAt").unwrap_or(f64::NAN);
+        lines.push(vec![
+            seg(pad_end(word, 18), Some(tone)),
+            plain(" "),
+            Seg {
+                text: id.clone(),
+                tone: None,
+                repo: Some(id),
+            },
+            plain(if backend.is_empty() {
+                String::new()
+            } else {
+                format!(" on {backend}")
+            }),
+            plain(format!("  drift: {}", drift_words(row))),
+            seg(
+                format!("  checked {} ago", ago_f(first / 1000.0, now)),
+                Some(Tone::Dim),
+            ),
+        ]);
+        for item in &row.report.lines {
+            lines.push(vec![seg(format!("    {item}"), Some(Tone::Dim))]);
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +492,75 @@ mod tests {
         assert_eq!(ago(Some(s - 86400 * 3), now), "3d");
         assert_eq!(ago(Some(s - 86400 * 65), now), "2mo");
         assert_eq!(ago(Some(s + 100), now), "0m");
+    }
+
+    /// treelines.test.ts's driftLines
+    #[test]
+    fn stale_first_then_fixed_the_clean_ones_only_with_all_items_indented_and_dim() {
+        use crate::specdrift::{DriftReport, DriftRow};
+        use serde_json::json;
+        // 2026-11-02T12:00:00Z
+        let now = 1_793_620_800_000.0;
+        let row = |repo: &str, summary: &str, status: &str, hours: f64| DriftRow {
+            event: json!({ "id": repo, "rule": "w", "source": "schedule", "service": "schedule", "key": "k",
+                "title": "t", "note": "", "repoId": repo, "workflow": "spec-converge", "status": status,
+                "count": 1, "firstAt": now - hours * 3_600_000.0, "lastAt": now }),
+            report: DriftReport {
+                drift: if summary == "none" {
+                    0.0
+                } else {
+                    summary.parse().unwrap()
+                },
+                lines: if summary == "none" {
+                    vec![]
+                } else {
+                    vec!["- stack: x".into()]
+                },
+            },
+        };
+        let rows = vec![
+            row("b/clean", "none", "no-fix", 1.0),
+            row("a/fixed", "1", "merged", 30.0),
+            row("c/stale", "2", "ready", 2.0),
+        ];
+        let lines = drift_lines(&rows, now, false, "");
+        assert_eq!(
+            lines.iter().map(|l| line_text(l)).collect::<Vec<_>>(),
+            [
+                format!(
+                    "{} c/stale  drift: 2, fix waiting to land  checked 2h ago",
+                    pad_end("stale", 18)
+                ),
+                "    - stack: x".to_string(),
+                format!(
+                    "{} a/fixed  drift: 1, fix landed  checked 1d ago",
+                    pad_end("fixed", 18)
+                ),
+                "    - stack: x".to_string(),
+            ]
+        );
+        assert_eq!(lines[0][0].tone, Some(Tone::Rust));
+        assert_eq!(
+            lines[0][2],
+            Seg {
+                text: "c/stale".into(),
+                tone: None,
+                repo: Some("c/stale".into())
+            }
+        );
+        assert_eq!(lines[1][0].tone, Some(Tone::Dim));
+        assert_eq!(lines[2][0].tone, Some(Tone::Moss));
+        let all: Vec<String> = drift_lines(&rows, now, true, "")
+            .iter()
+            .map(|l| line_text(l))
+            .collect();
+        assert!(all.contains(&format!(
+            "{} b/clean  drift: none  checked 1h ago",
+            pad_end("no drift", 18)
+        )));
+        assert!(
+            line_text(&drift_lines(&rows[..1], now, true, "mini")[0])
+                .contains("b/clean on mini  drift")
+        );
     }
 }

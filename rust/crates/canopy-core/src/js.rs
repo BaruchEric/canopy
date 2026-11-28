@@ -143,11 +143,9 @@ pub fn number_string(n: f64) -> String {
             None => e,
         };
     }
-    if n.fract() == 0.0 {
-        format!("{}", n as i64)
-    } else {
-        format!("{n}")
-    }
+    // Rust's Display is the shortest form too, with no exponent below 1e21
+    // and no point on a whole number; only -0 needs saying as 0
+    if n == 0.0 { "0".into() } else { format!("{n}") }
 }
 
 /// `Number(s)` for a string: JavaScript's whitespace trimmed, empty as 0,
@@ -287,6 +285,12 @@ mod tests {
         assert_eq!(number_string(-0.0), "0");
         assert_eq!(number_string(0.5), "0.5");
         assert_eq!(number_string(1e21), "1e+21");
+        assert_eq!(number_string(1e20), "100000000000000000000");
+        assert_eq!(
+            number_string(12345678901234567890.0),
+            "12345678901234567000"
+        );
+        assert_eq!(number_string(-2.5e15), "-2500000000000000");
         assert_eq!(number_string(1.5e-7), "1.5e-7");
         assert_eq!(number_string(f64::NAN), "NaN");
         assert_eq!(number_string(f64::NEG_INFINITY), "-Infinity");

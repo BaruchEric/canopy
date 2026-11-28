@@ -387,8 +387,6 @@ async fn add_on_a_mac_writes_the_tenant_loads_it_names_it_and_reads_its_first_co
     ))
     .unwrap();
     assert!(plist.contains("<string>7880</string>"));
-    let ts =
-        std::env::var("CANOPY_TS_CLI").unwrap_or_else(|_| format!("{}/bin/canopy.ts", host.repo()));
     assert_eq!(
         host.ran(),
         [
@@ -398,8 +396,11 @@ async fn add_on_a_mac_writes_the_tenant_loads_it_names_it_and_reads_its_first_co
                 "launchctl bootstrap gui/501 {}/Library/LaunchAgents/canopy.tenant.acme.plist",
                 host.home()
             ),
-            format!("/opt/bun {ts} tenant register acme http://127.0.0.1:7880"),
         ]
+    );
+    assert_eq!(
+        canopy_core::store::load_config_at(&host.config_dir()).unwrap()["backends"],
+        serde_json::json!([{"name": "acme", "tailnet": "http://127.0.0.1:7880"}])
     );
 }
 
@@ -473,22 +474,13 @@ async fn up_and_remove_find_the_tenant_on_this_hosts_kind_and_say_what_is_kept()
 }
 
 #[tokio::test]
-async fn register_checks_its_words_and_hands_the_write_to_the_typescript_cli() {
+async fn register_checks_its_words_and_writes_the_config_as_the_typescript_does() {
     let mut host = Host::new("linux");
     host.container = true;
-    host.answer = Box::new(|cmd| {
-        Ok(if cmd.iter().any(|w| w == "mac") {
-            Ran {
-                ok: false,
-                out: "mac is a backend of its own, not a tenant; the registry keeps it".into(),
-            }
-        } else {
-            Ran {
-                ok: true,
-                out: String::new(),
-            }
-        })
-    });
+    let config = format!("{}/config.json", host.config_dir());
+    let by_hand =
+        r#"{"backends": [{"name": "mac", "tailnet": "http://mac.example:7850"}], "own": 1}"#;
+    std::fs::write(&config, by_hand).unwrap();
     let usage = "usage: canopy tenant register <name> <url>";
     for args in [
         &["register"][..],
@@ -503,11 +495,27 @@ async fn register_checks_its_words_and_hands_the_write_to_the_typescript_cli() {
     );
     assert!(host.ran().is_empty());
     assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        by_hand,
+        "a usage error writes nothing"
+    );
+    assert_eq!(
         run(&host, &["register", "acme", "http://127.0.0.1:7880"]).await,
         (
             vec!["the registry names acme at http://127.0.0.1:7880".to_string()],
             Ok(())
         )
+    );
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        saved.ends_with("\n  \"own\": 1,\n  \"agentWorkflows\": {},\n  \"agentTasks\": {}\n}\n")
+    );
+    assert!(saved.contains("\"backends\": [\n    {\n      \"name\": \"mac\",\n      \"tailnet\": \"http://mac.example:7850\"\n    },\n    {\n      \"name\": \"acme\",\n      \"tailnet\": \"http://127.0.0.1:7880\"\n    }\n  ],"));
+    assert_eq!(
+        run(&host, &["register", "acme", "http://127.0.0.1:7850"])
+            .await
+            .1,
+        Err("a tenant's address is on a port from 7880 to 7899, not http://127.0.0.1:7850".into())
     );
     assert_eq!(
         run(&host, &["unregister", "acme"]).await,
@@ -516,10 +524,18 @@ async fn register_checks_its_words_and_hands_the_write_to_the_typescript_cli() {
             Ok(())
         )
     );
+    let before = std::fs::read_to_string(&config).unwrap();
+    assert!(!before.contains("acme"));
     assert_eq!(
         run(&host, &["unregister", "mac"]).await.1,
         Err("mac is a backend of its own, not a tenant; the registry keeps it".into())
     );
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        before,
+        "a refusal writes nothing"
+    );
+    assert!(host.ran().is_empty());
 }
 
 #[test]

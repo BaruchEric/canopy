@@ -1,8 +1,34 @@
-//! Where canopy keeps its state, and the parts of `config.json` the ported
-//! code reads (`src/core/store.ts`). The rest of the file is kept as raw
-//! JSON, untouched, until the code that owns it is ported.
+//! Where canopy keeps its state, and `config.json` (`src/core/store.ts`).
+//!
+//! Two reads: `load_config` gives the parts the ported code reads typed
+//! (`CanopyConfig`, the scan's depth and ignore list) with the file kept
+//! as raw JSON; `load_config_at` gives the whole config as `normalize`
+//! makes it, every field repaired, as a JSON value in the TypeScript's key
+//! order. `save_config_at` writes that value back as `saveConfig` does
+//! (`JSON.stringify(cfg, null, 2)` and a newline, to a temporary file of
+//! its own renamed over config.json), and `with_config_at` is
+//! `withConfig`'s read, change and write, one at a time in this process.
+//! So what either CLI writes is byte for byte what the other would, which
+//! `store/config-shapes.json` (written by the TypeScript's own saveConfig,
+//! `scripts/gen-config-fixtures.ts`) checks. The sources (`addSource`,
+//! `removeSource` and their names) sit on top. The other setters
+//! (`setHarness`, `setWarm`, `setRepoAgent` and the rest) and the readers
+//! over the config (`agentFor`, `launchFor`, `tasksFor`) wait on the code
+//! that calls them.
+//!
+//! A config.json JavaScript reads but serde_json cannot hold (a lone
+//! surrogate escape, a number past a double, nesting past 128) is
+//! `LoadError::Unheld`, never moved aside as unreadable: the TypeScript
+//! would read it, so a caller hands such a run to the TypeScript CLI.
+//! `normalizeCapacity` (core/capacity.ts) lives here until capacity's
+//! core half is ported.
 
-use serde_json::Value;
+use crate::fserr::{bun_message, bun_rename_message};
+use crate::jsjson::{self, Unheld, stringify_pretty};
+use crate::pathx::{join, js_trim};
+use serde_json::{Map, Value, json};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `$CANOPY_CONFIG_DIR`, else `~/.config/canopy`. An empty variable counts
 /// as set, as `??` has it.
@@ -63,27 +89,657 @@ pub fn normalize(parsed: Value) -> CanopyConfig {
     }
 }
 
-/// Read the config. A missing file is a first run. An unreadable one is
-/// moved aside to `config.json.corrupt-<ms>` rather than lost, as the
-/// TypeScript does, and defaults are used.
+/// Read the config's typed parts. A missing file is a first run. An
+/// unreadable one is moved aside to `config.json.corrupt-<ms>` rather than
+/// lost, as the TypeScript does, and defaults are used. A valid value that
+/// is not an object spreads to nothing the typed parts read.
 pub fn load_config() -> std::io::Result<CanopyConfig> {
-    let path = config_path();
-    let raw = match std::fs::read_to_string(&path) {
+    match read_parsed(&config_dir()) {
+        Ok(Some(v)) => Ok(normalize(v)),
+        Ok(None) => Ok(CanopyConfig::default()),
+        Err(e) => Err(std::io::Error::other(e.to_string())),
+    }
+}
+
+/* ---------- the whole config: normalize, load and save ---------- */
+
+/// Why the config could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadError {
+    /// the file would not read, in Bun's words
+    Io(String),
+    /// JavaScript reads the file but serde_json cannot hold what it holds
+    Unheld,
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoadError::Io(e) => f.write_str(e),
+            LoadError::Unheld => f.write_str(
+                "config.json holds JSON the Rust port cannot read yet (a lone surrogate escape, a number past a double, or nesting past 128); run the TypeScript CLI",
+            ),
+        }
+    }
+}
+
+/// The file in `dir` as `JSON.parse` reads it: None for a missing file and
+/// for one that is not JSON, which is moved aside first, as `loadConfig`
+/// does; both read as the defaults.
+fn read_parsed(dir: &str) -> Result<Option<Value>, LoadError> {
+    let path = join(dir, "config.json");
+    let raw = match jsjson::read_text(&path) {
         Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CanopyConfig::default()),
-        Err(e) => return Err(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
+            return Err(LoadError::Io(bun_message(&e, "read", "")));
+        }
+        Err(e) => return Err(LoadError::Io(bun_message(&e, "open", &path))),
     };
-    match serde_json::from_str::<Value>(&raw) {
-        Ok(v) if v.is_object() => Ok(normalize(v)),
-        // JSON.parse of a valid non-object spreads to nothing over the defaults
-        Ok(_) => Ok(CanopyConfig::default()),
-        Err(_) => {
+    match jsjson::parse(&raw) {
+        // a string's characters spread one UTF-16 unit each, and half a
+        // pair is nothing a Rust string holds
+        Ok(Some(Value::String(s))) if s.chars().any(|c| c.len_utf16() > 1) => {
+            Err(LoadError::Unheld)
+        }
+        Ok(Some(v)) => Ok(Some(v)),
+        Ok(None) => {
             let backup = format!("{path}.corrupt-{}", crate::types::now_ms());
             let _ = std::fs::rename(&path, &backup);
             eprintln!("canopy: unreadable config, moved to {backup}");
-            Ok(CanopyConfig::default())
+            Ok(None)
+        }
+        Err(Unheld) => Err(LoadError::Unheld),
+    }
+}
+
+/// Whether the config here is one JavaScript reads and serde_json cannot
+/// hold, so a verb that reads it goes to the TypeScript CLI. Reads only.
+pub fn config_unheld() -> bool {
+    jsjson::read_text(&config_path())
+        .ok()
+        .is_some_and(|raw| match jsjson::parse(&raw) {
+            Err(Unheld) => true,
+            Ok(Some(Value::String(s))) => s.chars().any(|c| c.len_utf16() > 1),
+            _ => false,
+        })
+}
+
+/// `DEFAULT_PORT`.
+pub const DEFAULT_PORT: i64 = 7850;
+
+/// `LIBRARY_SYNC_MODES` in core/libsync.ts.
+pub const LIBRARY_SYNC_MODES: [&str; 3] = ["off", "dry", "on"];
+
+/// `LOW_HOLD`, `NORMAL_HOLD` and `WEEKLY_LOW_HOLD` in core/capacity.ts.
+const LOW_HOLD: f64 = 0.7;
+const NORMAL_HOLD: f64 = 0.9;
+const WEEKLY_LOW_HOLD: f64 = 0.85;
+
+/// `normalizeCapacity()` (core/capacity.ts): each hold above 0 and at most
+/// 1, the dollar figure finite and above 0; anything else its default.
+pub fn normalize_capacity(v: Option<&Value>) -> Value {
+    let o = v.and_then(Value::as_object);
+    let field = |k: &str| o.and_then(|o| o.get(k)).filter(|x| x.is_number());
+    let hold = |k: &str, fallback: f64| {
+        field(k)
+            .filter(|x| x.as_f64().is_some_and(|n| n > 0.0 && n <= 1.0))
+            .cloned()
+            .unwrap_or_else(|| json!(fallback))
+    };
+    let observed = field("observedFiveHourUsd")
+        .filter(|x| x.as_f64().is_some_and(|n| n > 0.0))
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({
+        "lowHold": hold("lowHold", LOW_HOLD),
+        "normalHold": hold("normalHold", NORMAL_HOLD),
+        "weeklyLowHold": hold("weeklyLowHold", WEEKLY_LOW_HOLD),
+        "observedFiveHourUsd": observed,
+    })
+}
+
+/// `defaults()`: a fresh config, keys in the TypeScript's order. It has no
+/// `agentWorkflows` or `agentTasks`: `normalize` adds those, so a config
+/// saved from a missing file has neither and one saved from `{}` has both.
+pub fn defaults() -> Value {
+    let mut m = Map::new();
+    let mut put = |k: &str, v: Value| {
+        m.insert(k.into(), v);
+    };
+    put("port", json!(DEFAULT_PORT));
+    put("maxDepth", json!(4));
+    for k in ["ignore", "workspaces", "recentRoots", "sources"] {
+        put(k, json!([]));
+    }
+    put("historyBin", Value::Null);
+    for k in [
+        "agents",
+        "profiles",
+        "agentRoles",
+        "launchers",
+        "tasks",
+        "health",
+        "warm",
+    ] {
+        put(k, json!({}));
+    }
+    put("capacity", normalize_capacity(None));
+    put("archived", json!([]));
+    put("favorites", json!([]));
+    put("harness", Value::Null);
+    put("fetch", json!(true));
+    put("keepShells", json!(false));
+    put("tailchanNotify", json!(false));
+    put("self", Value::Null);
+    put("peers", json!([]));
+    put("peerSync", json!("off"));
+    put("librarySync", json!("off"));
+    put("seed", json!(crate::peers::DEFAULT_SEED));
+    put("backends", json!([]));
+    put("extendOwners", json!([]));
+    put("ranger", crate::ranger::ranger_defaults());
+    put("sweep", crate::sweep::default_sweep());
+    put("awake", json!("off"));
+    put("push", crate::types::normalize_push(None));
+    Value::Object(m)
+}
+
+/// `{ ...parsed }`'s own keys: an object's, an array's indexes, a string's
+/// characters one UTF-16 unit each; nothing for the other values.
+fn spread(parsed: &Value) -> Vec<(String, Value)> {
+    match parsed {
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v.clone()))
+            .collect(),
+        Value::String(s) => s
+            .encode_utf16()
+            .enumerate()
+            .map(|(i, u)| {
+                let c = String::from_utf16(&[u]).unwrap_or_else(|_| "\u{fffd}".into());
+                (i.to_string(), json!(c))
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// A map whose keys a normalizer assigned with `out[key] = value`: a
+/// `__proto__` key set the object's prototype there and is no key of it.
+fn assigned(mut m: Map<String, Value>) -> Value {
+    m.shift_remove("__proto__");
+    Value::Object(m)
+}
+
+/// `normalizeWarm()`: machine-owned warm worktree counts, only whole
+/// counts from 1 to `WARM_MAX` under a path that is not empty.
+fn normalize_warm(v: Option<&Value>) -> Value {
+    let mut out = Map::new();
+    if let Some(o) = v.and_then(Value::as_object) {
+        for (path, count) in o {
+            let ok = count
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (1.0..=crate::warm::WARM_MAX).contains(&n));
+            if !path.is_empty() && ok {
+                out.insert(path.clone(), count.clone());
+            }
         }
     }
+    // Object.fromEntries makes every key its own, `__proto__` too
+    Value::Object(out)
+}
+
+/// `normalizeHealth()`: canopy's own checks per repo path; a bad entry
+/// drops, the rest stay, and a repo with none is left out.
+fn normalize_health(v: Option<&Value>) -> Value {
+    let mut out = Map::new();
+    if let Some(o) = v.and_then(Value::as_object) {
+        for (path, list) in o {
+            let (checks, _) = crate::repohealth::normalize_checks(list);
+            if !checks.is_empty() {
+                out.insert(path.clone(), Value::Array(checks));
+            }
+        }
+    }
+    assigned(out)
+}
+
+/// `normalizeTasks()`: task overrides by repo path, each patch checked as a
+/// repo file's is; a patch that names its task and nothing else, and a
+/// repo with none left, are left out.
+fn normalize_tasks(v: Option<&Value>) -> Value {
+    let mut out = Map::new();
+    if let Some(o) = v.and_then(Value::as_object) {
+        for (path, list) in o {
+            let Some(list) = list.as_array() else {
+                continue;
+            };
+            let kept: Vec<Value> = list
+                .iter()
+                .filter_map(|p| crate::tasks::normalize_task_patch(p).ok())
+                .filter(|p| p.as_object().is_some_and(|o| o.len() > 1))
+                .collect();
+            if !kept.is_empty() {
+                out.insert(path.clone(), Value::Array(kept));
+            }
+        }
+    }
+    assigned(out)
+}
+
+/// `isStoredSource()`: a hand-edited source survives only when every field
+/// it needs is there; a half entry would later become a repo id nothing
+/// can resolve.
+pub fn is_stored_source(v: &Value) -> bool {
+    let Some(s) = v.as_object() else { return false };
+    let text = |k: &str| s.get(k).and_then(Value::as_str);
+    if text("id").is_none_or(|i| i.is_empty() || i == crate::types::LAUNCH_SOURCE) {
+        return false;
+    }
+    if text("label").is_none() {
+        return false;
+    }
+    if text("kind") == Some("forgejo") {
+        return text("url").is_some_and(|u| !u.is_empty())
+            && s.get("tokenFile").is_none_or(Value::is_string);
+    }
+    if text("path").is_none() {
+        return false;
+    }
+    match text("kind") {
+        Some("local") => true,
+        Some("ssh") => text("host").is_some_and(|h| !h.is_empty()),
+        _ => false,
+    }
+}
+
+/// `/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/`: a GitHub login.
+fn is_owner(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=39).contains(&b.len())
+        && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+}
+
+/// `normalize()`: the parsed file merged over `defaults()` and every field
+/// repaired, keys where `{ ...defaults(), ...parsed, repaired }` puts them:
+/// the defaults' keys first, then the file's own others in its order, then
+/// `agentWorkflows` and `agentTasks` when the file had neither.
+pub fn normalize_config(parsed: &Value) -> Value {
+    let Value::Object(mut cfg) = defaults() else {
+        unreachable!("defaults() is an object")
+    };
+    for (k, v) in spread(parsed) {
+        cfg.insert(k, v);
+    }
+    let merged = cfg.clone();
+    let got = |k: &str| merged.get(k);
+    let raw = Value::Object(merged.clone());
+    let null = Value::Null;
+    let at = |k: &str| got(k).unwrap_or(&null);
+    let list = |k: &str| {
+        got(k)
+            .filter(|v| v.is_array())
+            .cloned()
+            .unwrap_or(json!([]))
+    };
+    let number_or = |k: &str, d: i64| {
+        got(k)
+            .filter(|v| v.is_number())
+            .cloned()
+            .unwrap_or(json!(d))
+    };
+    let bool_or = |k: &str, d: bool| {
+        got(k)
+            .filter(|v| v.is_boolean())
+            .cloned()
+            .unwrap_or(json!(d))
+    };
+    let word_of = |k: &str, words: &[&str], d: &str| {
+        got(k)
+            .and_then(Value::as_str)
+            .filter(|w| words.contains(w))
+            .map_or_else(|| json!(d), |w| json!(w))
+    };
+    let mut put = |k: &str, v: Value| {
+        cfg.insert(k.into(), v);
+    };
+    put("port", number_or("port", DEFAULT_PORT));
+    put("maxDepth", number_or("maxDepth", 4));
+    put("ignore", list("ignore"));
+    put("recentRoots", list("recentRoots"));
+    let sources: Vec<Value> = at("sources")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| is_stored_source(s))
+        .cloned()
+        .collect();
+    put("sources", Value::Array(sources));
+    put(
+        "historyBin",
+        got("historyBin")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Null, |s| json!(s)),
+    );
+    put("workspaces", Value::Array(workspaces(&raw)));
+    put(
+        "agents",
+        assigned(crate::route::normalize_repo_agents(at("agents"))),
+    );
+    put(
+        "profiles",
+        Value::Object(crate::route::normalize_profiles(at("profiles"))),
+    );
+    put(
+        "agentRoles",
+        Value::Object(crate::route::normalize_roles(at("agentRoles"))),
+    );
+    put(
+        "agentWorkflows",
+        Value::Object(crate::route::normalize_named_picks(at("agentWorkflows"))),
+    );
+    put(
+        "agentTasks",
+        Value::Object(crate::route::normalize_named_picks(at("agentTasks"))),
+    );
+    put(
+        "launchers",
+        assigned(crate::launch::normalize_launchers(at("launchers"))),
+    );
+    put("tasks", normalize_tasks(got("tasks")));
+    put("health", normalize_health(got("health")));
+    put("warm", normalize_warm(got("warm")));
+    put("capacity", normalize_capacity(got("capacity")));
+    put("archived", json!(paths_of(&raw, "archived")));
+    put("favorites", json!(paths_of(&raw, "favorites")));
+    put(
+        "harness",
+        harness_paths(&raw).map_or(Value::Null, |h| json!(h)),
+    );
+    put("fetch", bool_or("fetch", true));
+    put("keepShells", bool_or("keepShells", false));
+    put("tailchanNotify", bool_or("tailchanNotify", false));
+    put(
+        "self",
+        got("self")
+            .and_then(Value::as_str)
+            .filter(|s| crate::peers::is_peer_name(s))
+            .map_or(Value::Null, |s| json!(s)),
+    );
+    put(
+        "peers",
+        Value::Array(crate::peers::normalize_peers(at("peers"))),
+    );
+    put(
+        "peerSync",
+        word_of("peerSync", &crate::peers::PEER_SYNC, "off"),
+    );
+    put(
+        "librarySync",
+        word_of("librarySync", &LIBRARY_SYNC_MODES, "off"),
+    );
+    put(
+        "seed",
+        Value::Array(crate::peers::normalize_seed(at("seed"))),
+    );
+    put(
+        "backends",
+        Value::Array(crate::backends::normalize_backends(at("backends"))),
+    );
+    let mut owners: Vec<Value> = vec![];
+    for o in at("extendOwners").as_array().into_iter().flatten() {
+        if o.as_str().is_some_and(is_owner) && !owners.contains(o) {
+            owners.push(o.clone());
+        }
+    }
+    put("extendOwners", Value::Array(owners));
+    put("ranger", crate::ranger::normalize_ranger(got("ranger")));
+    put("sweep", crate::sweep::normalize_sweep(got("sweep")));
+    put("awake", word_of("awake", crate::types::AWAKE_MODES, "off"));
+    put("push", crate::types::normalize_push(got("push")));
+    Value::Object(cfg)
+}
+
+/// `loadConfig()` on the config in `dir`: the whole config as `normalize`
+/// makes it. A missing file and one that is not JSON (moved aside first)
+/// are `defaults()`.
+pub fn load_config_at(dir: &str) -> Result<Value, LoadError> {
+    Ok(match read_parsed(dir)? {
+        Some(v) => normalize_config(&v),
+        None => defaults(),
+    })
+}
+
+/// `loadConfig()` on this machine's config.
+pub fn load_config_value() -> Result<Value, LoadError> {
+    load_config_at(&config_dir())
+}
+
+/// tells one write's temporary file from another's in the same process
+static SAVES: AtomicU64 = AtomicU64::new(0);
+
+/// `saveConfig()` into `dir`: the folder made if missing, then the config
+/// as `JSON.stringify(cfg, null, 2)` and a newline, written to a temporary
+/// file of its own (`config.json.tmp-<pid>-<n>`) and renamed over
+/// config.json, so a crash mid-write leaves the old config whole and two
+/// writes never share a file. Errors are Bun's words.
+pub fn save_config_at(dir: &str, cfg: &Value) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| bun_message(&e, "mkdir", dir))?;
+    let path = join(dir, "config.json");
+    let n = SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+    let tmp = format!("{path}.tmp-{}-{n}", std::process::id());
+    std::fs::write(&tmp, format!("{}\n", stringify_pretty(cfg)))
+        .map_err(|e| bun_message(&e, "open", &tmp))?;
+    std::fs::rename(&tmp, &path).map_err(|e| bun_rename_message(&e, &tmp, &path))
+}
+
+/// `saveConfig()` on this machine's config.
+pub fn save_config(cfg: &Value) -> Result<(), String> {
+    save_config_at(&config_dir(), cfg)
+}
+
+/// one read-change-write at a time in this process (`withConfig`'s queue)
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// `withConfig()`: load the config in `dir`, hand it to `f`, and save what
+/// `f` left, one call at a time in this process so two never load the same
+/// base and clobber each other. A failed read, or `f` saying no, saves
+/// nothing.
+pub fn with_config_at<T>(
+    dir: &str,
+    f: impl FnOnce(&mut Value) -> Result<T, String>,
+) -> Result<T, String> {
+    let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = load_config_at(dir).map_err(|e| e.to_string())?;
+    let out = f(&mut cfg)?;
+    save_config_at(dir, &cfg)?;
+    Ok(out)
+}
+
+/* ---------- sources ---------- */
+
+/// A folder to add (`SourceInput`): a local path, a path on an ssh host,
+/// or a Forgejo forge by address with the path of its token's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceInput {
+    Local {
+        path: String,
+        label: Option<String>,
+    },
+    Ssh {
+        host: String,
+        path: String,
+        label: Option<String>,
+    },
+    Forgejo {
+        url: String,
+        token_file: Option<String>,
+        label: Option<String>,
+    },
+}
+
+impl SourceInput {
+    fn label(&self) -> Option<&str> {
+        match self {
+            SourceInput::Local { label, .. }
+            | SourceInput::Ssh { label, .. }
+            | SourceInput::Forgejo { label, .. } => label.as_deref(),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            SourceInput::Local { .. } => "local",
+            SourceInput::Ssh { .. } => "ssh",
+            SourceInput::Forgejo { .. } => "forgejo",
+        }
+    }
+}
+
+/// `slugify()`: a label as an id, lowercase, one dash between words,
+/// nothing a URL or a repo id would trip on; `source` when nothing is left.
+pub fn slugify(label: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for c in label.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            slug.push(c);
+            dash = false;
+        } else if !dash {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "source".into()
+    } else {
+        slug.into()
+    }
+}
+
+/// `uniqueId()`: the first of `base`, `base-2`, `base-3`… not taken, and
+/// never the launch root's id.
+pub fn unique_id(base: &str, taken: &[String]) -> String {
+    let used = |id: &str| id == crate::types::LAUNCH_SOURCE || taken.iter().any(|t| t == id);
+    if !used(base) {
+        return base.into();
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|id| !used(id))
+        .unwrap_or_default()
+}
+
+/// `defaultLabel()`: the folder's own name (with the host for ssh), or the
+/// forge's hostname.
+pub fn default_label(input: &SourceInput) -> String {
+    match input {
+        SourceInput::Forgejo { url, .. } => {
+            // /^[a-z]+:\/\//i off the front
+            let scheme = url.bytes().take_while(u8::is_ascii_alphabetic).count();
+            let rest = if scheme > 0 && url[scheme..].starts_with("://") {
+                &url[scheme + 3..]
+            } else {
+                url.as_str()
+            };
+            let host = rest.split('/').next().unwrap_or("");
+            let name = host.split(':').next().unwrap_or("");
+            if name.is_empty() {
+                url.clone()
+            } else {
+                name.into()
+            }
+        }
+        SourceInput::Local { path, .. } | SourceInput::Ssh { path, .. } => {
+            let trimmed = path.trim_end_matches('/');
+            let last = trimmed.rsplit('/').next().unwrap_or("");
+            let base = if last.is_empty() { path.as_str() } else { last };
+            match input {
+                SourceInput::Ssh { host, .. } => format!("{host}:{base}"),
+                _ => base.into(),
+            }
+        }
+    }
+}
+
+/// `samePlace()`: a stored source at the place the input names.
+fn same_place(a: &SourceInput, b: &Value) -> bool {
+    let text = |k: &str| b.get(k).and_then(Value::as_str);
+    if text("kind") != Some(a.kind()) {
+        return false;
+    }
+    match a {
+        SourceInput::Forgejo { url, .. } => text("url") == Some(url.as_str()),
+        SourceInput::Local { path, .. } => text("path") == Some(path.as_str()),
+        SourceInput::Ssh { host, path, .. } => {
+            text("path") == Some(path.as_str()) && text("host") == Some(host.as_str())
+        }
+    }
+}
+
+/// `addSource()` in the config in `dir`: the source stored as given (the
+/// caller resolves a local path), under an id made from its label, or a
+/// refusal when its place is already a source. Returns what was stored.
+pub fn add_source_at(dir: &str, input: &SourceInput) -> Result<Value, String> {
+    with_config_at(dir, |cfg| {
+        let sources = cfg["sources"].as_array().cloned().unwrap_or_default();
+        if let Some(dup) = sources.iter().find(|s| same_place(input, s)) {
+            return Err(format!(
+                "already added as {}",
+                crate::js::field(dup, "label")
+            ));
+        }
+        let label = input
+            .label()
+            .map(js_trim)
+            .filter(|l| !l.is_empty())
+            .map_or_else(|| default_label(input), String::from);
+        let taken: Vec<String> = sources.iter().map(|s| crate::js::field(s, "id")).collect();
+        let id = unique_id(&slugify(&label), &taken);
+        let stored = match input {
+            SourceInput::Forgejo {
+                url, token_file, ..
+            } => {
+                let mut s = json!({ "id": id, "label": label, "kind": "forgejo", "url": url });
+                if let Some(t) = token_file.as_deref().filter(|t| !t.is_empty()) {
+                    s["tokenFile"] = json!(t);
+                }
+                s
+            }
+            SourceInput::Ssh { host, path, .. } => {
+                json!({ "id": id, "label": label, "kind": "ssh", "host": host, "path": path })
+            }
+            SourceInput::Local { path, .. } => {
+                json!({ "id": id, "label": label, "kind": "local", "path": path })
+            }
+        };
+        let mut list = sources;
+        list.push(stored.clone());
+        cfg["sources"] = Value::Array(list);
+        Ok(stored)
+    })
+}
+
+/// `removeSource()` in the config in `dir`: the config saved without the
+/// source of that id (saved even when none had it), and the sources left.
+pub fn remove_source_at(dir: &str, id: &str) -> Result<Vec<Value>, String> {
+    with_config_at(dir, |cfg| {
+        let left: Vec<Value> = cfg["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s.get("id").and_then(Value::as_str) != Some(id))
+            .cloned()
+            .collect();
+        cfg["sources"] = Value::Array(left.clone());
+        Ok(left)
+    })
 }
 
 /// A number as JavaScript's `String(n)` prints it (`js::number_string`).
@@ -169,55 +825,31 @@ pub fn harness_paths(raw: &Value) -> Option<Vec<String>> {
 /// or a forge url.
 pub fn stored_sources(raw: &Value) -> Vec<crate::types::Source> {
     use crate::types::{Source, SourcePlace};
-    let mut out = vec![];
-    for s in raw
-        .get("sources")
+    let text = |s: &Value, k: &str| s.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    raw.get("sources")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        let Some(o) = s.as_object() else { continue };
-        let text = |k: &str| o.get(k).and_then(Value::as_str);
-        let Some(id) = text("id").filter(|i| !i.is_empty() && *i != crate::types::LAUNCH_SOURCE)
-        else {
-            continue;
-        };
-        let Some(label) = text("label") else { continue };
-        let place = match text("kind") {
-            Some("forgejo") => {
-                let Some(url) = text("url").filter(|u| !u.is_empty()) else {
-                    continue;
-                };
-                let token_file = match o.get("tokenFile") {
-                    None => None,
-                    Some(Value::String(t)) => Some(t.clone()),
-                    Some(_) => continue,
-                };
-                SourcePlace::Forgejo {
-                    url: url.into(),
-                    token_file,
-                }
-            }
-            kind => {
-                let Some(path) = text("path") else { continue };
-                match (kind, text("host")) {
-                    (Some("local"), _) => SourcePlace::Local { path: path.into() },
-                    (Some("ssh"), Some(h)) if !h.is_empty() => SourcePlace::Ssh {
-                        host: h.into(),
-                        path: path.into(),
-                    },
-                    _ => continue,
-                }
-            }
-        };
-        out.push(Source {
-            id: id.into(),
-            place,
-            label: label.into(),
+        .filter(|s| is_stored_source(s))
+        .map(|s| Source {
+            id: text(s, "id"),
+            place: match s["kind"].as_str() {
+                Some("forgejo") => SourcePlace::Forgejo {
+                    url: text(s, "url"),
+                    token_file: s.get("tokenFile").and_then(Value::as_str).map(String::from),
+                },
+                Some("ssh") => SourcePlace::Ssh {
+                    host: text(s, "host"),
+                    path: text(s, "path"),
+                },
+                _ => SourcePlace::Local {
+                    path: text(s, "path"),
+                },
+            },
+            label: text(s, "label"),
             launch: false,
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -281,3 +913,7 @@ mod tests {
         assert_eq!(js_number(3.5), "3.5");
     }
 }
+
+/// store.test.ts and the config shapes the TypeScript saved
+#[cfg(test)]
+mod config_tests;

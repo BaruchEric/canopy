@@ -14,25 +14,24 @@
 //! hands in a host of its own. Files are read and written where the
 //! TypeScript reads and writes them.
 //!
-//! One part stays with the TypeScript: the registry is `config.json`'s
-//! `backends`, and `saveConfig` writes the whole config as `normalize`
-//! makes it, which is not ported. So a registry change on this machine
-//! runs the TypeScript CLI's own `tenant register` or `unregister`, as the
-//! compose path already runs it inside the main stack's container, and
-//! `canopy tenant register` and `unregister` check their words here and
-//! hand the write to it. The config stays one writer's until store.ts's
-//! save is ported.
+//! The registry is `config.json`'s `backends` in the host's config dir,
+//! changed here through canopy-core's `with_config_at` (`loadConfig`, the
+//! change, `saveConfig`), which writes the whole config byte for byte as
+//! the TypeScript writes it. `canopy tenant register` and `unregister` are
+//! that change alone; on Linux add and remove run them inside the main
+//! stack's container, where the TypeScript CLI still answers.
 
 use crate::ask::{has, take};
 use crate::out::Out;
 use canopy_core::backends::normalize_backends;
 use canopy_core::js::number_of;
 use canopy_core::pathx::{is_bare_origin, join, js_trim, resolve};
-use canopy_core::store::load_config;
+use canopy_core::store::{load_config, with_config_at};
 use canopy_core::tenant::{
-    ComposeArgs, PlistArgs, Tenant, TenantHost, compose_env, compose_project, env_refusal,
-    first_code_in, free_port, in_tenant_range, launch_label, launchd_plist, parse_tenant,
-    tenant_name_refusal, tenant_origins,
+    ComposeArgs, PlistArgs, RegistryChange, Tenant, TenantHost, compose_env, compose_project,
+    env_refusal, first_code_in, free_port, in_tenant_range, launch_label, launchd_plist,
+    parse_tenant, registry_refusal, tenant_name_refusal, tenant_origins, with_tenant,
+    without_tenant,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -222,26 +221,41 @@ fn tenants(sys: &impl TenantSys) -> Vec<Tenant> {
     out
 }
 
-/// The TypeScript CLI on this machine, which writes config.json.
-fn ts_cli(sys: &impl TenantSys) -> String {
-    std::env::var("CANOPY_TS_CLI").unwrap_or_else(|_| join(&sys.repo(), "bin/canopy.ts"))
-}
-
 /// `editRegistry()`: changes this machine's registry, or says why it will
-/// not; only a tenant's own entry is touched. The TypeScript CLI's own
-/// `tenant register` or `unregister` makes the change and words a refusal.
+/// not (Ok(Some)); only a tenant's own entry is touched. A refusal saves
+/// nothing; a config that will not read or write is the Err.
 fn edit_registry(
     sys: &impl TenantSys,
     add: Option<(&str, &str)>,
     remove: &str,
 ) -> Result<Option<String>, String> {
-    let bun = sys.bun();
-    let cli = ts_cli(sys);
-    let r = match add {
-        Some((name, url)) => sys.run(&[&bun, &cli, "tenant", "register", name, url], None)?,
-        None => sys.run(&[&bun, &cli, "tenant", "unregister", remove], None)?,
+    let change = match add {
+        Some((name, url)) => RegistryChange::Add {
+            name: name.into(),
+            url: url.into(),
+        },
+        None => RegistryChange::Remove(remove.into()),
     };
-    Ok(if r.ok { None } else { Some(r.out) })
+    let mut why = None;
+    let r = with_config_at(&sys.config_dir(), |cfg| {
+        let backends = cfg["backends"].as_array().cloned().unwrap_or_default();
+        if let Some(w) = registry_refusal(&backends, &change) {
+            why = Some(w);
+            return Err(String::new());
+        }
+        cfg["backends"] = Value::Array(match &change {
+            RegistryChange::Add { name, url } => with_tenant(
+                &backends,
+                serde_json::json!({ "name": name, "tailnet": url }),
+            ),
+            RegistryChange::Remove(name) => without_tenant(&backends, name),
+        });
+        Ok(())
+    });
+    match (why, r) {
+        (Some(w), _) => Ok(Some(w)),
+        (None, r) => r.map(|()| None),
+    }
 }
 
 /// `registry()`: puts the tenant in, or takes it out of, this host's

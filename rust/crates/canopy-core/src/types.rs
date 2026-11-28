@@ -317,6 +317,34 @@ pub fn is_opener_id(v: &str) -> bool {
     OPENER_IDS.contains(&v)
 }
 
+/// `PUSH_SUBJECT`: who web push says sends, when the config names no one.
+pub const PUSH_SUBJECT: &str = "mailto:canopy@localhost";
+
+/// `normalizePush()`: the config's push settings, a subject that reads as
+/// `/^(mailto:\S+@\S+|https:\/\/\S+)$/` kept (trimmed), anything else the
+/// default. `\S` is JavaScript's.
+pub fn normalize_push(v: Option<&serde_json::Value>) -> serde_json::Value {
+    use crate::pathx::{js_trim, js_ws};
+    let subject = v
+        .and_then(|v| v.get("subject"))
+        .and_then(serde_json::Value::as_str)
+        .map(js_trim)
+        .unwrap_or("");
+    let solid = |s: &str| !s.is_empty() && !s.chars().any(js_ws);
+    let ok = if let Some(rest) = subject.strip_prefix("mailto:") {
+        // \S+@\S+: one @ with something on each side, all of it solid
+        let chars: Vec<char> = rest.chars().collect();
+        solid(rest)
+            && chars
+                .iter()
+                .enumerate()
+                .any(|(i, c)| *c == '@' && i > 0 && i + 1 < chars.len())
+    } else {
+        subject.strip_prefix("https://").is_some_and(solid)
+    };
+    serde_json::json!({ "subject": if ok { subject } else { PUSH_SUBJECT } })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +456,27 @@ mod tests {
             serde_json::to_value(SpecState::NotAdopted).unwrap(),
             json!("not-adopted")
         );
+    }
+
+    #[test]
+    fn a_push_subject_is_a_mailto_or_an_https_address_else_the_default() {
+        let subject = |v: serde_json::Value| normalize_push(Some(&v))["subject"].clone();
+        assert_eq!(subject(json!({"subject": " mailto:a@b "})), "mailto:a@b");
+        assert_eq!(
+            subject(json!({"subject": "https://x.example"})),
+            "https://x.example"
+        );
+        for bad in [
+            json!({"subject": "mailto:@b"}),
+            json!({"subject": "mailto:a@"}),
+            json!({"subject": "mailto:a b@c"}),
+            json!({"subject": "http://x"}),
+            json!({"subject": 3}),
+            json!([]),
+        ] {
+            assert_eq!(subject(bad), PUSH_SUBJECT);
+        }
+        assert_eq!(normalize_push(None), json!({"subject": PUSH_SUBJECT}));
     }
 
     /// openers.test.ts

@@ -6,6 +6,8 @@
 //! that JavaScript reads but serde_json will not (a lone surrogate escape,
 //! a number past f64, nesting past 128) is told apart from one that is not
 //! JSON at all, so a caller can answer 501 rather than a wrong empty list.
+//! `stringify_pretty` writes a whole state file as `JSON.stringify(v, null,
+//! 2)` does, for the files canopy writes from the Rust side too.
 
 use crate::js::num as js_num;
 use serde_json::{Map, Value};
@@ -82,6 +84,70 @@ pub fn to_js(v: &Value) -> Value {
     }
 }
 
+/// `JSON.stringify(v, null, 2)`, byte for byte: array-index keys first in
+/// numeric order, every number as `String(n)` prints it (`1e+21`, no point
+/// on a whole one at any size), strings escaped as JavaScript escapes them
+/// (the control characters, `"` and `\`, nothing else), two spaces a level,
+/// and an empty array or object on one line. A state file canopy writes
+/// whole (config.json, a spec record) goes through this.
+pub fn stringify_pretty(v: &Value) -> String {
+    fn write(v: &Value, depth: usize, out: &mut String) {
+        let pad = |out: &mut String, d: usize| {
+            out.push('\n');
+            out.push_str(&"  ".repeat(d));
+        };
+        match v {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) => out.push_str(
+                &n.as_f64()
+                    .map_or_else(|| n.to_string(), crate::js::number_string),
+            ),
+            Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap_or_default()),
+            Value::Array(a) if a.is_empty() => out.push_str("[]"),
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    pad(out, depth + 1);
+                    write(x, depth + 1, out);
+                }
+                pad(out, depth);
+                out.push(']');
+            }
+            Value::Object(m) if m.is_empty() => out.push_str("{}"),
+            Value::Object(m) => {
+                out.push('{');
+                let mut index: Vec<(u32, &String)> = m
+                    .keys()
+                    .filter_map(|k| index_key(k).map(|i| (i, k)))
+                    .collect();
+                index.sort_by_key(|(i, _)| *i);
+                let keys = index
+                    .into_iter()
+                    .map(|(_, k)| k)
+                    .chain(m.keys().filter(|k| index_key(k).is_none()));
+                for (i, k) in keys.enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    pad(out, depth + 1);
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push_str(": ");
+                    write(&m[k], depth + 1, out);
+                }
+                pad(out, depth);
+                out.push('}');
+            }
+        }
+    }
+    let mut out = String::new();
+    write(v, 0, &mut out);
+    out
+}
+
 /// `s.slice(0, n)` in UTF-16 code units, or None when the cut halves a
 /// pair: `JSON.stringify` writes the half left as an escape a Rust string
 /// cannot hold.
@@ -121,6 +187,25 @@ mod tests {
         assert_eq!(
             to_js(&v).to_string(),
             r#"{"2":null,"10":true,"b":1,"a":[2.5,3],"01":0}"#
+        );
+    }
+
+    /// What Bun 1.3 printed for the same value.
+    #[test]
+    fn pretty_as_json_stringify_with_two_spaces_writes_it() {
+        let v = parse(
+            r#"{"a": [], "b": {}, "c": [1, {}], "d": "\u0001\u007f\u2028", "e": 1e21, "f": 1.5e-7, "2": 0, "01": 1, "1": 2.0}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            stringify_pretty(&v),
+            "{\n  \"1\": 2,\n  \"2\": 0,\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {}\n  ],\n  \"d\": \"\\u0001\u{7f}\u{2028}\",\n  \"e\": 1e+21,\n  \"f\": 1.5e-7,\n  \"01\": 1\n}"
+        );
+        assert_eq!(stringify_pretty(&serde_json::json!([])), "[]");
+        assert_eq!(
+            stringify_pretty(&serde_json::json!(12345678901234567890u64)),
+            "12345678901234567000"
         );
     }
 

@@ -143,6 +143,35 @@ pub fn js_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
+/// `a.localeCompare(b)` as Bun's ICU collator orders the ids canopy makes,
+/// in en-US (CLDR's root order, punctuation not ignored): the space and
+/// ASCII punctuation in CLDR's order (`_` before `-` before `.` before
+/// `/`), then digits, then letters without case, then on a tie lower case
+/// before upper, then code units. Characters outside ASCII sort by their
+/// letter's lower case, or after the ASCII punctuation, which is close but
+/// not ICU's full table.
+pub fn locale_cmp(a: &str, b: &str) -> Ordering {
+    const PUNCT: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    fn key(c: char) -> (u8, u32) {
+        if let Some(i) = PUNCT.find(c) {
+            (0, i as u32)
+        } else if c.is_ascii_digit() {
+            (1, c as u32)
+        } else if c.is_alphabetic() {
+            (2, c.to_lowercase().next().unwrap_or(c) as u32)
+        } else {
+            (0, 0x100 + c as u32)
+        }
+    }
+    let primary = a.chars().map(key).cmp(b.chars().map(key));
+    let case = || {
+        a.chars()
+            .map(char::is_uppercase)
+            .cmp(b.chars().map(char::is_uppercase))
+    };
+    primary.then_with(case).then_with(|| js_cmp(a, b))
+}
+
 /// Sort and drop duplicates the way `[...new Set(xs)].sort()` does.
 pub fn js_sorted_unique(mut xs: Vec<String>) -> Vec<String> {
     xs.sort_by(|a, b| js_cmp(a, b));
@@ -284,5 +313,61 @@ mod tests {
             "two words and a line "
         );
         assert_eq!(js_squash_ws("a\u{85}b"), "a\u{85}b");
+    }
+
+    /// The order Bun 1.3's `localeCompare` gave these (en-US).
+    #[test]
+    fn locale_order_is_icus_for_ascii_ids() {
+        let bun = [
+            "_a",
+            "-a",
+            "~a",
+            "$a",
+            "1a",
+            "a b",
+            "a_b",
+            "a-b",
+            "a.b",
+            "a@b",
+            "a/1",
+            "a/b",
+            "a#b",
+            "a+b",
+            "a1",
+            "A1",
+            "ab",
+            "ab",
+            "aB",
+            "Ab",
+            "AB",
+            "ai/bot",
+            "ai/Bot",
+            "AI/bot",
+            "b",
+            "B",
+            "dev_tools/x",
+            "dev-tools/canopy",
+            "web_x/a",
+            "web-apps/ArchiSketch",
+            "web-apps/clms",
+            "web-apps/tally",
+            "web-apps/Tally",
+            "web-x/a",
+            "web.x/a",
+            "web/shop",
+            "web/Shop",
+            "Web/shop",
+            "web/shop_2",
+            "web/shop-2",
+            "web/shop2",
+            "z",
+            "Z",
+            "zeta",
+            "Zeta",
+        ];
+        let mut mixed = bun.to_vec();
+        mixed.reverse();
+        mixed.sort_by(|a, b| locale_cmp(a, b));
+        assert_eq!(mixed, bun);
     }
 }

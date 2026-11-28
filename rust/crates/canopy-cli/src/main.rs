@@ -11,9 +11,12 @@
 //! HTTP, `tenant` on this host, `fr` on a repo's own git, `library` (the
 //! Library's Python adapter, and `library sync` over HTTP), `helper`'s
 //! arguments, refusals and `--pair` (its loop still goes to the
-//! TypeScript), `push test|ls` (web push, over HTTP), the bare `source`
-//! listing, and every verb's `--help`, with output byte for byte the
-//! TypeScript CLI's.
+//! TypeScript), `push test|ls` (web push, over HTTP), `source` (the
+//! listing, add and rm, writing config.json as `saveConfig` does), `spec`
+//! (status, sync, check, and drift over HTTP), and every verb's `--help`,
+//! with output byte for byte the TypeScript CLI's. A verb that reads the
+//! config goes to the TypeScript CLI when config.json holds JSON
+//! JavaScript reads and serde_json cannot (`store::config_unheld`).
 //! `HTTP_VERBS` lists the HTTP verbs and `fr`: each gets `--backend` in
 //! its own arguments, as in index.ts, and `fr` refuses it with its usage.
 //! `--token` is read for every verb, as index.ts reads it. Every other
@@ -35,6 +38,7 @@ mod clips;
 mod coordinator;
 mod costs;
 mod diagnosis;
+mod drift;
 mod floorplan;
 mod fr;
 mod groups;
@@ -64,6 +68,7 @@ mod run;
 mod scenarios;
 mod secrets;
 mod sources;
+mod spec;
 mod sweep;
 mod tenant;
 mod transcripts;
@@ -199,8 +204,18 @@ enum Plan {
         token: Option<String>,
         home_base: Option<String>,
     },
-    /// `canopy source` or `sources` with nothing after it: the listing.
-    Sources,
+    /// `canopy source` or `sources`: the listing, add or rm, with `--token`
+    /// left in (it names a Forgejo token's file there).
+    Sources {
+        rest: Vec<String>,
+    },
+    /// `canopy spec`, with the run's `--token` and the `--backend` it was
+    /// pointed at, which `spec drift` asks.
+    Spec {
+        rest: Vec<String>,
+        token: Option<String>,
+        home_base: Option<String>,
+    },
     Delegate,
 }
 
@@ -308,13 +323,10 @@ fn plan(args: &[String]) -> Plan {
             verb: Some(c.to_string()),
         };
     }
-    // --token is every verb's except source's, which carries a Forgejo token;
-    // the bare listing runs here, add and rm write the config in TypeScript
+    // --token is every verb's except source's, which carries a Forgejo token
     if matches!(cmd, Some("source" | "sources")) {
-        return if rest.is_empty() {
-            Plan::Sources
-        } else {
-            Plan::Delegate
+        return Plan::Sources {
+            rest: rest.to_vec(),
         };
     }
     let mut stripped = rest.to_vec();
@@ -351,6 +363,13 @@ fn plan(args: &[String]) -> Plan {
         }
         Some("helper") => {
             return Plan::Helper {
+                token,
+                home_base: pointed.and_then(|i| rest.get(i + 1).cloned()),
+            };
+        }
+        Some("spec") => {
+            return Plan::Spec {
+                rest: rest.to_vec(),
                 token,
                 home_base: pointed.and_then(|i| rest.get(i + 1).cloned()),
             };
@@ -433,20 +452,22 @@ fn plan(args: &[String]) -> Plan {
 
 use render::use_color;
 
-async fn tree(dir: &str, dirty_only: bool) -> Result<(), String> {
-    let root = resolve(dir);
+/// `scanOpts()` in index.ts: the scan settings the server uses, so both
+/// honour the config's `ignore` and `maxDepth`.
+fn scan_options() -> Result<ScanOptions, String> {
     let cfg = load_config().map_err(|e| e.to_string())?;
     let mut ignore: Vec<String> = DEFAULT_IGNORE.iter().map(|s| s.to_string()).collect();
     ignore.extend(cfg.ignore);
-    let result = scan(
-        &root,
-        &ScanOptions {
-            max_depth: Some(cfg.max_depth),
-            ignore: Some(ignore),
-            tip_remotes: None,
-        },
-    )
-    .await?;
+    Ok(ScanOptions {
+        max_depth: Some(cfg.max_depth),
+        ignore: Some(ignore),
+        tip_remotes: None,
+    })
+}
+
+async fn tree(dir: &str, dirty_only: bool) -> Result<(), String> {
+    let root = resolve(dir);
+    let result = scan(&root, &scan_options()?).await?;
     let color = use_color();
     let text: Vec<String> = tree_lines(&result.root, &result.repos, dirty_only, now_ms())
         .iter()
@@ -799,10 +820,48 @@ fn delegate(args: &[String]) -> ExitCode {
     ExitCode::from(127)
 }
 
+/// Whether a plan reads config.json, so a file serde_json cannot hold
+/// sends it to the TypeScript CLI rather than moving it aside.
+fn reads_config(p: &Plan) -> bool {
+    match p {
+        Plan::Tree { .. } | Plan::Sources { .. } => true,
+        Plan::Spec { rest, .. } => rest.first().is_none_or(|s| s == "status"),
+        Plan::Http { verb, .. } => verb == "tenant" || verb == "tenants",
+        _ => false,
+    }
+}
+
+/// `canopy spec ...` on this machine.
+async fn spec_verb(
+    rest: Vec<String>,
+    token: Option<String>,
+    home_base: Option<String>,
+) -> ExitCode {
+    let client = ask::Client::new(api::Caller::from_env(token, home_base));
+    let caller = client.caller.clone();
+    let mut o = out::Out::default();
+    let paint = drift::painted(render::Paint { color: use_color() });
+    let r = spec::spec_cmd(
+        rest,
+        scan_options,
+        &caller,
+        &client,
+        &mut o,
+        now_ms() as f64,
+        &paint,
+    )
+    .await;
+    finish_out(o, r)
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match plan(&args) {
+    let planned = plan(&args);
+    if reads_config(&planned) && canopy_core::store::config_unheld() {
+        return delegate(&args);
+    }
+    match planned {
         Plan::Delegate => delegate(&args),
         Plan::Version => {
             println!("canopy {}", version_line(&read_build(&canopy_dir())));
@@ -834,7 +893,16 @@ async fn main() -> ExitCode {
             home_base,
         } => library_verb(rest, token, home_base).await,
         Plan::Helper { token, home_base } => helper_verb(&args, token, home_base).await,
-        Plan::Sources => finish_lines(sources::sources_cmd(render::Paint { color: use_color() })),
+        Plan::Sources { rest } => finish_lines(sources::source_cmd(
+            rest,
+            &canopy_core::store::config_dir(),
+            render::Paint { color: use_color() },
+        )),
+        Plan::Spec {
+            rest,
+            token,
+            home_base,
+        } => spec_verb(rest, token, home_base).await,
     }
 }
 
@@ -971,15 +1039,57 @@ mod tests {
         );
         assert_eq!(
             plan(&args(&["sources", "add", "--token", "f"])),
-            Plan::Delegate
+            Plan::Sources {
+                rest: args(&["add", "--token", "f"])
+            }
         );
-        assert_eq!(plan(&args(&["source"])), Plan::Sources);
-        assert_eq!(plan(&args(&["sources"])), Plan::Sources);
+        assert_eq!(plan(&args(&["source"])), Plan::Sources { rest: vec![] });
+        assert_eq!(plan(&args(&["sources"])), Plan::Sources { rest: vec![] });
         assert_eq!(
             plan(&args(&["source", "--token", "t"])),
-            Plan::Delegate,
+            Plan::Sources {
+                rest: args(&["--token", "t"])
+            },
             "source keeps --token, so it is an unknown command there"
         );
+    }
+
+    #[test]
+    fn spec_runs_here_with_the_token_and_the_backend_it_was_pointed_at() {
+        assert_eq!(
+            plan(&args(&[
+                "spec",
+                "drift",
+                "--token",
+                "t",
+                "--backend",
+                "http://b:1"
+            ])),
+            Plan::Spec {
+                rest: args(&["drift", "--backend", "http://b:1"]),
+                token: Some("t".into()),
+                home_base: Some("http://b:1".into()),
+            }
+        );
+        assert_eq!(
+            plan(&args(&["spec"])),
+            Plan::Spec {
+                rest: vec![],
+                token: None,
+                home_base: None,
+            }
+        );
+        assert_eq!(
+            plan(&args(&["spec", "sync", "--help"])),
+            Plan::Help {
+                verb: Some("spec".into())
+            }
+        );
+        assert!(reads_config(&plan(&args(&["spec"]))));
+        assert!(reads_config(&plan(&args(&["spec", "status", "x"]))));
+        assert!(!reads_config(&plan(&args(&["spec", "check"]))));
+        assert!(reads_config(&plan(&args(&["tenant", "register"]))));
+        assert!(!reads_config(&plan(&args(&["note"]))));
     }
 
     #[test]

@@ -11,7 +11,6 @@ use canopy_core::store::{harness_paths, paths_of, stored_sources};
 use canopy_core::types::{Repo, ScanResult, Source, SourcePlace, SourceState, now_ms};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
-use std::cmp::Ordering;
 
 /// the kept worktrees' source id (`TREES_SOURCE` in core/treewords.ts)
 pub const TREES_SOURCE: &str = "trees";
@@ -37,27 +36,8 @@ pub fn repo_key(path: &str) -> String {
     format!("{}-{hex}", if b.is_empty() { "repo" } else { &b })
 }
 
-/// A string order close to `localeCompare` in the root locale for the ids
-/// canopy makes: symbols before digits before letters, letters without
-/// case first, then lower case before upper, then code units.
-pub fn locale_cmp(a: &str, b: &str) -> Ordering {
-    fn key(c: char) -> (u8, char) {
-        if c.is_ascii_digit() {
-            (1, c)
-        } else if c.is_alphabetic() {
-            (2, c.to_lowercase().next().unwrap_or(c))
-        } else {
-            (0, c)
-        }
-    }
-    let primary = a.chars().map(key).cmp(b.chars().map(key));
-    let case = || {
-        a.chars()
-            .map(|c| c.is_uppercase())
-            .cmp(b.chars().map(|c| c.is_uppercase()))
-    };
-    primary.then_with(case).then_with(|| a.cmp(b))
-}
+/// `localeCompare` for the ids canopy makes; the one copy is canopy-core's.
+pub use canopy_core::pathx::locale_cmp;
 
 /// The kept trees' records, by repo path, as `trees.json` beside each
 /// local repo's trees holds them: only the slug and branch the cards are

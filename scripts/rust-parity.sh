@@ -65,6 +65,15 @@
 # push test and ls ask the scratch server, which has no browser to push to;
 # the bare source listing reads the CLIs' scratch config dir.
 #
+# source add and rm and tenant register and unregister write config.json:
+# each step runs on a config dir per side seeded with the same shape (none,
+# empty, sources, tenants, peers, every field with junk, odd JSON, a file
+# serde_json cannot hold, a locked file, a folder not made yet), and every
+# file each side leaves there is compared, mode and bytes. spec sync, check
+# and status run on scratch repos in each side's copy, whose files are
+# compared after; spec drift asks the scratch server and a stand-in backend
+# that answers with converge events, and nothing else.
+#
 # library runs the Library's Python adapter on a scratch workspace with a
 # config dir per side, and compares the state each writes as well as what
 # each prints; library sync asks the scratch server, whose sync is off, and
@@ -1305,14 +1314,204 @@ hcheck push-down push test --backend "$down"
 hcheck push-name push ls --backend http://x/y
 
 # source: the bare listing of the CLIs' own config, empty and then with a
-# local, an ssh and a forge folder the TypeScript CLI adds (add and rm
-# still run in TypeScript)
+# local, an ssh and a forge folder the TypeScript CLI adds (the block after
+# this one compares add and rm themselves)
 hcheck sources-none source
 bun "$ts" source add "$scratch/server/root" --label Scratch >/dev/null
 bun "$ts" source add /home/x/dev --host mini >/dev/null
 bun "$ts" source add --forgejo https://git.example --label Forge >/dev/null
 hcheck sources sources
 hcheck source source
+
+# ---- source add|rm, tenant register|unregister, spec and spec drift ----
+
+# The config writers run on a config dir of their own per side and step,
+# seeded with the same config.json or none: no file, an empty one, sources,
+# tenants, peers, every field with junk in it (the shapes canopy-core's
+# store tests read, written by the TypeScript's own saveConfig), a valid
+# array, string and number, a file that is not JSON, one JavaScript reads
+# and serde_json cannot hold (canopy-rs hands that run to the TypeScript),
+# a locked file and a folder that does not exist yet. Each step compares
+# stdout, stderr, the exit code and every file left in that folder: names,
+# modes and bytes. A local folder is added by a relative path from one
+# shared folder, so both sides store the same absolute path.
+shapes=$scratch/shapes
+mkdir -p "$shapes" "$scratch/cwd"
+"$bun" -e '
+  const [from, to] = process.argv.slice(1);
+  const f = JSON.parse(require("fs").readFileSync(from, "utf8"));
+  for (const [name, s] of Object.entries(f)) if (s.input !== null) require("fs").writeFileSync(`${to}/${name}`, s.input);
+' "$here/rust/crates/canopy-core/src/store/config-shapes.json" "$shapes"
+printf '{"port": 1e400, "sources": []}' >"$shapes/unheld"
+cp "$shapes/empty" "$shapes/locked"
+
+# ccheck <name> <shape|none|deep> <args...> - both CLIs, each on its own copy
+# of the shape, from the shared folder
+ccheck() {
+  local name=$1 shape=$2 side out code d c f
+  shift 2
+  for side in ts rs; do
+    d=$scratch/cfg/$side/$name
+    c=$d
+    mkdir -p "$d"
+    case $shape in
+      none) ;;
+      deep) c=$d/a/b ;;
+      *) cp "$shapes/$shape" "$d/config.json" ;;
+    esac
+    if [ "$shape" = locked ]; then chmod 000 "$d/config.json"; fi
+    out="$scratch/$side.$name"
+    if [ "$side" = ts ]; then
+      (cd "$scratch/cwd" && CANOPY_CONFIG_DIR="$c" bun "$ts" "$@") >"$out.1" 2>"$out.2" && code=0 || code=$?
+    else
+      (cd "$scratch/cwd" && CANOPY_CONFIG_DIR="$c" "$rs" "$@") >"$out.1" 2>"$out.2" && code=0 || code=$?
+    fi
+    if [ "$shape" = locked ]; then chmod 600 "$d/config.json"; fi
+    {
+      cat "$out.1"; echo "--- stderr"; cat "$out.2"; echo "--- exit $code"; echo "--- files"
+      (cd "$d" && find . -type f | LC_ALL=C sort | while read -r f; do
+        printf '%s %s\n' "$(ls -l "$f" | cut -c1-10)" "$f"
+        cat "$f"
+        echo "<eof>"
+      done)
+    } >"$out"
+  done
+  sed -E -i.bak -e "s#($real|$scratch)/cfg/(ts|rs)/#<cfg>/#g" -e 's/corrupt-[0-9]+/corrupt-<ms>/g' "$scratch/ts.$name" "$scratch/rs.$name"
+  same "$name" "$scratch/ts.$name" "$scratch/rs.$name" "$* (on $shape)"
+}
+
+for shape in none empty sources tenants peers kitchen array string number corrupt unheld locked deep; do
+  ccheck "source-add-$shape" "$shape" source add work --label "My Work"
+done
+ccheck source-add-ssh empty source add /home/x/dev --host mini
+ccheck source-add-ssh-user peers source add /srv/a --host eric@gpd
+ccheck source-add-forge sources source add --forgejo https://git.other.example --token /t/forgejo --label Other
+ccheck source-add-forge-plain none source add --forgejo http://192.168.1.76:3030
+ccheck source-add-dup sources source add /w
+ccheck source-add-dup-forge sources source add --forgejo https://git.example
+ccheck source-add-dup-ssh sources source add /home/e/dev --host mini
+ccheck source-add-other-host sources source add /home/e/dev --host gpd
+ccheck source-add-taken-id sources source add elsewhere --label work
+ccheck source-add-launch-id none source add elsewhere --label launch
+ccheck source-add-blank-label none source add /srv/My_Repos/ --label "  "
+ccheck source-add-slug none source add x --label "***"
+ccheck source-add-bad-host empty source add /x --host "bad host"
+ccheck source-add-usage empty source add
+ccheck source-add-flag-left none source add --label
+ccheck source-add-token-flag none source add work --token t
+ccheck source-rm sources source rm mini
+ccheck source-rm-none sources source rm nosuch
+ccheck source-rm-kitchen kitchen source rm nosuch
+ccheck source-rm-no-file none source rm x
+ccheck source-rm-usage empty source rm
+ccheck source-unknown empty source frob
+ccheck source-token empty source --token t
+ccheck sources-kitchen kitchen sources
+ccheck sources-corrupt corrupt source
+ccheck sources-unheld unheld source
+
+# tenant register and unregister: the registry write alone, on each shape
+for shape in none empty sources tenants peers kitchen corrupt unheld locked deep; do
+  ccheck "tenant-register-$shape" "$shape" tenant register acme http://127.0.0.1:7880
+done
+ccheck tenant-register-again tenants tenant register acme http://127.0.0.1:7881
+ccheck tenant-register-own tenants tenant register mac http://127.0.0.1:7880
+ccheck tenant-register-off-range empty tenant register newt http://127.0.0.1:7850
+ccheck tenant-register-no-port empty tenant register newt http://127.0.0.1
+ccheck tenant-register-url empty tenant register newt http://x/y
+ccheck tenant-register-usage empty tenant register newt
+for shape in tenants none kitchen; do
+  ccheck "tenant-unregister-$shape" "$shape" tenant unregister acme
+done
+ccheck tenant-unregister-own tenants tenant unregister mac
+ccheck tenant-unregister-public tenants tenant unregister pub
+ccheck tenant-unregister-usage empty tenant unregister
+
+# spec: sync, check and status on scratch repos in each side's own copy
+# (a fresh one, one that will drift, one behind, one whose record holds a
+# half spec.ts does not know, and one never adopted), then the trees
+# compared file by file
+both 'mkdir specs && for r in fresh drifting behind odd plain; do git init -q specs/$r; done
+  printf "# CLAUDE.md\n\nown rules\n" >specs/drifting/CLAUDE.md'
+gcheck spec-sync-usage spec sync
+gcheck spec-sync-both spec sync specs/fresh --visual --doc
+gcheck spec-sync-fresh spec sync specs/fresh
+gcheck spec-sync-again spec sync specs/fresh
+gcheck spec-sync-visual spec sync specs/fresh --visual
+gcheck spec-sync-doc spec sync specs/fresh --doc
+gcheck spec-sync-claude spec sync specs/drifting
+gcheck spec-sync-behind spec sync specs/behind --visual
+both 'sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"0.0.1\"/" specs/behind/.canopy/spec.json && rm specs/behind/.canopy/spec.json.bak
+  printf "hand made\n" >>specs/drifting/CLAUDE.md
+  mkdir specs/odd/.canopy && printf "{\"version\": \"0.9.0\", \"halves\": [\"doc\", \"later\", 2], \"blocks\": []}" >specs/odd/.canopy/spec.json'
+gcheck spec-check-fresh spec check specs/fresh
+gcheck spec-check-drifted spec check specs/drifting
+gcheck spec-check-behind spec check specs/behind
+gcheck spec-check-plain spec check specs/plain
+gcheck spec-check-missing spec check specs/nope
+gcheck spec-status spec status specs
+gcheck spec-bare-status spec
+gcheck spec-sync-odd spec sync specs/odd
+gcheck spec-sync-upgrade spec sync specs/behind
+gcheck spec-sync-missing spec sync specs/nope
+gcheck spec-usage spec frob
+gcheck spec-status-after spec status specs
+if diff -r -x .git "$scratch/ts/specs" "$scratch/rs/specs"; then
+  echo "same (spec-files): the files spec sync wrote ($(find "$scratch/ts/specs" -path '*/.git' -prune -o -type f -print | wc -l | tr -d ' ') files)"
+else
+  echo "differs (spec-files): the files spec sync wrote" >&2
+  exit 1
+fi
+
+# spec drift: the scratch server keeps no converge report, a port nothing
+# listens on, the usage, then a stand-in backend that answers
+# /api/backends with itself under a second name and /api/triggers with
+# four converge events (stale, fixed, clean, one still checking) and one
+# that is not a converge event, so both CLIs list two backends' lines
+hcheck spec-drift spec drift
+hcheck spec-drift-all spec drift --all
+hcheck spec-drift-repo spec drift app --all
+hcheck spec-drift-usage spec drift a b
+hcheck spec-drift-down spec drift --backend "$down"
+hcheck spec-drift-token spec drift --token bogus
+drift_port=$("$bun" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);')
+drift_now=$("$bun" -e 'console.log(Date.now())')
+"$bun" -e '
+  const [port, now] = process.argv.slice(1).map(Number);
+  const H = 3_600_000;
+  const ev = (o) => ({ id: "e", rule: "spec-weekly", source: "schedule", service: "schedule", key: "k", title: "t", note: "",
+    repoId: "web/shop", workflow: "spec-converge", land: "queue", status: "ready", count: 1, firstAt: now - 2 * H, lastAt: now - H, ...o });
+  const events = [
+    ev({ id: "a", summary: "drift: 2\n- stack: SPEC.md says Vite 8.3.2, bun.lock has 8.4.0\n- commands: no lint:fix" }),
+    ev({ id: "b", repoId: "web/api", status: "no-fix", summary: "drift: none", firstAt: now - 3 * H }),
+    ev({ id: "c", repoId: "Ai/bot", status: "merged", summary: "Here it is.\nDRIFT: 1\n- scope: a telemetry folder", firstAt: now - 26 * H }),
+    ev({ id: "d", repoId: "web_x/app", status: "review", pr: { number: 7, url: "u" }, summary: "drift: 3", firstAt: now - 50 * H }),
+    ev({ id: "e", repoId: "web/shop", status: "working", firstAt: now }),
+    ev({ id: "f", repoId: "web/z", workflow: "sentry-triage-fix", summary: "drift: 9" }),
+  ];
+  Bun.serve({ port, hostname: "127.0.0.1", fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/api/backends") return Response.json({ self: "home", backends: [{ name: "home", tailnet: `http://127.0.0.1:${port}` }, { name: "mini", tailnet: `http://127.0.0.1:${port}` }] });
+    if (path === "/api/triggers") return Response.json({ rules: [], problems: [], keeping: true, events });
+    return new Response("{}", { status: 404 });
+  } });
+' "$drift_port" "$drift_now" >/dev/null 2>&1 &
+drift_server=$!
+for _ in $(seq 1 40); do
+  if curl -sf -o /dev/null "http://127.0.0.1:$drift_port/api/backends"; then break; fi
+  sleep 0.25
+done
+(
+  trap 'kill $drift_server 2>/dev/null || true' EXIT
+  export CANOPY_API="http://127.0.0.1:$drift_port"
+  hcheck spec-drift-two spec drift
+  hcheck spec-drift-two-all spec drift --all
+  hcheck spec-drift-shop spec drift shop
+  hcheck spec-drift-api spec drift web/api --all
+  hcheck spec-drift-api-clean spec drift web/api
+  hcheck spec-drift-one spec drift --all --backend "http://127.0.0.1:$drift_port/"
+)
+
 # ---- coordinator, mcp, tenant and auth ----
 
 # coordinator: the scratch server runs no coordinator, so a new goal is
@@ -1395,9 +1594,8 @@ IN=$scratch/mcp-in.jsonl scheck mcp-serve-run-config mcp --run-config "$scratch/
 # a dry run before anything is written or started. list reads tenants kept
 # in the CLIs' config dir and a scratch HOME, two that the scratch server
 # answers for (one served over https, asked on loopback) and one it does
-# not. register and unregister check their words and hand config.json's
-# write to the TypeScript CLI either way, so only the CLIs' scratch config
-# changes.
+# not. register and unregister write the CLIs' scratch config here, one
+# side after the other; the source block compares what each writes.
 th=$scratch/thome
 mkdir -p "$th/.local/share/canopy-tenants/rio" "$th/.local/share/canopy-tenants/gone" \
   "$scratch/config/tenants/acme" "$scratch/config/tenants/junk" "$scratch/config/tenants/empty" "$scratch/troot"

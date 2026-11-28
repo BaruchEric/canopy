@@ -3,7 +3,15 @@
 //! it. `.canopy/spec.json` records the version and a sha256 of what the spec
 //! owns in each file, so a hand edit reads as drift and an older version as
 //! behind. (`src/core/spec.ts`)
+//!
+//! A record keeps its halves as the file has them, as `parseRecord` does
+//! (a hand-edited word it does not know rides along and is written back),
+//! and is written as `JSON.stringify(record, null, 2)` and a newline. Files
+//! read as Node's utf8 reads them (bytes that are not UTF-8 as U+FFFD), and
+//! a sync's errors are Bun's words.
 
+use crate::fserr::bun_message;
+use crate::jsjson::{read_text as read_lossy, stringify_pretty};
 use crate::pathx::{basename, join};
 use crate::types::SpecState;
 use regex::{NoExpand, Regex};
@@ -31,6 +39,21 @@ pub enum SpecHalf {
     Visual,
 }
 
+impl SpecHalf {
+    /// the half as a record writes it
+    pub fn value(self) -> Value {
+        Value::from(match self {
+            SpecHalf::Doc => "doc",
+            SpecHalf::Visual => "visual",
+        })
+    }
+}
+
+/// `halves.includes(word)`.
+fn has_half(halves: &[Value], word: &str) -> bool {
+    halves.iter().any(|h| h.as_str() == Some(word))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spec {
     pub version: String,
@@ -52,13 +75,31 @@ impl Spec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpecRecord {
     pub version: String,
-    pub halves: Vec<SpecHalf>,
+    /// the halves as the record has them: "doc", "visual", or a word a
+    /// hand put there, kept as it is
+    pub halves: Vec<Value>,
     /// file in the repo, sha256 of what the spec owns in it
     pub blocks: Map<String, Value>,
 }
 
+impl SpecRecord {
+    /// `${JSON.stringify(record, null, 2)}\n`, what a sync writes.
+    pub fn text(&self) -> String {
+        let mut m = Map::new();
+        m.insert("version".into(), Value::from(self.version.as_str()));
+        m.insert("halves".into(), Value::Array(self.halves.clone()));
+        m.insert("blocks".into(), Value::Object(self.blocks.clone()));
+        format!("{}\n", stringify_pretty(&Value::Object(m)))
+    }
+}
+
+/// Reads canopy's spec from `dir`; a file that will not read is an error
+/// in Bun's words.
 pub fn load_spec(dir: &str) -> std::io::Result<Spec> {
-    let read = |rel: &str| std::fs::read_to_string(join(dir, rel));
+    let read = |rel: &str| {
+        let path = join(dir, rel);
+        read_lossy(&path).map_err(|e| std::io::Error::other(bun_message(&e, "open", &path)))
+    };
     let m: Value = serde_json::from_str(&read("manifest.json")?).map_err(std::io::Error::other)?;
     let field = |k: &str| {
         m.get(k)
@@ -144,8 +185,14 @@ pub fn owned_text(file: &str, text: Option<&str>) -> Option<String> {
 /// The files a sync touches. The pointer goes into AGENTS.md and CLAUDE.md
 /// where they exist, and into a new AGENTS.md when neither does.
 pub fn managed_files(halves: &[SpecHalf], exists: impl Fn(&str) -> bool) -> Vec<String> {
+    let halves: Vec<Value> = halves.iter().map(|h| h.value()).collect();
+    managed(&halves, exists)
+}
+
+/// `managedFiles()` on the halves as a record has them.
+fn managed(halves: &[Value], exists: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
-    if halves.contains(&SpecHalf::Doc) {
+    if has_half(halves, "doc") {
         out.push("SPEC.md".to_string());
         let pointers: Vec<String> = POINTERS
             .iter()
@@ -158,21 +205,28 @@ pub fn managed_files(halves: &[SpecHalf], exists: impl Fn(&str) -> bool) -> Vec<
             out.extend(pointers);
         }
     }
-    if halves.contains(&SpecHalf::Visual) {
+    if has_half(halves, "visual") {
         out.push(DESIGN.into());
     }
     out
 }
 
+/// `parseRecord()`: a version, a list of halves kept as they are, and the
+/// blocks (an array's indexes as its keys, as JavaScript reads an array
+/// there); None for anything else.
 pub fn parse_record(text: Option<&str>) -> Option<SpecRecord> {
     let v: Value = serde_json::from_str(text?).ok()?;
     let version = v.get("version")?.as_str()?.to_string();
-    let halves = v.get("halves")?.as_array()?;
-    let blocks = v.get("blocks")?.as_object()?.clone();
-    let halves = halves
-        .iter()
-        .filter_map(|h| serde_json::from_value(h.clone()).ok())
-        .collect();
+    let halves = v.get("halves")?.as_array()?.clone();
+    let blocks = match v.get("blocks")? {
+        Value::Object(o) => o.clone(),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (i.to_string(), x.clone()))
+            .collect(),
+        _ => return None,
+    };
     Some(SpecRecord {
         version,
         halves,
@@ -206,9 +260,22 @@ pub fn plan_sync(
     name: &str,
     old: Option<&SpecRecord>,
 ) -> Plan {
+    let halves: Vec<Value> = halves.iter().map(|h| h.value()).collect();
+    plan_sync_as_recorded(spec, files, &halves, name, old)
+}
+
+/// `planSync()` on the halves as a record has them, for a sync that keeps
+/// the recorded ones.
+pub fn plan_sync_as_recorded(
+    spec: &Spec,
+    files: &Files,
+    halves: &[Value],
+    name: &str,
+    old: Option<&SpecRecord>,
+) -> Plan {
     let mut writes = Vec::new();
     let mut blocks = Map::new();
-    for file in managed_files(halves, |f| current(files, f).is_some()) {
+    for file in managed(halves, |f| current(files, f).is_some()) {
         let next = if file == DESIGN {
             spec.design.clone()
         } else {
@@ -236,7 +303,7 @@ pub fn plan_sync(
     let wrote = old
         .and_then(|o| o.blocks.get(DESIGN))
         .and_then(Value::as_str);
-    if let (false, Some(d), Some(w)) = (halves.contains(&SpecHalf::Visual), design, wrote)
+    if let (false, Some(d), Some(w)) = (has_half(halves, "visual"), design, wrote)
         && sha256(d) == w
     {
         removes.push(DESIGN.to_string());
@@ -271,8 +338,9 @@ pub fn spec_state(spec: &Spec, record: Option<&SpecRecord>, files: &Files) -> Sp
     }
 }
 
+/// `readText()`: a file as Node's utf8 reads it, None when it will not read.
 fn read_text(path: &str) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+    read_lossy(path).ok()
 }
 
 fn read_files<'a>(repo: &str, files: impl IntoIterator<Item = &'a str>) -> Files {
@@ -303,35 +371,49 @@ pub struct Synced {
 }
 
 /// Write the spec into a local checkout. Halves default to the repo's
-/// recorded ones, then to the doc half alone: the visual half is opt-in.
+/// recorded ones (as the record has them), then to the doc half alone: the
+/// visual half is opt-in. An error is Bun's words for the call that failed.
 pub fn sync_repo(
     repo: &str,
     halves: Option<Vec<SpecHalf>>,
     spec: Option<&Spec>,
-) -> std::io::Result<Synced> {
+) -> Result<Synced, String> {
     let loaded;
     let spec = match spec {
         Some(s) => s,
         None => {
-            loaded = load_spec(&spec_dir())?;
+            loaded = load_spec(&spec_dir()).map_err(|e| e.to_string())?;
             &loaded
         }
     };
     let old = parse_record(read_text(&join(repo, RECORD)).as_deref());
-    let halves = halves
-        .or_else(|| old.as_ref().map(|o| o.halves.clone()))
-        .unwrap_or_else(|| vec![SpecHalf::Doc]);
+    let halves: Vec<Value> = match halves {
+        Some(h) => h.iter().map(|h| h.value()).collect(),
+        None => old
+            .as_ref()
+            .map_or_else(|| vec![SpecHalf::Doc.value()], |o| o.halves.clone()),
+    };
     let files = read_files(repo, ["SPEC.md", "AGENTS.md", "CLAUDE.md", DESIGN]);
-    let plan = plan_sync(spec, &files, &halves, &basename(repo), old.as_ref());
+    let plan = plan_sync_as_recorded(spec, &files, &halves, &basename(repo), old.as_ref());
+    let write = |path: &str, text: &str| {
+        std::fs::write(path, text).map_err(|e| bun_message(&e, "open", path))
+    };
     for (file, text) in &plan.writes {
-        std::fs::write(join(repo, file), text)?;
+        write(&join(repo, file), text)?;
     }
     for file in &plan.removes {
-        let _ = std::fs::remove_file(join(repo, file));
+        // rm's force forgives a file already gone, nothing else
+        let path = join(repo, file);
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(bun_message(&e, "rm", &path));
+            }
+            _ => {}
+        }
     }
-    std::fs::create_dir_all(join(repo, ".canopy"))?;
-    let json = serde_json::to_string_pretty(&plan.record).map_err(std::io::Error::other)?;
-    std::fs::write(join(repo, RECORD), format!("{json}\n"))?;
+    let dir = join(repo, ".canopy");
+    std::fs::create_dir_all(&dir).map_err(|e| bun_message(&e, "mkdir", &dir))?;
+    write(&join(repo, RECORD), &plan.record.text())?;
     Ok(Synced {
         written: plan.writes.into_iter().map(|w| w.0).collect(),
         removed: plan.removes,
@@ -442,7 +524,7 @@ mod tests {
             "# app\n\n<!-- spec:begin v1.0.0 -->\nkeep seven sections\n<!-- spec:end -->"
         ));
         assert_eq!(plan.record.version, "1.0.0");
-        assert_eq!(plan.record.halves, vec![SpecHalf::Doc]);
+        assert_eq!(plan.record.halves, vec![SpecHalf::Doc.value()]);
         assert_eq!(
             spec_state(&spec(), Some(&plan.record), &with(&empty(), &plan.writes)),
             SpecState::InSync
@@ -542,7 +624,7 @@ mod tests {
         let upgraded = sync_repo(dir, None, Some(&next())).unwrap();
         assert_eq!(
             upgraded.record.halves,
-            vec![SpecHalf::Doc, SpecHalf::Visual]
+            vec![SpecHalf::Doc.value(), SpecHalf::Visual.value()]
         );
         assert_eq!(upgraded.written, vec!["SPEC.md", "CLAUDE.md"]);
         assert_eq!(repo_spec_state(dir, Some(&next())), Some(SpecState::InSync));
@@ -597,7 +679,34 @@ mod tests {
     #[test]
     fn the_record_writes_as_the_typescript_does() {
         let plan = plan_sync(&spec(), &empty(), &[SpecHalf::Doc], "app", None);
-        let json = serde_json::to_string_pretty(&plan.record).unwrap();
+        let json = plan.record.text();
         assert!(json.starts_with("{\n  \"version\": \"1.0.0\",\n  \"halves\": [\n    \"doc\"\n  ],\n  \"blocks\": {\n    \"SPEC.md\": \""));
+        assert!(json.ends_with("\"\n  }\n}\n"));
+    }
+
+    #[test]
+    fn a_recorded_half_it_does_not_know_rides_along_and_is_written_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        std::fs::create_dir_all(join(dir, ".canopy")).unwrap();
+        std::fs::write(
+            join(dir, RECORD),
+            r#"{"version": "0.9.0", "halves": ["doc", "later", 2], "blocks": []}"#,
+        )
+        .unwrap();
+        let synced = sync_repo(dir, None, Some(&spec())).unwrap();
+        assert_eq!(
+            synced.record.halves,
+            vec![Value::from("doc"), Value::from("later"), Value::from(2)]
+        );
+        let text = std::fs::read_to_string(join(dir, RECORD)).unwrap();
+        assert!(text.contains("\"halves\": [\n    \"doc\",\n    \"later\",\n    2\n  ]"));
+        assert_eq!(
+            sync_repo(&join(dir, "nope"), None, Some(&spec())).err(),
+            Some(format!(
+                "ENOENT: no such file or directory, open '{}'",
+                join(dir, "nope/SPEC.md")
+            ))
+        );
     }
 }
