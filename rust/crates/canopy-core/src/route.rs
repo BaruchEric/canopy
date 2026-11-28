@@ -600,4 +600,314 @@ mod tests {
         assert_eq!(r["tasks"], json!({ "lint": { "profile": "fast" } }));
         assert_eq!(r["profiles"]["default"], default_agent());
     }
+
+    // route.test.ts's resolver cases, over a routing read from a config,
+    // which always holds a default profile (`agentRoutes`); the cases that
+    // narrow the role table or route with no default at all are not
+    // expressible here and are left out.
+
+    const P: &str = "/srv/dev/app";
+
+    fn claude(over: Value) -> Value {
+        let mut a = default_agent();
+        for (k, v) in over.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    }
+
+    fn codex(over: Value) -> Value {
+        let mut a = claude(over);
+        a["harness"] = json!("codex");
+        a
+    }
+
+    fn full() -> Routing {
+        let deep = claude(json!({"model": "opus", "effort": "max"}));
+        let review = codex(json!({"model": "gpt-5.5", "effort": "high", "yolo": false}));
+        let quick = claude(json!({"model": "haiku"}));
+        Routing {
+            profiles: json!({"deep": deep, "review": review, "quick": quick})
+                .as_object()
+                .unwrap()
+                .clone(),
+            roles: json!({"shell": {"profile": "quick"}, "chat": {"profile": "deep"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+            repos:
+                json!({P: {"all": {"profile": "deep"}, "roles": {"shell": {"profile": "review"}}}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ..Default::default()
+        }
+    }
+
+    fn got(r: &ResolvedAgent) -> (Value, &str, Option<&str>) {
+        (r.settings.clone(), r.from.as_str(), r.profile.as_deref())
+    }
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn each_layer_wins_when_the_ones_above_it_are_absent() {
+        let mut r = full();
+        let quick = r.profiles["quick"].clone();
+        let review = r.profiles["review"].clone();
+        let deep = r.profiles["deep"].clone();
+        let pick = LaunchPick::Profile("quick".into());
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&pick), None)),
+            (quick.clone(), "explicit", Some("quick"))
+        );
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (review, "repo-role", Some("review"))
+        );
+        r.repos[P].as_object_mut().unwrap().remove("roles");
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (deep, "repo", Some("deep"))
+        );
+        r.repos.remove(P);
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (quick, "role", Some("quick"))
+        );
+        r.roles.remove("shell");
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", None, None)),
+            (default_agent(), "default", Some("default"))
+        );
+    }
+
+    #[test]
+    fn the_repo_beats_the_role_and_settings_of_its_own_need_no_profile() {
+        let own = claude(json!({"extra": "--verbose"}));
+        let r = Routing {
+            roles: obj(json!({"job": {"profile": "default"}})),
+            repos: obj(json!({P: {"all": own}})),
+            ..Default::default()
+        };
+        assert_eq!(
+            got(&resolve_agent(&r, P, "job", None, None)),
+            (own, "repo", None)
+        );
+        assert_eq!(
+            got(&resolve_agent(&r, "/elsewhere", "job", None, None)),
+            (default_agent(), "role", Some("default"))
+        );
+    }
+
+    #[test]
+    fn a_pick_naming_a_missing_profile_falls_through_and_says_so() {
+        let mut r = full();
+        r.repos
+            .insert(P.into(), json!({"roles": {"shell": {"profile": "gone"}}}));
+        let g = resolve_agent(&r, P, "shell", None, None);
+        assert_eq!(g.settings, r.profiles["quick"]);
+        assert_eq!(g.from, "role");
+        assert_eq!(
+            g.skipped,
+            vec![json!({"from": "repo-role", "why": "no profile named gone", "profile": "gone"})]
+        );
+        let nope = LaunchPick::Profile("nope".into());
+        let g = resolve_agent(&r, P, "shell", Some(&nope), None);
+        assert_eq!(
+            (
+                g.skipped[0]["from"].as_str(),
+                g.skipped[0]["profile"].as_str()
+            ),
+            (Some("explicit"), Some("nope"))
+        );
+    }
+
+    #[test]
+    fn the_commit_message_takes_a_model_and_effort_only_from_a_pick_made_for_it_any_other_layer_lends_its_harness_alone()
+     {
+        let mut r = full();
+        r.roles.clear();
+        r.repos = obj(json!({P: {"all": {"profile": "deep"}}}));
+        assert_eq!(
+            got(&resolve_agent(&r, P, "suggest", None, None)),
+            (default_agent(), "repo", Some("deep"))
+        );
+        assert_eq!(
+            resolve_agent(&r, P, "shell", None, None).settings,
+            r.profiles["deep"]
+        );
+        let review = r.profiles["review"].clone();
+        r.repos = obj(json!({P: {"all": review}}));
+        assert_eq!(
+            resolve_agent(&r, P, "suggest", None, None).settings,
+            codex(json!({}))
+        );
+        r.repos = obj(json!({P: {"all": review, "roles": {"suggest": {"profile": "quick"}}}}));
+        assert_eq!(
+            got(&resolve_agent(&r, P, "suggest", None, None)),
+            (r.profiles["quick"].clone(), "repo-role", Some("quick"))
+        );
+        let deep = LaunchPick::Profile("deep".into());
+        assert_eq!(
+            resolve_agent(&r, P, "suggest", Some(&deep), None).settings,
+            r.profiles["deep"]
+        );
+    }
+
+    #[test]
+    fn a_name_an_object_has_by_inheritance_is_no_profile_it_falls_through_rather_than_crash() {
+        let mut r = full();
+        r.repos.insert(
+            P.into(),
+            json!({"roles": {"shell": {"profile": "constructor"}}}),
+        );
+        let pick = LaunchPick::Profile("tostring".into());
+        let g = resolve_agent(&r, P, "shell", Some(&pick), None);
+        assert_eq!(g.settings, r.profiles["quick"]);
+        assert_eq!(
+            g.skipped,
+            vec![
+                json!({"from": "explicit", "why": "no profile named tostring", "profile": "tostring"}),
+                json!({"from": "repo-role", "why": "no profile named constructor", "profile": "constructor"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_role_but_the_coordinators_may_be_codex() {
+        for role in AGENT_ROLES {
+            let takes: Vec<&str> = crate::harness::HARNESSES
+                .into_iter()
+                .filter(|h| role_takes(role, h))
+                .collect();
+            let want: Vec<&str> = match role {
+                "coordinate" => vec!["claude"],
+                "suggest" => vec!["claude", "codex"],
+                _ => vec!["claude", "codex", "antigravity"],
+            };
+            assert_eq!(takes, want, "{role}");
+        }
+        let mut r = full();
+        r.repos
+            .insert(P.into(), json!({"all": {"profile": "review"}}));
+        let review = r.profiles["review"].clone();
+        assert_eq!(
+            got(&resolve_agent(&r, P, "chat", None, None)),
+            (review, "repo", Some("review"))
+        );
+    }
+
+    #[test]
+    fn the_routes_own_settings_when_they_are_that_harnesss() {
+        let c = LaunchPick::Harness("codex".into());
+        let r = full();
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&c), None)),
+            (r.profiles["review"].clone(), "explicit", Some("review"))
+        );
+    }
+
+    #[test]
+    fn else_the_first_profile_of_it_default_first_then_by_name() {
+        let pick = LaunchPick::Harness("codex".into());
+        let mut r = Routing {
+            profiles: obj(
+                json!({"zeta": codex(json!({"model": "z"})), "alpha": codex(json!({"model": "a"}))}),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&pick), None)
+                .profile
+                .as_deref(),
+            Some("alpha")
+        );
+        r.profiles
+            .insert("default".into(), codex(json!({"model": "d"})));
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&pick), None)
+                .profile
+                .as_deref(),
+            Some("default")
+        );
+    }
+
+    #[test]
+    fn else_the_harnesss_own_defaults() {
+        let r = Routing::default();
+        let c = LaunchPick::Harness("codex".into());
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&c), None)),
+            (codex(json!({})), "explicit", None)
+        );
+        let cl = LaunchPick::Harness("claude".into());
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&cl), None)),
+            (default_agent(), "explicit", Some("default"))
+        );
+    }
+
+    #[test]
+    fn a_chat_a_job_or_a_step_picked_as_codex_runs_on_codex() {
+        let c = LaunchPick::Harness("codex".into());
+        for role in ["chat", "job", "flow", "suggest"] {
+            assert_eq!(
+                got(&resolve_agent(&Routing::default(), P, role, Some(&c), None)),
+                (codex(json!({})), "explicit", None),
+                "{role}"
+            );
+        }
+    }
+
+    #[test]
+    fn runs_at_effort_low_when_nothing_sets_an_effort() {
+        let g = resolve_agent(&Routing::default(), P, "coordinate", None, None);
+        assert_eq!(g.settings["effort"], "low");
+    }
+
+    #[test]
+    fn plan_then_build_passes_a_default_of_another_harness_over_for_claudes_builtin() {
+        let r = Routing {
+            profiles: obj(json!({"default": codex(json!({}))})),
+            ..Default::default()
+        };
+        let task = AgentScope {
+            kind: "task".into(),
+            name: "propose".into(),
+        };
+        let g = resolve_agent(&r, P, "job", None, Some(&task));
+        assert_eq!(
+            (g.settings.clone(), g.from.as_str()),
+            (default_agent(), "builtin")
+        );
+        assert_eq!(
+            g.skipped[0]["why"],
+            "runs codex; plan, then build needs Claude Code"
+        );
+        let ask = AgentScope {
+            kind: "task".into(),
+            name: "ask".into(),
+        };
+        assert_eq!(
+            resolve_agent(&r, P, "job", None, Some(&ask)).settings["harness"],
+            "codex"
+        );
+    }
+
+    #[test]
+    fn resolveclaude_does_the_same_for_any_start_that_says_why() {
+        let r = Routing {
+            profiles: obj(json!({"default": codex(json!({}))})),
+            ..Default::default()
+        };
+        let g = resolve_claude(&r, P, "job", "workspace runs need Claude Code", None);
+        assert_eq!(g.from, "builtin");
+        assert_eq!(
+            g.skipped[0]["why"],
+            "runs codex; workspace runs need Claude Code"
+        );
+    }
 }
