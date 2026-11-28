@@ -317,6 +317,29 @@ pub fn is_opener_id(v: &str) -> bool {
     OPENER_IDS.contains(&v)
 }
 
+/// `statusFingerprint()`: what a run's start and end compare to say whether
+/// it changed anything: the files with their marks, sorted, the counts
+/// ahead and behind, and the last commit. A status that is not there is "".
+pub fn status_fingerprint(st: &RepoStatus) -> String {
+    let mut files: Vec<String> = st
+        .files
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{}{}{}",
+                f.path,
+                f.index,
+                f.worktree,
+                if f.untracked { "?" } else { "" }
+            )
+        })
+        .collect();
+    files.sort_by(|a, b| crate::pathx::js_cmp(a, b));
+    let head = st.last_commit.as_ref().map_or("", |c| c.hash.as_str());
+    serde_json::json!({ "files": files, "ahead": st.ahead, "behind": st.behind, "head": head })
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

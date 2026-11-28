@@ -109,6 +109,136 @@ pub fn present_harnesses(has: impl Fn(&str) -> bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// `tomlString`: a TOML basic string, backslashes and quotes escaped.
+pub fn toml_string(v: &str) -> String {
+    let mut out = String::from("\"");
+    for c in v.chars() {
+        if c == '\\' || c == '"' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
+/// `splitArgs`: the extra-flags box split as a shell would, on JavaScript's
+/// whitespace, with quotes holding a word together. An unclosed quote runs
+/// to the end.
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    for ch in s.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                word.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            in_word = true;
+            continue;
+        }
+        if crate::pathx::js_ws(ch) {
+            if in_word {
+                out.push(std::mem::take(&mut word));
+            }
+            word.clear();
+            in_word = false;
+            continue;
+        }
+        word.push(ch);
+        in_word = true;
+    }
+    if in_word {
+        out.push(word);
+    }
+    out
+}
+
+fn text_at<'a>(a: &'a serde_json::Value, key: &str) -> &'a str {
+    a.get(key).and_then(serde_json::Value::as_str).unwrap_or("")
+}
+
+/// `agentArgs` for a launch with no env (a run's): the model, provider,
+/// effort and permission flags, what the harness always takes, the extra
+/// flags and the added folders (`dirs`). A codex shell's env arguments are
+/// not built here.
+pub fn agent_args(a: &serde_json::Value) -> Vec<String> {
+    let h = text_at(a, "harness");
+    let model = text_at(a, "model");
+    let effort = text_at(a, "effort");
+    let provider = text_at(a, "provider");
+    let yolo = a.get("yolo").and_then(serde_json::Value::as_bool) == Some(true);
+    let mut out: Vec<String> = vec![];
+    let s = |v: &str| v.to_string();
+    match h {
+        "codex" => {
+            if !model.is_empty() && model != "default" {
+                out.extend([s("-m"), s(model)]);
+            }
+            if takes_provider("codex", provider) {
+                out.extend([s("-c"), format!("model_provider={}", toml_string(provider))]);
+            }
+            if !effort.is_empty() && effort != "default" {
+                out.extend([s("-c"), format!("model_reasoning_effort={effort}")]);
+            }
+            if yolo {
+                out.push(s("--dangerously-bypass-approvals-and-sandbox"));
+            } else {
+                out.extend([s("-a"), s("on-request"), s("-s"), s("workspace-write")]);
+            }
+            out.push(s("--no-daemon"));
+        }
+        _ => {
+            if !model.is_empty() && model != "default" {
+                out.extend([s("--model"), s(model)]);
+            }
+            let file = text_at(a, "providerFile");
+            if h == "claude" && !file.is_empty() && takes_provider("claude", provider) {
+                out.extend([s("--settings"), s(file)]);
+            }
+            if !effort.is_empty() && effort != "default" {
+                out.extend([s("--effort"), s(effort)]);
+            }
+            if yolo {
+                out.push(s("--dangerously-skip-permissions"));
+            }
+        }
+    }
+    out.extend(split_args(text_at(a, "extra")));
+    if let Some(dirs) = a.get("dirs").and_then(serde_json::Value::as_array) {
+        for d in dirs.iter().filter_map(serde_json::Value::as_str) {
+            out.extend([s("--add-dir"), s(d)]);
+        }
+    }
+    out
+}
+
+/// `withProviderFile`: a claude provider's settings file beside the
+/// settings, when there is a providers folder and the provider is one.
+pub fn with_provider_file(a: &serde_json::Value, providers: Option<&str>) -> serde_json::Value {
+    let provider = text_at(a, "provider");
+    match providers {
+        Some(dir) if text_at(a, "harness") == "claude" && takes_provider("claude", provider) => {
+            let mut out = a.clone();
+            if let Some(m) = out.as_object_mut() {
+                m.insert(
+                    "providerFile".into(),
+                    serde_json::Value::String(format!("{dir}/{provider}.json")),
+                );
+            }
+            out
+        }
+        _ => a.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -220,6 +220,11 @@ pub fn stored_sources(raw: &Value) -> Vec<crate::types::Source> {
     out
 }
 
+/// `providersDir()`: where the providers' settings files live.
+pub fn providers_dir() -> String {
+    crate::pathx::join(&config_dir(), "providers")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

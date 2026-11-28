@@ -284,6 +284,44 @@ pub fn shell_handle(repo_name: &str, term_id: &str) -> String {
     format!("{}-{four}", if slug.is_empty() { "shell" } else { slug })
 }
 
+/// `stageDrops` (core/envnames.ts): whether an incubator stage's process
+/// goes without the variable: canopy's GitHub login, the ssh agent, the
+/// callback API, tailchan's names and the private names.
+pub fn stage_drops(name: &str) -> bool {
+    const DROPPED: [&str; 9] = [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "SSH_AUTH_SOCK",
+        "CANOPY_API",
+    ];
+    if DROPPED.contains(&name) || PRIVATE_ENV.contains(&name) || name.starts_with("TAILCHAN_") {
+        return true;
+    }
+    // GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)
+    let Some(rest) = name.strip_prefix("GIT_CONFIG_") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    rest == "COUNT"
+        || rest.strip_prefix("KEY_").is_some_and(digits)
+        || rest.strip_prefix("VALUE_").is_some_and(digits)
+}
+
+/// `workEnv`: the env without the server's own `NODE_ENV`.
+pub fn work_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter().filter(|(k, _)| k != "NODE_ENV").cloned().collect()
+}
+
+/// `stageEnv`: the env without what a stage's process never gets.
+pub fn stage_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    env.iter().filter(|(k, _)| !stage_drops(k)).cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
