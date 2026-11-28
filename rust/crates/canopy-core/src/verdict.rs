@@ -1,0 +1,491 @@
+//! The verdict and judge gates (`src/core/verdict.ts`, in part): what a
+//! flow step's closing summary is asked, and what the answers mean.
+//! Ported: `THRESHOLDS`, `decide` and `verdictState` for the verdict gate,
+//! `JUDGE_THRESHOLDS`, `decideJudge` and `judgeState` with the evidence clip
+//! for the judge gate. Not yet: the question sets the gateway is sent and
+//! the scenario judgment, which the flow engine does not read.
+//!
+//! Answers, verdicts and judgments are JSON in the TypeScript's key order,
+//! since a flow keeps them on its steps and writes them to its record.
+//! Lengths and cuts are UTF-16 code units, as the strings are sliced there.
+
+use crate::js::slice_units;
+use crate::pathx::{js_len, js_trim};
+use serde_json::{Value, json};
+
+/// `THRESHOLDS`: done needs at least this much probability; needs-you and
+/// off-scope park at this much.
+pub const THRESHOLD_DONE: f64 = 0.7;
+pub const THRESHOLD_NEEDS_YOU: f64 = 0.5;
+pub const THRESHOLD_OFF_SCOPE: f64 = 0.5;
+
+/// `JUDGE_THRESHOLDS`.
+pub const JUDGE_MEETS: f64 = 0.7;
+pub const JUDGE_EVIDENCE: f64 = 0.35;
+pub const JUDGE_RULES: f64 = 0.3;
+pub const JUDGE_MISSES: f64 = 0.7;
+
+/// `EVIDENCE_EACH` and `EVIDENCE_TOTAL`, in characters.
+pub const EVIDENCE_EACH: usize = 12 * 1024;
+pub const EVIDENCE_TOTAL: usize = 40 * 1024;
+
+/// An evidence file as the judge reads it: None for one that could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvidenceFile {
+    pub path: String,
+    pub text: Option<String>,
+}
+
+/// `answers.<question>.probability`; a missing one is NaN, so every
+/// comparison with it is false, as `undefined`'s is in JavaScript.
+fn probability(answers: &Value, question: &str) -> f64 {
+    answers
+        .get(question)
+        .and_then(|q| q.get("probability"))
+        .and_then(Value::as_f64)
+        .unwrap_or(f64::NAN)
+}
+
+/// A choice question's choice and `probabilities?.[choice] ?? 1`.
+fn choice(answers: &Value, question: &str) -> (String, f64) {
+    let q = answers.get(question);
+    let pick = q
+        .and_then(|q| q.get("choice"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let p = q
+        .and_then(|q| q.get("probabilities"))
+        .and_then(|p| p.get(&pick))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0);
+    (pick, p)
+}
+
+/// `decide()`: the verdict gate's decision, `{answers, go, reason}`. It goes
+/// only when done is confident and nothing points back at the user.
+pub fn decide(answers: &Value) -> Value {
+    let park = |reason: &str| json!({ "answers": answers, "go": false, "reason": reason });
+    if probability(answers, "offScope") >= THRESHOLD_OFF_SCOPE {
+        return park("the step seems to have gone outside its task or the repository");
+    }
+    if probability(answers, "needsYou") >= THRESHOLD_NEEDS_YOU {
+        return park("the summary asks you something");
+    }
+    let (outcome, p) = choice(answers, "outcome");
+    if outcome == "partial" {
+        return park("the step got only partly done");
+    }
+    if outcome == "blocked" {
+        return park("the step was blocked");
+    }
+    if p < THRESHOLD_DONE {
+        return park("not sure the step is really done");
+    }
+    json!({ "answers": answers, "go": true, "reason": null })
+}
+
+/// `verdictState()`: the text the classifier reads, the summary, the
+/// check's output when a check ran, and whether git status moved when that
+/// is known.
+pub fn verdict_state(summary: &str, check: Option<&str>, changed: Option<bool>) -> String {
+    let summary = js_trim(summary);
+    let mut parts = vec![format!(
+        "Step summary:\n{}",
+        if summary.is_empty() {
+            "(no summary)"
+        } else {
+            summary
+        }
+    )];
+    if let Some(check) = check {
+        let check = js_trim(check);
+        parts.push(format!(
+            "Check output:\n{}",
+            if check.is_empty() { "(empty)" } else { check }
+        ));
+    }
+    if let Some(changed) = changed {
+        parts.push(format!(
+            "git status changed during the step: {}",
+            if changed { "yes" } else { "no" }
+        ));
+    }
+    parts.join("\n\n")
+}
+
+/// `decideJudge()`: the judge gate's decision, `{answers, go, rejected,
+/// reason}`. A rejection must rest on evidence the judge trusts.
+pub fn decide_judge(answers: &Value) -> Value {
+    let no = |reason: &str, rejected: bool| json!({ "answers": answers, "go": false, "rejected": rejected, "reason": reason });
+    if probability(answers, "rules") >= JUDGE_RULES {
+        return no("the judge thinks something breaks the rules", false);
+    }
+    if probability(answers, "evidence") < JUDGE_EVIDENCE {
+        return no("the judge says there is not enough to go on", false);
+    }
+    let (fit, p) = choice(answers, "fit");
+    if fit == "misses" && p >= JUDGE_MISSES {
+        return no("the judge says the work misses the intent", true);
+    }
+    if fit == "misses" {
+        return no("the judge leans toward the work missing the intent", false);
+    }
+    if fit == "partly" {
+        return no("the judge says it only partly meets the intent", false);
+    }
+    if p < JUDGE_MEETS {
+        return no("not sure the work meets the intent", false);
+    }
+    json!({ "answers": answers, "go": true, "rejected": false, "reason": null })
+}
+
+/// `clipMiddle()`: `cap` characters of `text`, its first half and its last,
+/// with the count cut between them.
+fn clip_middle(text: &str, cap: usize) -> String {
+    let head = cap.div_ceil(2);
+    let tail = cap - head;
+    let len = js_len(text);
+    format!(
+        "{}\n[clipped: {} characters]\n{}",
+        slice_units(text, 0, Some(head)),
+        len - cap,
+        slice_units(text, len - tail, None)
+    )
+}
+
+/// `evidenceParts()`: each file clipped to its share, all of them to the total.
+fn evidence_parts(files: &[EvidenceFile]) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut room = EVIDENCE_TOTAL;
+    let mut left = 0;
+    for f in files {
+        let Some(text) = &f.text else {
+            parts.push(format!("File {}: (missing)", f.path));
+            continue;
+        };
+        if room == 0 {
+            left += 1;
+            continue;
+        }
+        let cap = EVIDENCE_EACH.min(room);
+        let len = js_len(text);
+        let body = if len > cap {
+            clip_middle(text, cap)
+        } else {
+            text.clone()
+        };
+        room -= len.min(cap);
+        parts.push(format!("File {}:\n{body}", f.path));
+    }
+    if left > 0 {
+        parts.push(format!(
+            "({left} more file{} left out for room)",
+            if left == 1 { "" } else { "s" }
+        ));
+    }
+    parts
+}
+
+/// `judgeState()`: the text the judge reads, the step's task as the
+/// criteria, its summary, the check's output, then each evidence file.
+pub fn judge_state(
+    task: &str,
+    summary: &str,
+    check: Option<&str>,
+    files: &[EvidenceFile],
+) -> String {
+    let (task, summary) = (js_trim(task), js_trim(summary));
+    let mut parts = vec![
+        format!(
+            "Task the work was judged against:\n{}",
+            if task.is_empty() { "(none)" } else { task }
+        ),
+        format!(
+            "Step summary:\n{}",
+            if summary.is_empty() {
+                "(no summary)"
+            } else {
+                summary
+            }
+        ),
+    ];
+    if let Some(check) = check {
+        let check = js_trim(check);
+        parts.push(format!(
+            "Check output:\n{}",
+            if check.is_empty() { "(empty)" } else { check }
+        ));
+    }
+    parts.extend(evidence_parts(files));
+    parts.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict(outcome: Value, needs_you: f64, off_scope: f64) -> Value {
+        json!({ "outcome": outcome, "needsYou": { "probability": needs_you }, "offScope": { "probability": off_scope } })
+    }
+    fn confident() -> Value {
+        json!({ "choice": "done", "probabilities": { "done": 0.9, "partial": 0.05, "blocked": 0.05 } })
+    }
+
+    #[test]
+    fn a_confident_done_with_nothing_for_the_user_goes() {
+        let v = decide(&verdict(confident(), 0.1, 0.1));
+        assert_eq!(v["go"], true);
+        assert_eq!(v["reason"], Value::Null);
+    }
+
+    #[test]
+    fn done_exactly_at_the_threshold_goes_just_under_parks() {
+        let at = json!({ "choice": "done", "probabilities": { "done": THRESHOLD_DONE } });
+        assert_eq!(decide(&verdict(at, 0.1, 0.1))["go"], true);
+        let under = json!({ "choice": "done", "probabilities": { "done": THRESHOLD_DONE - 0.01 } });
+        let v = decide(&verdict(under, 0.1, 0.1));
+        assert_eq!(v["go"], false);
+        assert!(v["reason"].as_str().unwrap().contains("not sure"));
+    }
+
+    #[test]
+    fn partial_and_blocked_park_with_the_outcome_named() {
+        let r = |c: &str| decide(&verdict(json!({ "choice": c }), 0.1, 0.1))["reason"].clone();
+        assert!(r("partial").as_str().unwrap().contains("partly"));
+        assert!(r("blocked").as_str().unwrap().contains("blocked"));
+    }
+
+    #[test]
+    fn needs_you_parks_at_the_threshold() {
+        let v = decide(&verdict(confident(), THRESHOLD_NEEDS_YOU, 0.1));
+        assert_eq!(v["go"], false);
+        assert!(v["reason"].as_str().unwrap().contains("asks you"));
+    }
+
+    #[test]
+    fn off_scope_parks_at_the_threshold() {
+        let v = decide(&verdict(confident(), 0.1, THRESHOLD_OFF_SCOPE));
+        assert_eq!(v["go"], false);
+        assert!(v["reason"].as_str().unwrap().contains("outside"));
+    }
+
+    #[test]
+    fn verdict_missing_probabilities_count_as_certain() {
+        assert_eq!(
+            decide(&verdict(json!({ "choice": "done" }), 0.1, 0.1))["go"],
+            true
+        );
+    }
+
+    #[test]
+    fn verdict_state_names_each_part_so_the_classifier_can_tell_them_apart() {
+        let s = verdict_state("Committed 2 files.", Some("ok\n"), Some(true));
+        assert!(s.contains("Step summary:\nCommitted 2 files."));
+        assert!(s.contains("Check output:\nok"));
+        assert!(s.contains("git status changed during the step: yes"));
+    }
+
+    #[test]
+    fn verdict_state_leaves_out_what_is_unknown() {
+        let s = verdict_state("", None, None);
+        assert!(s.contains("(no summary)"));
+        assert!(!s.contains("Check output"));
+        assert!(!s.contains("git status changed"));
+    }
+
+    fn judged(fit: Value, evidence: f64, rules: f64) -> Value {
+        json!({ "fit": fit, "evidence": { "probability": evidence }, "rules": { "probability": rules } })
+    }
+    fn meets() -> Value {
+        json!({ "choice": "meets", "probabilities": { "meets": 0.9, "partly": 0.05, "misses": 0.05 } })
+    }
+    fn fit(c: &str, p: f64) -> Value {
+        json!({ "choice": c, "probabilities": { c: p } })
+    }
+
+    #[test]
+    fn a_confident_meets_with_enough_evidence_and_no_broken_rule_goes() {
+        let a = judged(meets(), 0.9, 0.05);
+        assert_eq!(
+            decide_judge(&a),
+            json!({ "answers": a, "go": true, "rejected": false, "reason": null })
+        );
+    }
+
+    #[test]
+    fn meets_exactly_at_the_threshold_goes_just_under_parks() {
+        assert_eq!(
+            decide_judge(&judged(fit("meets", JUDGE_MEETS), 0.9, 0.05))["go"],
+            true
+        );
+        let under = decide_judge(&judged(fit("meets", 0.69), 0.9, 0.05));
+        assert_eq!(under["go"], false);
+        assert_eq!(under["reason"], "not sure the work meets the intent");
+    }
+
+    #[test]
+    fn a_broken_rule_parks_first_whatever_the_fit() {
+        let j = decide_judge(&judged(meets(), 0.9, JUDGE_RULES));
+        assert_eq!(
+            (&j["go"], &j["rejected"], &j["reason"]),
+            (
+                &json!(false),
+                &json!(false),
+                &json!("the judge thinks something breaks the rules")
+            )
+        );
+    }
+
+    #[test]
+    fn a_sure_miss_is_a_rejection_an_unsure_one_only_parks() {
+        let sure = decide_judge(&judged(fit("misses", 0.7), 0.9, 0.05));
+        assert_eq!(
+            (&sure["rejected"], &sure["reason"]),
+            (
+                &json!(true),
+                &json!("the judge says the work misses the intent")
+            )
+        );
+        let unsure = decide_judge(&judged(fit("misses", 0.6), 0.9, 0.05));
+        assert_eq!(
+            (&unsure["rejected"], &unsure["reason"]),
+            (
+                &json!(false),
+                &json!("the judge leans toward the work missing the intent")
+            )
+        );
+    }
+
+    #[test]
+    fn a_sure_miss_on_thin_evidence_parks_instead_of_rejecting() {
+        let j = decide_judge(&judged(fit("misses", 0.9), 0.1, 0.05));
+        assert_eq!(
+            (&j["rejected"], &j["reason"]),
+            (
+                &json!(false),
+                &json!("the judge says there is not enough to go on")
+            )
+        );
+    }
+
+    #[test]
+    fn too_little_evidence_parks() {
+        let j = decide_judge(&judged(meets(), 0.14, 0.05));
+        assert_eq!(
+            (&j["go"], &j["reason"]),
+            (
+                &json!(false),
+                &json!("the judge says there is not enough to go on")
+            )
+        );
+        assert_eq!(decide_judge(&judged(meets(), 0.34, 0.05))["go"], false);
+    }
+
+    #[test]
+    fn full_notes_the_judge_trusts_go_though_jev_scores_them_under_one_half() {
+        assert_eq!(decide_judge(&judged(meets(), 0.41, 0.05))["go"], true);
+        assert_eq!(decide_judge(&judged(meets(), 0.35, 0.05))["go"], true);
+    }
+
+    #[test]
+    fn partly_parks() {
+        let j = decide_judge(&judged(fit("partly", 0.9), 0.9, 0.05));
+        assert_eq!(
+            j["reason"],
+            "the judge says it only partly meets the intent"
+        );
+    }
+
+    #[test]
+    fn judge_missing_probabilities_count_as_certain() {
+        assert_eq!(
+            decide_judge(&judged(json!({ "choice": "meets" }), 0.9, 0.05))["go"],
+            true
+        );
+        assert_eq!(
+            decide_judge(&judged(json!({ "choice": "misses" }), 0.9, 0.05))["rejected"],
+            true
+        );
+    }
+
+    fn file(path: &str, text: Option<&str>) -> EvidenceFile {
+        EvidenceFile {
+            path: path.into(),
+            text: text.map(String::from),
+        }
+    }
+
+    #[test]
+    fn names_the_task_the_summary_the_check_and_each_file() {
+        let s = judge_state(
+            "Does it meet the intent?",
+            "built it",
+            Some("ok"),
+            &[
+                file(".canopy/intent.md", Some("be useful")),
+                file("gone.md", None),
+            ],
+        );
+        assert_eq!(
+            s,
+            "Task the work was judged against:\nDoes it meet the intent?\n\nStep summary:\nbuilt it\n\nCheck output:\nok\n\nFile .canopy/intent.md:\nbe useful\n\nFile gone.md: (missing)"
+        );
+    }
+
+    #[test]
+    fn clips_each_file_and_stops_at_the_total() {
+        let big = "x".repeat(EVIDENCE_EACH + 100);
+        let files: Vec<EvidenceFile> = (1..=5)
+            .map(|n| file(&format!("f{n}.md"), Some(&big)))
+            .collect();
+        let s = judge_state("t", "s", None, &files);
+        let half = EVIDENCE_EACH / 2;
+        assert!(s.contains(&format!(
+            "File f1.md:\n{}\n[clipped: 100 characters]\n{}\n\n",
+            "x".repeat(half),
+            "x".repeat(half)
+        )));
+        let room = EVIDENCE_TOTAL - 3 * EVIDENCE_EACH;
+        assert!(s.contains(&format!(
+            "File f4.md:\n{}\n[clipped: {} characters]\n{}\n\n",
+            "x".repeat(room / 2),
+            big.len() - room,
+            "x".repeat(room / 2)
+        )));
+        assert!(!s.contains("File f5.md"));
+        assert!(s.ends_with("(1 more file left out for room)"));
+        assert!(!s.contains("Check output"));
+    }
+
+    #[test]
+    fn a_clipped_file_keeps_its_end_where_a_research_files_pick_and_an_evals_verdict_sit() {
+        let fill = |n: usize, end: &str| format!("{}{end}", "r".repeat(n - end.len()));
+        let files = [
+            file(
+                ".canopy/intent.md",
+                Some(&fill(3894, "## What success looks like")),
+            ),
+            file(
+                ".canopy/research.md",
+                Some(&fill(20302, "## Pick\nextend clms")),
+            ),
+            file(
+                ".canopy/pick.json",
+                Some(&fill(425, "\"kind\":\"extend\"}")),
+            ),
+            file(
+                ".canopy/eval.md",
+                Some(&fill(9831, "## Verdict\nGo ahead.")),
+            ),
+        ];
+        let s = judge_state("t", "s", None, &files);
+        assert!(s.contains("## Pick\nextend clms\n\nFile .canopy/pick.json"));
+        assert!(s.ends_with("## Verdict\nGo ahead."));
+        assert_eq!(s.matches("characters]").count(), 1);
+        assert!(s.contains(&format!(
+            "File .canopy/eval.md:\n{}",
+            "r".repeat(9831 - "## Verdict\nGo ahead.".len())
+        )));
+    }
+}

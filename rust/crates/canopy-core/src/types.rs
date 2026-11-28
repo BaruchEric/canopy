@@ -1,6 +1,8 @@
 //! The wire types the scan produces, as `src/core/types.ts` defines them.
 //! Field names and the absent-versus-null rules match the TypeScript, so a
 //! page reads the Rust server's JSON exactly as it reads the Bun server's.
+//! Beside them, the small readers types.ts keeps for runs and flows:
+//! `isRunActive`, `isFlowActive` and `statusFingerprint`.
 
 use serde::{Deserialize, Serialize};
 
@@ -264,6 +266,41 @@ pub fn is_run_active(run: &serde_json::Value) -> bool {
     )
 }
 
+/// `statusFingerprint()`: what a status says about the work in a repo, as
+/// one string to compare before and after: the files with their states,
+/// sorted, the commits ahead and behind, and HEAD. "" with no status.
+pub fn status_fingerprint(st: Option<&RepoStatus>) -> String {
+    let Some(st) = st else {
+        return String::new();
+    };
+    let mut files: Vec<String> = st
+        .files
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{}{}{}",
+                f.path,
+                f.index,
+                f.worktree,
+                if f.untracked { "?" } else { "" }
+            )
+        })
+        .collect();
+    files.sort_by(|a, b| crate::pathx::js_cmp(a, b));
+    let head = st.last_commit.as_ref().map_or("", |c| c.hash.as_str());
+    serde_json::json!({ "files": files, "ahead": st.ahead, "behind": st.behind, "head": head })
+        .to_string()
+}
+
+/// `isFlowActive()`: a flow with a live step, running, waiting on a prompt
+/// or parked at a gate, read off a flow's JSON.
+pub fn is_flow_active(flow: &serde_json::Map<String, serde_json::Value>) -> bool {
+    matches!(
+        flow.get("status").and_then(serde_json::Value::as_str),
+        Some("working" | "waiting" | "gated")
+    )
+}
+
 /// Keep awake's modes (`AWAKE_MODES`).
 pub const AWAKE_MODES: &[&str] = &["off", "always", "working"];
 
@@ -349,6 +386,30 @@ pub fn normalize_push(v: Option<&serde_json::Value>) -> serde_json::Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// statusFingerprint and isFlowActive, which the flow engine reads
+    #[test]
+    fn a_status_fingerprint_sorts_the_files_and_names_head() {
+        assert_eq!(status_fingerprint(None), "");
+        let st: RepoStatus = serde_json::from_value(json!({
+            "branch": "main", "upstream": null, "ahead": 1, "behind": 0,
+            "files": [
+                { "path": "b", "index": "M", "worktree": ".", "untracked": false, "conflicted": false },
+                { "path": "a", "index": "?", "worktree": "?", "untracked": true, "conflicted": false }
+            ],
+            "lastCommit": { "hash": "abc", "subject": "s", "at": 1 }, "user": null
+        }))
+        .unwrap();
+        assert_eq!(
+            status_fingerprint(Some(&st)),
+            r#"{"files":["a:???","b:M."],"ahead":1,"behind":0,"head":"abc"}"#
+        );
+        let flow = |s: &str| json!({ "status": s }).as_object().unwrap().clone();
+        assert!(is_flow_active(&flow("working")));
+        assert!(is_flow_active(&flow("waiting")));
+        assert!(is_flow_active(&flow("gated")));
+        assert!(!is_flow_active(&flow("done")));
+    }
 
     #[test]
     fn absent_and_null_follow_the_typescript() {

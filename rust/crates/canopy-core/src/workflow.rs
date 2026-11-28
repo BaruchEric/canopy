@@ -3,8 +3,8 @@
 //! the prompt after. Ported: `frontmatter` and `parseWorkflow` with every
 //! rule it holds a file to, the tool sets a step's `tools:` line names
 //! (`TOOL_SETS` in actions.ts) and a profile's name (`isProfileName` in
-//! route.ts). Not yet: `readOnlyTools`, `readOnlyStep`, `chained` and
-//! `unattendedRefusal`, which only the server reads.
+//! route.ts), and the readers the flow engine takes: `readOnlyTools`,
+//! `readOnlyStep`, `chained` and `unattendedRefusal`.
 //!
 //! An entry is the JSON the TypeScript makes, key for key (`WorkflowEntry`
 //! in types.ts), so the CLI reads one parsed here and one a backend sent
@@ -695,6 +695,96 @@ pub fn parse_workflow(text: &str, meta: &WorkflowMeta) -> Value {
             "error": error,
         }),
     }
+}
+
+/// `READ_ONLY_SETS`: the tool sets that only read.
+pub const READ_ONLY_SETS: &[&str] = &["git-read", "read"];
+
+/// `readOnlyTools()`: whether every expanded rule is in a read-only set.
+pub fn read_only_tools(rules: &[Value]) -> bool {
+    rules.iter().all(|rule| {
+        rule.as_str().is_some_and(|r| {
+            READ_ONLY_SETS
+                .iter()
+                .filter_map(|s| tool_set(s))
+                .any(|set| set.contains(&r))
+        })
+    })
+}
+
+/// `readOnlyStep()`: a step with read-only tools and no writing check.
+pub fn read_only_step(step: &Value) -> bool {
+    let tools: &[Value] = step
+        .get("tools")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice);
+    let check = step.get("check").and_then(Value::as_str);
+    read_only_tools(tools) && check.is_none_or(|c| c == crate::gates::GATES_CHECK)
+}
+
+/// `chained()`: a workflow record written before the graph's keys, with
+/// their defaults filled in: each step after the one above it, always, and
+/// auto. A key the record has keeps its place; one it lacks goes last, as
+/// a spread and three assignments leave them.
+pub fn chained(wf: &Value) -> Value {
+    let steps: &[Value] = wf
+        .get("steps")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice);
+    let filled: Vec<Value> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let mut s = step.as_object().cloned().unwrap_or_default();
+            let after = match s.get("after") {
+                Some(v) if !v.is_null() => v.clone(),
+                _ => match i.checked_sub(1).and_then(|p| steps.get(p)) {
+                    Some(prev) => json!([prev.get("name").cloned().unwrap_or(Value::Null)]),
+                    None => json!([]),
+                },
+            };
+            let when = match s.get("when") {
+                Some(v) if !v.is_null() => v.clone(),
+                _ => json!(["always"]),
+            };
+            let mode = match s.get("mode") {
+                Some(v) if !v.is_null() => v.clone(),
+                _ => json!("auto"),
+            };
+            s.insert("after".into(), after);
+            s.insert("when".into(), when);
+            s.insert("mode".into(), mode);
+            Value::Object(s)
+        })
+        .collect();
+    let mut out = wf.as_object().cloned().unwrap_or_default();
+    out.insert("steps".into(), Value::Array(filled));
+    Value::Object(out)
+}
+
+/// `unattendedRefusal()`: why a workflow no one attends cannot run `where`,
+/// naming its first step that asks or waits for a go, or None.
+pub fn unattended_refusal(wf: &Value, place: &str) -> Option<String> {
+    let name = wf.get("name").and_then(Value::as_str).unwrap_or("");
+    for step in wf.get("steps").and_then(Value::as_array)? {
+        let step_name = step.get("name").and_then(Value::as_str).unwrap_or("");
+        if step.get("gate").and_then(Value::as_str) == Some("ask") {
+            return Some(format!(
+                "{name}'s {step_name} step asks before the next one starts, and no one answers {place}"
+            ));
+        }
+        if step.get("mode").and_then(Value::as_str) == Some("manual") {
+            let by = if step.get("modeFrom").and_then(Value::as_str) == Some("repo") {
+                "the repo's .canopy/workflows.json"
+            } else {
+                "its workflow file"
+            };
+            return Some(format!(
+                "{name}'s {step_name} step waits for a go, made manual by {by}, and no one gives one in {place}"
+            ));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
