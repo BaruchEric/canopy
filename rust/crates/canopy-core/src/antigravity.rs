@@ -11,7 +11,8 @@
 //! `session/prompt` go out in the call itself, what follows an answer runs
 //! on a task, and a prompt answered by the runner's stop waits for `stop`
 //! before it replies, so the stop's own `cancelled` reply goes first, as
-//! the TypeScript's does.
+//! the TypeScript's does. `AntigravityOptions::drained` hands the client
+//! the wait on the server's hook task after each line, as in `codexrun.rs`.
 
 use crate::acpfold::{
     AcpFold, acp_fold, acp_input_text, acp_permission_prompt, acp_result, acp_session, acp_turn,
@@ -20,8 +21,8 @@ use crate::acpfold::{
 use crate::claudedrive::CtxOut;
 use crate::codexrpc::{RpcClient, RpcExit, RpcFail, RpcOptions, RpcRequest};
 use crate::driver::{
-    BoxFut, DriveExit, DriveSpec, DriverCaps, RunCtx, RunDriver, SpawnFn, WireTap, plain_spawn,
-    prompt_facts, spawn_env,
+    BoxFut, DrainFn, DriveExit, DriveSpec, DriverCaps, RunCtx, RunDriver, SpawnFn, WireTap,
+    plain_spawn, prompt_facts, spawn_env,
 };
 use crate::runtools::McpLaunch;
 use crate::runtypes::{Env, PromptInput, RunAnswer, RunResult};
@@ -79,6 +80,9 @@ pub struct AntigravityOptions {
     pub grace_ms: Option<u64>,
     /// the env the process starts from, in place of this process's own
     pub base_env: Option<Env>,
+    /// awaited after each stdout line (`RpcOptions::drained`): settles once
+    /// the server's hooks have heard every change that line made
+    pub drained: Option<DrainFn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,6 +463,7 @@ impl Shared {
             RpcOptions {
                 tap: Some(tap),
                 jsonrpc: true,
+                drained: self.opts.drained.clone(),
                 ..Default::default()
             },
         );

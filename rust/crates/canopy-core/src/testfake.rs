@@ -61,3 +61,50 @@ pub fn clean_env() -> Env {
         ("HOME".into(), std::env::var("HOME").unwrap_or_default()),
     ]
 }
+
+/// A driver's `drained` for its tests: each call sleeps a moment, then
+/// notes how many lines the run's wire had heard from the harness by then
+/// (`outs`, which the test's wire tap counts through `tap`). A read loop
+/// that waits on each call before it taps the next line leaves 1, 2, 3
+/// and so on in `seen`, one for each line.
+#[derive(Clone, Default)]
+pub struct DrainProbe {
+    outs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl DrainProbe {
+    pub fn drained(&self) -> crate::driver::DrainFn {
+        let me = self.clone();
+        std::sync::Arc::new(move || -> crate::driver::BoxFut<()> {
+            let me = me.clone();
+            Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                let n = me.outs.load(std::sync::atomic::Ordering::SeqCst);
+                me.seen.lock().unwrap().push(n);
+            })
+        })
+    }
+
+    /// The wire tap's half: counts a line that came from the harness.
+    pub fn tap(&self, dir: crate::runtypes::WireDir) {
+        if dir == crate::runtypes::WireDir::Out {
+            self.outs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Once the last line's wait is over (up to five seconds), that every
+    /// line had its own wait before the next was tapped.
+    pub async fn waited_after_each_line(&self) {
+        let outs = || self.outs.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..500 {
+            if self.seen.lock().unwrap().len() >= outs() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let seen = self.seen.lock().unwrap().clone();
+        assert!(outs() > 0, "the harness said nothing");
+        assert_eq!(seen, (1..=outs()).collect::<Vec<_>>());
+    }
+}

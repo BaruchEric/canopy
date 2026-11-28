@@ -15,7 +15,7 @@ use crate::codexfold::{Phase, item_tool, tokens_of, turn_result};
 use crate::driver::{DriveSpec, RunCtxHooks, RunCtxInit};
 use crate::runtypes::{Run, RunStatus, RunTokens, RunTool, StepKind, ToolStatus, WireDir};
 use crate::shellwords::shell_words;
-use crate::testfake::{bun_binary, testdata};
+use crate::testfake::{DrainProbe, bun_binary, testdata};
 use std::sync::Mutex as StdMutex;
 use std::time::Instant;
 
@@ -1305,6 +1305,8 @@ struct Opts {
     max_turns: Option<i64>,
     resume: Option<&'static str>,
     fork: bool,
+    /// the driver's `drained`, and the wire's count of codex's lines
+    probe: Option<DrainProbe>,
 }
 
 type Wire = Arc<StdMutex<Vec<(String, String)>>>;
@@ -1414,10 +1416,14 @@ fn drive(scenario: impl Fn(&str) -> Value, o: Opts) -> Drive {
     let wire: Wire = Arc::default();
     let heard: Arc<StdMutex<Vec<crate::capacity::Heard>>> = Arc::default();
     let (w, h) = (wire.clone(), heard.clone());
+    let probe = o.probe.clone();
     let ctx = RunCtx::new(
         run,
         RunCtxInit {
             wire: Some(Arc::new(move |d: WireDir, l: &str| {
+                if let Some(p) = &probe {
+                    p.tap(d);
+                }
                 let dir = if d == WireDir::In { "in" } else { "out" };
                 w.lock().unwrap().push((dir.into(), l.into()));
             })),
@@ -1460,6 +1466,7 @@ fn drive(scenario: impl Fn(&str) -> Value, o: Opts) -> Drive {
             ("HOME".into(), home.clone()),
             ("CODEX_HOME".into(), format!("{home}/.codex")),
         ]),
+        drained: o.probe.as_ref().map(DrainProbe::drained),
         ..Default::default()
     });
     driver.start(ctx.clone(), o.message.unwrap_or("do the thing").into());
@@ -1669,6 +1676,32 @@ async fn handshakes_runs_a_turn_into_steps_and_a_result_and_closes_the_server_af
     );
     // the tested version says nothing
     assert!(notes(&run).is_empty());
+}
+
+/// Not a TypeScript test: the TypeScript's hooks run in place as each line
+/// is handled, so the driver waits on `drained` after each line of codex's
+/// before it reads the next, the wait settling before the next is tapped.
+#[tokio::test]
+async fn the_driver_waits_on_drained_after_each_line_codex_sends() {
+    let probe = DrainProbe::default();
+    let d = drive(
+        |_| {
+            json!({"turns": [[
+                agent_message("m1", "Looking first.", "commentary"),
+                command_item("item/started", "c1", "git status --short", json!({})),
+                command_item("item/completed", "c1", "git status --short", json!({"aggregatedOutput": ""})),
+                final_message("m2", "Done."),
+                {"complete": "completed", "durationMs": 10},
+            ]]})
+        },
+        Opts {
+            probe: Some(probe.clone()),
+            ..Default::default()
+        },
+    );
+    let run = d.until(ended, "the end").await;
+    assert_eq!(run.status, RunStatus::Done);
+    probe.waited_after_each_line().await;
 }
 
 #[tokio::test]

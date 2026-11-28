@@ -8,7 +8,7 @@
 use super::*;
 use crate::driver::{RunCtxHooks, RunCtxInit};
 use crate::runtypes::{Run, RunStatus, StepKind, WireDir};
-use crate::testfake::{bun_binary, testdata};
+use crate::testfake::{DrainProbe, bun_binary, testdata};
 use std::time::Instant;
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -79,6 +79,8 @@ struct Opts {
     resume: Option<&'static str>,
     grace_ms: Option<u64>,
     unattended: Option<&'static str>,
+    /// the driver's `drained`, and the wire's count of agy's lines
+    probe: Option<DrainProbe>,
 }
 
 struct Drive {
@@ -153,7 +155,14 @@ fn drive(scenario: Value, o: Opts) -> Drive {
     let ctx = RunCtx::new(
         run,
         RunCtxInit {
-            wire: Some(Arc::new(|_d: WireDir, _l: &str| {})),
+            wire: Some({
+                let probe = o.probe.clone();
+                Arc::new(move |d: WireDir, _l: &str| {
+                    if let Some(p) = &probe {
+                        p.tap(d);
+                    }
+                })
+            }),
             cwd: repo.to_string_lossy().into_owned(),
             agent,
             spec: DriveSpec {
@@ -186,6 +195,7 @@ fn drive(scenario: Value, o: Opts) -> Drive {
             ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
             ("HOME".into(), home.to_string_lossy().into_owned()),
         ]),
+        drained: o.probe.as_ref().map(DrainProbe::drained),
         ..Default::default()
     });
     driver.start(ctx.clone(), "do the thing".into());
@@ -279,6 +289,24 @@ async fn opens_a_session_sets_the_model_and_thinking_level_and_ends_a_job_on_the
             json!({"sessionId": "agy-1", "configId": "thought_level", "value": "xhigh"}),
         ]
     );
+}
+
+/// Not a TypeScript test: the TypeScript's hooks run in place as each line
+/// is handled, so the driver waits on `drained` after each line of agy's
+/// before it reads the next, the wait settling before the next is tapped.
+#[tokio::test]
+async fn the_driver_waits_on_drained_after_each_line_agy_sends() {
+    let probe = DrainProbe::default();
+    let d = drive(
+        json!({"turns": [[text("Hel"), text("lo."), {"stop": "end_turn"}]]}),
+        Opts {
+            probe: Some(probe.clone()),
+            ..Default::default()
+        },
+    );
+    let run = d.until(ended, "the end").await;
+    assert_eq!(run.status, RunStatus::Done);
+    probe.waited_after_each_line().await;
 }
 
 #[tokio::test]

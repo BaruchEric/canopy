@@ -25,7 +25,10 @@
 //! own. A prompt answered by the runner's stop (`ctx.stopping`, then
 //! `deny_all`, then `stop`) waits for `stop` before it replies, so the
 //! reply says `cancel` and goes after the stop's `turn/interrupt`, as the
-//! TypeScript's promise continuation does.
+//! TypeScript's promise continuation does. `CodexOptions::drained` hands
+//! the client the wait on the server's hook task after each line, so a
+//! line's hooks are heard before the next line is read, as the
+//! TypeScript's run in place.
 
 use crate::claudedrive::CtxOut;
 use crate::codexfold::{
@@ -34,8 +37,8 @@ use crate::codexfold::{
 };
 use crate::codexrpc::{RpcClient, RpcFail, RpcOptions, RpcRequest};
 use crate::driver::{
-    ApprovalFacts, BoxFut, DriveExit, DriverCaps, RunCtx, RunDriver, SpawnFn, WireTap, plain_spawn,
-    spawn_env,
+    ApprovalFacts, BoxFut, DrainFn, DriveExit, DriverCaps, RunCtx, RunDriver, SpawnFn, WireTap,
+    plain_spawn, spawn_env,
 };
 use crate::runtools::McpLaunch;
 use crate::runtypes::{
@@ -948,6 +951,9 @@ pub struct CodexOptions {
     /// the env the process starts from, in place of this process's own;
     /// tests hand in a clean one
     pub base_env: Option<Env>,
+    /// awaited after each stdout line (`RpcOptions::drained`): settles once
+    /// the server's hooks have heard every change that line made
+    pub drained: Option<DrainFn>,
 }
 
 /// Notifications canopy never reads, left off the wire.
@@ -1145,6 +1151,7 @@ impl Shared {
             proc,
             RpcOptions {
                 tap: Some(tap),
+                drained: self.opts.drained.clone(),
                 ..Default::default()
             },
         );

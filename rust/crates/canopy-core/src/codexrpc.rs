@@ -17,6 +17,12 @@
 //! before they are there, as no chunk reaches the TypeScript's before its
 //! synchronous setup ends. A handler returns an error where the
 //! TypeScript's would throw.
+//!
+//! The TypeScript's handlers call the server's hooks in place, so those
+//! have heard what one line changed before the next is dispatched. The
+//! runner's hooks here go to a task of the server's, so the read loop
+//! awaits `RpcOptions::drained` after each line, as Claude Code's driver
+//! does after each of its lines (`ClaudeOptions::drained`).
 
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -242,6 +248,11 @@ pub struct RpcOptions {
     /// the JSON-RPC 2.0 marker on what canopy sends: codex's app-server
     /// leaves it off, ACP requires it
     pub jsonrpc: bool,
+    /// awaited after each stdout line is dispatched, before the next is:
+    /// settles once the server's hooks have heard every change the line's
+    /// handler made (the TypeScript's hooks run in place, inside the
+    /// handler)
+    pub drained: Option<crate::driver::DrainFn>,
 }
 
 enum WriteOp {
@@ -467,19 +478,20 @@ impl RpcClient {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
-                self.chunk(split.push(&chunk[..n]));
+                self.chunk(split.push(&chunk[..n])).await;
             }
         }
-        self.chunk(split.flush());
+        self.chunk(split.flush()).await;
         // no more answers can come; later sends go nowhere
         self.lock().ended = true;
     }
 
-    /// One chunk's lines, each tapped and dispatched in turn; the answers
-    /// they carry reach their waiters after the last of them, as a promise
-    /// settled in the TypeScript's read loop runs its continuation once the
-    /// loop over the chunk is done.
-    fn chunk(&self, lines: Vec<String>) {
+    /// One chunk's lines, each tapped and dispatched in turn, with a wait
+    /// on `drained` after each; the answers they carry reach their waiters
+    /// after the last of them, as a promise settled in the TypeScript's
+    /// read loop runs its continuation once the loop over the chunk is
+    /// done.
+    async fn chunk(&self, lines: Vec<String>) {
         let mut answers: Vec<Answer> = vec![];
         for line in lines {
             if let Some(tap) = &self.me.opts.tap {
@@ -487,6 +499,9 @@ impl RpcClient {
             }
             if let Some(a) = self.dispatch(&line) {
                 answers.push(a);
+            }
+            if let Some(drained) = &self.me.opts.drained {
+                drained().await;
             }
         }
         for (tx, result) in answers {
@@ -1109,5 +1124,65 @@ mod tests {
                 ("out", "last chatter")
             ])
         );
+    }
+
+    /// Not a TypeScript test: its handlers call the server's hooks in place,
+    /// so here the read loop waits on `drained` after each line before it
+    /// dispatches the next, and a chunk's answers still reach their waiters
+    /// after the chunk's last line.
+    #[tokio::test]
+    async fn the_read_loop_waits_on_drained_after_each_line_and_answers_after_the_chunk() {
+        let (proc, mut f) = fake_proc();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let drained: crate::driver::DrainFn = {
+            let (gate, calls) = (gate.clone(), calls.clone());
+            Arc::new(move || -> crate::driver::BoxFut<()> {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let gate = gate.clone();
+                Box::pin(async move { gate.acquire().await.unwrap().forget() })
+            })
+        };
+        let rpc = RpcClient::new(
+            proc,
+            RpcOptions {
+                drained: Some(drained),
+                ..Default::default()
+            },
+        );
+        let got: Arc<StdMutex<Vec<String>>> = Arc::default();
+        let g = got.clone();
+        rpc.on_notification(Arc::new(move |m, _| {
+            g.lock().unwrap().push(m.to_string());
+            Ok(())
+        }));
+        rpc.start();
+        let mut answer = rpc.request("turn/start", None);
+        f.sent_n(1).await;
+        f.emit("{\"method\":\"a\"}\n{\"id\":1,\"result\":{}}\n{\"method\":\"b\"}\n")
+            .await;
+        // what the handler has heard, and how many waits have begun
+        let now = || {
+            let heard = got.lock().unwrap().clone();
+            (heard, calls.load(Ordering::SeqCst))
+        };
+        tick().await;
+        assert_eq!(now(), (vec!["a".to_string()], 1));
+        gate.add_permits(1);
+        tick().await;
+        // the answer's line is dispatched and waited on; its waiter is not told yet
+        assert_eq!(now(), (vec!["a".to_string()], 2));
+        let early = tokio::time::timeout(Duration::from_millis(20), &mut answer).await;
+        assert!(early.is_err());
+        gate.add_permits(1);
+        tick().await;
+        assert_eq!(now(), (vec!["a".to_string(), "b".to_string()], 3));
+        let early = tokio::time::timeout(Duration::from_millis(20), &mut answer).await;
+        assert!(early.is_err());
+        gate.add_permits(1);
+        assert_eq!(answer.await, Ok(json!({})));
+        assert_eq!(now().1, 3);
+        f.exit(Some(0));
+        rpc.done().await;
     }
 }

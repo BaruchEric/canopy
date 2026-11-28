@@ -30,8 +30,8 @@ use crate::claudefold::{
 };
 use crate::codexrpc::LineSplitter;
 use crate::driver::{
-    BoxFut, DriveExit, DriveSpec, DriverCaps, Proc, RunCtx, RunDriver, SpawnFn, plain_spawn,
-    spawn_env,
+    BoxFut, DrainFn, DriveExit, DriveSpec, DriverCaps, Proc, RunCtx, RunDriver, SpawnFn,
+    plain_spawn, spawn_env,
 };
 use crate::runtools::{CANOPY_TOOL_RULE, mcp_rule};
 use crate::runtypes::{
@@ -316,9 +316,6 @@ pub struct ClaudeOptions {
     /// as each change happens, before the next line)
     pub drained: Option<DrainFn>,
 }
-
-/// The server's hooks heard every change so far.
-pub type DrainFn = Arc<dyn Fn() -> BoxFut<()> + Send + Sync>;
 
 /// How the CLI answered one of canopy's own control requests.
 type RequestReply = Result<Map<String, Value>, String>;

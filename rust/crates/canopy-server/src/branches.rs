@@ -37,8 +37,8 @@
 //! calls its hooks under the run's own lock, and the flow engine starts and
 //! stops runs with its own held, so the hooks cannot run in place as the
 //! TypeScript's do; instead a start waits until that task has heard what
-//! the start changed, the claude driver waits after each line of the
-//! harness, and a flows route waits before it asks the engine anything
+//! the start changed, each harness's driver waits after each line it
+//! reads, and a flows route waits before it asks the engine anything
 //! (`HookQueue::drained`), which leaves the hooks' effects where the
 //! TypeScript puts them. A run's rate-limit reading reaches the capacity
 //! hub (`on_heard`, for a run on the plan's own provider), and the
@@ -177,7 +177,7 @@ pub trait FlowBranches: Send + Sync {
 /// The ordered task's queue, with a count of what was sent and what was
 /// heard, so a driver can wait after each line of its harness until every
 /// change that line made has been through the hooks, as the TypeScript's
-/// synchronous calls have it (`ClaudeOptions::drained`).
+/// synchronous calls have it (each driver's `drained` option).
 pub struct HookQueue {
     tx: mpsc::UnboundedSender<Change>,
     sent: std::sync::atomic::AtomicU64,
@@ -209,8 +209,8 @@ impl HookQueue {
         }
     }
 
-    /// `drained` as the claude driver takes it.
-    pub fn drain_fn(me: &Arc<HookQueue>) -> canopy_core::claudedrive::DrainFn {
+    /// `drained` as every driver takes it.
+    pub fn drain_fn(me: &Arc<HookQueue>) -> canopy_core::driver::DrainFn {
         let q = me.clone();
         Arc::new(move || -> BoxFut<()> {
             let q = q.clone();

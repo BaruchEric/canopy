@@ -298,25 +298,28 @@ pub fn default_driver_at(harness: &str, version: &str) -> Arc<dyn RunDriver> {
     default_driver_with(harness, version, None)
 }
 
-/// `default_driver_at`, with Claude Code's driver waiting on `drained`
-/// after each line of the harness (`ClaudeOptions::drained`): the server's
-/// hooks hear what a line changed before the next is read.
+/// `default_driver_at`, with each harness's driver waiting on `drained`
+/// after each line it reads (the `drained` of `ClaudeOptions`,
+/// `CodexOptions` and `AntigravityOptions`): the server's hooks hear what
+/// a line changed before the next is read.
 pub fn default_driver_with(
     harness: &str,
     version: &str,
-    drained: Option<crate::claudedrive::DrainFn>,
+    drained: Option<crate::driver::DrainFn>,
 ) -> Arc<dyn RunDriver> {
     let client = Some(crate::codexrun::ClientInfo::canopy(version));
     match harness {
         "antigravity" => Arc::new(crate::antigravity::AntigravityDriver::new(
             crate::antigravity::AntigravityOptions {
                 client,
+                drained,
                 ..Default::default()
             },
         )),
         "codex" => Arc::new(crate::codexrun::CodexDriver::new(
             crate::codexrun::CodexOptions {
                 client,
+                drained,
                 ..Default::default()
             },
         )),

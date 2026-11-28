@@ -404,6 +404,11 @@ pub fn prompt_facts(p: &PromptInput) -> ApprovalFacts {
 
 /// A raw wire line's tap (the run log's `wire`).
 pub type WireTap = Arc<dyn Fn(WireDir, &str) + Send + Sync>;
+/// Settles once the server's hooks have heard every change so far. Each
+/// driver awaits it after a line of its harness (`ClaudeOptions`,
+/// `CodexOptions` and `AntigravityOptions`' `drained`), where the
+/// TypeScript's hooks have run in place before the next line is read.
+pub type DrainFn = Arc<dyn Fn() -> BoxFut<()> + Send + Sync>;
 /// A hook handed the run as it is now.
 pub type RunHook = Arc<dyn Fn(&Run) + Send + Sync>;
 /// The windows a harness counted on a run's stream.
