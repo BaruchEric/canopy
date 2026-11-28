@@ -1,7 +1,9 @@
 //! `.canopy/workflows.json`'s workflow and step modes laid over a workflow
-//! (`src/core/flowmodes.ts`, in part). Ported: `FLOW_MODES_FILE` and
-//! `applyModes`, which the workflows list's graph reads. Not yet:
-//! `parseFlowModes`, which reads the file at a repo's HEAD on the server.
+//! (`src/core/flowmodes.ts`). `FLOW_MODES_FILE`, `applyModes`, which the
+//! workflows list's graph reads, and `parseFlowModes`, which the trigger
+//! engine reads the file at a repo's HEAD with (`readFlowModes` in
+//! workflows.rs). A file that is not JSON is said without JavaScriptCore's
+//! words (`MODES_NOT_JSON`).
 //!
 //! Modes are the JSON the file holds, `modes[workflow][step]`, the
 //! workflow `"*"` for any workflow; a workflow is the JSON `parseWorkflow`
@@ -69,6 +71,59 @@ pub fn apply_modes(wf: &Value, modes: &Value) -> (Value, Vec<String>) {
         o.insert("steps".into(), json!(steps));
     }
     (workflow, warnings)
+}
+
+/// What `parse_flow_modes` says of a file that is not JSON. The TypeScript
+/// adds JavaScriptCore's words after a colon, which are not copied here.
+pub const MODES_NOT_JSON: &str = ".canopy/workflows.json is not JSON";
+
+/// `parseFlowModes()`: the file's text as modes, or why it cannot be; a
+/// missing `modes` is empty. Each workflow's steps keep the order the file
+/// gave them.
+pub fn parse_flow_modes(text: &str) -> Result<Value, String> {
+    let value: Value = match crate::jsjson::parse(text) {
+        Ok(Some(v)) => v,
+        // JavaScriptCore's words for what does not parse are its own and
+        // not copied: the caller tells this answer by `MODES_NOT_JSON`
+        _ => return Err(MODES_NOT_JSON.to_string()),
+    };
+    let Some(obj) = value.as_object() else {
+        return Err(format!("{FLOW_MODES_FILE} must be an object"));
+    };
+    let Some(raw_modes) = obj.get("modes") else {
+        return Ok(json!({}));
+    };
+    let Some(raw_modes) = raw_modes.as_object() else {
+        return Err(format!(
+            "{FLOW_MODES_FILE}: modes must be an object of workflow names"
+        ));
+    };
+    let mut out = serde_json::Map::new();
+    for workflow in crate::js::keys(Some(&Value::Object(raw_modes.clone()))) {
+        let raw_steps = &raw_modes[workflow];
+        let Some(steps) = raw_steps.as_object() else {
+            return Err(format!(
+                "{FLOW_MODES_FILE}: modes.{workflow} must be an object of step names"
+            ));
+        };
+        let mut picked = serde_json::Map::new();
+        for step in crate::js::keys(Some(raw_steps)) {
+            let raw = &steps[step];
+            match raw.as_str() {
+                Some(m @ ("auto" | "manual")) => {
+                    picked.insert(step.clone(), json!(m));
+                }
+                _ => {
+                    return Err(format!(
+                        "{FLOW_MODES_FILE}: modes.{workflow}.{step} must be auto or manual, not {}",
+                        crate::js::template(Some(raw))
+                    ));
+                }
+            }
+        }
+        out.insert(workflow.clone(), Value::Object(picked));
+    }
+    Ok(Value::Object(out))
 }
 
 #[cfg(test)]
@@ -152,5 +207,43 @@ mod tests {
         wf["steps"][1]["name"] = json!("toString");
         let (workflow, _) = apply_modes(&wf, &json!({"ship": {"Commit": "manual"}}));
         assert_eq!(workflow["steps"][1]["mode"], "auto");
+    }
+
+    #[test]
+    fn the_shape_and_an_empty_file() {
+        assert_eq!(
+            parse_flow_modes(r#"{"modes":{"ship":{"Push":"manual"},"*":{"Deploy":"manual"}}}"#),
+            Ok(json!({ "ship": { "Push": "manual" }, "*": { "Deploy": "manual" } }))
+        );
+        assert_eq!(parse_flow_modes("{}"), Ok(json!({})));
+    }
+
+    #[test]
+    fn refuses_s() {
+        for (text, error) in [
+            ("[]", format!("{FLOW_MODES_FILE} must be an object")),
+            (
+                r#"{"modes":[]}"#,
+                format!("{FLOW_MODES_FILE}: modes must be an object of workflow names"),
+            ),
+            (
+                r#"{"modes":{"ship":"manual"}}"#,
+                format!("{FLOW_MODES_FILE}: modes.ship must be an object of step names"),
+            ),
+            (
+                r#"{"modes":{"ship":{"Push":"sometimes"}}}"#,
+                format!("{FLOW_MODES_FILE}: modes.ship.Push must be auto or manual, not sometimes"),
+            ),
+        ] {
+            assert_eq!(parse_flow_modes(text), Err(error), "{text}");
+        }
+    }
+
+    /// The TypeScript checks the words start with the file's name and "is
+    /// not JSON: "; JavaScriptCore's words after it are not copied here.
+    #[test]
+    fn not_json() {
+        assert_eq!(parse_flow_modes("{"), Err(MODES_NOT_JSON.to_string()));
+        assert!(MODES_NOT_JSON.starts_with(&format!("{FLOW_MODES_FILE} is not JSON")));
     }
 }

@@ -22,12 +22,13 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::gate::{self, GateCaller, Gatekeeper};
 use crate::gated::{self, Gates};
 use crate::harnesses::backend_caps;
-use crate::notes::{Notes, TICK_EVERY, remind_every};
+use crate::notes::Notes;
 use crate::people::People;
 use crate::presence::{Presence, TELL_AFTER, parse_stream};
 use crate::routes::client_key;
 use crate::routes::first_load;
 use crate::tree::build_tree;
+use crate::triggers::{TICK_EVERY, Triggers, tick_every};
 
 type ConfigFn = dyn Fn() -> Result<CanopyConfig, String> + Send + Sync;
 type HarnessesFn = dyn Fn() -> Vec<&'static str> + Send + Sync;
@@ -55,7 +56,7 @@ pub struct AppState {
     pub hostname: String,
     pub config: Box<ConfigFn>,
     harnesses: Box<HarnessesFn>,
-    pub result: RwLock<ScanResult>,
+    pub result: Arc<RwLock<ScanResult>>,
     pub about: Value,
     /// every frame the `/api/events` streams send, as JSON text
     pub events: broadcast::Sender<String>,
@@ -66,8 +67,13 @@ pub struct AppState {
     pub gates: Gates,
     /// the pages' event streams and the browsers they say they are
     pub presence: Presence,
-    /// quick notes, whose reminders `start` sets on the trigger tick
+    /// quick notes, whose reminders the trigger tick delivers
     pub notes: Arc<Notes>,
+    /// the trigger engine (`triggers.rs`), which keeps its events while
+    /// this server holds the flows lock
+    pub triggers: Arc<Triggers>,
+    /// the flows lock, while this server holds it (`keep_flows`)
+    pub flows_lock: std::sync::Mutex<Option<canopy_core::flowslock::Held>>,
 }
 
 /// The config as the Bun server reads it.
@@ -136,8 +142,9 @@ impl AppState {
         Self::start_with_tick(s, TICK_EVERY).await
     }
 
-    /// `start` with the reminders looked at every `tick` (the trigger
-    /// engine's 30 seconds in `start`; a test's own period).
+    /// `start` with the trigger engine ticking every `tick` (30 seconds in
+    /// `start`; a test's own period). The engine keeps nothing until
+    /// `keep_flows` takes the flows lock.
     pub async fn start_with_tick(s: Setup, tick: std::time::Duration) -> Result<Self, String> {
         let cfg = (s.config)()?;
         let backend = backend_caps(&(s.harnesses)());
@@ -160,14 +167,22 @@ impl AppState {
         }
         let (events, _) = broadcast::channel(64);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
-        tokio::spawn(remind_every(notes.clone(), tick));
+        let result = Arc::new(RwLock::new(result));
+        let triggers = crate::triggers::server_hub(
+            &s.root,
+            &s.config_dir,
+            result.clone(),
+            notes.clone(),
+            events.clone(),
+        );
+        tokio::spawn(tick_every(triggers.clone(), tick));
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
             hostname: hostname(),
             config: s.config,
             harnesses: s.harnesses,
-            result: RwLock::new(result),
+            result,
             about: s.about,
             events,
             people: s.people,
@@ -175,7 +190,60 @@ impl AppState {
             gates: s.gates,
             presence: Presence::default(),
             notes,
+            triggers,
+            flows_lock: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Takes the flows lock for this server, as index.ts does once its port
+    /// is bound, and with it the trigger events the last server left. A
+    /// canopy that holds it already keeps them instead. True when held.
+    pub async fn keep_flows(&self) -> bool {
+        use canopy_core::flowslock::{FlowsLock, booted_at, flows_dir, lock_flows};
+        let dir = flows_dir(&self.config_dir);
+        let at = dir.clone();
+        let got = tokio::task::spawn_blocking(move || lock_flows(&at, booted_at())).await;
+        match got {
+            Ok(Ok(FlowsLock::Owner(held))) => {
+                *self
+                    .flows_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
+                self.triggers.adopt().await;
+                true
+            }
+            Ok(Ok(FlowsLock::NotOwner { holder })) => {
+                if holder != 0 {
+                    eprintln!(
+                        "flows: canopy pid {holder} keeps the records in {dir}; flows started here are not kept across a restart"
+                    );
+                }
+                false
+            }
+            Ok(Err(e)) => {
+                eprintln!("flows: could not lock {dir}: {e}");
+                false
+            }
+            Err(e) => {
+                eprintln!("flows: could not lock {dir}: {e}");
+                false
+            }
+        }
+    }
+
+    /// What a stop does to the records: the trigger engine lets go and
+    /// finishes its writes, then the flows lock is released.
+    pub async fn stop(&self) {
+        self.triggers.detach();
+        self.triggers.idle().await;
+        let held = self
+            .flows_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(h) = held {
+            h.release();
+        }
     }
 
     pub fn backend(&self) -> Value {
@@ -370,6 +438,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
         .merge(crate::notes::routes())
+        .merge(crate::triggers::routes())
         .merge(crate::terms::routes(&state, &keeper))
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
@@ -877,7 +946,13 @@ mod tests {
         )
         .await
         .unwrap();
+        // the tick delivers only while the server keeps the records, as the
+        // Bun server's does once it holds the flows lock
         let mut rx = state.events.subscribe();
+        assert!(
+            state.keep_flows().await,
+            "the scratch flows lock was not taken"
+        );
         // nothing before the first tick, a whole period after the start
         assert!(
             notes_frame(&mut rx, tick / 4).await.is_none(),
@@ -903,5 +978,181 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(config.join("notes.json")).unwrap())
                 .unwrap();
         assert_eq!(again[0]["remindedAt"], reminded);
+    }
+
+    /// The server takes the flows lock as index.ts does after its bind,
+    /// keeps the trigger events from then on, answers `GET /api/triggers`
+    /// only while no start waits on a runner this port does not have, and
+    /// lets go of the lock when it stops.
+    #[tokio::test]
+    async fn the_server_takes_the_flows_lock_keeps_the_trigger_events_and_lets_go_on_stop() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("a/repo/.git")).unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("triggers.json"),
+            r#"{"rules": [{"name": "shop", "repo": "a/repo", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"}]}"#,
+        )
+        .unwrap();
+        let config_dir = config.to_str().unwrap().to_string();
+        let state = Arc::new(
+            AppState::start(Setup {
+                root: root.path().to_str().unwrap().into(),
+                config_dir: config_dir.clone(),
+                about: about("/r"),
+                config: Box::new(|| Ok(CanopyConfig::default())),
+                harnesses: Box::new(|| vec!["claude"]),
+                people: Arc::new(People::new(&config_dir)),
+                gates: Gates {
+                    tmux: false,
+                    chan: false,
+                    voice: false,
+                    evaluator: false,
+                },
+            })
+            .await
+            .unwrap(),
+        );
+        let book = CallerBook::open(root.path().join("callers.json"));
+        let keeper = Arc::new(Gatekeeper {
+            gate: CallerGate::new(Arc::new(book), CallersMode::Log, Arc::new(|_: &str| {})),
+            policy: OriginPolicy::default(),
+            beyond_loopback: false,
+            loopback_wanted: false,
+            people: Some(state.people.clone()),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let web = tempfile::tempdir().unwrap();
+        let app = router(state.clone(), keeper, web.path().to_str().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        // before the lock: the rules, and no events kept
+        let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
+        assert_eq!(info["keeping"], false);
+        assert_eq!(info["rules"][0]["name"], "shop");
+        assert!(state.keep_flows().await);
+        assert!(canopy_core::flowslock::held_here(&config_dir));
+        let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
+        assert_eq!(info["keeping"], true);
+        assert_eq!(info["events"], json!([]));
+        // a test fire records its event and waits for a runner: queued here
+        let fired = send(&addr, "POST", "/api/triggers/fire", r#"{"rule":"shop"}"#).await;
+        assert!(fired.starts_with("HTTP/1.1 201"), "{fired}");
+        let event = body(&fired)["event"].clone();
+        assert_eq!(body(&fired)["kind"], "queued");
+        assert_eq!(event["status"], "queued");
+        assert_eq!(event["source"], "manual");
+        state.triggers.idle().await;
+        let kept: Value = serde_json::from_str(
+            &std::fs::read_to_string(config.join("triggers/events.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept["events"][0]["id"], event["id"]);
+        // the Bun server would have started it, so the list is not answered
+        let waits = get(&addr, "/api/triggers", 1 << 16).await;
+        assert!(waits.starts_with("HTTP/1.1 501"), "{waits}");
+        // taken off the queue, nothing waits, and the list is answered again
+        let id = event["id"].as_str().unwrap();
+        let stopped = send(
+            &addr,
+            "POST",
+            "/api/triggers/stop",
+            &format!(r#"{{"id":"{id}"}}"#),
+        )
+        .await;
+        assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
+        assert_eq!(body(&stopped)["reason"], "taken off the queue");
+        let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
+        assert_eq!(info["events"][0]["status"], "stopped");
+        // a resume reaches the runner this port does not have
+        let resumed = send(
+            &addr,
+            "POST",
+            "/api/triggers/resume",
+            &format!(r#"{{"id":"{id}"}}"#),
+        )
+        .await;
+        assert!(resumed.starts_with("HTTP/1.1 409"), "{resumed}");
+        // an act the hub does not know needs an id first, as there, and then
+        // is no route of the hub's: the port's 501
+        let bare = send(&addr, "POST", "/api/triggers/other", "{}").await;
+        assert!(bare.starts_with("HTTP/1.1 400"), "{bare}");
+        let other = send(&addr, "POST", "/api/triggers/other", r#"{"id":"x"}"#).await;
+        assert!(other.starts_with("HTTP/1.1 501"), "{other}");
+        state.stop().await;
+        assert!(!config.join("flows/owner.lock").exists());
+    }
+
+    /// `flows-lock.test.ts`: a second server on the same config dir and root
+    /// neither takes the first one's records back nor writes over them.
+    /// The Bun test reads the flows; this port keeps none, so it reads the
+    /// trigger events, the records canopy-server does keep.
+    #[tokio::test]
+    async fn a_second_server_on_the_same_config_dir_leaves_the_first_ones_flows_and_records_alone()
+    {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("app/.git")).unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir_all(config.join("triggers")).unwrap();
+        std::fs::write(
+            config.join("triggers/events.json"),
+            r#"{"events": [{"id": "e1", "rule": "shop", "key": "1", "status": "merged", "repoId": "app", "count": 1, "firstAt": 1, "lastAt": 1}]}"#,
+        )
+        .unwrap();
+        let config_dir = config.to_str().unwrap().to_string();
+        let start = || async {
+            AppState::start(Setup {
+                root: root.path().to_str().unwrap().into(),
+                config_dir: config_dir.clone(),
+                about: about("/r"),
+                config: Box::new(|| Ok(CanopyConfig::default())),
+                harnesses: Box::new(|| vec!["claude"]),
+                people: Arc::new(People::new(&config_dir)),
+                gates: Gates {
+                    tmux: false,
+                    chan: false,
+                    voice: false,
+                    evaluator: false,
+                },
+            })
+            .await
+            .unwrap()
+        };
+        let first = start().await;
+        assert!(first.keep_flows().await);
+        first.triggers.idle().await;
+        assert_eq!(first.triggers.list()[0]["id"], "e1");
+        let folder = |dir: &str| -> Vec<(String, String)> {
+            let mut out: Vec<(String, String)> = std::fs::read_dir(config.join(dir))
+                .unwrap()
+                .flatten()
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    (name, std::fs::read_to_string(e.path()).unwrap_or_default())
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let before = (folder("flows"), folder("triggers"));
+        let second = start().await;
+        assert!(
+            !second.keep_flows().await,
+            "the second server took the lock"
+        );
+        assert!(!second.triggers.keeping());
+        assert!(second.triggers.list().is_empty());
+        second.stop().await;
+        assert_eq!((folder("flows"), folder("triggers")), before);
+        first.stop().await;
+        assert!(folder("flows").is_empty());
     }
 }

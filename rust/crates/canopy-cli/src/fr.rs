@@ -351,32 +351,7 @@ pub async fn fr_holder_here(
     }
 }
 
-/// `crypto.randomUUID()`: a version 4 UUID from the system's random bytes.
-fn random_uuid() -> String {
-    use std::io::Read as _;
-    let mut b = [0u8; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    if read.is_err() {
-        // no /dev/urandom: the clock and the process, which still differ
-        // between two sessions
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let mixed = t ^ (u128::from(std::process::id()) << 64);
-        b = mixed.to_le_bytes();
-    }
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
+use canopy_core::js::random_uuid;
 
 /// A commit with no files that carries a reservation's words. git wants a
 /// name on a commit, so a machine with none set gets canopy's.

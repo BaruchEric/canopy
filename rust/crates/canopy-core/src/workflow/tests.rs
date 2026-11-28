@@ -727,3 +727,45 @@ fn a_heading_reads_as_the_typescripts_pattern_reads_it() {
     assert_eq!(heading("## "), None);
     assert_eq!(heading("##   "), Some(" ".into()));
 }
+
+#[test]
+fn names_the_first_step_that_asks_or_is_manual_and_who_made_it_so() {
+    let ship = parse_workflow(SHIP, &meta())["workflow"].clone();
+    assert_eq!(
+        unattended_refusal(&ship, "a trigger's run").as_deref(),
+        Some(
+            "ship's Push step asks before the next one starts, and no one answers a trigger's run"
+        )
+    );
+    let with_commit = |f: &dyn Fn(&mut Value)| {
+        let mut wf = ship.clone();
+        for s in wf["steps"].as_array_mut().unwrap() {
+            if s["name"] == "Commit" {
+                f(s);
+            }
+        }
+        wf
+    };
+    let manual = with_commit(&|s| s["mode"] = serde_json::json!("manual"));
+    assert_eq!(
+        unattended_refusal(&manual, "an incubator stage").as_deref(),
+        Some(
+            "ship's Commit step waits for a go, made manual by its workflow file, and no one gives one in an incubator stage"
+        )
+    );
+    let repo = with_commit(&|s| {
+        s["mode"] = serde_json::json!("manual");
+        s["modeFrom"] = serde_json::json!("repo");
+    });
+    assert_eq!(
+        unattended_refusal(&repo, "a trigger's run").as_deref(),
+        Some(
+            "ship's Commit step waits for a go, made manual by the repo's .canopy/workflows.json, and no one gives one in a trigger's run"
+        )
+    );
+    let mut plain = ship.clone();
+    for s in plain["steps"].as_array_mut().unwrap() {
+        s["gate"] = serde_json::json!("continue");
+    }
+    assert_eq!(unattended_refusal(&plain, "a trigger's run"), None);
+}

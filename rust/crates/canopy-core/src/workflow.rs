@@ -697,5 +697,35 @@ pub fn parse_workflow(text: &str, meta: &WorkflowMeta) -> Value {
     }
 }
 
+/// `unattendedRefusal()`: why no one can run this workflow unattended
+/// (`where` names the run), or None: a step that asks before the next
+/// starts, or one that waits for a go, by its file or by the repo's modes.
+pub fn unattended_refusal(wf: &Value, place: &str) -> Option<String> {
+    let name = wf.get("name").and_then(Value::as_str).unwrap_or("");
+    let steps = wf
+        .get("steps")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for step in steps {
+        let step_name = step.get("name").and_then(Value::as_str).unwrap_or("");
+        if step.get("gate").and_then(Value::as_str) == Some("ask") {
+            return Some(format!(
+                "{name}'s {step_name} step asks before the next one starts, and no one answers {place}"
+            ));
+        }
+        if step.get("mode").and_then(Value::as_str) == Some("manual") {
+            let by = if step.get("modeFrom").and_then(Value::as_str) == Some("repo") {
+                "the repo's .canopy/workflows.json"
+            } else {
+                "its workflow file"
+            };
+            return Some(format!(
+                "{name}'s {step_name} step waits for a go, made manual by {by}, and no one gives one in {place}"
+            ));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests;

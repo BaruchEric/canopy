@@ -1,8 +1,8 @@
 //! Workflow files from the three places they live (`src/core/workflows.ts`,
 //! in part): bundled first, the user's second, the repo's own last, later
 //! ones replacing earlier ones with the same name. Ported: `loadWorkflows`
-//! with the bundled order, and `findWorkflow`. Not yet:
-//! `readFlowModes`, which reads a repo's modes file at HEAD for the server.
+//! with the bundled order, `findWorkflow`, and `readFlowModes`, which reads
+//! a repo's modes file at HEAD for the trigger engine.
 
 use crate::pathx::{basename, join, js_cmp};
 use crate::workflow::{WorkflowMeta, parse_workflow};
@@ -128,6 +128,23 @@ pub fn load_workflows(bundled: &str, config_dir: &str, repo: Option<&str>) -> Ve
         }
     }
     merged.into_iter().map(|(_, e)| e).collect()
+}
+
+/// `readFlowModes()`: the repo's `.canopy/workflows.json` as HEAD holds it
+/// (`showAtHead`), as modes; no file is no modes, and a broken one is why.
+pub async fn read_flow_modes(repo_path: &str) -> Result<Value, String> {
+    let r = crate::exec::git(
+        repo_path,
+        &[
+            "show",
+            &format!("HEAD:{}", crate::flowmodes::FLOW_MODES_FILE),
+        ],
+    )
+    .await;
+    if r.code != 0 {
+        return Ok(json!({}));
+    }
+    crate::flowmodes::parse_flow_modes(&r.stdout)
 }
 
 #[cfg(test)]

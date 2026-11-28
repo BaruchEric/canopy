@@ -2,6 +2,7 @@
 //! docs/rust-port.md for what is ported and what is not yet). No HTTP here;
 //! the server and the CLI crates sit on top.
 
+pub mod actions;
 pub mod agent;
 pub mod archify;
 pub mod backendid;
@@ -15,10 +16,12 @@ pub mod costs;
 pub mod costsheet;
 pub mod cron;
 pub mod diagnosis;
+pub mod digest;
 pub mod exec;
 pub mod floorplan;
 pub mod flowgraph;
 pub mod flowmodes;
+pub mod flowslock;
 pub mod fr;
 pub mod fserr;
 pub mod gates;
@@ -56,6 +59,7 @@ pub mod shellname;
 pub mod spec;
 pub mod sprout;
 pub mod stalecopy;
+pub mod stall;
 pub mod store;
 pub mod sweep;
 pub mod tasks;
@@ -65,6 +69,7 @@ pub mod tmux;
 pub mod touch;
 pub mod treelines;
 pub mod treewords;
+pub mod trigger;
 pub mod types;
 pub mod understand;
 pub mod version;

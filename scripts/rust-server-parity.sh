@@ -15,8 +15,12 @@
 # an empty worktrees root and a gates file with a warm count, the
 # incubator's improvements list, the landing queue's notices, work items
 # (open, closed, broken and misnamed) and kept worktrees of one repo on
-# record, with an unrecorded detached one beside them. HOME holds no
-# kit.json. Both servers run under env -i with a scratch HOME,
+# record, with an unrecorded detached one beside them, and the trigger
+# engine's rules of each kind (with lines it keeps out), the events it
+# takes back at its start and an old daily line. Every schedule and poll
+# runs on 29 February, so none comes due during the script and no run
+# starts. HOME holds no kit.json. Both servers run under env -i with a
+# scratch HOME,
 # CANOPY_TMUX=0 and CANOPY_TAILCHAN_URL=off, so neither reads
 # ~/.config/canopy, starts a shell or dials a broker, and neither takes
 # port 7850.
@@ -30,7 +34,12 @@
 # Before the route diff the script waits for each server's first trigger
 # tick (30 seconds after its start) and checks that both delivered the
 # seeded reminder that is due: marked in notes.json and sent down the
-# stream. After it, quick notes are written to both the same way (adds,
+# stream. The same tick wrote the day's line, and each server's start
+# rewrote the trigger events it took back (each takes its own flows
+# lock): the two triggers/events.json and digest.json files are compared
+# byte for byte under the masks. The writes of the trigger engine are
+# scripts/rust-trigger-parity.sh's. After it, quick notes are written to
+# both the same way (adds,
 # edits, done, delete and each refusal), each answer compared with the
 # minted ids and the clocks of this run masked, then the two notes.json
 # files byte for byte under the same masks and the notes frames each
@@ -166,6 +175,45 @@ cat >"$S/seed/work/w-testcccc.json" <<'JSON'
 JSON
 echo '{' >"$S/seed/work/broken.json"
 sed 's/w-testcccc/w-testeeee/' "$S/seed/work/w-testcccc.json" >"$S/seed/work/w-testdddd.json"
+# the trigger engine (triggers.rs): a rule of each kind and lines it keeps
+# out, events it takes back at its start (a run and a flow a restart took,
+# a queued event on a repo that is gone, which its first pump fails, a
+# schedule event on app that is still in review, so the catch-up fire of
+# the nightly rule passes app over), and a daily line from long ago, so the
+# first tick writes the next. Every schedule and poll runs on 29 February,
+# so none comes due while the script runs, and nothing starts a run.
+mkdir -p "$S/seed/triggers"
+cat >"$S/seed/triggers.json" <<'JSON'
+{"rules": [
+ {"name": "shop", "repo": "app", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET", "ignore": ["ResizeObserver loop"], "levels": ["Error", "fatal"]},
+ {"name": "lin", "source": "linear", "repo": "web", "secretEnv": "CANOPY_TRIGGER_LIN_SECRET", "clientId": "cid-1", "clientSecretEnv": "CANOPY_TRIGGER_LIN_APP", "tokenEnv": "CANOPY_TRIGGER_LIN_TOKEN", "organization": "org-1"},
+ {"name": "gh", "source": "github", "repo": "app", "poll": "0 0 29 2 *", "labels": ["Canopy"], "write": false},
+ {"name": "fj", "source": "forgejo", "repo": "web", "api": "https://git.example.com/", "secretEnv": "CANOPY_TRIGGER_FJ_SECRET"},
+ {"name": "nightly", "source": "schedule", "repo": "app", "cron": "0 0 29 2 *"},
+ {"name": "every", "source": "schedule", "repo": "*", "cron": "0 0 29 2 *", "only": ["clean"], "land": "pr"},
+ {"name": "badflow", "repo": "app", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET", "workflow": "nope-flow"},
+ {"name": "norepo", "repo": "nope", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"},
+ {"name": "Bad Name", "repo": "app"},
+ {"name": "shop", "repo": "web", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"},
+ {"name": "sch2", "source": "schedule", "repo": "app", "cron": "0 3 * * *", "secretEnv": "CANOPY_TRIGGER_X"},
+ {"name": "leak", "repo": "app", "secretEnv": "SHOP_SECRET"},
+ "junk"]}
+JSON
+cat >"$S/seed/triggers/events.json" <<'JSON'
+{"events": [
+ {"id": "seed-rev1", "rule": "shop", "source": "sentry", "service": "sentry", "key": "4242", "short": "SHOP-1A", "title": "TypeError: boom", "level": "error", "project": "shop-web", "note": "n", "repoId": "app", "workflow": "sentry-fix", "land": "pr", "status": "review", "count": 2.0, "firstAt": 1764300000000, "lastAt": 1764300005000.0, "runId": "r-old1", "branch": "br-old1", "pr": {"number": 12, "url": "https://example.com/pr/12"}, "extra": {"b": 1.50, "a": [1.0, 2]}},
+ {"id": "seed-work", "rule": "shop", "source": "sentry", "service": "sentry", "key": "77", "title": "a working one", "note": "n", "repoId": "app", "workflow": "sentry-fix", "status": "working", "runId": "r-gone", "count": 1, "firstAt": 1764300001000, "lastAt": 1764300006000},
+ {"id": "seed-wait", "rule": "lin", "source": "linear", "service": "linear", "key": "L-1", "short": "ENG-1", "title": "a flow", "note": "n", "repoId": "web", "workflow": "linear-issue", "status": "waiting", "flowId": "f-gone01", "step": "Do", "count": 1, "firstAt": 1764300002000, "lastAt": 1764300004000},
+ {"id": "seed-queuegone", "rule": "shop", "source": "manual", "service": "sentry", "key": "manual-x", "title": "queued on a repo that is gone", "note": "n", "repoId": "gone", "workflow": "sentry-fix", "status": "queued", "count": 1, "firstAt": 1764300003000, "lastAt": 1764300003500},
+ {"id": "seed-sched", "rule": "nightly", "source": "schedule", "service": "schedule", "key": "app@2023-06-01T00:00:00.000Z", "short": "2023-06-01", "title": "spec-converge on app, 2023-06-01", "note": "n", "repoId": "app", "workflow": "spec-converge", "land": "queue", "status": "review", "count": 1, "firstAt": 1685577600000, "lastAt": 1764300007000, "branch": "br-s", "pr": {"number": 3, "url": "https://example.com/pr/3"}},
+ {"id": "seed-gh7", "rule": "gh", "source": "github", "service": "github", "key": "7", "short": "#7", "title": "an issue", "note": "n", "repoId": "app", "workflow": "issue-fix", "land": "pr", "status": "ready", "branch": "br-gh7", "count": 1, "firstAt": 1764300000500, "lastAt": 1764300001500, "needsYou": "a review comment by ann, who has no write access, waits for you"},
+ {"id": "seed-merged", "rule": "fj", "source": "forgejo", "service": "forgejo", "key": "9", "short": "#9", "title": "merged", "note": "n", "repoId": "web", "workflow": "issue-fix", "status": "merged", "count": 1, "firstAt": 1764200000000, "lastAt": 1764200000000, "endedAt": 1764200000000},
+ {"no": "id"},
+ "junk"]}
+JSON
+cat >"$S/seed/triggers/digest.json" <<'JSON'
+{"digested": 1700000000000, "digest": {"at": 1700000000000, "text": "an old line", "ids": ["seed-gone"]}}
+JSON
 for side in bun rs; do cp -R "$S/seed" "$S/config-$side"; done
 # kept worktrees of app in each side's own trees folder: one on record, one
 # on record as failed that follows main and is synced to it, and a detached
@@ -201,7 +249,8 @@ fi
 # would part the two for no fault of either.
 zone=Asia/Tokyo
 common=(HOME="$S/home" PATH="$(dirname "$bun"):/usr/local/bin:/usr/bin:/bin" SHELL=/bin/bash LANG=C.UTF-8 TZ=$zone
-  CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0)
+  CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0
+  CANOPY_TRIGGER_SHOP_SECRET=s3cret CANOPY_TRIGGER_FJ_SECRET=" ")
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" \
   "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
 pids+=($!)
@@ -309,6 +358,18 @@ done
 compare remind
 compare remind-frames
 compare remind-file
+# the same tick wrote the day's line, and the start rewrote the events it
+# took back: the files byte for byte under the masks, and what the
+# triggers folder holds (a temp file left behind would show)
+for side in bun rs; do
+  for f in events digest; do
+    mask "$S/config-$side/triggers/$f.json" >"$S/$side.trig-$f"
+  done
+  (cd "$S/config-$side/triggers" && ls -a) >"$S/$side.trig-dir"
+done
+compare trig-events
+compare trig-digest
+compare trig-dir
 
 # a query's ? must not glob
 set -f
@@ -453,7 +514,7 @@ ccheck norepo note add "x" --repo nosuch
 ccheck sometime note add "x" --at someday
 
 echo "same: $same"
-echo "notes steps same: $nsame of $nsteps"
+echo "reminder, trigger file and notes steps same: $nsame of $nsteps"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2

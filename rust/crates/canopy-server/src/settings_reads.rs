@@ -35,10 +35,8 @@
 //! Not here, and still 501: `/api/capacity`, whose readings fold in three
 //! harness CLIs' own counts and a run's stream and whose held list reads
 //! the starts five work hubs hold (triggers, flows, the coordinator, PR
-//! fixes, landing fixes), all as of the hub's last refresh; and
-//! `/api/triggers`, whose `keeping` says whether this server holds the flows
-//! lock (canopy-server takes none), and whose events, polls and next fires
-//! the lock holder runs.
+//! fixes, landing fixes), all as of the hub's last refresh. `/api/triggers`
+//! is the trigger engine's own (`triggers.rs`).
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri, header};

@@ -17,6 +17,7 @@ bun run build              # vite builds of ui/ and its service worker into dist
 cd rust && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings   # the Rust port
 bash scripts/rust-parity.sh [folder]   # canopy-rs against the TypeScript CLI, byte for byte
 bash scripts/rust-server-parity.sh     # canopy-server's first-load routes and quick notes against a scratch Bun server
+bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fires, polls, stop, dismiss) on both servers, step by step
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
 ```
 

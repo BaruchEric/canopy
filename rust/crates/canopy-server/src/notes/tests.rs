@@ -3,6 +3,7 @@
 
 use super::*;
 use std::sync::Mutex as StdMutex;
+use std::time::Duration;
 
 const IDS: [&str; 4] = ["n-testaaaa", "n-testbbbb", "n-testcccc", "n-testdddd"];
 
@@ -421,8 +422,8 @@ async fn a_done_reminder_is_never_delivered() {
     assert_eq!(t.heard.len(), before);
 }
 
-/// The clock `AppState::start` sets runs this loop; here on a short period,
-/// so many ticks pass after the one that delivers.
+/// The trigger engine's tick calls `remind` every period; here a loop on a
+/// short one, so many ticks pass after the one that delivers.
 #[tokio::test]
 async fn a_due_reminder_is_marked_and_broadcast_once_however_many_ticks_pass() {
     let mut t = hub();
@@ -434,7 +435,13 @@ async fn a_due_reminder_is_marked_and_broadcast_once_however_many_ticks_pass() {
     .await;
     t.tick(120_000.0);
     let before = t.heard.len();
-    let ticks = tokio::spawn(remind_every(t.hub.clone(), Duration::from_millis(20)));
+    let notes = t.hub.clone();
+    let ticks = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = notes.remind(notes.now()).await;
+        }
+    });
     for _ in 0..500 {
         tokio::time::sleep(Duration::from_millis(10)).await;
         t.drain();

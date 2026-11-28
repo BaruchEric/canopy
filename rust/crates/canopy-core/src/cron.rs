@@ -3,8 +3,9 @@
 //! into its sets, `parseCron`; the `@` words written out, `expandCron`;
 //! whether a line reads, `isCron`), and a one-shot time as typed
 //! (`parseWhen`), what a note's reminder and a wake are set by, and the
-//! time a command line starts with (`leadingWhen`). When a line next fires
-//! (`nextFire`) and `lastClock` are not ported yet.
+//! time a command line starts with (`leadingWhen`), and when a line next
+//! fires (`nextFire`), which the trigger engine's schedules, polls and
+//! daily line run on. `lastClock` is not ported yet.
 //!
 //! The sets keep the order the line names their values in, as a
 //! JavaScript `Set` does. Local time is the zone `TZ` names, else the
@@ -337,6 +338,155 @@ pub fn parse_when_in(text: &str, now: f64, tz: &TimeZone) -> Result<f64, String>
     ))
 }
 
+/* ---------- when a line next fires ---------- */
+
+/// how far ahead `nextFire` looks before saying never (Feb 29 on a Monday is rare)
+const HORIZON_YEARS: i64 = 8;
+
+/// Vixie cron's rule: with either day field starred both must match (a
+/// plain * matches every day, so only the other field counts), and with
+/// both restricted either one does.
+fn day_matches(c: &Cron, date: u32, weekday: u32) -> bool {
+    let day = c.days.contains(&date);
+    let on_weekday = c.weekdays.contains(&weekday);
+    if c.any_day || c.any_weekday {
+        day && on_weekday
+    } else {
+        day || on_weekday
+    }
+}
+
+/// A local wall time's fields as a JavaScript `Date`'s getters read them:
+/// year, month (0 to 11), day, hours, minutes and weekday (0 is Sunday).
+struct Wall {
+    year: i64,
+    month: i64,
+    day: i64,
+    hours: i64,
+    minutes: i64,
+    weekday: u32,
+}
+
+fn wall(t: f64, tz: &TimeZone) -> Option<Wall> {
+    let z = Timestamp::from_millisecond(t.floor() as i64)
+        .ok()?
+        .to_zoned_datetime(tz.clone());
+    Some(Wall {
+        year: i64::from(z.year()),
+        month: i64::from(z.month()) - 1,
+        day: i64::from(z.day()),
+        hours: i64::from(z.hour()),
+        minutes: i64::from(z.minute()),
+        weekday: z.weekday().to_sunday_zero_offset() as u32,
+    })
+}
+
+/// `new Date(y, m, d, h, mi)` in `tz`: the fields run over as JavaScript
+/// runs them over (month 12 is the next January, day 0 the last of the
+/// month before), and a wall time the clock skips or shows twice resolves
+/// by JavaScript's rule.
+fn make_local(y: i64, m: i64, d: i64, h: i64, mi: i64, tz: &TimeZone) -> Option<f64> {
+    let year = y + m.div_euclid(12);
+    let month = m.rem_euclid(12) + 1;
+    let first = Date::new(i16::try_from(year).ok()?, month as i8, 1).ok()?;
+    let dt = first
+        .at(0, 0, 0, 0)
+        .checked_add(Span::new().days(d - 1).hours(h).minutes(mi))
+        .ok()?;
+    local_ms(dt, tz)
+}
+
+/// `Date.UTC(y, m, d, h, mi)` with the same running over.
+fn make_utc(y: i64, m: i64, d: i64, h: i64, mi: i64) -> Option<f64> {
+    make_local(y, m, d, h, mi, &TimeZone::UTC)
+}
+
+/// what the clock shows at `t`, read as a UTC time, so a time the clock
+/// skips can be named and checked too
+fn clock_at(t: f64, tz: &TimeZone) -> Option<f64> {
+    let w = wall(t, tz)?;
+    make_utc(w.year, w.month, w.day, w.hours, w.minutes)
+}
+
+/// whether the clock jumped forward into `t` over a time the line allows
+fn jumped_over(c: &Cron, t: f64, tz: &TimeZone) -> bool {
+    let (Some(to), Some(from)) = (clock_at(t, tz), clock_at(t - MINUTE, tz)) else {
+        return false;
+    };
+    let mut w = from + MINUTE;
+    while w < to {
+        if let Some(s) = wall(w, &TimeZone::UTC)
+            && c.months.contains(&((s.month + 1) as u32))
+            && day_matches(c, s.day as u32, s.weekday)
+            && c.hours.contains(&(s.hours as u32))
+            && c.minutes.contains(&(s.minutes as u32))
+        {
+            return true;
+        }
+        w += MINUTE;
+    }
+    false
+}
+
+/// whether the clock showed `t`'s time once already: the local-time
+/// constructor gives a repeated time's first pass
+fn repeated(t: f64, tz: &TimeZone) -> bool {
+    wall(t, tz)
+        .is_some_and(|w| make_local(w.year, w.month, w.day, w.hours, w.minutes, tz) != Some(t))
+}
+
+/// `nextFire()` in the zone `TZ` names, else the system's.
+pub fn next_fire(c: &Cron, after: f64) -> Option<f64> {
+    next_fire_in(c, after, &TimeZone::system())
+}
+
+/// `nextFire()`: the first minute strictly after `after` (unix ms) that
+/// the line allows, in local time, or None when none comes within the
+/// horizon. Walks month, day, hour and minute, skipping whole units that
+/// cannot match. Hours and minutes step in real time: a setter puts a time
+/// in the repeated hour on its first pass, which can be before `after`.
+pub fn next_fire_in(c: &Cron, after: f64, tz: &TimeZone) -> Option<f64> {
+    if !after.is_finite() {
+        return None;
+    }
+    // `end.setFullYear(end.getFullYear() + 8)`, in local time
+    let a = wall(after, tz)?;
+    let of_minute = after - (after / MINUTE).floor() * MINUTE;
+    let end = make_local(
+        a.year + HORIZON_YEARS,
+        a.month,
+        a.day,
+        a.hours,
+        a.minutes,
+        tz,
+    )? + of_minute;
+    let mut t = (after / MINUTE).floor() * MINUTE + MINUTE;
+    while t <= end {
+        if !c.on_the_clock && jumped_over(c, t, tz) {
+            return Some(t);
+        }
+        let d = wall(t, tz)?;
+        if !c.months.contains(&((d.month + 1) as u32)) {
+            t = make_local(d.year, d.month + 1, 1, 0, 0, tz)?;
+            continue;
+        }
+        if !day_matches(c, d.day as u32, d.weekday) {
+            t = make_local(d.year, d.month, d.day + 1, 0, 0, tz)?;
+            continue;
+        }
+        if !c.hours.contains(&(d.hours as u32)) {
+            t += (60 - d.minutes) as f64 * MINUTE;
+            continue;
+        }
+        if !c.minutes.contains(&(d.minutes as u32)) || (!c.on_the_clock && repeated(t, tz)) {
+            t += MINUTE;
+            continue;
+        }
+        return Some(t);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,14 +524,209 @@ mod tests {
         }
     }
 
-    /// The TypeScript test also reads the macros' next fires; `nextFire` is
-    /// not ported, so this checks what they expand to.
     #[test]
     fn a_7_is_sunday_and_the_macros_expand() {
         assert_eq!(cron("0 0 * * 7").weekdays, vec![0]);
         assert_eq!(expand_cron(" @Daily "), "0 0 * * *");
         assert_eq!(expand_cron("@hourly"), "0 * * * *");
         assert_eq!(cron("@daily").hours, vec![0]);
+        let fire = |line: &str, after: &str| next_fire_in(&cron(line), at(after), &UTC).map(iso);
+        assert_eq!(
+            fire("@daily", "2026-10-10T08:30").as_deref(),
+            Some("2026-10-11T00:00")
+        );
+        assert_eq!(
+            fire("@hourly", "2026-10-10T08:30").as_deref(),
+            Some("2026-10-10T09:00")
+        );
+    }
+
+    /// `iso(nextFire(cron(line), at(after)))` with local time as UTC, as the
+    /// TypeScript tests read it
+    fn fire_utc(line: &str, after: &str) -> Option<String> {
+        next_fire_in(&cron(line), at(after), &UTC).map(iso)
+    }
+
+    #[test]
+    fn the_next_minute_strictly_after_the_given_time() {
+        assert_eq!(
+            fire_utc("0 8 * * *", "2026-10-10T07:59").as_deref(),
+            Some("2026-10-10T08:00")
+        );
+        assert_eq!(
+            fire_utc("0 8 * * *", "2026-10-10T08:00").as_deref(),
+            Some("2026-10-11T08:00")
+        );
+        assert_eq!(
+            fire_utc("* * * * *", "2026-10-10T08:00:30").as_deref(),
+            Some("2026-10-10T08:01")
+        );
+    }
+
+    #[test]
+    fn weekdays_months_and_the_end_of_a_year() {
+        // 2026-10-10 is a Saturday
+        assert_eq!(
+            fire_utc("0 9 * * 1", "2026-10-10T12:00").as_deref(),
+            Some("2026-10-12T09:00")
+        );
+        assert_eq!(
+            fire_utc("30 6 1 1 *", "2026-10-10T12:00").as_deref(),
+            Some("2027-01-01T06:30")
+        );
+    }
+
+    #[test]
+    fn a_day_field_starting_with_star_is_unrestricted_as_in_vixie_cron() {
+        // */2 day of month with Monday: only Mondays that fall on an odd day
+        let c = cron("0 9 */2 * 1");
+        assert!(c.any_day);
+        // 2026-10-12 is a Monday on an even day; the next odd-day Monday is 2026-10-19
+        assert_eq!(
+            fire_utc("0 9 */2 * 1", "2026-10-10T12:00").as_deref(),
+            Some("2026-10-19T09:00")
+        );
+    }
+
+    #[test]
+    fn both_day_fields_restricted_either_one_matches() {
+        // the 15th, or any Monday
+        assert_eq!(
+            fire_utc("0 0 15 * 1", "2026-10-10T12:00").as_deref(),
+            Some("2026-10-12T00:00")
+        );
+        assert_eq!(
+            fire_utc("0 0 13 * 0", "2026-10-10T12:00").as_deref(),
+            Some("2026-10-11T00:00")
+        );
+    }
+
+    #[test]
+    fn a_day_that_comes_rarely_and_one_that_never_does() {
+        assert_eq!(
+            fire_utc("0 0 29 2 *", "2026-10-10T12:00").as_deref(),
+            Some("2028-02-29T00:00")
+        );
+        assert_eq!(fire_utc("0 0 31 2 *", "2026-10-10T12:00"), None);
+    }
+
+    /// Los Angeles, as the TypeScript's clock-change tests set `TZ`: the
+    /// next fire after a time with its offset, said with the offset the
+    /// clock shows then.
+    fn next_la(line: &str, after: &str) -> Option<String> {
+        let la = TimeZone::get("America/Los_Angeles").unwrap();
+        let after = parse_date_time(after, &la).unwrap();
+        next_fire_in(&cron(line), after, &la).map(|ms| {
+            let z = Timestamp::from_millisecond(ms as i64)
+                .unwrap()
+                .to_zoned_datetime(la.clone());
+            let off = z.offset().seconds() / 3600;
+            format!(
+                "{}-{:02}-{:02}T{:02}:{:02}{}{:02}:00",
+                z.year(),
+                z.month(),
+                z.day(),
+                z.hour(),
+                z.minute(),
+                if off < 0 { '-' } else { '+' },
+                off.abs()
+            )
+        })
+    }
+
+    // 2026-03-08: 01:59 PST, then 03:00 PDT
+    #[test]
+    fn a_fixed_time_the_clock_skips_runs_as_it_jumps_once() {
+        assert_eq!(
+            next_la("30 2 * * *", "2026-03-08T00:00-08:00").as_deref(),
+            Some("2026-03-08T03:00-07:00")
+        );
+        assert_eq!(
+            next_la("30 2 * * *", "2026-03-08T03:00-07:00").as_deref(),
+            Some("2026-03-09T02:30-07:00")
+        );
+        assert_eq!(
+            next_la("0,30 2 * * *", "2026-03-08T00:00-08:00").as_deref(),
+            Some("2026-03-08T03:00-07:00")
+        );
+        assert_eq!(
+            next_la("0,30 2 * * *", "2026-03-08T03:00-07:00").as_deref(),
+            Some("2026-03-09T02:00-07:00")
+        );
+        // not on a day the line does not run
+        assert_eq!(
+            next_la("30 2 * * 1", "2026-03-08T00:00-08:00").as_deref(),
+            Some("2026-03-09T02:30-07:00")
+        );
+    }
+
+    #[test]
+    fn a_line_on_the_clock_goes_on_from_0300_the_skipped_minutes_gone() {
+        assert_eq!(
+            next_la("0 * * * *", "2026-03-08T01:30-08:00").as_deref(),
+            Some("2026-03-08T03:00-07:00")
+        );
+        assert_eq!(
+            next_la("5 * * * *", "2026-03-08T01:05-08:00").as_deref(),
+            Some("2026-03-08T03:05-07:00")
+        );
+        assert_eq!(
+            next_la("*/15 * * * *", "2026-03-08T01:45-08:00").as_deref(),
+            Some("2026-03-08T03:00-07:00")
+        );
+        assert_eq!(
+            next_la("*/15 2 * * *", "2026-03-08T00:00-08:00").as_deref(),
+            Some("2026-03-09T02:00-07:00")
+        );
+    }
+
+    // 2026-11-01: 01:59 PDT, then 01:00 PST
+    #[test]
+    fn a_fixed_time_the_clock_repeats_runs_the_first_time_only() {
+        assert_eq!(
+            next_la("30 1 * * *", "2026-11-01T00:00-07:00").as_deref(),
+            Some("2026-11-01T01:30-07:00")
+        );
+        assert_eq!(
+            next_la("30 1 * * *", "2026-11-01T01:30-07:00").as_deref(),
+            Some("2026-11-02T01:30-08:00")
+        );
+        assert_eq!(
+            next_la("45 1 * * *", "2026-11-01T01:10-08:00").as_deref(),
+            Some("2026-11-02T01:45-08:00")
+        );
+        assert_eq!(
+            next_la("15 2 * * *", "2026-11-01T01:10-08:00").as_deref(),
+            Some("2026-11-01T02:15-08:00")
+        );
+    }
+
+    #[test]
+    fn a_line_on_the_clock_runs_through_the_repeated_hour() {
+        assert_eq!(
+            next_la("0 * * * *", "2026-11-01T01:00-07:00").as_deref(),
+            Some("2026-11-01T01:00-08:00")
+        );
+        assert_eq!(
+            next_la("0 * * * *", "2026-11-01T01:00-08:00").as_deref(),
+            Some("2026-11-01T02:00-08:00")
+        );
+        assert_eq!(
+            next_la("*/15 * * * *", "2026-11-01T01:45-07:00").as_deref(),
+            Some("2026-11-01T01:00-08:00")
+        );
+    }
+
+    #[test]
+    fn the_next_fire_is_after_the_given_time_in_the_repeated_hour_too() {
+        assert_eq!(
+            next_la("* * * * *", "2026-11-01T01:10:30-08:00").as_deref(),
+            Some("2026-11-01T01:11-08:00")
+        );
+        assert_eq!(
+            next_la("*/15 * * * *", "2026-11-01T01:10-08:00").as_deref(),
+            Some("2026-11-01T01:15-08:00")
+        );
     }
 
     #[test]

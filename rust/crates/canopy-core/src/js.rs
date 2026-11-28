@@ -1,7 +1,8 @@
 //! What JavaScript does to a value when the TypeScript prints it: a
 //! template's `${x}`, `String(n)`, `Number(s)`, `n.toFixed(d)`,
 //! `Object.keys()`, `JSON.stringify` of a number and of a whole value, and
-//! the truthiness and `??` reads of a JSON field. The CLI's lines are
+//! the truthiness and `??` reads of a JSON field, `crypto.randomUUID()`
+//! and `Date#toISOString()`. The CLI's lines are
 //! compared byte for byte with the TypeScript's, so these follow the
 //! language, not taste. One copy each: a verb that needs one of these
 //! uses it from here.
@@ -260,6 +261,85 @@ pub fn keys(o: Option<&Value>) -> Vec<&String> {
     let mut out: Vec<&String> = indexed.into_iter().map(|(_, k)| k).collect();
     out.extend(map.keys().filter(|k| index(k).is_none()));
     out
+}
+
+/// What a JavaScript sort comparator's number means: below 0 first, above
+/// 0 second, and 0 or NaN a tie, which a stable sort leaves in place.
+pub fn sort_order(d: f64) -> std::cmp::Ordering {
+    if d < 0.0 {
+        std::cmp::Ordering::Less
+    } else if d > 0.0 {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Equal
+    }
+}
+
+/// `crypto.randomUUID()`: a version 4 UUID from the system's random bytes.
+pub fn random_uuid() -> String {
+    use std::io::Read as _;
+    let mut b = [0u8; 16];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    if read.is_err() {
+        // no /dev/urandom: the clock and the process, which still differ
+        // between two sessions
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mixed = t ^ (u128::from(std::process::id()) << 64);
+        b = mixed.to_le_bytes();
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// `new Date(ms).toISOString()`: UTC to the millisecond with a `Z`, a year
+/// before 0 or after 9999 as six digits with its sign. None where
+/// JavaScript throws, for a time a Date cannot hold.
+pub fn iso_string(ms: f64) -> Option<String> {
+    // a Date keeps whole milliseconds, truncated toward zero, within ±8.64e15
+    if !ms.is_finite() || ms.abs() > 8.64e15 {
+        return None;
+    }
+    let ms = ms.trunc() as i64;
+    let days = ms.div_euclid(86_400_000);
+    let of_day = ms.rem_euclid(86_400_000);
+    let (y, m, d) = civil_from_days(days);
+    let year = if (0..=9999).contains(&y) {
+        format!("{y:04}")
+    } else {
+        format!("{}{:06}", if y < 0 { '-' } else { '+' }, y.unsigned_abs())
+    };
+    Some(format!(
+        "{year}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1000 % 60,
+        of_day % 1000
+    ))
+}
+
+/// The proleptic Gregorian date `days` after 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
 }
 
 /// A literal for a regex with its letters matched in either case, ASCII
