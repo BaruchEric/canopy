@@ -68,6 +68,10 @@ pub struct AppState {
     pub presence: Presence,
     /// quick notes, whose reminders `start` sets on the trigger tick
     pub notes: Arc<Notes>,
+    /// the runner and its transcripts (`runs.rs`)
+    pub runs: Arc<crate::runs::Runs>,
+    /// this state, for the runner's hooks, which come back to it
+    pub me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>,
 }
 
 /// The config as the Bun server reads it.
@@ -158,9 +162,21 @@ impl AppState {
         {
             return Err(e);
         }
-        let (events, _) = broadcast::channel(64);
+        let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         tokio::spawn(remind_every(notes.clone(), tick));
+        let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
+        let backend = canopy_core::backends::self_name(
+            canopy_core::backends::config_self(&cfg.raw).as_deref(),
+            &hostname(),
+        );
+        let runs = Arc::new(crate::runs::Runs::new(
+            &s.config_dir,
+            events.clone(),
+            backend,
+            crate::runs::status_hook(me.clone()),
+        ));
+        runs.recover().await;
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
@@ -175,6 +191,8 @@ impl AppState {
             gates: s.gates,
             presence: Presence::default(),
             notes,
+            runs,
+            me,
         })
     }
 
@@ -360,6 +378,7 @@ async fn events(
 }
 
 pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Router {
+    let _ = state.me.set(Arc::downgrade(&state));
     let page = ServeDir::new(web).fallback(ServeFile::new(format!("{web}/index.html")));
     Router::new()
         .route("/api/tree", get(tree))
@@ -370,6 +389,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
         .merge(crate::notes::routes())
+        .merge(crate::runs::routes())
         .merge(crate::terms::routes(&state, &keeper))
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
@@ -607,7 +627,7 @@ mod tests {
         };
         let s = serve_with(CallersMode::Log, &[], tmux).await;
         let addr = s.addr.as_str();
-        for path in ["/api/runs?kept=1", "/api/verdict", "/api/agents/pulse"] {
+        for path in ["/api/verdict", "/api/agents/pulse"] {
             let r = get(addr, path, 1 << 14).await;
             assert!(r.starts_with("HTTP/1.1 501"), "{path}: {r}");
         }
@@ -629,6 +649,9 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 404"), "{r}");
         let r = get(addr, "/api/runs?kept=0", 1 << 14).await;
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        // the run log is runs.rs's: nothing kept on a scratch config dir
+        let r = get(addr, "/api/runs?kept=1", 1 << 14).await;
+        assert!(r.starts_with("HTTP/1.1 200") && r.ends_with("[]"), "{r}");
     }
 
     #[tokio::test]

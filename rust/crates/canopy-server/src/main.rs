@@ -22,6 +22,7 @@ mod people;
 mod presence;
 mod pty;
 mod routes;
+mod runs;
 mod settings_reads;
 mod terms;
 mod tree;
