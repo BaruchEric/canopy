@@ -21,6 +21,7 @@
 
 mod app;
 mod capacity;
+mod flows;
 mod gate;
 mod gated;
 mod harnesses;
@@ -40,6 +41,7 @@ mod settings_reads;
 mod terms;
 mod tree;
 mod triggers;
+mod triggerwork;
 mod work_reads;
 
 use app::{AppState, Setup, about, read_config, rescan_every};
@@ -213,15 +215,31 @@ async fn main() -> std::process::ExitCode {
             }),
         },
     );
-    let _ = state.health.set(health);
-    let readings = capacity::CapacityHub::new(capacity::CapacityDeps::new(
+    let _ = state.health.set(health.clone());
+    // the trigger rules' poll checks named before health existed
+    state.trigger_outside.health_ready(&health.hub);
+    let mut deps = capacity::CapacityDeps::new(
         state.events.clone(),
         &state.config_dir,
         Arc::new(|| {
             read_config().map(|c| canopy_core::capacity::normalize_capacity(c.raw.get("capacity")))
         }),
-    ));
+    );
+    flows::wire_capacity(&state, &mut deps);
+    let readings = capacity::CapacityHub::new(deps);
     let _ = state.capacity.set(readings.clone());
+    // the governor the runner asks before a start at a priority below
+    // interactive: a flow's later steps, a trigger's run
+    let governor = readings.clone();
+    let _ = state.runs.slots.may.set(Arc::new(move |h: &str, p: &str| {
+        match governor.may(h, p) {
+            canopy_core::capacity::Decision::Go => canopy_core::runner::Decision::Go,
+            canopy_core::capacity::Decision::Hold(hold) => canopy_core::runner::Decision::Hold {
+                why: canopy_core::capacity::hold_words(&hold),
+                until: hold.until,
+            },
+        }
+    }));
     tokio::spawn(async move {
         if let Err(e) = readings.start().await {
             eprintln!("canopy: capacity {e}");

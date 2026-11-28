@@ -41,7 +41,9 @@
 //! would say something canopy-server cannot know (`unknown_why`): a broker
 //! set, the ranger on where tmux runs, a stage runner or coordinator, the
 //! Library's sync on, a browser subscribed to push or a push key that will
-//! not read, trigger rules (their issue polls are checks of their own), a
+//! not read, a trigger rule's poll that could not run here (each rule is a
+//! check of its own, `canopy:triggers:<name>`, from `triggerwork.rs`;
+//! ok until its first poll, which needs gh or Forgejo), a
 //! repo with a remote or a seed (the fetch and pull request pass would work
 //! on it) or peer sync on, a source on another host or forge, anything
 //! held in the worktrees (`GET /api/worktrees`'s own condition),
@@ -249,7 +251,11 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the Library's sync is not in the Rust port yet"
     } else if push_unknown(&dir) {
         "web push is not in the Rust port yet"
-    } else if Path::new(&join(&dir, "triggers.json")).exists() {
+    } else if s
+        .health
+        .get()
+        .is_some_and(|h| crate::triggerwork::unported_report(&h.hub))
+    {
         "the trigger rules' issue polls are not in the Rust port yet"
     } else if pass_has_work(s, &raw, &repos) {
         "the fetch and pull request pass is not in the Rust port yet"

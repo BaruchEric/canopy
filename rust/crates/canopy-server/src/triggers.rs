@@ -19,33 +19,33 @@
 //!
 //! - `TriggerWork` starts, resumes and stops an event's branch run or flow
 //!   (`start`, `resume`, `stopRun`, `stopFlow`, `runKnown`, `flowKnown`,
-//!   `followUp` in the TypeScript's deps), the runs and flows agents' part.
-//!   canopy-server hands in `UnwiredWork`: a start answers `StartOutcome::Waits`,
-//!   which leaves the event as the engine recorded it, queued, so the firing
-//!   waits for the runner; a resume or a follow-up answers 501; a stop is
-//!   refused as "unknown run: <id>" or "unknown flow: <id>", since no run or
-//!   flow is held here, as the Bun server's runner refuses one it does not
-//!   hold after a restart, and `stopEvent` answers that 500 as `handle`
-//!   does; a flow counts as known while its record is on disk, as the Bun
-//!   server takes those back.
+//!   `followUp` in the TypeScript's deps). canopy-server hands in
+//!   `triggerwork.rs`'s `ServerWork`, on the runner and the flows hub: a
+//!   start makes every check the Bun server makes before it cuts a branch,
+//!   and then, while branch runs are not in this port (`BranchStarts` in
+//!   flows.rs, agent C's part), answers `StartOutcome::Waits`, which leaves
+//!   the event queued as the engine recorded it; a resume picks a stopped
+//!   flow on a branch up, and a fix run on the event's branch answers 501
+//!   after its refusals; stops are the runner's and the engine's own.
 //! - `TriggerOutside` reads and writes the outside services: the issue list
 //!   and read for a poll or a hook (gh and Forgejo's API, in index.ts), the
 //!   writes back (a comment, a close, Sentry's resolve, Linear's comment,
 //!   done and agent session), the Linear app's token and install, the
 //!   ranger's DM, the health checks a poll reports to and the work ledger.
-//!   canopy-server hands in `UnwiredOutside`: a call that would reach a service
-//!   fails with "... is not in the Rust port yet", the health reports and
-//!   the ledger's notes go nowhere (neither is ported), and the ranger's DM
-//!   is not sent.
+//!   canopy-server hands in `triggerwork.rs`'s `ServerOutside`: a call that
+//!   would reach a service fails with "... is not in the Rust port yet"
+//!   (`UnwiredOutside`), the ledger's notes go nowhere (it is not ported),
+//!   the ranger's DM is not sent, and the rules and their poll reports are
+//!   health checks, one per rule, as index.ts keeps them.
 //!
 //! How each route goes:
 //!
 //! - `GET /api/triggers` answers in full, but 501 while the firing waits on
-//!   the runner (an event is queued that the Bun server would have tried to
-//!   start), while flow records are on disk that the Bun server would take
-//!   back and follow, while `triggers.json` is not JSON (JavaScriptCore's
-//!   words are not copied), and while a rule's problem is a modes file that
-//!   is not JSON (the same).
+//!   branch runs (an event is queued that the Bun server would have
+//!   started), while `triggers.json` is not JSON (JavaScriptCore's words
+//!   are not copied), and while a rule's problem is a modes file that is
+//!   not JSON (the same). The flows the events follow are this server's own
+//!   now (`flows.rs`), so flow records on disk no longer make it 501.
 //! - `POST /api/triggers/fire`, `/retry`, `/stop`, `DELETE
 //!   /api/triggers/events` and the hooks answer what the engine did: a
 //!   delivery that reaches a start records its event and answers `queued`,
@@ -822,13 +822,11 @@ impl Triggers {
     /// Whether `info()` would not be the Bun server's answer on this
     /// config dir (the module header says when).
     pub async fn info_unheld(&self, info: &Value, config_dir: &str) -> bool {
+        let _ = config_dir;
         let waits = !self.deps_wired()
             && info["events"]
                 .as_array()
                 .is_some_and(|l| l.iter().any(|e| model::s(e, "status") == Some("queued")));
-        let flows = !self.deps_wired()
-            && self.keeping()
-            && crate::routes::has_json(&join(config_dir, "flows"));
         let unworded = info["problems"]
             .as_array()
             .is_some_and(|l| l.iter().any(|p| p.as_str() == Some(TRIGGERS_NOT_JSON)))
@@ -836,7 +834,7 @@ impl Triggers {
                 l.iter()
                     .any(|r| model::s(r, "problem").is_some_and(|p| p.starts_with(MODES_NOT_JSON)))
             });
-        waits || flows || unworded
+        waits || unworded
     }
 
     fn deps_wired(&self) -> bool {
@@ -3226,63 +3224,6 @@ pub fn signature_ok(body: &str, signature: Option<&str>, secret: &str) -> bool {
 
 /* ---------- canopy-server's own wiring ---------- */
 
-/// No runner here yet (the module header says what each call does).
-pub struct UnwiredWork {
-    pub config_dir: String,
-}
-
-impl TriggerWork for UnwiredWork {
-    fn start(
-        &self,
-        _: Value,
-        _: Repo,
-        _: Valid,
-        _: Option<String>,
-    ) -> BoxFut<Result<StartOutcome, TriggerError>> {
-        Box::pin(async { Ok(StartOutcome::Waits) })
-    }
-    fn resume(&self, _: Value, _: Option<String>) -> BoxFut<Result<Resumed, TriggerError>> {
-        Box::pin(async {
-            Err(TriggerError::with(
-                501,
-                "resuming a trigger event's work is not in the Rust port yet",
-            ))
-        })
-    }
-    /// none is held here, as a Bun server after a restart holds none
-    fn stop_run(&self, id: &str) -> Result<(), String> {
-        Err(format!("unknown run: {id}"))
-    }
-    fn run_known(&self, _: &str) -> bool {
-        false
-    }
-    fn stops_flows(&self) -> bool {
-        true
-    }
-    fn stop_flow(&self, id: &str) -> Result<(), String> {
-        Err(format!("unknown flow: {id}"))
-    }
-    fn flow_known(&self, id: &str) -> bool {
-        !id.contains('/')
-            && std::path::Path::new(&join(
-                &join(&self.config_dir, "flows"),
-                &format!("{id}.json"),
-            ))
-            .is_file()
-    }
-    fn follow_up(&self, _: Value, _: String) -> Option<BoxFut<Result<Value, TriggerError>>> {
-        Some(Box::pin(async {
-            Err(TriggerError::with(
-                501,
-                "carrying a trigger event on is not in the Rust port yet",
-            ))
-        }))
-    }
-    fn wired(&self) -> bool {
-        false
-    }
-}
-
 /// No outside service here yet.
 pub struct UnwiredOutside;
 
@@ -3458,6 +3399,8 @@ pub fn server_hub(
     result: Arc<RwLock<ScanResult>>,
     notes: Arc<crate::notes::Notes>,
     events: broadcast::Sender<String>,
+    work: Arc<dyn TriggerWork>,
+    outside: Arc<dyn TriggerOutside>,
 ) -> Arc<Triggers> {
     let remind: RemindFn = Arc::new(move |now| {
         let notes = notes.clone();
@@ -3470,10 +3413,8 @@ pub fn server_hub(
             config_dir: config_dir.to_string(),
             bundled: canopy_core::workflows::bundled_dir(),
         }),
-        work: Arc::new(UnwiredWork {
-            config_dir: config_dir.to_string(),
-        }),
-        outside: Arc::new(UnwiredOutside),
+        work,
+        outside,
         events,
         env: canopy_core::term::trigger_secrets(std::env::vars()),
         origin: std::env::var("CANOPY_PUBLIC_ORIGIN")

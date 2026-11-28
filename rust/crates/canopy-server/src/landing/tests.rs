@@ -5,7 +5,7 @@
 //! half of it.
 
 use super::*;
-use canopy_core::exec::ExecOptions;
+use canopy_core::exec::{ExecOptions, exec};
 use canopy_core::pathx::dirname;
 use canopy_core::touch::touched_of;
 use canopy_core::worktree::{add_run_tree, run_tree_dir};

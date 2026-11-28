@@ -94,6 +94,18 @@ pub struct Runs {
     pub driver: DriverSlot,
     /// kit.json, whose defaults may hand a start a loadout (`kit_path`)
     pub kit: std::sync::Mutex<String>,
+    /// filled once the server is built (flows.rs, main.rs): every change
+    /// after its frame (the flows hub's feed), the verb of the workflow going
+    /// in a checkout, and the capacity governor
+    pub slots: RunSlots,
+}
+
+/// What the runner reaches that is made after it.
+#[derive(Clone, Default)]
+pub struct RunSlots {
+    pub after: Arc<std::sync::OnceLock<canopy_core::runner::ChangeHook>>,
+    pub workflow: Arc<std::sync::OnceLock<canopy_core::runner::WorkflowFn>>,
+    pub may: Arc<std::sync::OnceLock<canopy_core::runner::MayFn>>,
 }
 
 /// A stand-in driver factory, set by a test.
@@ -147,9 +159,14 @@ impl Runs {
             ..Default::default()
         }));
         let (changes, gone) = (events.clone(), events);
+        let slots = RunSlots::default();
+        let after = slots.after.clone();
         let hooks = RunnerHooks {
             on_change: Arc::new(move |run: &Run| {
                 let _ = changes.send(json!({ "type": "run", "run": run }).to_string());
+                if let Some(f) = after.get() {
+                    f(run);
+                }
             }),
             on_gone: Arc::new(move |id: &str| {
                 let _ = gone.send(json!({ "type": "run-gone", "id": id }).to_string());
@@ -184,9 +201,18 @@ impl Runs {
                 version: None,
                 stage: None,
                 remembered: None,
-                may: Some(Arc::new(|_h: &str, _p: &str| Decision::Go)),
+                may: Some({
+                    let may = slots.may.clone();
+                    Arc::new(move |h: &str, p: &str| match may.get() {
+                        Some(f) => f(h, p),
+                        None => Decision::Go,
+                    })
+                }),
                 namer,
-                workflow: None,
+                workflow: Some({
+                    let workflow = slots.workflow.clone();
+                    Arc::new(move |repo: &str| workflow.get().and_then(|f| f(repo)))
+                }),
             },
         );
         Runs {
@@ -195,6 +221,7 @@ impl Runs {
             dir,
             driver,
             kit: std::sync::Mutex::new(crate::settings_reads::kit_path()),
+            slots,
         }
     }
 

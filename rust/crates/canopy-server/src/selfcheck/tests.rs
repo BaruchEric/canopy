@@ -434,7 +434,26 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
     assert_eq!(status, 200, "{body}");
     assert!(body["checks"].as_array().is_some_and(|a| !a.is_empty()));
     assert_eq!(unknown_why(&s.state).await, None);
-    std::fs::write(format!("{}/triggers.json", s.config()), "{}").expect("a write");
+    // each trigger rule is a check of its own, ok until it polls
+    std::fs::write(
+        format!("{}/triggers.json", s.config()),
+        r#"{"rules": [{"name": "gh", "source": "github", "repo": "app", "poll": "0 0 29 2 *", "labels": ["Canopy"], "write": false}]}"#,
+    )
+    .expect("a write");
+    let _ = s.state.me.set(Arc::downgrade(&s.state));
+    s.state.triggers.load_rules().await;
+    let check = serde_json::to_value(one(&s, "canopy:triggers:gh").expect("the rule's check")).expect("json");
+    assert_eq!(check["label"], "issue polls: gh");
+    assert_eq!(check["state"], "ok");
+    assert_eq!(unknown_why(&s.state).await, None);
+    // a poll this port cannot run says so, and the list is not answered
+    use crate::triggers::TriggerOutside as _;
+    s.state.trigger_outside.report_poll(
+        "gh",
+        crate::triggers::Probe::Fail(
+            "listing a repo's issues is not in the Rust port yet".into(),
+        ),
+    );
     assert_eq!(
         unknown_why(&s.state).await.as_deref(),
         Some("the trigger rules' issue polls are not in the Rust port yet")
@@ -446,7 +465,11 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
             .as_str()
             .is_some_and(|e| e.contains("issue polls"))
     );
+    // a rule taken out takes its check with it
     let _ = std::fs::remove_file(format!("{}/triggers.json", s.config()));
+    s.state.triggers.load_rules().await;
+    assert!(one(&s, "canopy:triggers:gh").is_none());
+    assert_eq!(unknown_why(&s.state).await, None);
     std::fs::create_dir_all(format!("{}/push", s.config())).expect("a folder");
     std::fs::write(
         format!("{}/push/subscriptions.json", s.config()),

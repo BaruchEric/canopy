@@ -85,6 +85,11 @@ pub struct AppState {
     pub landing: Arc<crate::landing::LandingHub>,
     /// the runner and its transcripts (`runs.rs`)
     pub runs: Arc<crate::runs::Runs>,
+    /// the flows hub (`flows.rs`), on the runner, keeping its records while
+    /// this server holds the flows lock
+    pub flows: Arc<crate::flows::FlowsHub>,
+    /// the trigger engine's outside hooks, which feed health its poll checks
+    pub trigger_outside: Arc<crate::triggerwork::ServerOutside>,
     /// this state, for the runner's hooks, which come back to it
     pub me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>,
 }
@@ -181,12 +186,16 @@ impl AppState {
         let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         let result = Arc::new(RwLock::new(result));
+        let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
+        let trigger_outside = Arc::new(crate::triggerwork::ServerOutside::new(me.clone()));
         let triggers = crate::triggers::server_hub(
             &s.root,
             &s.config_dir,
             result.clone(),
             notes.clone(),
             events.clone(),
+            Arc::new(crate::triggerwork::ServerWork { me: me.clone() }),
+            trigger_outside.clone(),
         );
         tokio::spawn(tick_every(triggers.clone(), tick));
         let landing = crate::landing::new_hub(
@@ -195,7 +204,6 @@ impl AppState {
             events.clone(),
             s.gates.evaluator,
         );
-        let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
         let backend = canopy_core::backends::self_name(
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
             &hostname(),
@@ -208,6 +216,28 @@ impl AppState {
         ));
         runs.recover().await;
         tokio::spawn(crate::runs::watch_stalls(runs.clone()));
+        let flows = crate::flows::FlowsHub::new(crate::flows::FlowsSetup {
+            root: s.root.clone(),
+            config_dir: s.config_dir.clone(),
+            runner: runs.runner.clone(),
+            events: events.clone(),
+            triggers: triggers.clone(),
+            landing: landing.clone(),
+            me: me.clone(),
+        });
+        // every change of the runner's reaches the flows and the trigger
+        // engine through the hub's feed, and a run starting in a checkout
+        // hears of the workflow going there from the flows as last sent
+        let feed = flows.feed.clone();
+        let _ = runs
+            .slots
+            .after
+            .set(Arc::new(move |run: &canopy_core::runtypes::Run| feed.push(run)));
+        let seen = flows.seen.clone();
+        let _ = runs
+            .slots
+            .workflow
+            .set(Arc::new(move |repo: &str| seen.verb_for(repo)));
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
@@ -229,6 +259,8 @@ impl AppState {
             shells: std::sync::OnceLock::new(),
             landing,
             runs,
+            flows,
+            trigger_outside,
             me,
         })
     }
@@ -247,6 +279,10 @@ impl AppState {
                     .flows_lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
+                // the flows the last server left, then the trigger events
+                // waiting on them, as index.ts's adopt takes them
+                let repos = self.result.read().await.repos.clone();
+                self.flows.keep(repos).await;
                 self.triggers.adopt().await;
                 true
             }
@@ -269,11 +305,18 @@ impl AppState {
         }
     }
 
-    /// What a stop does to the records: the trigger engine lets go and
-    /// finishes its writes, then the flows lock is released.
+    /// What a stop does to the records: the flows and the trigger engine
+    /// let go and finish their writes, so the records keep what was running
+    /// for the next server; then every flow and run stops, and the flows
+    /// lock is released.
     pub async fn stop(&self) {
+        self.flows.detach().await;
         self.triggers.detach();
         self.triggers.idle().await;
+        self.flows.feed.drain();
+        self.flows.flows.stop_all();
+        self.runs.runner.stop_all();
+        self.runs.runner.stop_logged_and_wait().await;
         let held = self
             .flows_lock
             .lock()
@@ -480,6 +523,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::notes::routes())
         .merge(crate::triggers::routes())
         .merge(crate::runs::routes())
+        .merge(crate::flows::routes())
         .merge(crate::terms::routes(&state, &keeper))
         .merge(crate::selfcheck::routes())
         .merge(crate::capacity::routes())
@@ -729,13 +773,14 @@ mod tests {
             let r = get(addr, path, 1 << 14).await;
             assert!(r.starts_with("HTTP/1.1 200"), "{path}: {r}");
         }
-        // flow records on disk would come back as the Bun server's flows
+        // flow records on disk come back only to the server that takes the
+        // flows lock (flows.rs), as the Bun server's do; this one took none
         let flows = s._root.path().join("config/flows");
         std::fs::create_dir_all(&flows).unwrap();
         std::fs::write(flows.join("f-1.json"), "{}").unwrap();
         for path in ["/api/flows", "/api/fleets"] {
             let r = get(addr, path, 1 << 14).await;
-            assert!(r.starts_with("HTTP/1.1 501"), "{path}: {r}");
+            assert!(r.starts_with("HTTP/1.1 200") && r.ends_with("[]"), "{path}: {r}");
         }
         let r = get(addr, "/api/people/at", 1 << 14).await;
         assert!(r.starts_with("HTTP/1.1 404"), "{r}");
@@ -1138,16 +1183,37 @@ mod tests {
     }
 
     /// `flows-lock.test.ts`: a second server on the same config dir and root
-    /// neither takes the first one's records back nor writes over them.
-    /// The Bun test reads the flows; this port keeps none, so it reads the
-    /// trigger events, the records canopy-server does keep.
+    /// neither takes the first one's flows back nor writes over their
+    /// records, nor the trigger events'.
     #[tokio::test]
     async fn a_second_server_on_the_same_config_dir_leaves_the_first_ones_flows_and_records_alone()
     {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("app/.git")).unwrap();
+        let app = root.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        canopy_core::exec::git(app.to_str().unwrap(), &["init", "-q"]).await;
         let config = root.path().join("config");
         std::fs::create_dir_all(config.join("triggers")).unwrap();
+        std::fs::create_dir_all(config.join("flows")).unwrap();
+        let two = canopy_core::workflow::parse_workflow(
+            "---\nname: two\nverb: do two\nblurb: b\n---\n\n## First\ngate: ask\n\nOne.\n\n## Second\n\nTwo.\n",
+            &canopy_core::workflow::WorkflowMeta {
+                name: "two".into(),
+                source: "bundled".into(),
+                file: "/two.md".into(),
+            },
+        )["workflow"]
+            .clone();
+        let rec = serde_json::json!({
+            "v": 1, "before": "", "savedAt": 0, "workflow": two,
+            "repoPath": app.to_str().unwrap(), "root": root.path().to_str().unwrap(),
+            "flow": {
+                "id": "abcdef01", "repoId": "app", "workflow": "two", "verb": "do two", "note": "", "status": "gated",
+                "steps": [{ "name": "First", "status": "gated", "reason": "this step asks before the next one starts" }, { "name": "Second", "status": "pending" }],
+                "current": 0, "startedAt": 0,
+            },
+        });
+        std::fs::write(config.join("flows/abcdef01.json"), rec.to_string()).unwrap();
         std::fs::write(
             config.join("triggers/events.json"),
             r#"{"events": [{"id": "e1", "rule": "shop", "key": "1", "status": "merged", "repoId": "app", "count": 1, "firstAt": 1, "lastAt": 1}]}"#,
@@ -1176,6 +1242,15 @@ mod tests {
         assert!(first.keep_flows().await);
         first.triggers.idle().await;
         assert_eq!(first.triggers.list()[0]["id"], "e1");
+        let ids = |s: &AppState| -> Vec<String> {
+            s.flows
+                .flows
+                .list()
+                .iter()
+                .map(|f| f["id"].as_str().unwrap_or("").to_string())
+                .collect()
+        };
+        assert_eq!(ids(&first), ["abcdef01"]);
         let folder = |dir: &str| -> Vec<(String, String)> {
             let mut out: Vec<(String, String)> = std::fs::read_dir(config.join(dir))
                 .unwrap()
@@ -1196,9 +1271,12 @@ mod tests {
         );
         assert!(!second.triggers.keeping());
         assert!(second.triggers.list().is_empty());
+        assert!(ids(&second).is_empty());
         second.stop().await;
         assert_eq!((folder("flows"), folder("triggers")), before);
+        // the first's stop lets go of the lock and leaves the gated record
         first.stop().await;
-        assert!(folder("flows").is_empty());
+        let left: Vec<String> = folder("flows").into_iter().map(|(n, _)| n).collect();
+        assert_eq!(left, ["abcdef01.json"]);
     }
 }
