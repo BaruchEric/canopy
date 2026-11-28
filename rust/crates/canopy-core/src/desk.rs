@@ -113,7 +113,10 @@ impl Desk for Recorder {
         self.platform.clone()
     }
     fn env(&self, name: &str) -> Option<String> {
-        self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+        self.env
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
     }
     fn home(&self) -> String {
         self.home.clone()
