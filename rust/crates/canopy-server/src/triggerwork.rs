@@ -70,14 +70,15 @@ pub enum TriggerSpec {
     Flow(Value),
 }
 
-/// `triggerSpec()`, read from the bundled and user workflows only, with the
-/// repo's committed modes laid over. Err is why it cannot run.
+/// `triggerSpec()`, read from the bundled folder and the user's only, with
+/// the repo's committed modes laid over. Err is why it cannot run.
 pub async fn trigger_spec(
+    bundled: &str,
     config_dir: &str,
     name: &str,
     repo: &Repo,
 ) -> Result<TriggerSpec, String> {
-    let (bundled, c) = (bundled_dir(), config_dir.to_string());
+    let (bundled, c) = (bundled.to_string(), config_dir.to_string());
     let entries = tokio::task::spawn_blocking(move || load_workflows(&bundled, &c, None))
         .await
         .unwrap_or_default();
@@ -179,7 +180,7 @@ async fn start_trigger_run(
         return Ok(StartOutcome::Busy(canopy_core::capacity::hold_words(&hold)));
     }
     let workflow = event["workflow"].as_str().unwrap_or("").to_string();
-    let got = trigger_spec(&s.config_dir, &workflow, &repo).await;
+    let got = trigger_spec(&bundled_dir(), &s.config_dir, &workflow, &repo).await;
     current()?;
     let got = got.map_err(plain)?;
     let hub = s.flows.clone();

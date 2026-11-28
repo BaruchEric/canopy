@@ -3354,40 +3354,18 @@ impl TriggerTree for ServerTree {
     }
 }
 
-/// What `triggerSpec` refuses, the workflows read from the bundled and
-/// user folders only, with the repo's modes laid over them.
+/// What `triggerSpec` refuses (`triggerwork::trigger_spec`): the
+/// workflows read from the bundled and user folders only, with the repo's
+/// modes laid over them.
 pub async fn trigger_spec_problem(
     bundled: &str,
     config_dir: &str,
     name: &str,
     repo: &Repo,
 ) -> Option<String> {
-    let (b, c) = (bundled.to_string(), config_dir.to_string());
-    let entries =
-        tokio::task::spawn_blocking(move || canopy_core::workflows::load_workflows(&b, &c, None))
-            .await
-            .unwrap_or_default();
-    let Some(base) = canopy_core::workflows::find_workflow(&entries, name).cloned() else {
-        return Some(format!("unknown workflow: {name}"));
-    };
-    let wf = if model::is_seed_repo_id(&repo.id) {
-        base
-    } else {
-        match canopy_core::workflows::read_flow_modes(&repo.path).await {
-            Ok(modes) => {
-                let (wf, warnings) = canopy_core::flowmodes::apply_modes(&base, &modes);
-                for w in warnings {
-                    eprintln!("workflows: {}: {w}", repo.name);
-                }
-                wf
-            }
-            Err(e) => return Some(e),
-        }
-    };
-    match model::trigger_plan(&wf) {
-        model::Plan::Refused(why) => Some(why),
-        _ => None,
-    }
+    crate::triggerwork::trigger_spec(bundled, config_dir, name, repo)
+        .await
+        .err()
 }
 
 /// The hub canopy-server runs: the scan for its repos, no runner or
