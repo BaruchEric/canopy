@@ -13,7 +13,8 @@
 //! - `/api/incubator/stages` says "stages off" (or "unisolated" with
 //!   `CANOPY_INCUBATOR_UNISOLATED=1`) with nothing waiting, while no stage
 //!   runner is set (`CANOPY_STAGE_SOCKET`), no sprout record is on disk and
-//!   no flows lock is there for another canopy to hold. Otherwise its
+//!   no flows lock is held by another canopy (this server takes its own at
+//!   its start, as a Bun server in its place would). Otherwise its
 //!   fields are the runner's hello and the keeper's live queue: 501.
 //! - `/api/landing` is the empty queue with the notices `landing/notices.json`
 //!   keeps, while nothing would bring a branch run back or start one: no
@@ -30,8 +31,9 @@
 //!   git, none caught preparing or merging, no unrecorded worktree on a
 //!   branch) and its follow pass would rebase none (no tree that follows a
 //!   base whose commit moved past `syncedTo`), with no tmux to hold shells
-//!   in them. With trees on record and a flows lock present it is 501, since
-//!   a canopy without the lock lists none.
+//!   in them. With trees on record and a flows lock another canopy holds it
+//!   is 501, since a canopy without the lock lists none. Wherever a route
+//!   here reads the lock, the one this server took is no lock at all.
 //! - `/api/health` is not here: every check is a live probe or a piece's own
 //!   report with its clock, and no subset is the Bun server's list, so it
 //!   stays 501 in the fallback.
@@ -82,11 +84,14 @@ async fn blocking<F: FnOnce() -> Answer + Send + 'static>(f: F) -> Answer {
 
 use crate::routes::has_json;
 
-/// Whether the flows lock is there: some canopy took it, and whether one
-/// still holds it is not this port's to tell, so whether a Bun server here
-/// would keep the records is not known.
-fn lock_present(config_dir: &str) -> bool {
-    Path::new(&join(config_dir, "flows/owner.lock")).exists()
+/// Whether the flows lock is there and not this server's: some other canopy
+/// took it, and whether one still holds it is not this port's to tell, so
+/// whether a Bun server here would keep the records is not known. A lock
+/// this server took at its start (`AppState::keep_flows`) is the one a Bun
+/// server in its place would have taken, so with it the keeper's answer is
+/// the Bun server's.
+fn lock_elsewhere(config_dir: &str) -> bool {
+    canopy_core::flowslock::held_elsewhere(config_dir)
 }
 
 /// `isSproutId`: `sp_` and twelve lowercase hex digits.
@@ -181,7 +186,7 @@ async fn incubator(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> 
 fn stages_answer(config_dir: &str, socket: Option<String>, unisolated: bool) -> Answer {
     if socket.is_some_and(|v| !v.is_empty())
         || sprout_records(config_dir)
-        || lock_present(config_dir)
+        || lock_elsewhere(config_dir)
     {
         return None;
     }
@@ -242,7 +247,7 @@ fn kept_notices(config_dir: &str) -> Option<Vec<Value>> {
     if notices.is_empty() {
         return Some(vec![]);
     }
-    if lock_present(config_dir) || notices.iter().any(|n| !n["at"].is_number()) {
+    if lock_elsewhere(config_dir) || notices.iter().any(|n| !n["at"].is_number()) {
         return None;
     }
     let at = |n: &Value| n["at"].as_f64().unwrap_or(0.0);
@@ -296,7 +301,7 @@ fn work_answer(config_dir: &str, repo: Option<String>, state: Option<String>) ->
         return None;
     }
     let items = read_work_items(&work_dir(config_dir)).ok()?;
-    if !items.is_empty() && lock_present(config_dir) {
+    if !items.is_empty() && lock_elsewhere(config_dir) {
         return None;
     }
     let none = WorkFacts::default();
@@ -472,7 +477,7 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
     let Some(on_disk) = on_disk else {
         return not_ported(method, uri).await;
     };
-    if !on_disk.is_empty() && (lock_present(&s.config_dir) || s.gates.tmux) {
+    if !on_disk.is_empty() && (lock_elsewhere(&s.config_dir) || s.gates.tmux) {
         return not_ported(method, uri).await;
     }
     let mut repos = vec![];

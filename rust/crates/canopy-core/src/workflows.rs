@@ -138,10 +138,9 @@ pub async fn show_at_head(repo: &str, path: &str) -> Option<String> {
     (r.code == 0).then_some(r.stdout)
 }
 
-/// `readFlowModes()`: the repo's `.canopy/workflows.json` at HEAD, the
-/// working tree's copy never read; empty when HEAD has none, and the
-/// file's refusal when it cannot be read.
-pub async fn read_flow_modes(repo_path: &str) -> Result<Value, crate::flowmodes::FlowModesError> {
+/// `readFlowModes()`: the repo's `.canopy/workflows.json` as HEAD holds it
+/// (`showAtHead`), as modes; no file is no modes, and a broken one is why.
+pub async fn read_flow_modes(repo_path: &str) -> Result<Value, String> {
     match show_at_head(repo_path, crate::flowmodes::FLOW_MODES_FILE).await {
         None => Ok(json!({})),
         Some(text) => crate::flowmodes::parse_flow_modes(&text),
@@ -193,7 +192,7 @@ mod tests {
         );
         commit("[]");
         assert_eq!(
-            read_flow_modes(&dir).await.unwrap_err().error,
+            read_flow_modes(&dir).await.unwrap_err(),
             ".canopy/workflows.json must be an object"
         );
     }

@@ -284,6 +284,22 @@ pub fn shell_handle(repo_name: &str, term_id: &str) -> String {
     format!("{}-{four}", if slug.is_empty() { "shell" } else { slug })
 }
 
+/// `takeTriggerSecrets()`: every `CANOPY_TRIGGER_` variable of `env` with a
+/// value that is not blank, trimmed. The TypeScript also deletes them from
+/// the server's env; canopy-server leaves its env alone (changing it is
+/// unsafe in Rust) and keeps them from shells instead (`terms.rs`).
+pub fn trigger_secrets(
+    env: impl IntoIterator<Item = (String, String)>,
+) -> std::collections::HashMap<String, String> {
+    env.into_iter()
+        .filter(|(k, _)| k.starts_with(TRIGGER_ENV_PREFIX))
+        .filter_map(|(k, v)| {
+            let v = crate::pathx::js_trim(&v);
+            (!v.is_empty()).then(|| (k, v.to_string()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,5 +553,22 @@ mod tests {
         assert!(js_number("12px").is_nan());
         assert!(js_number("-0x10").is_nan());
         assert_eq!(js_number(".5"), 0.5);
+    }
+
+    #[test]
+    fn takes_every_trigger_variable_out_of_the_env_and_leaves_the_rest() {
+        let env = [
+            ("CANOPY_TRIGGER_SHOP_SECRET", " s3cret "),
+            ("CANOPY_TRIGGER_EMPTY", ""),
+            ("PATH", "/bin"),
+            ("SENTRY_DSN", "x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let got = trigger_secrets(env);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got.get("CANOPY_TRIGGER_SHOP_SECRET").map(String::as_str),
+            Some("s3cret")
+        );
     }
 }

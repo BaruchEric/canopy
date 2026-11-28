@@ -4,7 +4,10 @@
 //! load (`routes.rs`, `settings_reads.rs` and `work_reads.rs` list them),
 //! the tree, `/api/about`, `/api/sources` and the `/api/events` stream with
 //! the devices on it (`presence.rs`). Quick notes are its own, writes and
-//! reminders included (`notes.rs`).
+//! reminders included (`notes.rs`), and so is the trigger engine
+//! (`triggers.rs`), which keeps its events once this server takes the
+//! flows lock after the bind, as the Bun server does, and lets go of it on
+//! SIGINT or SIGTERM.
 //! The rest of the API answers 501;
 //! docs/rust-port.md has the ledger.
 //!
@@ -25,6 +28,7 @@ mod routes;
 mod settings_reads;
 mod terms;
 mod tree;
+mod triggers;
 mod work_reads;
 
 use app::{AppState, Setup, about, read_config, rescan_every};
@@ -67,6 +71,21 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+/// Resolves on the first SIGINT or SIGTERM.
+async fn stopped() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut int), Ok(mut term)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+    }
 }
 
 #[tokio::main]
@@ -136,6 +155,21 @@ async fn main() -> std::process::ExitCode {
         &args.host,
         people,
     ));
+    // the records the last server left, only now that the port is ours: a
+    // second canopy that fails to bind must not take them
+    state.keep_flows().await;
+    // a stop signal lets go of the records the way the Bun server's stop
+    // does, then exits; a second signal, or a stop that hangs, exits at once
+    let stopping = state.clone();
+    tokio::spawn(async move {
+        stopped().await;
+        tokio::spawn(async {
+            stopped().await;
+            std::process::exit(0);
+        });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), stopping.stop()).await;
+        std::process::exit(0);
+    });
     let app = app::router(state, keeper, &args.web);
     if let Err(e) = axum::serve(
         listener,

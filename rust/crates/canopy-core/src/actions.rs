@@ -1,7 +1,8 @@
 //! The parts of `src/core/actions.ts` the flow engine reads: whether a
 //! workflow's precondition holds on a repo (`checkWhen`, which a fleet
 //! passes each repo through) and what a start refused for a busy checkout
-//! says (`busyWith`). The actions themselves, the prompts and the tool
+//! says (`busyWith`); the trigger engine's schedule `only` filter reads
+//! `checkWhen` too. The actions themselves, the prompts and the tool
 //! words are not ported yet.
 
 use crate::types::Repo;
@@ -9,7 +10,8 @@ use crate::types::Repo;
 /// `checkWhen()`: Ok when the repo meets the workflow's `when`, else why
 /// not. A repo that could not be read never does.
 pub fn check_when(repo: &Repo, when: &str) -> Result<(), String> {
-    if repo.error.is_some() {
+    // `if (repo.error)`: an empty error is no error
+    if repo.error.as_deref().is_some_and(|e| !e.is_empty()) {
         return Err("not a readable repo".into());
     }
     let st = repo.status.as_ref();

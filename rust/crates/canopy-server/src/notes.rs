@@ -17,13 +17,11 @@
 //! at a time, each on a fresh read, as `change()` chains them. Every change
 //! sends every stream `{"type":"notes","notes":[...]}`, the whole list.
 //!
-//! Reminders are delivered on the trigger engine's clock (`TICK_EVERY` in
-//! `src/server/triggers.ts`, 30 seconds, the first a period after the
-//! start), the one part of that engine ported: rules, events and the daily
-//! line do not run here. The Bun server delivers only while it holds the
-//! flows lock; canopy-server takes no lock and runs on a config dir of its
-//! own, so it delivers there. A server on the same dir that delivered first
-//! leaves nothing due, since each tick reads the file again.
+//! Reminders are delivered on the trigger engine's tick (`triggers.rs`,
+//! `TICK_EVERY`, 30 seconds, the first a period after the start), which
+//! calls `remind` while this server holds the flows lock, as the Bun
+//! server's does. A server on the same dir that delivered first leaves
+//! nothing due, since each tick reads the file again.
 //!
 //! Two differences, both outside what a note can hold in practice: a text
 //! cut at 600 UTF-16 units through a surrogate pair ends in U+FFFD here
@@ -47,15 +45,10 @@ use canopy_core::pathx::{join, js_trim};
 use canopy_core::types::now_ms;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::app::AppState;
-
-/// `TICK_EVERY` in triggers.ts: how often reminders are looked at.
-pub const TICK_EVERY: Duration = Duration::from_millis(30_000);
 
 type NowFn = dyn Fn() -> f64 + Send + Sync;
 type MintFn = dyn Fn() -> String + Send + Sync;
@@ -147,7 +140,7 @@ fn write_file(dir: &str, file: &str, notes: &[Value]) -> Result<(), String> {
 
 /// `repoAtPath` after the id: the repo at that path, or whose real path it
 /// is.
-fn repo_at(repos: &[RepoRef], r: &str) -> Option<String> {
+pub(crate) fn repo_at(repos: &[RepoRef], r: &str) -> Option<String> {
     let real = |p: &str| {
         std::fs::canonicalize(p)
             .ok()
@@ -212,7 +205,7 @@ impl Notes {
         }
     }
 
-    fn now(&self) -> f64 {
+    pub fn now(&self) -> f64 {
         (self.now)()
     }
 
@@ -482,24 +475,6 @@ impl Notes {
             Ok(v) => (200, v),
             Err(Fail::Refused(status, words)) => (status, json!({ "error": words })),
             Err(Fail::Broke(e)) => (500, json!({ "error": e })),
-        }
-    }
-}
-
-/// The reminders looked at every `every`, the first a period from now, as
-/// the trigger engine's `setInterval` does. The clock is set when this is
-/// called, not when the future first runs.
-pub fn remind_every(notes: Arc<Notes>, every: Duration) -> impl Future<Output = ()> + Send {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    async move {
-        loop {
-            tick.tick().await;
-            let now = notes.now();
-            // a failed write is logged and tried next tick
-            if let Err(e) = notes.remind(now).await {
-                eprintln!("triggers: the notes' reminders: {e}");
-            }
         }
     }
 }
