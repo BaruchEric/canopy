@@ -135,10 +135,17 @@ fn json_of<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-type Deliver = Box<dyn Fn(Value) + Send + Sync>;
+/// The run's JSON, and whether the change came inside a flow step's own
+/// start (`FlowRunner::start`), which the engine does not hear.
+type Deliver = Box<dyn Fn(Value, bool) + Send + Sync>;
+
+thread_local! {
+    /// set while the engine's start of a step's run is inside the runner
+    static IN_STEP_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 struct FeedInner {
-    queue: Mutex<VecDeque<Value>>,
+    queue: Mutex<VecDeque<(Value, bool)>>,
     /// held while runs are handed over, so they go in the order they came
     draining: Mutex<()>,
     deliver: Deliver,
@@ -153,7 +160,10 @@ struct FeedInner {
 /// the engine something from outside it (a route, a test) calls `drain`
 /// first, so the engine has heard every change made before, as the
 /// TypeScript's would have: a step's run that ended just before a stop is
-/// then waited for, not taken as gone.
+/// then waited for, not taken as gone. A change made inside the engine's
+/// own start of a step's run is handed over marked (`deliver`'s second
+/// argument): the TypeScript's engine hears it before the step holds the
+/// run's id, so it does nothing with it, and neither must this one.
 #[derive(Clone)]
 pub struct RunFeed {
     inner: Arc<FeedInner>,
@@ -161,7 +171,7 @@ pub struct RunFeed {
 
 impl RunFeed {
     /// Made inside a tokio runtime.
-    pub fn new(deliver: impl Fn(Value) + Send + Sync + 'static) -> RunFeed {
+    pub fn new(deliver: impl Fn(Value, bool) + Send + Sync + 'static) -> RunFeed {
         RunFeed {
             inner: Arc::new(FeedInner {
                 queue: Mutex::new(VecDeque::new()),
@@ -178,7 +188,7 @@ impl RunFeed {
             .queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push_back(json_of(run));
+            .push_back((json_of(run), IN_STEP_START.with(std::cell::Cell::get)));
         let me = self.clone();
         self.inner.rt.spawn(async move { me.drain() });
     }
@@ -199,7 +209,7 @@ impl RunFeed {
                 .unwrap_or_else(|e| e.into_inner())
                 .pop_front();
             match next {
-                Some(v) => (self.inner.deliver)(v),
+                Some((v, inside)) => (self.inner.deliver)(v, inside),
                 None => break,
             }
         }
@@ -229,9 +239,13 @@ impl FlowRunner for Runner {
         let mut args = StartArgs::new(repo.clone(), action, spec_of(spec), note, agent.clone());
         args.branch = branch;
         args.extras = extras_of(extras);
-        Runner::start(self, args)
-            .map(|run| json_of(&run))
-            .map_err(|e| refusal_of(&e))
+        // the TypeScript's runner tells the flows of the new run's first
+        // state inside this call, before the step holds its id, which the
+        // engine does not hear; the feed marks those changes so
+        IN_STEP_START.with(|s| s.set(true));
+        let started = Runner::start(self, args);
+        IN_STEP_START.with(|s| s.set(false));
+        started.map(|run| json_of(&run)).map_err(|e| refusal_of(&e))
     }
 
     fn get(&self, id: &str) -> Option<Value> {

@@ -527,8 +527,10 @@ impl FlowsHub {
         let _ = slot.set(flows.clone());
         let to_flows = slot.clone();
         let to_triggers = s.triggers.clone();
-        let feed = RunFeed::new(move |run: Value| {
-            if let Some(f) = to_flows.get() {
+        let feed = RunFeed::new(move |run: Value, inside_start: bool| {
+            if let Some(f) = to_flows.get()
+                && !inside_start
+            {
                 f.on_run(&run);
             }
             to_triggers.on_run(&run);
@@ -943,11 +945,14 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// `req.json()` unchecked: a body that is not JSON is Bun's 500.
+/// `req.json()` unchecked. A body that is not JSON is Bun's 500 in
+/// JavaScriptCore's words, which are not copied: 501.
 fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
     match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
         Ok(Some(v)) => Ok(v),
-        Ok(None) => Err(Box::new(refuse(500, "Failed to parse JSON"))),
+        Ok(None) => Err(Box::new(part_refusal(
+            "a body that is not JSON (JavaScriptCore's words)",
+        ))),
         Err(_) => Err(Box::new(part_refusal("a body serde cannot hold"))),
     }
 }
@@ -1109,7 +1114,9 @@ async fn fleet_route(
                 hub.flows.when_started(Some(f)).await;
             }
         }
-        return Json(Value::Object(again)).into_response();
+        let id = again.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let now = hub.flows.get_fleet(&id).unwrap_or(again);
+        return Json(Value::Object(now)).into_response();
     }
     let all = s.result.read().await.repos.clone();
     let repos: Vec<Repo> = ids
@@ -1202,7 +1209,10 @@ async fn fleet_route(
             hub.flows.when_started(Some(f)).await;
         }
     }
-    (StatusCode::CREATED, Json(Value::Object(fleet))).into_response()
+    // the TypeScript answers its live fleet once its starts are made
+    let id = fleet.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let now = hub.flows.get_fleet(&id).unwrap_or(fleet);
+    (StatusCode::CREATED, Json(Value::Object(now))).into_response()
 }
 
 /// `POST /api/fleet/stop`.
@@ -1337,10 +1347,11 @@ async fn start_route(
     };
     match hub.flows.start(repo, modes, &note, agent, opts) {
         Ok(flow) => {
+            // the TypeScript answers its live flow once its start is made
             let id = flow.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             hub.flows.when_started(Some(&id)).await;
-            hub.feed.drain();
-            (StatusCode::CREATED, Json(Value::Object(flow))).into_response()
+            let now = hub.flows.get(&id).unwrap_or(flow);
+            (StatusCode::CREATED, Json(Value::Object(now))).into_response()
         }
         Err(e) => refuse(400, e),
     }

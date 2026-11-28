@@ -237,8 +237,10 @@ fn setup_with(release: bool, logged: Option<String>) -> Setup {
     let drivers: Drivers = Arc::default();
     let slot: Arc<OnceLock<Flows>> = Arc::new(OnceLock::new());
     let feed_slot = slot.clone();
-    let feed = RunFeed::new(move |run: Value| {
-        if let Some(f) = feed_slot.get() {
+    let feed = RunFeed::new(move |run: Value, inside: bool| {
+        if let Some(f) = feed_slot.get()
+            && !inside
+        {
             f.on_run(&run);
         }
     });
