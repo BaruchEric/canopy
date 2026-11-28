@@ -760,7 +760,9 @@ mod tests {
         );
         assert_eq!(parse_answer(&json!({"kind": "approve"})), None);
         assert_eq!(
-            parse_answer(&json!({"kind": "allow", "remember": {"rule": " Bash(ls) ", "scope": "repo"}})),
+            parse_answer(
+                &json!({"kind": "allow", "remember": {"rule": " Bash(ls) ", "scope": "repo"}})
+            ),
             Some(RunAnswer::Allow {
                 remember: Some(RememberAsk {
                     rule: "Bash(ls)".into(),

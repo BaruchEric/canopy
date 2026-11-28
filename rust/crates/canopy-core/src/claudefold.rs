@@ -82,7 +82,11 @@ pub fn claude_accounting(m: &Map<String, Value>) -> Accounting {
         if !model.is_empty() && !models.contains(&model) {
             models.push(model);
         }
-        if let Some(p) = raw.get("provider").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        if let Some(p) = raw
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+        {
             let p = if p == "firstParty" { "anthropic" } else { p }.to_string();
             if !providers.contains(&p) {
                 providers.push(p);
@@ -252,7 +256,12 @@ pub struct FoldOpts {
 }
 
 /// `foldClaude`: folds one message into the run through `out`.
-pub fn fold_claude(state: &mut ClaudeFold, m: &Map<String, Value>, out: &mut dyn FoldOut, opts: FoldOpts) {
+pub fn fold_claude(
+    state: &mut ClaudeFold,
+    m: &Map<String, Value>,
+    out: &mut dyn FoldOut,
+    opts: FoldOpts,
+) {
     let kind = str_at(m, "type");
     if kind == "system" {
         if str_at(m, "subtype") == "init" {
@@ -304,7 +313,8 @@ pub fn fold_claude(state: &mut ClaudeFold, m: &Map<String, Value>, out: &mut dyn
                         .cloned()
                         .unwrap_or_default();
                     let name = str_at(block, "name").to_string();
-                    let (paths, touches_unknown) = tool_paths(&name, &input, &state.cwd, &state.home);
+                    let (paths, touches_unknown) =
+                        tool_paths(&name, &input, &state.cwd, &state.home);
                     let tool = RunTool {
                         title: describe_tool(&name, &input, Some(&state.cwd)),
                         name: name.clone(),
@@ -335,8 +345,11 @@ pub fn fold_claude(state: &mut ClaudeFold, m: &Map<String, Value>, out: &mut dyn
                         && !is_error
                     {
                         if name == "TaskCreate" {
-                            state.todos =
-                                todo_created(&state.todos, &input, &result_text(block.get("content")));
+                            state.todos = todo_created(
+                                &state.todos,
+                                &input,
+                                &result_text(block.get("content")),
+                            );
                         } else if name == "TaskUpdate" {
                             state.todos = todo_updated(&state.todos, &input);
                         }

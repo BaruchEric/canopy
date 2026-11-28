@@ -38,8 +38,8 @@
 
 use crate::capacity::{Heard, RateLimitInfo, is_limit_text};
 use crate::runtypes::{
-    Env, NewStep, PermissionAsk, PromptInput, ProposalState, Run, RunAnswer, RunLimited,
-    RunPrompt, RunResult, RunStatus, RunStep, RunTodo, StepKind, ToolStatus, WireDir, env_over,
+    Env, NewStep, PermissionAsk, PromptInput, ProposalState, Run, RunAnswer, RunLimited, RunPrompt,
+    RunResult, RunStatus, RunStep, RunTodo, StepKind, ToolStatus, WireDir, env_over,
 };
 use crate::shellwords::EDIT_TOOLS;
 use crate::term::{stage_env, work_env};
@@ -353,7 +353,9 @@ pub fn exit_outcome(
     };
     (
         RunStatus::Failed,
-        Some(format!("{label} exited (code {code}) without a result{more}")),
+        Some(format!(
+            "{label} exited (code {code}) without a result{more}"
+        )),
     )
 }
 
@@ -939,7 +941,8 @@ impl RunCtx {
 
     /// `rateLimit`: only a refusal names the reset the limit waits on.
     pub fn rate_limit(&self, info: &RateLimitInfo) {
-        self.lock().refused = (info.status == "rejected").then(|| (info.resets_at, info.window.clone()));
+        self.lock().refused =
+            (info.status == "rejected").then(|| (info.resets_at, info.window.clone()));
     }
 
     /// `windows`: the harness's own count of the plan's windows.

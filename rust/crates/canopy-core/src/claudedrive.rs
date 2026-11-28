@@ -27,11 +27,11 @@ use crate::driver::{
     BoxFut, DriveExit, DriveSpec, DriverCaps, Proc, RunCtx, RunDriver, SpawnFn, plain_spawn,
     spawn_env,
 };
-use crate::runtypes::{
-    Env, NewStep, PermissionAsk, PromptInput, RunAnswer, RunQuestion, RunQuestionOption,
-    RunResult, RunStatus, RunTodo, ToolStatus, WireDir,
-};
 use crate::runtools::{CANOPY_TOOL_RULE, mcp_rule};
+use crate::runtypes::{
+    Env, NewStep, PermissionAsk, PromptInput, RunAnswer, RunQuestion, RunQuestionOption, RunResult,
+    RunStatus, RunTodo, ToolStatus, WireDir,
+};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -123,7 +123,12 @@ pub fn permission_ask(tool: &str, input: &Map<String, Value>, cwd: &str) -> Perm
 }
 
 /// `permissionAsk` with the home folder given.
-pub fn permission_ask_from(tool: &str, input: &Map<String, Value>, cwd: &str, home: &str) -> PermissionAsk {
+pub fn permission_ask_from(
+    tool: &str,
+    input: &Map<String, Value>,
+    cwd: &str,
+    home: &str,
+) -> PermissionAsk {
     let words = match str_at(input, "description") {
         "" => str_at(input, "reason"),
         d => d,
@@ -151,7 +156,11 @@ pub fn permission_ask_from(tool: &str, input: &Map<String, Value>, cwd: &str, ho
 }
 
 /// `toolPaths` from this machine's home folder.
-pub fn tool_paths(tool: &str, input: &Map<String, Value>, cwd: &str) -> (Option<Vec<String>>, bool) {
+pub fn tool_paths(
+    tool: &str,
+    input: &Map<String, Value>,
+    cwd: &str,
+) -> (Option<Vec<String>>, bool) {
     crate::claudefold::tool_paths(tool, input, cwd, &home())
 }
 
@@ -537,7 +546,10 @@ impl Shared {
             b
         };
         if auto {
-            match self.request("set_permission_mode", mode("bypassPermissions")).await {
+            match self
+                .request("set_permission_mode", mode("bypassPermissions"))
+                .await
+            {
                 Ok(_) => return,
                 Err(e) => say(
                     self,
@@ -545,7 +557,10 @@ impl Shared {
                 ),
             }
         }
-        if let Err(e) = self.request("set_permission_mode", mode("acceptEdits")).await {
+        if let Err(e) = self
+            .request("set_permission_mode", mode("acceptEdits"))
+            .await
+        {
             say(
                 self,
                 format!("could not switch to acceptEdits ({e}); every edit will ask"),
@@ -625,7 +640,10 @@ impl Shared {
     fn control(self: &Arc<Self>, st: &mut St, m: &Map<String, Value>) {
         let request_id = str_at(m, "request_id").to_string();
         let empty = Map::new();
-        let request = m.get("request").and_then(Value::as_object).unwrap_or(&empty);
+        let request = m
+            .get("request")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
         if str_at(request, "subtype") != "can_use_tool" {
             send(
                 st,
@@ -709,7 +727,9 @@ impl Shared {
                     RunAnswer::Allow { .. } | RunAnswer::AllowAll => (allow(&input), None),
                     RunAnswer::Deny { message: Some(m) } if !m.is_empty() => (deny(&m), None),
                     _ => (
-                        deny("The user declined this in canopy. Do not retry it; continue without it, or stop and explain what is left."),
+                        deny(
+                            "The user declined this in canopy. Do not retry it; continue without it, or stop and explain what is left.",
+                        ),
                         None,
                     ),
                 },
@@ -762,7 +782,10 @@ impl Shared {
         }
         if kind == "control_response" {
             let empty = Map::new();
-            let r = m.get("response").and_then(Value::as_object).unwrap_or(&empty);
+            let r = m
+                .get("response")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
             if let Some(tx) = st.asked.remove(str_at(r, "request_id")) {
                 let reply = if str_at(r, "subtype") == "success" {
                     Ok(r.get("response")
@@ -867,7 +890,10 @@ impl Shared {
             c
         } else {
             let bin = self.lock().bin.clone();
-            vec![bin.or_else(claude_binary).unwrap_or_else(|| "claude".into())]
+            vec![
+                bin.or_else(claude_binary)
+                    .unwrap_or_else(|| "claude".into()),
+            ]
         };
         let mut agent = ctx.agent.clone();
         if let Some(m) = agent.as_object_mut() {
@@ -881,7 +907,13 @@ impl Shared {
             .base_env
             .clone()
             .unwrap_or_else(|| std::env::vars().collect());
-        let env = spawn_env(&ctx.env, ctx.stage, ctx.spawn.is_some(), ctx.pass.as_ref(), &base);
+        let env = spawn_env(
+            &ctx.env,
+            ctx.stage,
+            ctx.spawn.is_some(),
+            ctx.pass.as_ref(),
+            &base,
+        );
         let spawn: SpawnFn = ctx
             .spawn
             .clone()
@@ -1119,7 +1151,8 @@ impl RunDriver for ClaudeDriver {
         let bin = claude_binary();
         let missing = bin.is_none();
         self.me.lock().bin = bin;
-        missing.then(|| "the claude CLI is not on PATH; install Claude Code and sign in first".into())
+        missing
+            .then(|| "the claude CLI is not on PATH; install Claude Code and sign in first".into())
     }
 
     fn start(&self, ctx: Arc<RunCtx>, message: String) {

@@ -66,9 +66,15 @@ fn make(
             remember,
         },
         RunCtxHooks {
-            emit: Some(Arc::new(move |r: &Run| e.lock().unwrap().push(r.status.word().into()))),
-            ended: Some(Arc::new(move |r: &Run| d.lock().unwrap().push(r.status.word().into()))),
-            heard: Some(Arc::new(move |r: &Run, x: &Heard| h.lock().unwrap().push((r.id.clone(), *x)))),
+            emit: Some(Arc::new(move |r: &Run| {
+                e.lock().unwrap().push(r.status.word().into())
+            })),
+            ended: Some(Arc::new(move |r: &Run| {
+                d.lock().unwrap().push(r.status.word().into())
+            })),
+            heard: Some(Arc::new(move |r: &Run, x: &Heard| {
+                h.lock().unwrap().push((r.id.clone(), *x))
+            })),
             exited: None,
         },
     );
@@ -263,8 +269,10 @@ fn the_harnesss_own_count_of_its_windows_goes_to_the_runner_with_the_run_and_cha
 #[test]
 fn a_chats_limited_reply_goes_idle_with_a_note_a_second_in_a_row_fails_the_run() {
     let m = make(true, spec(), None, false, false);
-    m.ctx
-        .result(result("", 1.0), Some("usage limit reached\ntry later".into()));
+    m.ctx.result(
+        result("", 1.0),
+        Some("usage limit reached\ntry later".into()),
+    );
     let run = m.ctx.run();
     assert_eq!(run.status, RunStatus::Idle);
     assert_eq!(
@@ -389,7 +397,11 @@ async fn the_oldest_prompt_shows_answering_it_shows_the_next_then_the_run_works_
         m.ctx.answer("p2", RunAnswer::allow()),
         Err(AnswerError::NotWaiting)
     );
-    assert!(AnswerError::NotWaiting.to_string().contains("no longer waiting"));
+    assert!(
+        AnswerError::NotWaiting
+            .to_string()
+            .contains("no longer waiting")
+    );
 }
 
 #[tokio::test]
@@ -445,9 +457,12 @@ async fn allow_all_lets_the_queued_permissions_and_every_later_one_through() {
     assert!(matches!(prompt.ask, PromptInput::Question { .. }));
     let answers = json!({"q": "yes"}).as_object().unwrap().clone();
     m.ctx
-        .answer(&prompt.id, RunAnswer::Answers {
-            answers: answers.clone(),
-        })
+        .answer(
+            &prompt.id,
+            RunAnswer::Answers {
+                answers: answers.clone(),
+            },
+        )
         .unwrap();
     assert_eq!(q.await, RunAnswer::Answers { answers });
     let before = m.ctx.run().steps.len();
@@ -506,7 +521,10 @@ impl RememberHook for Rules {
         rules
             .iter()
             .find(|rule| {
-                if let Some(inner) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(":*)")) {
+                if let Some(inner) = rule
+                    .strip_prefix("Bash(")
+                    .and_then(|r| r.strip_suffix(":*)"))
+                {
                     let ApprovalFacts::Command {
                         command: Some(c), ..
                     } = facts
@@ -518,7 +536,8 @@ impl RememberHook for Rules {
                         && !c.contains(';')
                         && (c == inner || c.starts_with(&format!("{inner} ")))
                 } else {
-                    p.tool == **rule && (p.tool != "Bash" || matches!(facts, ApprovalFacts::Command { .. }))
+                    p.tool == **rule
+                        && (p.tool != "Bash" || matches!(facts, ApprovalFacts::Command { .. }))
                 }
             })
             .cloned()
@@ -578,7 +597,9 @@ async fn a_chain_waits_under_a_prefix_rule_and_passes_under_a_bare_bash() {
     let (h2, _) = hook(&["Bash"], true);
     let m2 = make(false, spec(), Some(h2), false, false);
     assert_eq!(
-        m2.ctx.ask(sh("git status && rm -rf x", None), "0", None).await,
+        m2.ctx
+            .ask(sh("git status && rm -rf x", None), "0", None)
+            .await,
         RunAnswer::allow()
     );
 }
@@ -950,7 +971,9 @@ async fn an_answer_must_fit_its_prompt_approve_is_for_a_plan_alone_and_a_plan_ta
     assert!(notes(&m.ctx).is_empty());
     m.ctx.answer("p1", RunAnswer::allow()).unwrap();
     assert_eq!(p.await, RunAnswer::allow());
-    m.ctx.answer("p2", RunAnswer::Approve { auto: true }).unwrap();
+    m.ctx
+        .answer("p2", RunAnswer::Approve { auto: true })
+        .unwrap();
     assert_eq!(q.await, RunAnswer::Approve { auto: false });
     assert_eq!(
         notes(&m.ctx),
@@ -983,7 +1006,9 @@ async fn the_proposals_settle_state_is_kept_on_the_run_past_the_step_cap() {
         None,
     );
     let id = m.ctx.run().prompt.unwrap().id;
-    m.ctx.answer(&id, RunAnswer::Approve { auto: false }).unwrap();
+    m.ctx
+        .answer(&id, RunAnswer::Approve { auto: false })
+        .unwrap();
     asked.await;
     assert_eq!(m.ctx.run().proposal_state, Some(ProposalState::Approved));
     for i in 0..STEP_CAP + 5 {
@@ -1024,7 +1049,9 @@ async fn a_revised_proposal_starts_waiting_again_under_its_own_text() {
         None,
     );
     let id = m.ctx.run().prompt.unwrap().id;
-    m.ctx.answer(&id, RunAnswer::Approve { auto: true }).unwrap();
+    m.ctx
+        .answer(&id, RunAnswer::Approve { auto: true })
+        .unwrap();
     second.await;
     assert_eq!(
         m.ctx.run().proposal_state,
