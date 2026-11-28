@@ -2,11 +2,11 @@
 //! docs/rust-port.md for what is ported and what is not yet). No HTTP here;
 //! the server and the CLI crates sit on top.
 
+pub mod actions;
 pub mod agent;
 pub mod archify;
 pub mod backendid;
 pub mod backends;
-pub mod actions;
 pub mod branchtrees;
 pub mod capacity;
 pub mod cards;
@@ -19,6 +19,7 @@ pub mod cron;
 pub mod diagnosis;
 pub mod exec;
 pub mod explain;
+pub mod export;
 pub mod floorplan;
 pub mod flowgraph;
 pub mod flowmodes;
@@ -47,10 +48,10 @@ pub mod people;
 pub mod pr;
 pub mod procs;
 pub mod ranger;
+pub mod redact;
 pub mod remote;
 pub mod repohealth;
 pub mod retro;
-pub mod redact;
 pub mod route;
 pub mod runerror;
 pub mod runlog;
