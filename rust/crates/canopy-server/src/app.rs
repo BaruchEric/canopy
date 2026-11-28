@@ -80,6 +80,9 @@ pub struct AppState {
     pub health: std::sync::OnceLock<Arc<crate::selfcheck::HealthServer>>,
     pub capacity: std::sync::OnceLock<Arc<crate::capacity::CapacityHub>>,
     pub shells: std::sync::OnceLock<Arc<crate::terms::Terms>>,
+    /// the landing queue (`landing.rs`), which keeps its records where
+    /// `not_kept_why` finds nothing in the way
+    pub landing: Arc<crate::landing::LandingHub>,
 }
 
 /// The config as the Bun server reads it.
@@ -182,6 +185,12 @@ impl AppState {
             events.clone(),
         );
         tokio::spawn(tick_every(triggers.clone(), tick));
+        let landing = crate::landing::new_hub(
+            &s.config_dir,
+            result.clone(),
+            events.clone(),
+            s.gates.evaluator,
+        );
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
@@ -201,6 +210,7 @@ impl AppState {
             health: std::sync::OnceLock::new(),
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
+            landing,
         })
     }
 
@@ -446,6 +456,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(first_load())
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
+        .merge(crate::landing::routes())
         .merge(crate::notes::routes())
         .merge(crate::triggers::routes())
         .merge(crate::terms::routes(&state, &keeper))

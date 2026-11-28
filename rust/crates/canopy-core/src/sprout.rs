@@ -505,5 +505,83 @@ pub fn phase_refusal(p: &Pick) -> Option<String> {
     }
 }
 
+/// `handOffFlag()`: why a path a hand-off flags is one a person should
+/// look at (CI, deploy, package manager or git hook config), or None. The
+/// review rules count these among canopy's own sensitive paths.
+pub fn hand_off_flag(path: &str) -> Option<&'static str> {
+    let low = path.to_lowercase();
+    let parts: Vec<&str> = low.split('/').collect();
+    let base = parts.last().copied().unwrap_or("");
+    if parts.first() == Some(&".github") {
+        return Some("GitHub Actions or repo settings");
+    }
+    let ci_dirs = [
+        ".circleci",
+        ".buildkite",
+        ".gitlab",
+        ".woodpecker",
+        ".drone",
+    ];
+    if parts.iter().any(|x| ci_dirs.contains(x)) {
+        return Some("CI config");
+    }
+    let ci_files = [
+        ".gitlab-ci.yml",
+        ".travis.yml",
+        "azure-pipelines.yml",
+        "bitbucket-pipelines.yml",
+        "jenkinsfile",
+        ".drone.yml",
+        "cloudbuild.yaml",
+        "cloudbuild.yml",
+        "buildspec.yml",
+    ];
+    if ci_files.contains(&base) {
+        return Some("CI config");
+    }
+    if parts.iter().any(|x| *x == ".vercel" || *x == ".netlify") {
+        return Some("deploy config");
+    }
+    let deploy_files = [
+        "vercel.json",
+        "now.json",
+        "netlify.toml",
+        "firebase.json",
+        ".firebaserc",
+        "fly.toml",
+        "render.yaml",
+        "railway.json",
+        "railway.toml",
+        "app.yaml",
+        "procfile",
+        "amplify.yml",
+        "wrangler.toml",
+        "wrangler.json",
+        "wrangler.jsonc",
+    ];
+    if deploy_files.contains(&base) {
+        return Some("deploy config");
+    }
+    static COMPOSE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(docker-)?compose(\.[A-Za-z0-9_-]+)?\.ya?ml$").unwrap());
+    if base.starts_with("dockerfile") || COMPOSE.is_match(base) {
+        return Some("deploy config");
+    }
+    let hooks = [
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+        "lefthook.yaml",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        "bunfig.toml",
+        ".pnpmfile.cjs",
+    ];
+    if parts.first() == Some(&".husky") || hooks.contains(&base) {
+        return Some("package manager or git hook config");
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests;

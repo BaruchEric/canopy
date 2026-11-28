@@ -24,12 +24,14 @@ mod gated;
 mod harnesses;
 mod health;
 mod healthstore;
+mod landing;
 mod notes;
 mod people;
 mod presence;
 mod pty;
 mod repohealth;
 mod routes;
+mod scenarios;
 mod selfcheck;
 mod settings_reads;
 mod terms;
@@ -164,6 +166,12 @@ async fn main() -> std::process::ExitCode {
     // the records the last server left, only now that the port is ours: a
     // second canopy that fails to bind must not take them
     state.keep_flows().await;
+    // the landing records, only now that the port is ours and the flows
+    // lock this server takes is taken, since another canopy's keeps them
+    tokio::spawn(landing::keep_records(
+        state.landing.clone(),
+        state.config_dir.clone(),
+    ));
     // a stop signal lets go of the records the way the Bun server's stop
     // does, then exits; a second signal, or a stop that hangs, exits at once
     let stopping = state.clone();

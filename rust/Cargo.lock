@@ -285,6 +285,7 @@ dependencies = [
  "scrypt",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.2",
  "tempfile",
  "tokio",

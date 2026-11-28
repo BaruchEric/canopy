@@ -246,6 +246,45 @@ pub const INHERITED_ENV: [&str; 7] = [
 /// its start (`TRIGGER_ENV_PREFIX` in core/envnames.ts)
 pub const TRIGGER_ENV_PREFIX: &str = "CANOPY_TRIGGER_";
 
+/// `stageDrops()` in core/envnames.ts: what an incubator stage's process
+/// goes without: canopy's GitHub login, the ssh agent, the API to call
+/// canopy back, tailchan's handle and broker, and the private names.
+pub fn stage_drops(name: &str) -> bool {
+    const DROPPED: [&str; 9] = [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "SSH_AUTH_SOCK",
+        "CANOPY_API",
+    ];
+    // `/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/`
+    let pair = name.strip_prefix("GIT_CONFIG_").is_some_and(|rest| {
+        rest == "COUNT"
+            || ["KEY_", "VALUE_"].iter().any(|p| {
+                rest.strip_prefix(p)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    });
+    DROPPED.contains(&name) || PRIVATE_ENV.contains(&name) || pair || name.starts_with("TAILCHAN_")
+}
+
+/// `gateDrops()`: what a landing gate's process never gets: all a stage
+/// goes without, every `CANOPY_` setting of the server's own and its
+/// `NODE_ENV`.
+pub fn gate_drops(name: &str) -> bool {
+    stage_drops(name) || name.starts_with("CANOPY_") || name == "NODE_ENV"
+}
+
+/// `gateEnv(process.env)`: this process's environment without what a gate
+/// never gets.
+pub fn gate_env() -> Vec<(String, String)> {
+    std::env::vars().filter(|(k, _)| !gate_drops(k)).collect()
+}
+
 /// The pty's environment (`termEnv`): the base, told it is a color
 /// terminal, with canopy's own secrets left out.
 pub fn term_env(base: &[(String, String)]) -> Vec<(String, String)> {

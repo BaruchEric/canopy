@@ -432,4 +432,23 @@ mod tests {
             ["x\ty", "x\ny", "x y", "xay"]
         );
     }
+
+    #[test]
+    fn locale_compare_orders_ascii_as_bun_does() {
+        // what Bun printed for these, sorted with localeCompare
+        let mut ids = vec![
+            "a-b", "a_b", "a1", "a_1", "A1", "a1b", "aB", "ab", "Ab", "a.b", "a b", "a~b", "a0",
+            "a9", "az", "aZ", "-a", "_a", "0a", "Za", "za",
+        ];
+        ids.sort_by(|a, b| locale_cmp(a, b));
+        assert_eq!(
+            ids,
+            [
+                "_a", "-a", "0a", "a b", "a_1", "a_b", "a-b", "a.b", "a~b", "a0", "a1", "A1",
+                "a1b", "a9", "ab", "aB", "Ab", "az", "aZ", "za", "Za"
+            ]
+        );
+        assert_eq!(locale_cmp("a", "a"), Ordering::Equal);
+        assert_eq!(locale_cmp("ab", "a-c"), Ordering::Greater);
+    }
 }

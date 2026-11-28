@@ -10,7 +10,6 @@ use canopy_core::scan::{ScanOptions, launch_source, scan_source};
 use canopy_core::store::{harness_paths, paths_of, stored_sources};
 use canopy_core::types::{Repo, ScanResult, Source, SourcePlace, SourceState, now_ms};
 use serde_json::Value;
-use sha1::{Digest, Sha1};
 
 /// the kept worktrees' source id (`TREES_SOURCE` in core/treewords.ts)
 pub const TREES_SOURCE: &str = "trees";
@@ -27,17 +26,10 @@ pub fn trees_source(config_dir: &str) -> Source {
     }
 }
 
-/// A repo's folder name under a trees root: its basename and the first
-/// eight hex digits of its path's sha1 (`repoKey` in core/worktree.ts).
-pub fn repo_key(path: &str) -> String {
-    let hash = Sha1::digest(path.as_bytes());
-    let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    let b = basename(path);
-    format!("{}-{hex}", if b.is_empty() { "repo" } else { &b })
-}
-
-/// `localeCompare` for the ids canopy makes; the one copy is canopy-core's.
+/// `localeCompare` for the ids canopy makes, and a repo's folder name under
+/// a trees root; the one copy of each is canopy-core's.
 pub use canopy_core::pathx::locale_cmp;
+pub use canopy_core::worktree::repo_key;
 
 /// The kept trees' records, by repo path, as `trees.json` beside each
 /// local repo's trees holds them: only the slug and branch the cards are
