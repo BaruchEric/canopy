@@ -22,6 +22,7 @@ pub mod diagnosis;
 pub mod driver;
 pub mod exec;
 pub mod explain;
+pub mod export;
 pub mod floorplan;
 pub mod flowgraph;
 pub mod flowmodes;
