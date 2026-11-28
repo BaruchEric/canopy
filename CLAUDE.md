@@ -16,12 +16,21 @@ bun test src/core/git.test.ts -t "name"  # one test by name
 bun run build              # vite builds of ui/ and its service worker into dist/web
 cd rust && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings   # the Rust port
 bash scripts/rust-parity.sh [folder]   # canopy-rs against the TypeScript CLI, byte for byte
-bash scripts/rust-server-parity.sh     # canopy-server's first-load routes and quick notes against a scratch Bun server
+bash scripts/rust-server-parity.sh     # canopy-server's first-load routes, quick notes, health and capacity against a scratch Bun server
 bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fires, polls, stop, dismiss) on both servers, step by step
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
+bash scripts/rust-run-parity.sh        # runs on the stand-in claude, codex and agy through each server: answers, frames, run logs
+bash scripts/rust-landing-parity.sh    # the landing queue on scratch repos, then branch runs that land, go red and collide
+bash scripts/rust-flow-parity.sh       # flows on the stand-in claude through each server, a restart that brings one back included
 ```
 
-- The backend and CLI are being ported to Rust in `rust/` (docs/rust-port.md has the ledger and its rules). Bun still runs everything that ships, so a TypeScript change needs no Rust change in the same commit. When one turns a cargo test red (the git parsers, the push and pull messages, the scan walk, the tree's lines, the callers gate, the CLI's COMMANDS list, the words of `note`, `awake`, `issues`, `pr`, `scenarios`, `sweep`, `kit`, `loadouts`, `groups`, `work`, `land`, `floorplan`, `archify`, `diagnosis`, `understand`, `capacity`, `costs`, `plugins`, `people`, `clip`, `worktrees`, `fr`, `workflow`, `health`, `run`, `runs`, `auth`, `tenant`, `coordinator`, `mcp`, `secrets`, `new`, `incubator`, `ranger`, `library`, `helper`, `push` and `source`, the workflow parser, a first-load route's answer, notes, clips, cron lines, ranger records, gates files, work items, kept trees or screen layouts read back, a shell's routes or websocket frames), that is drift the port fixes, not the session that made it. canopy-rs reads `src/core/help.ts` when it builds, so a help change reaches both CLIs. `canopy-server` needs `CANOPY_CONFIG_DIR` and never takes port 7850.
+- The backend and CLI are being ported to Rust in `rust/` (docs/rust-port.md has the ledger and its rules). Bun still runs everything that ships, so a TypeScript change needs no Rust change in the same commit. When one turns a cargo test red, that is drift the port fixes, not the session that made it. The tests cover:
+  - git, the tree and the gate: the git parsers, the push and pull messages, the scan walk, the tree's lines, the callers gate;
+  - the CLI: the COMMANDS list and the words of `note`, `awake`, `issues`, `pr`, `scenarios`, `sweep`, `kit`, `loadouts`, `groups`, `work`, `land`, `floorplan`, `archify`, `diagnosis`, `understand`, `capacity`, `costs`, `plugins`, `people`, `clip`, `worktrees`, `fr`, `workflow`, `health`, `run`, `runs`, `auth`, `tenant` (register included), `coordinator`, `mcp`, `secrets` (recover included), `new`, `incubator`, `ranger`, `library`, `helper` and its loop, `push`, `source` (add and rm included), `peers`, `spec` and its drift;
+  - files read back or written: config.json as `saveConfig` writes it, the workflow parser, notes, clips, cron lines, ranger records, gates files, work items, kept trees, screen layouts, flow records, trigger events, landing records, run logs, `capacity.json` and the health history;
+  - the server: a first-load route's answer, a shell's routes or websocket frames, runs and their routes, the claude, codex and agy drivers' wire, flows, triggers, the landing queue, health, capacity and the work ledger.
+
+  canopy-rs reads `src/core/help.ts` when it builds, so a help change reaches both CLIs. `canopy-server` needs `CANOPY_CONFIG_DIR` and never takes port 7850.
 - All four gates (typecheck, lint, test, build) pass before work counts as done. The build matters: the server serves `dist/web`, so a stale build shows a stale UI. In a fresh worktree, build before test: three route tests (origin, callers-route, scope-route) read `dist/web/index.html` and fail with a 500 when it is missing.
 - Dev: `bun run dev` (API on :7850, restarts on change) plus `bun run dev:web` (Vite on :7851, proxying `/api` and `/library` to :7850).
 - Production locally: `bun run build && bun link`, then `canopy ui ~/dev`. On the Mac a launchd agent keeps a server on :7850.
