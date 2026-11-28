@@ -143,6 +143,39 @@ pub fn js_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
+/// `a.localeCompare(b)` close to Bun's ICU root collation: every character
+/// by its primary weight first (ASCII space and punctuation in ICU's own
+/// order, other symbols by code point, then digits, then letters with case
+/// folded), then, left to right, lower case ahead of upper, then code
+/// units. For ASCII this is ICU's order exactly (the test holds what Bun
+/// printed); a symbol or letter past ASCII is placed by code point within
+/// its class, where ICU interleaves them by script. Ids, branch names and
+/// repo names are what canopy compares this way.
+pub fn locale_cmp(a: &str, b: &str) -> Ordering {
+    const PUNCT: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    fn primary(c: char) -> (u8, u32) {
+        if let Some(i) = PUNCT.find(c) {
+            return (0, i as u32);
+        }
+        if c.is_ascii_digit() {
+            (2, c as u32)
+        } else if c.is_alphabetic() {
+            (3, c.to_lowercase().next().unwrap_or(c) as u32)
+        } else {
+            (1, c as u32)
+        }
+    }
+    a.chars()
+        .map(primary)
+        .cmp(b.chars().map(primary))
+        .then_with(|| {
+            a.chars()
+                .map(char::is_uppercase)
+                .cmp(b.chars().map(char::is_uppercase))
+        })
+        .then_with(|| a.cmp(b))
+}
+
 /// Sort and drop duplicates the way `[...new Set(xs)].sort()` does.
 pub fn js_sorted_unique(mut xs: Vec<String>) -> Vec<String> {
     xs.sort_by(|a, b| js_cmp(a, b));
@@ -284,5 +317,24 @@ mod tests {
             "two words and a line "
         );
         assert_eq!(js_squash_ws("a\u{85}b"), "a\u{85}b");
+    }
+
+    #[test]
+    fn locale_compare_orders_ascii_as_bun_does() {
+        // what Bun printed for these, sorted with localeCompare
+        let mut ids = vec![
+            "a-b", "a_b", "a1", "a_1", "A1", "a1b", "aB", "ab", "Ab", "a.b", "a b", "a~b", "a0",
+            "a9", "az", "aZ", "-a", "_a", "0a", "Za", "za",
+        ];
+        ids.sort_by(|a, b| locale_cmp(a, b));
+        assert_eq!(
+            ids,
+            [
+                "_a", "-a", "0a", "a b", "a_1", "a_b", "a-b", "a.b", "a~b", "a0", "a1", "A1",
+                "a1b", "a9", "ab", "aB", "Ab", "az", "aZ", "za", "Za"
+            ]
+        );
+        assert_eq!(locale_cmp("a", "a"), Ordering::Equal);
+        assert_eq!(locale_cmp("ab", "a-c"), Ordering::Greater);
     }
 }

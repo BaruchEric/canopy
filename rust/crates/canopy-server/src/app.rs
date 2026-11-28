@@ -55,7 +55,7 @@ pub struct AppState {
     pub hostname: String,
     pub config: Box<ConfigFn>,
     harnesses: Box<HarnessesFn>,
-    pub result: RwLock<ScanResult>,
+    pub result: Arc<RwLock<ScanResult>>,
     pub about: Value,
     /// every frame the `/api/events` streams send, as JSON text
     pub events: broadcast::Sender<String>,
@@ -68,6 +68,9 @@ pub struct AppState {
     pub presence: Presence,
     /// quick notes, whose reminders `start` sets on the trigger tick
     pub notes: Arc<Notes>,
+    /// the landing queue (`landing.rs`), which keeps its records where
+    /// `not_kept_why` finds nothing in the way
+    pub landing: Arc<crate::landing::LandingHub>,
 }
 
 /// The config as the Bun server reads it.
@@ -161,13 +164,20 @@ impl AppState {
         let (events, _) = broadcast::channel(64);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         tokio::spawn(remind_every(notes.clone(), tick));
+        let result = Arc::new(RwLock::new(result));
+        let landing = crate::landing::new_hub(
+            &s.config_dir,
+            result.clone(),
+            events.clone(),
+            s.gates.evaluator,
+        );
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
             hostname: hostname(),
             config: s.config,
             harnesses: s.harnesses,
-            result: RwLock::new(result),
+            result,
             about: s.about,
             events,
             people: s.people,
@@ -175,6 +185,7 @@ impl AppState {
             gates: s.gates,
             presence: Presence::default(),
             notes,
+            landing,
         })
     }
 
@@ -369,6 +380,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(first_load())
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
+        .merge(crate::landing::routes())
         .merge(crate::notes::routes())
         .merge(crate::terms::routes(&state, &keeper))
         .route("/api/{*rest}", axum::routing::any(gated::fallback))

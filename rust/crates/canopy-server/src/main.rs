@@ -17,11 +17,13 @@ mod app;
 mod gate;
 mod gated;
 mod harnesses;
+mod landing;
 mod notes;
 mod people;
 mod presence;
 mod pty;
 mod routes;
+mod scenarios;
 mod settings_reads;
 mod terms;
 mod tree;
@@ -131,6 +133,11 @@ async fn main() -> std::process::ExitCode {
         &args.host,
         listener.local_addr().map_or(args.port, |a| a.port()),
     );
+    // the landing records, only now that the port is ours
+    tokio::spawn(landing::keep_records(
+        state.landing.clone(),
+        state.config_dir.clone(),
+    ));
     let keeper = Arc::new(gate::Gatekeeper::from_env(
         canopy_auth::CallerBook::open_default(),
         &args.host,

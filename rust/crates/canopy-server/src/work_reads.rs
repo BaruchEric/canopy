@@ -15,13 +15,10 @@
 //!   runner is set (`CANOPY_STAGE_SOCKET`), no sprout record is on disk and
 //!   no flows lock is there for another canopy to hold. Otherwise its
 //!   fields are the runner's hello and the keeper's live queue: 501.
-//! - `/api/landing` is the empty queue with the notices `landing/notices.json`
-//!   keeps, while nothing would bring a branch run back or start one: no
-//!   landing run, queue or group record, no run worktree under `worktrees/`
-//!   (an orphan the keeper would look into with git), no flow record and no
-//!   trigger event queued. Collisions come from live runs, so there are none.
-//! - `/api/prs` is `[]` under the same quiet and with no `prs/` record; a
-//!   record's watch is read from GitHub on the keeper's loop.
+//! - `/api/prs` is `[]` while nothing would bring a branch run back or
+//!   start one (no landing run, queue or group record, no flow record and
+//!   no trigger event queued) and with no `prs/` record; a record's watch
+//!   is read from GitHub on the keeper's loop.
 //! - `/api/work` is the ledger under `work/` under the same quiet, where
 //!   every item's facts are empty: the items as stored, unless an open one
 //!   holds a state other than "open", which the keeper would rewrite.
@@ -36,8 +33,8 @@
 //!   report with its clock, and no subset is the Bun server's list, so it
 //!   stays 501 in the fallback.
 //!
-//! Every other method on these paths, and `/api/incubator/one`,
-//! `/api/landing/diff` and `/api/work/one`, answer 501.
+//! Every other method on these paths, and `/api/incubator/one` and
+//! `/api/work/one`, answer 501. The landing queue is `landing.rs`'s.
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -54,6 +51,7 @@ use canopy_core::retro::{offered, parse_improvements};
 use canopy_core::types::Repo;
 use canopy_core::work::{WORK_STATES, WorkFacts, state_of};
 use canopy_core::workstore::{read_work_items, work_dir};
+use canopy_core::worktree::rev_of;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -146,28 +144,6 @@ fn landing_records(config_dir: &str) -> bool {
         .any(|sub| has_json(&join(&join(config_dir, "landing"), sub)))
 }
 
-/// `isWarmName` (core/warm.ts): a warm slot's folder, `warm-<n>`.
-fn is_warm_name(name: &str) -> bool {
-    name.strip_prefix("warm-").is_some_and(|n| {
-        !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
-    })
-}
-
-/// Whether `listRunTreeDirs` finds a run's worktree under `worktrees/`.
-fn run_tree_dirs(config_dir: &str) -> bool {
-    let Ok(keys) = std::fs::read_dir(join(config_dir, "worktrees")) else {
-        return false;
-    };
-    keys.flatten().any(|k| {
-        std::fs::read_dir(k.path()).is_ok_and(|ids| {
-            ids.flatten().any(|id| {
-                !is_warm_name(&id.file_name().to_string_lossy())
-                    && std::fs::metadata(id.path()).is_ok_and(|m| m.is_dir())
-            })
-        })
-    })
-}
-
 /* ---------- the incubator ---------- */
 
 async fn incubator(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
@@ -217,64 +193,7 @@ async fn advice(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Res
     answer(a, method, uri).await
 }
 
-/* ---------- the landing queue and the PR watch ---------- */
-
-/// `MAX_NOTICES` (core/landing.ts)
-const MAX_NOTICES: usize = 50;
-
-/// The notices the keeper reads back (`adoptRecords`): those with an id,
-/// newest first, at most fifty. None where the Bun server's start would
-/// fail on the file (not JSON), where a notice has no number for its time
-/// (JavaScript's sort coerces it), or where a canopy without the lock
-/// would have read none.
-fn kept_notices(config_dir: &str) -> Option<Vec<Value>> {
-    let Ok(text) = jsjson::read_text(&join(config_dir, "landing/notices.json")) else {
-        return Some(vec![]);
-    };
-    let v = jsjson::parse(&text).ok()??;
-    let Some(list) = v.as_array() else {
-        return Some(vec![]);
-    };
-    let mut notices: Vec<&Value> = list
-        .iter()
-        .filter(|n| n.is_object() && n.get("id").is_some_and(Value::is_string))
-        .collect();
-    if notices.is_empty() {
-        return Some(vec![]);
-    }
-    if lock_present(config_dir) || notices.iter().any(|n| !n["at"].is_number()) {
-        return None;
-    }
-    let at = |n: &Value| n["at"].as_f64().unwrap_or(0.0);
-    notices.sort_by(|a, b| {
-        (at(b) - at(a))
-            .partial_cmp(&0.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    Some(
-        notices
-            .into_iter()
-            .take(MAX_NOTICES)
-            .map(jsjson::to_js)
-            .collect(),
-    )
-}
-
-fn landing_answer(config_dir: &str) -> Answer {
-    if !quiet(config_dir) || landing_records(config_dir) || run_tree_dirs(config_dir) {
-        return None;
-    }
-    let notices = kept_notices(config_dir)?;
-    Some(
-        json!({ "runs": [], "entries": [], "orphans": [], "notices": notices, "collisions": [], "groups": [] }),
-    )
-}
-
-async fn landing(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let dir = s.config_dir.clone();
-    let a = blocking(move || landing_answer(&dir)).await;
-    answer(a, method, uri).await
-}
+/* ---------- the PR watch ---------- */
 
 fn prs_answer(config_dir: &str) -> Answer {
     let quietly =
@@ -397,14 +316,6 @@ fn trees_on_disk(root: &str, repos: Vec<Repo>) -> Option<Vec<RepoTrees>> {
     Some(out)
 }
 
-/// `revOf()`: the commit a ref names, or None.
-async fn rev_of(path: &str, reference: &str) -> Option<String> {
-    let spec = format!("{reference}^{{commit}}");
-    let r = git(path, &["rev-parse", "-q", "--verify", &spec]).await;
-    let out = r.stdout.trim();
-    (r.code == 0 && !out.is_empty()).then(|| out.to_string())
-}
-
 /// Whether the keeper's adopt would take this repo's record as it stands,
 /// and its follow pass would leave every tree where it is.
 async fn settled(rt: &RepoTrees) -> bool {
@@ -511,7 +422,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/incubator", read(incubator))
         .route("/api/incubator/stages", read(stages))
         .route("/api/incubator/advice", read(advice))
-        .route("/api/landing", read(landing))
         .route("/api/prs", read(prs))
         .route("/api/work", read(work))
         .route("/api/trees", read(trees))
@@ -559,64 +469,6 @@ mod tests {
         put(&c, "incubator/sp_nothex/sprout.json", "{}");
         put(&c, "incubator/improvements.json", "{}");
         assert!(stages_answer(&c, None, false).is_some());
-    }
-
-    #[test]
-    fn the_landing_queue_is_empty_with_its_notices_only_while_nothing_brings_a_run_back() {
-        let (_t, c) = dir();
-        assert_eq!(
-            landing_answer(&c).unwrap().to_string(),
-            r#"{"runs":[],"entries":[],"orphans":[],"notices":[],"collisions":[],"groups":[]}"#
-        );
-        put(
-            &c,
-            "landing/notices.json",
-            r#"[{"id":"a","at":1.0,"text":"old"},{"id":"b","at":3,"text":"new"},{"at":2},"x",{"id":"c","at":2}]"#,
-        );
-        let notices = &landing_answer(&c).unwrap()["notices"];
-        assert_eq!(
-            notices.to_string(),
-            r#"[{"id":"b","at":3,"text":"new"},{"id":"c","at":2},{"id":"a","at":1,"text":"old"}]"#
-        );
-        // a warm slot is no orphan; a run's worktree is
-        put(&c, "worktrees/app-1234abcd/warm-1/f", "");
-        assert!(landing_answer(&c).is_some());
-        put(&c, "worktrees/app-1234abcd/run-1/f", "");
-        assert_eq!(landing_answer(&c), None);
-        for rel in [
-            "landing/runs/r.json",
-            "landing/queue/q.json",
-            "landing/groups/g.json",
-            "flows/f.json",
-        ] {
-            let (_u, c) = dir();
-            put(&c, rel, "{}");
-            assert_eq!(landing_answer(&c), None, "{rel}");
-        }
-        // a queued trigger event starts a run at the start; a stopped one does not
-        let (_u, c) = dir();
-        put(
-            &c,
-            "triggers/events.json",
-            r#"{"events":[{"id":"e","key":"k","status":"stopped"}]}"#,
-        );
-        assert!(landing_answer(&c).is_some());
-        put(
-            &c,
-            "triggers/events.json",
-            r#"{"events":[{"id":"e","key":"k","status":"queued"}]}"#,
-        );
-        assert_eq!(landing_answer(&c), None);
-        // a notices file that is not JSON fails the Bun server's start
-        let (_v, c) = dir();
-        put(&c, "landing/notices.json", "[");
-        assert_eq!(landing_answer(&c), None);
-        // with the lock there, a canopy without it reads no notices
-        put(&c, "landing/notices.json", r#"[{"id":"a","at":1}]"#);
-        put(&c, "flows/owner.lock", "{}");
-        assert_eq!(landing_answer(&c), None);
-        put(&c, "landing/notices.json", "[]");
-        assert!(landing_answer(&c).is_some());
     }
 
     #[test]
@@ -852,13 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn a_warm_slot_is_warm_and_a_number_is_whole() {
-        assert!(is_warm_name("warm-1"));
-        assert!(is_warm_name("warm-12"));
-        assert!(!is_warm_name("warm-0"));
-        assert!(!is_warm_name("warm-01"));
-        assert!(!is_warm_name("warm-"));
-        assert!(!is_warm_name("run-1"));
+    fn a_sprout_id_is_sp_and_twelve_lowercase_hex_digits() {
         assert!(is_sprout_id("sp_0123456789ab"));
         assert!(!is_sprout_id("sp_0123456789AB"));
     }

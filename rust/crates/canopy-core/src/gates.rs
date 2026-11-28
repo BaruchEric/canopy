@@ -157,6 +157,28 @@ pub fn read_gates(main_path: &str) -> Result<Value, GatesError> {
     })
 }
 
+/// `LOCKFILES`: the lockfiles whose change in a rebase runs `setup` again.
+pub const LOCKFILES: &[&str] = &[
+    "bun.lock",
+    "bun.lockb",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.lock",
+    "uv.lock",
+    "poetry.lock",
+    "Gemfile.lock",
+    "go.sum",
+];
+
+/// `touchesLockfile()`: whether any of the paths is a lockfile, at any
+/// depth.
+pub fn touches_lockfile<S: AsRef<str>>(paths: &[S]) -> bool {
+    paths
+        .iter()
+        .any(|p| LOCKFILES.contains(&p.as_ref().rsplit('/').next().unwrap_or("")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +322,12 @@ mod tests {
             read(&main).unwrap()["gates"],
             json!([{ "name": "test", "run": "bun test" }])
         );
+    }
+
+    #[test]
+    fn a_lockfile_at_any_depth() {
+        assert!(touches_lockfile(&["src/a.ts", "bun.lock"]));
+        assert!(touches_lockfile(&["web/package-lock.json"]));
+        assert!(!touches_lockfile(&["src/lock.ts"]));
     }
 }
