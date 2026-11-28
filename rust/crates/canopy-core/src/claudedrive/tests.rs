@@ -544,11 +544,13 @@ async fn approve_allows_first_then_sets_acceptedits() {
     assert_eq!(run.result.as_ref().unwrap().text, "approved");
     let log = d.sent();
     let mode_at = log.iter().position(|m| {
-        m.get("type").and_then(Value::as_str) == Some("control_request") && m["request"]["subtype"] == "set_permission_mode"
+        m.get("type").and_then(Value::as_str) == Some("control_request")
+            && m["request"]["subtype"] == "set_permission_mode"
     });
-    let allow_at = log
-        .iter()
-        .position(|m| m.get("type").and_then(Value::as_str) == Some("control_response") && m["response"]["request_id"] == "req-p1");
+    let allow_at = log.iter().position(|m| {
+        m.get("type").and_then(Value::as_str) == Some("control_response")
+            && m["response"]["request_id"] == "req-p1"
+    });
     assert!(mode_at.is_some() && allow_at.is_some());
     assert!(allow_at < mode_at);
     assert_eq!(modes_asked(&log), vec!["acceptEdits"]);
@@ -1869,9 +1871,10 @@ async fn an_interrupt_stops_a_chats_reply_it_waits_again_with_no_failure_said_an
             .is_some_and(|t| t.contains("Request interrupted"))
     }));
     assert!(
-        d.sent()
-            .iter()
-            .any(|m| m.get("type").and_then(Value::as_str) == Some("control_request") && m["request"]["subtype"] == "interrupt")
+        d.sent().iter().any(
+            |m| m.get("type").and_then(Value::as_str) == Some("control_request")
+                && m["request"]["subtype"] == "interrupt"
+        )
     );
     d.ctx.lock().run.status = RunStatus::Working;
     d.driver.say("again".into());
