@@ -1,7 +1,7 @@
 //! Agent routing as the config holds it (`src/core/route.ts`): profiles,
 //! per-role picks and repo overrides, each read field by field, and the
-//! shape `GET /api/agents` answers. The resolver (`resolveAgent`) is not
-//! ported yet.
+//! shape `GET /api/agents` answers, and the resolver (`resolveAgent`,
+//! `resolveClaude`, `roleTakes`, `roleRefusal`) a run's start reads.
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
