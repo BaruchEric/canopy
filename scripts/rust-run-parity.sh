@@ -2,20 +2,25 @@
 # Drives runs through a scratch Bun server and a scratch canopy-server side
 # by side and diffs what each did: every answer, the run frames each event
 # stream heard, the run log each wrote (run.json, the wire, index.json) and
-# what the stand-in claude was told (its argv and every line on its stdin).
-# Exits 1 when canopy-server did something other than what the Bun server
-# did; a step it answers 501 is listed and passes.
+# what each stand-in harness was told (its argv and every line on its
+# stdin). Exits 1 when canopy-server did something other than what the Bun
+# server did; a step it answers 501 is listed and passes.
 #
-# Each server gets a copy of one seeded config dir, the same scan root (one
-# git repo, app) and a PATH of a scratch bin folder, /usr/local/bin,
-# /usr/bin and /bin, where the scratch bin's `claude` runs
+# Each server gets a copy of one seeded config dir, the same scan root
+# (three git repos: app on claude, and cx and ag, which the config routes to
+# codex and Antigravity) and a PATH of a scratch bin folder,
+# /usr/local/bin, /usr/bin and /bin. The scratch bin's `claude` runs
 # src/core/testdata/fake-claude.ts under bun, in the FAKE_CLAUDE_MODE the
-# file `mode` names at the moment it starts, logging to the server's own
-# FAKE_CLAUDE_LOG. The script checks that `which -a` finds only that
-# claude, and no codex or agy, before either server starts. Both run under
-# env -i with a scratch HOME, no tmux and no broker, on free ports; neither
-# touches ~/.config/canopy or port 7850. The stand-in refuses the namer's
-# call (its --no-session-persistence), so no run takes a model's name.
+# file `mode` names at the moment it starts; its `codex` and `agy` run
+# fake-codex-app-server.ts and fake-agy-acp.ts on the scenario the files
+# `codex-mode` and `agy-mode` name, and exit 1 outside a run (CANOPY_RUN
+# unset), so a capacity read finds nothing. Each logs to the server's own
+# FAKE_CLAUDE_LOG, FAKE_CODEX_LOG or FAKE_AGY_LOG. The script checks that
+# `which -a` finds only those three before either server starts. Both run
+# under env -i with a scratch HOME and CODEX_HOME, no tmux and no broker, on
+# free ports; neither touches ~/.config/canopy, ~/.codex or port 7850. The
+# stand-in claude refuses the namer's call (its --no-session-persistence),
+# so no run takes a model's name.
 #
 # The same steps run on the Bun server first, then on canopy-server: a job
 # whose permission prompt is answered (and answered again, and one it never
@@ -26,12 +31,26 @@
 # every route, a dismiss, the lists live and kept, an export, and
 # canopy-rs's `runs` verbs (ls, the kept list, show, export, name, say,
 # stop). `canopy run` itself starts a branch run, which canopy-server does
-# not run yet, so it is not among them.
+# not run yet, so it is not among them. Then on codex: a job whose command
+# asks and is allowed (a file change, a warning and tokens beside it), a
+# command denied and a question answered, a chat with a second message, a
+# side question on a fork of a chat with another model for its next turn,
+# an interrupt of a chat's reply, an interrupt with a message behind it, a
+# stop mid-turn and one while a prompt waits, a server that dies, a refused
+# thread, the plan's usage limit and a newer codex; and on Antigravity: a
+# job with a tool call, a plan and a permission allowed, a deny whose reason
+# goes on as the next message, a chat with a second message (its side
+# question refused), an interrupt refused, a stop mid-turn and one while a
+# prompt waits, and a signed-out agy. Each of those runs is let settle (its
+# transcript kept) before the next starts.
 #
 # Run ids, which each side mints, are masked in order of their start;
-# clocks this run made are masked; canopy-server's config dir and fake log
+# clocks this run made are masked; canopy-server's config dir and fake logs
 # are named as the Bun server's. The wire's tick lines, which mark a quiet
-# of 250 ms and so follow the machine's load, are left out of its diff.
+# of 250 ms and so follow the machine's load, are left out of its diff; so
+# is an Antigravity turn's durationMs (canopy's own clock from prompt to
+# answer), and the stand-in codex's thread/started is put before canopy's
+# first turn/start, which follows how the pipe cut the two lines.
 #
 #   bash scripts/rust-run-parity.sh
 #
@@ -58,10 +77,14 @@ else
   trap stop EXIT
 fi
 
-mkdir -p "$S/root" "$S/home" "$S/seed" "$S/bin" "$S/bun" "$S/rs"
-git init -q -b main "$S/root/app"
-git -C "$S/root/app" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
-printf '{"self": "scratch"}\n' >"$S/seed/config.json"
+mkdir -p "$S/root" "$S/home" "$S/seed" "$S/bin" "$S/bun" "$S/rs" "$S/codex" "$S/agy"
+# app runs on claude; cx and ag are routed to codex and Antigravity
+for r in app cx ag; do
+  git init -q -b main "$S/root/$r"
+  git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
+done
+printf '{"self": "scratch", "agents": {"%s": {"harness": "codex", "yolo": false}, "%s": {"harness": "antigravity", "yolo": false}}}\n' \
+  "$S/root/cx" "$S/root/ag" >"$S/seed/config.json"
 cp -r "$S/seed" "$S/config-bun"
 cp -r "$S/seed" "$S/config-rs"
 echo job >"$S/mode"
@@ -71,10 +94,26 @@ for a in "\$@"; do [ "\$a" = --no-session-persistence ] && exit 1; done
 FAKE_CLAUDE_MODE=\$(cat "$S/mode") exec "$bun" "$here/src/core/testdata/fake-claude.ts" "\$@"
 SH
 chmod +x "$S/bin/claude"
+# the stand-in codex and agy answer a run alone (CANOPY_RUN set), each
+# playing the scenario its mode file names; a capacity read or a version
+# probe finds them and hears an exit 1
+cat >"$S/bin/codex" <<SH
+#!/bin/sh
+[ -n "\$CANOPY_RUN" ] || exit 1
+FAKE_CODEX_SCENARIO="$S/codex/\$(cat "$S/codex-mode").json" exec "$bun" "$here/src/core/testdata/fake-codex-app-server.ts" "\$@"
+SH
+cat >"$S/bin/agy" <<SH
+#!/bin/sh
+[ -n "\$CANOPY_RUN" ] || exit 1
+FAKE_AGY_SCENARIO="$S/agy/\$(cat "$S/agy-mode").json" exec "$bun" "$here/src/core/testdata/fake-agy-acp.ts" "\$@"
+SH
+chmod +x "$S/bin/codex" "$S/bin/agy"
+echo none >"$S/codex-mode"
+echo none >"$S/agy-mode"
 path="$S/bin:/usr/local/bin:/usr/bin:/bin"
 found=$(env -i PATH="$path" sh -c 'which -a claude codex agy 2>/dev/null' || true)
-if [ "$found" != "$S/bin/claude" ]; then
-  echo "the scratch PATH finds more than the stand-in claude: $found" >&2
+if [ "$found" != "$(printf '%s\n' "$S/bin/claude" "$S/bin/codex" "$S/bin/agy")" ]; then
+  echo "the scratch PATH finds more than the stand-ins: $found" >&2
   exit 1
 fi
 
@@ -87,12 +126,14 @@ if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
 fi
 common=(HOME="$S/home" PATH="$path" SHELL=/bin/sh LANG=C.UTF-8 TZ="${TZ:-UTC}"
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0
-  CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0
+  CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0 CODEX_HOME="$S/home/.codex"
   FAKE_STEER_MS=5000 FAKE_STEER_NEXT_MS=100)
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" FAKE_CLAUDE_LOG="$S/bun/fake.log" \
+  FAKE_CODEX_LOG="$S/bun/codex.log" FAKE_AGY_LOG="$S/bun/agy.log" \
   "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
 pids+=($!)
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" FAKE_CLAUDE_LOG="$S/rs/fake.log" \
+  FAKE_CODEX_LOG="$S/rs/codex.log" FAKE_AGY_LOG="$S/rs/agy.log" \
   "$server" "$S/root" --port "$rp" --web "$here/dist/web" >"$S/rs.log" 2>&1 &
 pids+=($!)
 up=0
@@ -372,6 +413,279 @@ runs_cli("stop-ended", "run", "stop", cli_chat)
 runs_cli("name-unknown", "run", "name", "nope", "x")
 time.sleep(1)
 snap("cli-done", cli_chat)
+
+# ---------- codex (repo cx) and Antigravity (repo ag) ----------
+
+base_dir = os.path.dirname(mode_file)
+
+def harness_mode(kind, name, scenario):
+    with open(os.path.join(base_dir, kind, name + ".json"), "w") as f:
+        json.dump(scenario, f)
+    with open(os.path.join(base_dir, kind + "-mode"), "w") as f:
+        f.write(name + "\n")
+
+def keep_id(rid):
+    ids.append(rid)
+    with open(os.path.join(out, "ids"), "a") as f:
+        f.write(rid + "\n")
+
+def start_on(repo, name, body, kind, scen_name, scenario):
+    harness_mode(kind, scen_name, scenario)
+    code, run = step(name, "POST", f"/api/repos/run?id={repo}", body)
+    if code == 201 and run:
+        keep_id(run["id"])
+        return run["id"]
+    return None
+
+def settled(rid, what, secs=20):
+    """the run's end read whole: its process gone and its transcript kept"""
+    end = time.time() + secs
+    while time.time() < end:
+        code, text = call("GET", "/api/runs?kept=1")
+        if code == 200 and any(h.get("id") == rid for h in json.loads(text)):
+            # the end's status read lands a moment after the transcript
+            time.sleep(0.5)
+            return
+        time.sleep(0.05)
+    with open(os.path.join(out, "timeouts"), "a") as f:
+        f.write(f"timed out waiting for {what} to settle\n")
+
+def idle_with(text):
+    return lambda r: r["status"] == "idle" and (r.get("result") or {}).get("text") == text
+
+def tool_running(r):
+    return any((s.get("tool") or {}).get("status") == "running" for s in r["steps"])
+
+def prompt_kind(kind):
+    return lambda r: r["status"] == "waiting" and (r.get("prompt") or {}).get("kind") == kind
+
+def cmsg(mid, text, phase="final_answer"):
+    return {"notify": "item/completed", "params": {"threadId": "$THREAD", "turnId": "$TURN",
+            "item": {"type": "agentMessage", "id": mid, "text": text, "phase": phase}}}
+
+def ccmd(method, iid, script, **extra):
+    started = method == "item/started"
+    item = {"type": "commandExecution", "id": iid, "command": f"/bin/sh -lc '{script}'",
+            "status": "inProgress" if started else "completed", "aggregatedOutput": None,
+            "exitCode": None if started else 0}
+    item.update(extra)
+    return {"notify": method, "params": {"threadId": "$THREAD", "turnId": "$TURN", "item": item}}
+
+def capproval(iid, script, **extra):
+    params = {"kind": "command", "threadId": "$THREAD", "turnId": "$TURN", "itemId": iid,
+              "startedAtMs": 1, "environmentId": "local", "command": f"/bin/sh -lc '{script}'"}
+    params.update(extra)
+    return {"request": "item/commandExecution/requestApproval", "params": params}
+
+turn_done = {"complete": "completed"}
+asleep = [ccmd("item/started", "c1", "sleep 100"), {"waitInterrupt": True}, {"complete": "interrupted"}]
+cx_file = os.path.join(base_dir, "root", "cx", "a.ts")
+
+# a codex job: a command asks and is allowed, a file changes, a warning, tokens
+cj = start_on("cx", "cx-job-start", {"action": "ask", "note": "push it"}, "codex", "job", {"turns": [[
+    cmsg("m1", "Looking first.", "commentary"),
+    ccmd("item/started", "c1", "git push"),
+    capproval("c1", "git push"),
+    ccmd("item/completed", "c1", "git push", aggregatedOutput="pushed\n"),
+    {"notify": "item/completed", "params": {"threadId": "$THREAD", "turnId": "$TURN", "item": {
+        "type": "fileChange", "id": "f1", "status": "completed",
+        "changes": [{"path": cx_file, "kind": {"type": "update", "move_path": None}, "diff": "@@\n-a\n+b"}]}}},
+    {"notify": "warning", "params": {"threadId": "$THREAD", "message": "slow down"}},
+    cmsg("m2", "Pushed and edited."),
+    {"notify": "thread/tokenUsage/updated", "params": {"threadId": "$THREAD", "turnId": "$TURN", "tokenUsage": {
+        "total": {"totalTokens": 120, "inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 20, "reasoningOutputTokens": 5}}}},
+    {"complete": "completed", "durationMs": 42},
+]]})
+wait(cj, lambda r: r["status"] == "waiting", "codex's prompt")
+snap("cx-job-waiting", cj)
+step("cx-job-answer", "POST", "/api/runs/answer", {"id": cj, "promptId": "p1", "answer": {"kind": "allow"}})
+wait(cj, done, "codex's job end")
+settled(cj, "codex's job")
+snap("cx-job-done", cj)
+
+# a command denied, then a question answered
+ca = start_on("cx", "cx-ask-start", {"action": "ask", "note": "ask me"}, "codex", "ask", {"turns": [[
+    capproval("c1", "rm x"),
+    ccmd("item/completed", "c1", "rm x", status="declined", exitCode=None),
+    {"request": "item/tool/requestUserInput", "params": {"threadId": "$THREAD", "turnId": "$TURN", "itemId": "q",
+        "questions": [{"id": "color", "header": "Color", "question": "Which color?", "isOther": True, "isSecret": False,
+                       "options": [{"label": "red", "description": "warm"}, {"label": "blue", "description": "cool"}]}]}},
+    cmsg("m", "blue it is"),
+    turn_done,
+]]})
+wait(ca, lambda r: r["status"] == "waiting", "codex's permission")
+step("cx-ask-deny", "POST", "/api/runs/answer", {"id": ca, "promptId": "p1", "answer": {"kind": "deny"}})
+wait(ca, prompt_kind("question"), "codex's question")
+snap("cx-ask-question", ca)
+step("cx-ask-answer", "POST", "/api/runs/answer", {"id": ca, "promptId": "p2", "answer": {"kind": "answers", "answers": {"Which color?": "blue"}}})
+wait(ca, done, "the asked job's end")
+settled(ca, "the asked job")
+snap("cx-ask-done", ca)
+
+# a codex chat with a second message, then its polite end
+cc = start_on("cx", "cx-chat-start", {"action": "chat", "note": "hello"}, "codex", "chat",
+              {"turns": [[cmsg("m1", "hello there"), turn_done], [cmsg("m2", "again"), turn_done]]})
+wait(cc, idle_with("hello there"), "codex's first reply")
+step("cx-chat-say", "POST", "/api/runs/say", {"id": cc, "text": "  again "})
+wait(cc, idle_with("again"), "codex's second reply")
+snap("cx-chat-idle", cc)
+step("cx-chat-stop", "POST", "/api/runs/stop", {"id": cc})
+wait(cc, done, "codex's chat end")
+settled(cc, "codex's chat")
+snap("cx-chat-done", cc)
+
+# a side question beside a codex chat: thread/fork, and another model for it
+ch = start_on("cx", "cx-host-start", {"action": "chat", "note": "hello"}, "codex", "host",
+              {"turns": [[cmsg("m1", "host reply"), turn_done]]})
+wait(ch, lambda r: idle_with("host reply")(r) and r.get("session"), "codex's host reply")
+harness_mode("codex", "side", {"turns": [[cmsg("s1", "side answer"), turn_done], [cmsg("s2", "side again"), turn_done]]})
+code, side = step("cx-side", "POST", "/api/runs/side", {"id": ch, "text": "  what is it?  "})
+if code == 201 and side:
+    keep_id(side["id"])
+    sid = side["id"]
+    wait(sid, idle_with("side answer"), "codex's side reply")
+    step("cx-side-model", "POST", "/api/runs/model", {"id": sid, "model": "gpt-6-luna"})
+    step("cx-side-say", "POST", "/api/runs/say", {"id": sid, "text": "more"})
+    wait(sid, idle_with("side again"), "codex's second side reply")
+    step("cx-side-stop", "POST", "/api/runs/stop", {"id": sid})
+    wait(sid, done, "codex's side end")
+    settled(sid, "codex's side")
+    snap("cx-side-done", sid)
+step("cx-host-stop", "POST", "/api/runs/stop", {"id": ch})
+wait(ch, done, "codex's host end")
+settled(ch, "codex's host")
+snap("cx-host-done", ch)
+
+# an interrupt of a codex chat's reply; the chat waits again
+ci = start_on("cx", "cx-int-start", {"action": "chat", "note": "hello"}, "codex", "int", {"turns": [asleep]})
+wait(ci, tool_running, "codex's command")
+step("cx-int", "POST", "/api/runs/interrupt", {"id": ci})
+wait(ci, lambda r: r["status"] == "idle", "codex's stop")
+step("cx-int-again", "POST", "/api/runs/interrupt", {"id": ci})
+step("cx-int-stop", "POST", "/api/runs/stop", {"id": ci})
+wait(ci, done, "codex's interrupted chat end")
+settled(ci, "codex's interrupted chat")
+snap("cx-int-done", ci)
+
+# an interrupt of a codex job with a message behind it: the message runs next
+cs = start_on("cx", "cx-steer-start", {"action": "ask", "note": "do it"}, "codex", "steer",
+              {"turns": [asleep, [cmsg("m2", "did the other thing"), turn_done]]})
+wait(cs, tool_running, "codex's command")
+step("cx-steer", "POST", "/api/runs/interrupt", {"id": cs, "text": "do the other thing"})
+wait(cs, done, "the steered job's end")
+settled(cs, "the steered job")
+snap("cx-steer-done", cs)
+
+# a stop while a codex turn runs, and one while its prompt waits
+ct = start_on("cx", "cx-stop-start", {"action": "ask", "note": "stop me"}, "codex", "stop", {"turns": [asleep]})
+wait(ct, tool_running, "codex's command")
+step("cx-stop", "POST", "/api/runs/stop", {"id": ct})
+wait(ct, done, "codex's stop")
+settled(ct, "codex's stopped job")
+snap("cx-stop-done", ct)
+cw = start_on("cx", "cx-stopask-start", {"action": "ask", "note": "stop me too"}, "codex", "stopask",
+              {"turns": [[capproval("c1", "git push"), {"waitInterrupt": True}, {"complete": "interrupted"}]]})
+wait(cw, lambda r: r["status"] == "waiting", "codex's prompt")
+step("cx-stopask", "POST", "/api/runs/stop", {"id": cw})
+wait(cw, done, "codex's stop on a prompt")
+settled(cw, "codex's job stopped on a prompt")
+snap("cx-stopask-done", cw)
+
+# codex's failure modes: a server that dies, a refused thread, the plan's
+# usage limit, and a version canopy was not measured against
+for name, scenario in [
+    ("die", {"turns": [[cmsg("m", "working on it", "commentary"), {"sleep": 50}, {"exit": 3, "stderr": "fatal: boom\n"}]]}),
+    ("refused", {"threadStartError": {"code": -32600, "message": "model gpt-9 is not available"}}),
+    ("limited", {"turns": [[{"complete": "failed", "error": {"message": "usage limit reached", "codexErrorInfo": None, "additionalDetails": "try later"}}]]}),
+    ("newer", {"userAgent": "canopy/0.170.2 (Fake; x86_64) fake (canopy; 0)"}),
+]:
+    rid = start_on("cx", f"cx-{name}-start", {"action": "ask", "note": f"go {name}"}, "codex", name, scenario)
+    wait(rid, done, f"codex's {name}")
+    settled(rid, f"codex's {name}")
+    snap(f"cx-{name}-done", rid)
+
+def atext(t):
+    return {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}}
+
+def aperm():
+    return {"permission": {
+        "toolCall": {"toolCallId": "c1", "name": "run_command", "kind": "execute", "status": "pending",
+                     "title": "git push", "rawInput": {"CommandLine": "git push"}},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}}
+
+end_turn = {"stop": "end_turn"}
+
+# an Antigravity job: a tool call, a plan, a permission allowed, tokens
+aj = start_on("ag", "ag-job-start", {"action": "ask", "note": "push it"}, "agy", "job", {"turns": [[
+    {"update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "name": "run_command", "kind": "execute",
+                "title": "git status", "status": "pending", "rawInput": {"CommandLine": "git status"}}},
+    {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+                "content": [{"type": "text", "text": "M a.ts"}]}},
+    {"update": {"sessionUpdate": "plan", "entries": [{"content": "read", "status": "completed"},
+                                                      {"content": "push", "status": "in_progress"}]}},
+    aperm(),
+    atext("Push"), atext("ed."),
+    {"stop": "end_turn", "usage": {"inputTokens": 100, "outputTokens": 20, "thoughtTokens": 5, "totalTokens": 120}},
+]]})
+wait(aj, lambda r: r["status"] == "waiting", "agy's prompt")
+snap("ag-job-waiting", aj)
+step("ag-job-answer", "POST", "/api/runs/answer", {"id": aj, "promptId": "p1", "answer": {"kind": "allow"}})
+wait(aj, done, "agy's job end")
+settled(aj, "agy's job")
+snap("ag-job-done", aj)
+
+# a deny with a reason, which agy hears as the next message
+ar = start_on("ag", "ag-reason-start", {"action": "ask", "note": "push it"}, "agy", "reason",
+              {"turns": [[aperm(), end_turn], [atext("fine, just hi"), end_turn]]})
+wait(ar, lambda r: r["status"] == "waiting", "agy's prompt")
+step("ag-reason-deny", "POST", "/api/runs/answer", {"id": ar, "promptId": "p1", "answer": {"kind": "deny", "message": "No pushing; just say hi."}})
+wait(ar, done, "agy's reasoned job end")
+settled(ar, "agy's reasoned job")
+snap("ag-reason-done", ar)
+
+# an Antigravity chat with a second message; a side question is refused
+ac = start_on("ag", "ag-chat-start", {"action": "chat", "note": "hello"}, "agy", "chat",
+              {"turns": [[atext("one"), end_turn], [atext("two"), end_turn]]})
+wait(ac, idle_with("one"), "agy's first reply")
+step("ag-side", "POST", "/api/runs/side", {"id": ac, "text": "what?"})
+step("ag-chat-say", "POST", "/api/runs/say", {"id": ac, "text": "again"})
+wait(ac, idle_with("two"), "agy's second reply")
+snap("ag-chat-idle", ac)
+step("ag-chat-stop", "POST", "/api/runs/stop", {"id": ac})
+wait(ac, done, "agy's chat end")
+settled(ac, "agy's chat")
+snap("ag-chat-done", ac)
+
+# an interrupt of an Antigravity chat's reply is refused (the runner asks
+# for a harness that takes a message mid-turn); a stop ends it
+ai = start_on("ag", "ag-int-start", {"action": "chat", "note": "hello"}, "agy", "int", {"turns": [[atext("working"), {"waitCancel": True}]]})
+wait(ai, said("working"), "agy's reply")
+step("ag-int", "POST", "/api/runs/interrupt", {"id": ai})
+step("ag-int-stop", "POST", "/api/runs/stop", {"id": ai})
+wait(ai, done, "agy's interrupted chat end")
+settled(ai, "agy's interrupted chat")
+snap("ag-int-done", ai)
+
+# a stop while an Antigravity turn runs, and one while its prompt waits
+at = start_on("ag", "ag-stop-start", {"action": "ask", "note": "stop me"}, "agy", "stop", {"turns": [[atext("working"), {"waitCancel": True}]]})
+wait(at, said("working"), "agy's turn")
+step("ag-stop", "POST", "/api/runs/stop", {"id": at})
+wait(at, done, "agy's stop")
+settled(at, "agy's stopped job")
+snap("ag-stop-done", at)
+aw = start_on("ag", "ag-stopask-start", {"action": "ask", "note": "stop me too"}, "agy", "stopask", {"turns": [[aperm(), end_turn]]})
+wait(aw, lambda r: r["status"] == "waiting", "agy's prompt")
+step("ag-stopask", "POST", "/api/runs/stop", {"id": aw})
+wait(aw, done, "agy's stop on a prompt")
+settled(aw, "agy's job stopped on a prompt")
+snap("ag-stopask-done", aw)
+
+# signed out: the run says how to sign in
+aa = start_on("ag", "ag-auth-start", {"action": "ask", "note": "go"}, "agy", "auth", {"auth": False})
+wait(aa, done, "agy's sign-in failure")
+settled(aa, "agy's sign-in failure")
+snap("ag-auth-done", aa)
 PY
 
 mkdir -p "$S/cli-home/config"
@@ -393,12 +707,38 @@ import json, re, sys
 t0 = int(sys.argv[1]); side = sys.argv[2]; S = sys.argv[3]; path = sys.argv[4]
 ids = [l.strip() for l in open(f"{S}/{side}/ids") if l.strip()]
 text = open(path, encoding="utf-8", errors="replace").read()
+# an Antigravity turn's durationMs is canopy's own clock from its prompt to
+# the answer, which follows the machine's load
+def calm(v):
+    if isinstance(v, dict):
+        if v.get("harness") == "antigravity" and isinstance(v.get("result"), dict) and "durationMs" in v["result"]:
+            v["result"]["durationMs"] = "<dur>"
+        for x in v.values():
+            calm(x)
+    elif isinstance(v, list):
+        for x in v:
+            calm(x)
 if text.startswith("status "):
     head, _, body = text.partition("\n")
     try:
-        text = head + "\n" + json.dumps(json.loads(body), indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+        parsed = json.loads(body)
+        calm(parsed)
+        text = head + "\n" + json.dumps(parsed, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
     except Exception:
         pass
+else:
+    lines = [
+        re.sub(r'("durationMs": ?)\d+(?:\.\d+)?', r'\1"<dur>"', line) if re.search(r'"harness": ?"antigravity"', line) else line
+        for line in text.split("\n")]
+    # the stand-in codex writes thread/start's answer and thread/started
+    # back to back: whether canopy's turn/start goes out between them
+    # follows how the pipe cut them, on either server, so the pair is put
+    # in one order
+    for i in range(len(lines) - 1):
+        if (lines[i].startswith('{"canopy":"in"') and '\\"method\\":\\"turn/start\\"' in lines[i]
+                and lines[i + 1].startswith('{"method":"thread/started"')):
+            lines[i], lines[i + 1] = lines[i + 1], lines[i]
+    text = "\n".join(lines)
 text = text.replace("/config-rs", "/config-bun").replace(f"{S}/rs/", f"{S}/bun/")
 for n, i in enumerate(ids, 1):
     text = text.replace(i, f"<run{n}>")
@@ -429,7 +769,7 @@ compare() {
 }
 
 # each step's answer
-for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^events$' -e '^fake.log$'); do
+for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^events$' -e '^fake.log$' -e '^codex.log$' -e '^agy.log$'); do
   if [ ! -f "$S/rs/$f" ]; then
     differ+=("$f (canopy-server never got to it)")
     continue
@@ -493,6 +833,14 @@ for side in bun rs; do
   mask $side "$S/$side/fake.log" >"$S/$side.fake"
 done
 compare fake
+
+# what the stand-in codex and agy were told: argv and every JSON-RPC line
+for side in bun rs; do
+  mask $side "$S/$side/codex.log" >"$S/$side.codexfake"
+  mask $side "$S/$side/agy.log" >"$S/$side.agyfake"
+done
+compare codexfake
+compare agyfake
 
 echo "run steps same: $same of $steps"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"

@@ -2,8 +2,10 @@
 //! docs/rust-port.md for what is ported and what is not yet). No HTTP here;
 //! the server and the CLI crates sit on top.
 
+pub mod acpfold;
 pub mod actions;
 pub mod agent;
+pub mod antigravity;
 pub mod archify;
 pub mod backendid;
 pub mod backends;
@@ -13,7 +15,10 @@ pub mod cards;
 pub mod claudedrive;
 pub mod claudefold;
 pub mod clips;
+pub mod codexfold;
 pub mod codexrpc;
+pub mod codexrun;
+pub mod codextrust;
 pub mod coordinator;
 pub mod costs;
 pub mod costsheet;

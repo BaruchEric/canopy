@@ -39,9 +39,7 @@
 //! drains: `RunnerOptions::stage` only marks a seed's runs, which then run
 //! here unisolated, as the TypeScript's do without a stage runner; a
 //! coordinate run is refused as away, as the TypeScript's is without a
-//! coordinator's runner), the
-//! codex and agy drivers and their command lines (`start_argv` names their
-//! binary alone), the remembered rules' scope check for an answer that
+//! coordinator's runner), the remembered rules' scope check for an answer that
 //! remembers (`rememberScope`, which needs remember.ts and offer.ts), and
 //! the workflow a checkout's run is told it shares the checkout with
 //! comes through `RunnerOptions::workflow` once flows exist.
@@ -288,23 +286,56 @@ pub struct RunnerOptions {
     pub workflow: Option<WorkflowFn>,
 }
 
-/// `defaultDriver`: the driver a harness gets when nothing is swapped in.
-/// Only Claude Code's is ported; the others come in the next wave.
-pub fn default_driver(_harness: &str) -> Arc<dyn RunDriver> {
-    Arc::new(ClaudeDriver::new(ClaudeOptions::default()))
+/// `defaultDriver`: the driver a harness gets when nothing is swapped in;
+/// codex and Antigravity hear canopy's version "0" in their handshake.
+pub fn default_driver(harness: &str) -> Arc<dyn RunDriver> {
+    default_driver_at(harness, "0")
 }
 
-/// `startArgv`: the command line a driver builds from these settings. Codex
-/// and Antigravity's are not ported: their binary alone.
+/// `defaultDriver(harness, version)`: codex and Antigravity hear `version`
+/// in their handshake.
+pub fn default_driver_at(harness: &str, version: &str) -> Arc<dyn RunDriver> {
+    let client = Some(crate::codexrun::ClientInfo::canopy(version));
+    match harness {
+        "antigravity" => Arc::new(crate::antigravity::AntigravityDriver::new(
+            crate::antigravity::AntigravityOptions {
+                client,
+                ..Default::default()
+            },
+        )),
+        "codex" => Arc::new(crate::codexrun::CodexDriver::new(
+            crate::codexrun::CodexOptions {
+                client,
+                ..Default::default()
+            },
+        )),
+        _ => Arc::new(ClaudeDriver::new(ClaudeOptions::default())),
+    }
+}
+
+/// `startArgv`: the command line each driver builds from these settings.
 pub fn start_argv(harness: &str, spec: &DriveSpec, agent: &Value, stage: bool) -> Vec<String> {
     match harness {
+        "antigravity" => {
+            let yolo = agent.get("yolo").and_then(Value::as_bool) == Some(true);
+            let mut out = vec!["agy".to_string()];
+            out.extend(crate::antigravity::antigravity_args(spec, yolo));
+            out
+        }
         "claude" => {
             let mut out = vec!["claude".to_string()];
             out.extend(cli_args(spec, agent, stage));
             out
         }
-        "antigravity" => vec!["agy".into()],
-        _ => vec!["codex".into()],
+        _ => {
+            let extra = agent.get("extra").and_then(Value::as_str).unwrap_or("");
+            let mut out = vec!["codex".to_string()];
+            out.extend(crate::codexrun::app_server_args(
+                extra,
+                spec.mcp_server.as_ref(),
+            ));
+            out
+        }
     }
 }
 
@@ -696,7 +727,7 @@ impl Runner {
         });
         let driver = match &self.me.opts.driver {
             Some(make) => make(&harness),
-            None => default_driver(&harness),
+            None => default_driver_at(&harness, self.me.opts.version.as_deref().unwrap_or("0")),
         };
         if let Some(missing) = driver.check() {
             return Err(RunError::Plain(missing));

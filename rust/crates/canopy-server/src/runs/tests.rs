@@ -9,6 +9,7 @@ use crate::gate::Gatekeeper;
 use crate::gated::Gates;
 use crate::people::People;
 use canopy_auth::{CallerBook, CallerGate, CallersMode, OriginPolicy};
+use canopy_core::claudedrive::{ClaudeDriver, ClaudeOptions};
 use canopy_core::driver::{DriveExit, DriverCaps, RunCtx};
 use canopy_core::store::CanopyConfig;
 use std::time::{Duration, Instant};

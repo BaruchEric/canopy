@@ -21,13 +21,22 @@ use std::collections::HashMap;
 pub const OUTPUT_CAP: usize = 2_000;
 
 /// `FoldOut`: what a fold writes into, the live run's ctx or the plain list
-/// a replay builds.
+/// a replay builds. The TypeScript's folds hold the step `step` hands back
+/// and change it in place; here a fold keeps the id and changes the step
+/// through `tool_done`, `tool_set` and `text_set` (codexfold.rs and
+/// acpfold.rs use the last two).
 pub trait FoldOut {
     /// appends a step and returns its id
     fn step(&mut self, step: NewStep) -> String;
     /// sets a tool step's status, and its output when given; false when the
     /// step is no longer on the timeline
     fn tool_done(&mut self, id: &str, status: ToolStatus, output: Option<String>) -> bool;
+    /// replaces a tool step's tool; false when the step is gone
+    fn tool_set(&mut self, id: &str, tool: RunTool) -> bool;
+    /// replaces a step's text; false when the step is gone
+    fn text_set(&mut self, id: &str, text: &str) -> bool;
+    /// a one-line remark from canopy, broadcast at once
+    fn note(&mut self, text: &str);
     /// broadcasts the run as it is now
     fn changed(&mut self);
     fn todos(&mut self, next: Vec<RunTodo>);
@@ -133,7 +142,8 @@ fn result_text(content: Option<&Value>) -> String {
     }
 }
 
-fn clip(s: &str, max: usize) -> String {
+/// `clip`: the first `max` characters and how many more there were.
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let len = crate::pathx::js_len(s);
     if len > max {
         format!(

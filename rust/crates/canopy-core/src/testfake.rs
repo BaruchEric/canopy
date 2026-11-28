@@ -33,6 +33,27 @@ pub fn bun() -> String {
     "bun".into()
 }
 
+/// bun's own executable, past a version manager's shim (mise's needs the
+/// real HOME), so a stand-in can run under a scratch HOME.
+pub fn bun_binary() -> String {
+    static REAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REAL.get_or_init(|| {
+        let mut cmd = std::process::Command::new(bun());
+        cmd.args(["-e", "process.stdout.write(process.execPath)"])
+            .env_clear();
+        for (k, v) in clean_env() {
+            cmd.env(k, v);
+        }
+        cmd.output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(bun)
+    })
+    .clone()
+}
+
 /// The env a test's child starts from.
 pub fn clean_env() -> Env {
     vec![

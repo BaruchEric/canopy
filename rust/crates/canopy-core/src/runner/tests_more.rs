@@ -2,13 +2,13 @@
 //! runner-stall.test.ts, runner-branch.test.ts and the Claude and stand-in
 //! cases of runner-drivers.test.ts, test by test.
 //!
-//! Not ported from runner-drivers.test.ts: the Codex job against the
-//! stand-in app-server, every stage-runner case (a stage or coordinate run
-//! through `stageExec` or `coordExec`, `liveIn`, `whenQuiet`, the real stage
-//! runner), the coordinate cases that need a coordinator's runner, the
-//! remembered rules on a stage, and Antigravity's driver: none of those
-//! parts is in the port. Only the Claude half of "without a swap, claude
-//! gets the stream-json driver and codex the app-server one" is.
+//! Not ported from runner-drivers.test.ts: every stage-runner case (a
+//! stage or coordinate run through `stageExec` or `coordExec`, `liveIn`,
+//! `whenQuiet`, the real stage runner, a stage codex run by bare name),
+//! the coordinate cases that need a coordinator's runner, and the
+//! remembered rules on a stage: none of those parts is in the port. The
+//! Codex job runs against the stand-in app-server
+//! (`src/core/testdata/fake-codex-app-server.ts`) under a scratch HOME.
 
 use super::tests::{agent, result, spec, until};
 use super::*;
@@ -2354,12 +2354,215 @@ async fn a_harness_that_cannot_start_here_is_refused_in_its_own_words_before_a_r
 
 #[test]
 fn without_a_swap_claude_gets_the_stream_json_driver_and_codex_the_app_server_one() {
-    // the Claude half: codex's driver is the next wave's
     assert_eq!(default_driver("claude").label(), "Claude Code");
+    assert_eq!(default_driver_at("codex", "1.2.3").label(), "Codex");
     assert_eq!(
         run_env("r", "x", None, None),
         env(&[("CANOPY_RUN", "r"), ("CANOPY_REPO", "x")])
     );
+}
+
+// a Codex job through the Runner (runner-drivers.test.ts)
+
+fn codex_step(method: &str, id: &str, script: &str) -> Value {
+    let started = method == "item/started";
+    json!({"notify": method, "params": {"threadId": "$THREAD", "turnId": "$TURN", "item": {
+        "type": "commandExecution", "id": id, "command": format!("/bin/sh -lc '{script}'"),
+        "status": if started { "inProgress" } else { "completed" },
+        "aggregatedOutput": if started { Value::Null } else { json!(" M a.ts\n") },
+        "exitCode": if started { Value::Null } else { json!(0) },
+    }}})
+}
+
+fn codex_approval(id: &str, script: &str, reason: &str) -> Value {
+    json!({"request": "item/commandExecution/requestApproval", "params": {
+        "kind": "command", "threadId": "$THREAD", "turnId": "$TURN", "itemId": id,
+        "command": format!("/bin/sh -lc '{script}'"), "availableDecisions": ["accept", "cancel"],
+        "reason": reason,
+    }})
+}
+
+#[tokio::test]
+async fn its_rules_answer_a_plain_read_by_themselves_the_rest_parks_one_note_says_commands_leave_the_sandbox()
+ {
+    use crate::codexrun::{CodexDriver, CodexOptions};
+    use crate::testfake::{bun_binary, testdata};
+    let dir = tempfile::Builder::new()
+        .prefix("canopy-runner-codex-")
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join("repo");
+    std::fs::create_dir(&path).unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let scenario = dir
+        .path()
+        .join("scenario.json")
+        .to_string_lossy()
+        .into_owned();
+    let log = dir.path().join("log.jsonl").to_string_lossy().into_owned();
+    let escalate = "command failed; retry without sandbox?";
+    std::fs::write(
+        &scenario,
+        json!({"turns": [[
+            codex_step("item/started", "c1", "git status --short"),
+            codex_approval("c1", "git status --short", escalate),
+            codex_step("item/completed", "c1", "git status --short"),
+            codex_approval("c2", "git push", escalate),
+            {"notify": "item/completed", "params": {"threadId": "$THREAD", "turnId": "$TURN", "item": {"type": "agentMessage", "id": "m", "text": "Status read; push declined.", "phase": "final_answer"}}},
+            {"notify": "thread/tokenUsage/updated", "params": {"threadId": "$THREAD", "turnId": "$TURN", "tokenUsage": {"total": {"totalTokens": 30, "inputTokens": 20, "cachedInputTokens": 5, "outputTokens": 10, "reasoningOutputTokens": 2}}}},
+            {"complete": "completed", "durationMs": 42},
+        ]]})
+        .to_string(),
+    )
+    .unwrap();
+    let fake = testdata("fake-codex-app-server.ts");
+    let home = home.to_string_lossy().into_owned();
+    let (sc, lg) = (scenario.clone(), log.clone());
+    let spawn: crate::driver::SpawnFn = Arc::new(move |argv: &[String], cwd: &str, e: &Env| {
+        let more = env(&[("FAKE_CODEX_SCENARIO", &sc), ("FAKE_CODEX_LOG", &lg)]);
+        crate::driver::plain_spawn(argv, cwd, &crate::runtypes::env_over(e, &more))
+    });
+    let make: DriverFactory = Arc::new(move |h: &str| -> Arc<dyn RunDriver> {
+        if h == "codex" {
+            Arc::new(CodexDriver::new(CodexOptions {
+                command: Some(vec![bun_binary(), fake.clone()]),
+                grace_ms: Some(3_000),
+                spawn: Some(spawn.clone()),
+                base_env: Some(vec![
+                    ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+                    ("HOME".into(), home.clone()),
+                    ("CODEX_HOME".into(), format!("{home}/.codex")),
+                ]),
+                ..Default::default()
+            }))
+        } else {
+            Arc::new(Fake::new(h))
+        }
+    });
+    let runner = Runner::new(
+        RunnerHooks {
+            on_change: Arc::new(|_| {}),
+            on_gone: Arc::new(|_| {}),
+            on_heard: None,
+            status: Some(Arc::new(|_id: String| -> BoxFut<Option<RepoStatus>> {
+                Box::pin(async { Some(changed_status()) })
+            })),
+            branch_state: None,
+        },
+        RunnerOptions {
+            backend: Some("mini".into()),
+            driver: Some(make),
+            ..Default::default()
+        },
+    );
+    let run = runner
+        .start(StartArgs::new(
+            repo_at("app", &path.to_string_lossy()),
+            "ask",
+            spec("ask"),
+            "read the status, then push",
+            with(codex(), "yolo", json!(false)),
+        ))
+        .unwrap();
+    let id = run.id.clone();
+    let now = |id: &str| runner.get(id).unwrap();
+    until(|| now(&id).status == RunStatus::Waiting, "the push prompt").await;
+    // the read never showed: the job's git-read rules took it
+    let prompt = now(&id).prompt.unwrap();
+    assert_eq!(prompt.id, "p1");
+    let PromptInput::Permission(p) = prompt.ask else {
+        panic!("a permission")
+    };
+    assert_eq!((p.tool.as_str(), p.title.as_str()), ("Bash", "git push"));
+    runner.answer(&id, "p1", RunAnswer::deny()).unwrap();
+    until(|| now(&id).status.terminal(), "the end").await;
+    let run = now(&id);
+    assert_eq!(run.status, RunStatus::Done);
+    assert_eq!(run.harness, "codex");
+    assert_eq!(run.session.as_deref(), Some("thr-1"));
+    assert_eq!(
+        serde_json::to_value(run.result.clone().unwrap()).unwrap(),
+        json!({
+            "text": "Status read; push declined.", "costUsd": 0, "durationMs": 42, "turns": 1,
+            "tokens": {"input": 20, "cachedInput": 5, "output": 10, "reasoning": 2, "total": 30},
+            "model": "fake-model", "provider": "openai",
+        })
+    );
+    let notes: Vec<String> = run
+        .steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Note)
+        .filter_map(|s| s.text.clone())
+        .collect();
+    assert_eq!(notes.iter().filter(|n| n.contains("sandbox")).count(), 1);
+    assert!(notes[0].contains("a command failed in codex's sandbox and asks to run outside it"));
+    assert!(notes.contains(&"denied: git push".to_string()));
+    until(|| now(&id).outcome.is_some(), "the outcome").await;
+    assert_eq!(now(&id).outcome, Some(Outcome::Changed));
+    let sent: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let reply = |n: i64| {
+        sent.iter()
+            .find(|m| m.get("id") == Some(&json!(n)) && m.get("method").is_none())
+            .and_then(|m| m.get("result").cloned())
+    };
+    assert_eq!(reply(0), Some(json!({"decision": "accept"})));
+    assert_eq!(reply(1), Some(json!({"decision": "decline"})));
+    // canopy's CANOPY_* ride into the thread's config for the commands codex runs
+    let thread = sent
+        .iter()
+        .find(|m| m.get("method") == Some(&json!("thread/start")))
+        .map(|m| m["params"].clone())
+        .unwrap();
+    let config = &thread["config"];
+    assert_eq!(config["shell_environment_policy.set.CANOPY_RUN"], json!(id));
+    assert_eq!(
+        config["shell_environment_policy.set.CANOPY_BACKEND"],
+        json!("mini")
+    );
+    assert_eq!(
+        config["shell_environment_policy.set.CANOPY_REPO"],
+        json!("app")
+    );
+    // every command and edit comes to canopy's rules, and a job that may
+    // not edit runs in the read-only sandbox
+    assert_eq!(
+        (&thread["approvalPolicy"], &thread["sandbox"]),
+        (&json!("untrusted"), &json!("read-only"))
+    );
+    let init = sent
+        .iter()
+        .find(|m| m.get("method") == Some(&json!("initialize")))
+        .unwrap();
+    assert_eq!(init["params"]["clientInfo"]["name"], json!("canopy"));
+}
+
+#[tokio::test]
+async fn antigravity_gets_its_own_driver_and_cannot_start_in_an_isolated_stage() {
+    assert_eq!(default_driver("antigravity").harness(), "antigravity");
+    let s = drivers_setup(RunnerOptions {
+        stage: Some(Arc::new(|_r: &Repo| true)),
+        ..Default::default()
+    });
+    let e = s
+        .start(
+            repo("google"),
+            "ask",
+            spec("ask"),
+            "do x",
+            with(agent(), "harness", json!("antigravity")),
+            |_| {},
+        )
+        .unwrap_err();
+    assert!(
+        e.message()
+            .contains("Antigravity is not supported in the incubator stage runner")
+    );
+    assert_eq!(s.count(), 0);
 }
 
 fn extra() -> Env {

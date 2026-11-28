@@ -17,15 +17,20 @@
 //!   transcript span under the same quiet (the runs it holds are the live
 //!   runs and the transcripts still being written), else 501.
 //! - `POST /api/repos/run?id=` starts a plain run in a repo's checkout on
-//!   Claude Code. It answers 501 where the start needs a part canopy-server
+//!   the harness its route names: Claude Code, codex (`codexrun.rs`, the
+//!   app-server's JSON-RPC) or Antigravity (`antigravity.rs`, ACP to `agy
+//!   acp`), each driver hearing canopy's version from package.json in its
+//!   handshake. It answers 501 where the start needs a part canopy-server
 //!   does not have yet: a group (`times` over 1), a coordinator, a run on a
 //!   branch of its own (the landing queue; a propose run goes on a branch by
 //!   default where the repo has a main or master to cut from), an incubator
-//!   seed's stage, a route to codex or Antigravity (their drivers are the
-//!   next wave's), a loadout (named, or inherited while kit.json exists),
-//!   canopy's tools for the run (a run token and its mcp.json), a priority
-//!   other than interactive (the capacity governor), and remembered rules
-//!   on file (`remembered.json`, which would answer some prompts).
+//!   seed's stage, a loadout (named, or inherited while kit.json exists),
+//!   canopy's tools for the run (a run token and its mcp.json, which codex
+//!   takes as `-c` lines and agy through session setup), a priority other
+//!   than interactive (the capacity governor), and remembered rules on file
+//!   (`remembered.json`, which would answer some prompts). A codex run's
+//!   own count of the plan's windows (`account/rateLimits/updated`) is not
+//!   heard, as the runner's `on_heard` is not wired here yet.
 //! - `POST /api/runs/answer` settles a prompt; an allow that remembers a
 //!   rule answers 501. `stop`, `say`, `interrupt`, `name` and `model` are
 //!   the runner's, with the Bun server's refusals and statuses. `side`
@@ -63,7 +68,6 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use canopy_auth::rights::CallerKind;
 use canopy_core::actions::action_spec;
-use canopy_core::claudedrive::{ClaudeDriver, ClaudeOptions};
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
 use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent, resolve_claude};
 use canopy_core::runlog::{
@@ -169,6 +173,9 @@ impl Runs {
         let logger_dyn: Arc<dyn RunLogger> = logger.clone();
         let driver: DriverSlot = Arc::default();
         let slot = driver.clone();
+        let version = canopy_core::version::read_version(&canopy_core::version::canopy_dir())
+            .unwrap_or_else(|| "0".into());
+        let at = version.clone();
         let runner = Runner::new(
             hooks,
             RunnerOptions {
@@ -177,11 +184,11 @@ impl Runs {
                     let swapped = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     match swapped {
                         Some(make) => make(h),
-                        None => Arc::new(ClaudeDriver::new(ClaudeOptions::default())),
+                        None => canopy_core::runner::default_driver_at(h, &at),
                     }
                 })),
                 backend: Some(backend),
-                version: None,
+                version: Some(version),
                 stage: None,
                 remembered: None,
                 may: Some(Arc::new(|_h: &str, _p: &str| Decision::Go)),
@@ -566,9 +573,6 @@ async fn route_for(
             400,
             format!("{harness} is not installed on {me}"),
         )));
-    }
-    if harness != "claude" {
-        return Err(Box::new(part_refusal(&format!("a run on {harness}"))));
     }
     Ok(Routed {
         agent: route.settings,

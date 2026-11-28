@@ -5,9 +5,8 @@
 //! run by bun (`testfake.rs`), as the TypeScript's harness scripts do.
 //!
 //! Not ported: the stage runner's cases (a tracked seed, a stage job and a
-//! coordinator chat through `stageExec`, the stage's refusals), Codex's
-//! command lines (codexrun.ts is the next wave's), and the cases that spy
-//! on `fs.writeSync`.
+//! coordinator chat through `stageExec`, the stage's refusals) and the
+//! cases that spy on `fs.writeSync`.
 
 use super::*;
 use crate::actions::action_spec;
@@ -1245,6 +1244,62 @@ fn fr_043_startargv_follows_each_harness_and_stage_settings() {
         .position(|a| a == "--setting-sources")
         .unwrap();
     assert_eq!(staged[at + 1], "user");
+    assert_eq!(
+        start_argv(
+            "codex",
+            &drive_spec(&spec("ask")),
+            &json!({"harness": "codex", "model": "default", "effort": "default", "yolo": true, "extra": "--enable fixture"}),
+            false
+        ),
+        [
+            "codex",
+            "app-server",
+            "--listen",
+            "stdio://",
+            "--enable",
+            "fixture"
+        ]
+    );
+}
+
+#[test]
+fn fr_038_codexs_argv_names_the_runs_file_and_no_token() {
+    let s = DriveSpec {
+        mcp_server: Some(McpLaunch {
+            command: "/opt/bun".into(),
+            args: vec!["mcp".into(), "--run-config".into(), "/c/a.mcp.json".into()],
+        }),
+        ..drive_spec(&spec("ask"))
+    };
+    let argv = start_argv("codex", &s, &agent_with("harness", json!("codex")), false);
+    assert!(argv.contains(
+        &"mcp_servers.canopy.args=[\"mcp\", \"--run-config\", \"/c/a.mcp.json\"]".to_string()
+    ));
+    assert!(!argv.join(" ").contains("CANOPY_TOKEN"));
+}
+
+#[tokio::test]
+async fn a_codex_run_logs_the_app_server_argv_built_from_resolved_extras() {
+    let d = disk();
+    let runner = Runner::new(hooks(), logged(WireDriver::new(true), &d.log));
+    let mut a = agent_with("harness", json!("codex"));
+    a["extra"] = json!("--enable fixture --search");
+    let run = runner
+        .start(StartArgs::new(log_repo(), "ask", spec("ask"), "inspect", a))
+        .unwrap();
+    let wire = lines(&d.dir, &run.id).await;
+    assert_eq!(wire[0]["harness"], "codex");
+    assert_eq!(
+        wire[0]["argv"],
+        json!([
+            "codex",
+            "app-server",
+            "--listen",
+            "stdio://",
+            "--enable",
+            "fixture"
+        ])
+    );
 }
 
 // a fork's start (FR-043 plan 3)

@@ -381,12 +381,32 @@ impl Shared {
     }
 }
 
-/// The run's ctx as a fold's output.
-struct CtxOut<'a>(&'a RunCtx);
+/// The run's ctx as a fold's output, the codex and Antigravity drivers'
+/// too.
+pub(crate) struct CtxOut<'a>(pub(crate) &'a RunCtx);
 
 impl FoldOut for CtxOut<'_> {
     fn step(&mut self, step: NewStep) -> String {
         self.0.step(step)
+    }
+    fn tool_set(&mut self, id: &str, tool: crate::runtypes::RunTool) -> bool {
+        let mut st = self.0.lock();
+        let Some(step) = st.run.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        step.tool = Some(tool);
+        true
+    }
+    fn text_set(&mut self, id: &str, text: &str) -> bool {
+        let mut st = self.0.lock();
+        let Some(step) = st.run.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        step.text = Some(text.to_string());
+        true
+    }
+    fn note(&mut self, text: &str) {
+        self.0.note(text);
     }
     fn tool_done(&mut self, id: &str, status: ToolStatus, output: Option<String>) -> bool {
         let mut st = self.0.lock();
