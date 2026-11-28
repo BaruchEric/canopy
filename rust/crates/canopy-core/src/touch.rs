@@ -82,4 +82,32 @@ mod tests {
         );
         assert_eq!(with_name(&json!({"kind": "run", "name": "fox"})), "fox");
     }
+
+    /// The relPath and toolTouch half of "a branch's sort and the
+    /// checkout's status as sets; relPath and toolTouch".
+    #[test]
+    fn a_branchs_sort_and_the_checkouts_status_as_sets_rel_path_and_tool_touch() {
+        assert_eq!(
+            [
+                rel_path("/r/src/a.ts", "/r"),
+                rel_path("/etc/hosts", "/r"),
+                rel_path("/r", "/r")
+            ],
+            ["src/a.ts", "/etc/hosts", "."]
+        );
+        assert_eq!(rel_path("rel/x", "/r"), "rel/x");
+        assert_eq!(rel_path("/r/a/../b", "/r/"), "b");
+        assert_eq!(rel_path("/x", "/"), "x");
+        let w = |paths: &[&str], dirs: &[&str], unknown: bool| crate::explain::WrittenPaths {
+            paths: paths.iter().map(|s| s.to_string()).collect(),
+            dirs: dirs.iter().map(|s| s.to_string()).collect(),
+            unknown,
+        };
+        assert_eq!(
+            tool_touch(&w(&["x.ts"], &["src/a"], false)),
+            (Some(vec!["x.ts".to_string(), "src/a/".to_string()]), false)
+        );
+        assert_eq!(tool_touch(&w(&[], &[], true)), (None, true));
+        assert_eq!(tool_touch(&w(&[], &[], false)), (None, false));
+    }
 }
