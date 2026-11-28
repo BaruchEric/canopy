@@ -18,8 +18,8 @@
 //! its own arguments, as in index.ts, and `fr` refuses it with its usage.
 //! `--token` is read for every verb, as index.ts reads it. Every other
 //! verb, and a local verb with a flag the port does not read yet
-//! (`--backend` on tree or status, or in front of the repo, `commit --ai`,
-//! `secrets recover`), still goes
+//! (`--backend` on tree or status, or in front of the repo, `commit --ai`),
+//! still goes
 //! to the TypeScript CLI (`bun bin/canopy.ts`) until it is ported, so the
 //! binary can stand in for `canopy` today. docs/rust-port.md has the
 //! ledger.
@@ -326,13 +326,6 @@ fn plan(args: &[String]) -> Plan {
             return Plan::Help {
                 verb: rest.first().cloned(),
             };
-        }
-        // secrets recover opens and reseals values with age, which is not
-        // ported, so it goes to the TypeScript CLI whole
-        Some("secrets")
-            if rest.iter().find(|a| *a != "--json").map(String::as_str) == Some("recover") =>
-        {
-            return Plan::Delegate;
         }
         Some(verb) if HTTP_VERBS.contains(&verb) => {
             return Plan::Http {
@@ -1004,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_new_incubator_and_ranger_run_here_and_secrets_recover_goes_to_typescript() {
+    fn secrets_new_incubator_and_ranger_run_here_secrets_recover_too() {
         for verb in ["secrets", "new", "incubator", "ranger"] {
             assert!(
                 matches!(plan(&args(&[verb])), Plan::Http { verb: v, .. } if v == verb),
@@ -1015,13 +1008,18 @@ mod tests {
             plan(&args(&["secrets", "--json", "status"])),
             Plan::Http { .. }
         ));
-        assert_eq!(
+        assert!(matches!(
             plan(&args(&["secrets", "recover", "x", "--out", "d"])),
-            Plan::Delegate
-        );
+            Plan::Http { verb, .. } if verb == "secrets"
+        ));
         assert_eq!(
             plan(&args(&["secrets", "--json", "--token", "t", "recover"])),
-            Plan::Delegate
+            Plan::Http {
+                verb: "secrets".into(),
+                rest: args(&["--json", "recover"]),
+                token: Some("t".into()),
+                home_base: None,
+            }
         );
         assert_eq!(
             plan(&args(&["new", "x", "--backend", "http://b:1"])),
