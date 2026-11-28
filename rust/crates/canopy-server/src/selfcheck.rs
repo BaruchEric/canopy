@@ -26,11 +26,11 @@
 //!   heal is a rescan.
 //! - `canopy:flows` reads the flows lock the way the Bun server's probe
 //!   does: ok as its keeper, else down naming the pid that keeps it or is
-//!   gone. Taking the lock is the triggers port's (`flowslock.rs`); until
-//!   the next wave passes its state in (`SelfDeps::flows_lock`), the lock
-//!   file as it stood at the start stands in: one a live canopy holds is
-//!   that canopy's, and any other this server would have taken. The button
-//!   reruns flows, so it answers 501.
+//!   gone. main passes the lock as the server holds it
+//!   (`SelfDeps::flows_lock`); without that, the lock this server took, else
+//!   the lock file as it stood at the start, stands in. The button takes
+//!   the lock once its keeper is gone and with it the flows records, whose
+//!   mid-step flows run again (`AppState::keep_flows`), as there.
 //! - `canopy:activity` (3 seconds in, then after each remote refresh),
 //!   `canopy:remote` (every five minutes) and `canopy:keep` (every minute)
 //!   appear with their first pass, as there. canopy-server's passes are
@@ -41,7 +41,9 @@
 //! would say something canopy-server cannot know (`unknown_why`): a broker
 //! set, the ranger on where tmux runs, a stage runner or coordinator, the
 //! Library's sync on, a browser subscribed to push or a push key that will
-//! not read, trigger rules (their issue polls are checks of their own), a
+//! not read, a trigger rule's poll that could not run here (each rule is a
+//! check of its own, `canopy:triggers:<name>`, from `triggerwork.rs`;
+//! ok until its first poll, which needs gh or Forgejo), a
 //! repo with a remote or a seed (the fetch and pull request pass would work
 //! on it) or peer sync on, a source on another host or forge, anything
 //! held in the worktrees (`GET /api/worktrees`'s own condition),
@@ -249,7 +251,11 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the Library's sync is not in the Rust port yet"
     } else if push_unknown(&dir) {
         "web push is not in the Rust port yet"
-    } else if Path::new(&join(&dir, "triggers.json")).exists() {
+    } else if s
+        .health
+        .get()
+        .is_some_and(|h| crate::triggerwork::unported_report(&h.hub))
+    {
         "the trigger rules' issue polls are not in the Rust port yet"
     } else if pass_has_work(s, &raw, &repos) {
         "the fetch and pull request pass is not in the Rust port yet"
@@ -558,25 +564,68 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
         )
     });
 
-    // the flows lock, as the triggers port holds it or as it stood at the start
+    // the flows lock, as the server holds it now, else as it stood at the start
     let lock: FlowsLockFn = match deps.flows_lock {
         Some(f) => f,
         None => {
             let at_start = lock_at_start(&state.config_dir);
-            Arc::new(move || at_start)
+            let w = Arc::downgrade(state);
+            Arc::new(move || {
+                let held = w.upgrade().is_some_and(|s| {
+                    s.flows_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some()
+                });
+                if held {
+                    FlowsLockView {
+                        owner: true,
+                        holder: 0,
+                    }
+                } else {
+                    at_start
+                }
+            })
         }
     };
+    // the button takes the lock and the records the gone keeper left, and
+    // reruns its flows that were mid-step, as index.ts's adoptFlows does
+    let taker = Arc::downgrade(state);
+    let take: crate::health::HealFn = Arc::new(move || {
+        let w = taker.clone();
+        Box::pin(async move {
+            let Some(s) = w.upgrade() else {
+                return Err("it could not be taken".to_string());
+            };
+            let held = s
+                .flows_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if held || s.keep_flows().await {
+                return Ok(());
+            }
+            let now = lock_at_start(&s.config_dir);
+            Err(if now.holder != 0 {
+                format!("canopy pid {} still holds it", now.holder)
+            } else {
+                "it could not be taken".to_string()
+            })
+        })
+    });
     hub.add(CheckDef {
         every: Some(Duration::from_secs(60)),
         probe: Some(probe(move || {
             let r = flows_result(lock());
             Box::pin(async move { Ok(r) })
         })),
-        do_heal: Some(Heal::NotPorted(
-            "taking the flows over is not in the Rust port yet: it reruns the flows that were mid-step"
-                .into(),
-        )),
-        ..CheckDef::fed("canopy:flows", "flows records", canopy.clone(), HealMode::Button)
+        do_heal: Some(Heal::Run(take)),
+        ..CheckDef::fed(
+            "canopy:flows",
+            "flows records",
+            canopy.clone(),
+            HealMode::Button,
+        )
     });
 
     // the stage runner redials on its own watch; health only reports it

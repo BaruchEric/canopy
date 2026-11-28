@@ -36,7 +36,9 @@
 //! (`keep_records`, once its port is bound, as index.ts adopts only then)
 //! only where `not_kept_why` finds the Bun server's other keepers would
 //! leave the queue alone and no lock says another canopy keeps them: no
-//! flows lock, no flow record, no queued trigger event, no group or PR
+//! flows lock, no record of a flow on a branch (a flow in a checkout is
+//! canopy-server's own, flows.rs, and hands no branch over), no queued
+//! trigger event, no group or PR
 //! record, no branch record with a work item, no fix waiting on capacity,
 //! no push subscription, and a `notices.json` the Bun server's start reads.
 //! It takes no lock itself (as the quick notes take none, `notes.rs`): it
@@ -85,7 +87,7 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use canopy_core::exec::{ExecOptions, GitTimeout, exec, git_with};
+use canopy_core::exec::{GitTimeout, git_with};
 use canopy_core::fserr::bun_message;
 use canopy_core::gates::{read_gates, touches_lockfile};
 use canopy_core::js::{num, pretty, str_at, truthy_at};
@@ -2871,62 +2873,17 @@ impl LandingHub {
 
 /* ---------- canopy-server's own deps ---------- */
 
-/// `CHECK_TIMEOUT` in core/check.ts: a gate's ten minutes.
-const CHECK_TIMEOUT: u64 = 10 * 60_000;
-/// `CHECK_OUTPUT_CAP`
-const CHECK_OUTPUT_CAP: usize = 4000;
-
-/// `ledLine()`: a line run under a plain `sh` that waits for it, so the
-/// command never leads its own session.
-fn led_line(command: &str) -> Vec<String> {
-    vec![
-        "sh".into(),
-        "-c".into(),
-        "sh -lc \"$1\"; exit $?".into(),
-        "sh".into(),
-        command.into(),
-    ]
-}
-
-/// `capped()`: stdout and stderr, trimmed, the last 4000 characters kept.
-fn capped(r: &canopy_core::exec::ExecResult) -> String {
-    let joined = if r.stderr.is_empty() {
-        r.stdout.clone()
-    } else {
-        format!("{}\n{}", r.stdout, r.stderr)
-    };
-    let out = canopy_core::pathx::js_trim(&joined);
-    let units: Vec<u16> = out.encode_utf16().collect();
-    if units.len() > CHECK_OUTPUT_CAP {
-        format!(
-            "…{}",
-            String::from_utf16_lossy(&units[units.len() - CHECK_OUTPUT_CAP..])
-        )
-    } else {
-        out.to_string()
-    }
-}
-
-/// `runGate()`: a landing gate in a worktree under `gateEnv`.
+/// `runGate()` (core's `check.rs`): a landing gate in a worktree under `gateEnv`.
 pub async fn run_gate(dir: &str, command: &str) -> CheckOutcome {
-    let r = exec(
-        &led_line(command),
-        &ExecOptions {
-            cwd: Some(dir.into()),
-            timeout_ms: Some(CHECK_TIMEOUT),
-            base: Some(canopy_core::term::gate_env()),
-            ..Default::default()
-        },
-    )
-    .await;
+    let r = canopy_core::check::run_gate(dir, command).await;
     CheckOutcome {
-        exit: Some(r.code),
-        output: capped(&r),
+        exit: Some(r.exit as i32),
+        output: r.output,
     }
 }
 
-/// `runScenario()`: a scenario's line, `runGate`'s environment with
-/// `SCENARIO_DIR` over it, under the set's timeout.
+/// `runScenario()` (core's `check.rs`): a scenario's line, `runGate`'s
+/// environment with `SCENARIO_DIR` over it, under the set's timeout.
 pub struct RunScenario;
 
 impl ScenarioRunner for RunScenario {
@@ -2938,23 +2895,10 @@ impl ScenarioRunner for RunScenario {
         timeout_ms: u64,
     ) -> Fut<'a, Result<CheckOutcome, String>> {
         Box::pin(async move {
-            let r = exec(
-                &led_line(line),
-                &ExecOptions {
-                    cwd: Some(cwd.into()),
-                    timeout_ms: Some(timeout_ms),
-                    base: Some(canopy_core::term::gate_env()),
-                    env: vec![(
-                        canopy_core::scenario::SCENARIO_DIR_VAR.into(),
-                        set_dir.into(),
-                    )],
-                    ..Default::default()
-                },
-            )
-            .await;
+            let r = canopy_core::check::run_scenario(cwd, line, set_dir, timeout_ms).await;
             Ok(CheckOutcome {
-                exit: Some(r.code),
-                output: capped(&r),
+                exit: Some(r.exit as i32),
+                output: r.output,
             })
         })
     }
@@ -3067,8 +3011,8 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
     if canopy_core::flowslock::held_elsewhere(config_dir) {
         return Some("a flows lock is there: another canopy may keep the records");
     }
-    if has_json(&join(config_dir, "flows")) {
-        return Some("flow records come back at the Bun server's start and hand branches over");
+    if crate::work_reads::branch_flow_records(config_dir) {
+        return Some("a flow on a branch comes back and hands its branch over");
     }
     if queued_trigger_events(config_dir) {
         return Some("a queued trigger event starts a run at the Bun server's start");

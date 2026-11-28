@@ -19,11 +19,19 @@
 # so neither keeps the records: the reads and refusals of a server
 # without the lock.
 #
-# Nothing starts a run, a flow or a call to an outside service: every step
-# stops before the engine's start, and every schedule and poll runs on 29
-# February. Both servers run under env -i with a scratch HOME and a PATH
-# whose claude, codex and agy are fakes that only exit 1, with
+# Nothing above starts a run, a flow or a call to an outside service:
+# every step stops before the engine's start, and every schedule and poll
+# runs on 29 February. Both servers run under env -i with a scratch HOME and
+# a PATH whose claude, codex and agy are fakes that only exit 1, with
 # CANOPY_TMUX=0 and CANOPY_TAILCHAN_URL=off; neither takes port 7850.
+#
+# A third pair fires through the engine's start, with `claude` on its PATH
+# the stand-in src/core/testdata/fake-claude.ts in chat mode: the rules'
+# problems, a fire refused for a workflow that asks, and one whose step's
+# profile this backend has not got, each event file and its frames. The
+# fires that reach their branch (a run, a flow, a schedule's of each) run
+# only with CANOPY_PARITY_BRANCHES=1, since canopy-server does not cut
+# branches until agent C's branch runs are wired in (`BranchStarts`).
 #
 #   bash scripts/rust-trigger-parity.sh
 #
@@ -169,6 +177,8 @@ t0 = int(sys.argv[1])
 text = open(sys.argv[2], encoding="utf-8", errors="replace").read().replace("/config-rs", "/config-bun")
 text = re.sub(r'"[0-9a-f]{8}"', '"<id>"', text)
 text = re.sub(r"state=[A-Za-z0-9_-]{32}", "state=<state>", text)
+# a fire by hand keys its event by its time, in base 36
+text = re.sub(r"manual-[a-z0-9]{8}\b", "manual-<key>", text)
 # an install's way back names the server's own port
 text = re.sub(r"127\.0\.0\.1%3A[0-9]+", "127.0.0.1%3A<port>", text)
 def clock(m):
@@ -417,6 +427,123 @@ for side in bun rs; do
   (cd "$S/config-$side-held" && cat flows/owner.lock && echo && cat triggers/events.json | python3 -c 'import sys, hashlib; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())') >"$S/$side.held-files"
 done
 compare held-files
+
+# A third pair where a fire gets past every check: `claude` on its PATH is
+# src/core/testdata/fake-claude.ts in chat mode (codex and agy still exit
+# 1), and its workflows are a config dir's own. A fire that the profile
+# check refuses fails the same on both. A fire that reaches its branch (a
+# one-step workflow's run, a longer one's flow, a schedule's of each) cuts
+# a branch, which canopy-server leaves to the branch runs agent C ports:
+# those steps run with CANOPY_PARITY_BRANCHES=1 and are skipped otherwise.
+mkdir -p "$S/fire-bin"
+cat >"$S/fire-bin/claude" <<SH
+#!/bin/sh
+for a in "\$@"; do [ "\$a" = --no-session-persistence ] && exit 1; done
+FAKE_CLAUDE_MODE=chat exec "$bun" "$here/src/core/testdata/fake-claude.ts" "\$@"
+SH
+cp "$S/bin/codex" "$S/bin/agy" "$S/fire-bin/"
+chmod +x "$S/fire-bin/claude"
+fire_path="$S/fire-bin:/usr/local/bin:/usr/bin:/bin"
+found=$(env -i PATH="$fire_path" sh -c 'which -a claude' || true)
+if [ "$found" != "$S/fire-bin/claude" ]; then
+  echo "the firing pair's PATH finds more than the stand-in claude: $found" >&2
+  exit 1
+fi
+for side in bun rs; do
+  c="$S/config-$side-fire"
+  mkdir -p "$c/workflows" "$c/triggers"
+  printf -- '---\nblurb: fix it\n---\n\n## Work\nmode: auto\ntools: read\n\nFix the issue.\n' >"$c/workflows/fix-it.md"
+  printf -- '---\nblurb: two steps\n---\n\n## Look\nmode: auto\ntools: read\n\nLook.\n\n## Fix\nafter: Look\nmode: auto\ntools: read\n\nFix.\n' >"$c/workflows/two-step.md"
+  printf -- '---\nblurb: a ghost profile\n---\n\n## Work\nmode: auto\nagent: ghostprofile\ntools: read\n\nWork.\n' >"$c/workflows/ghost.md"
+  printf -- '---\nblurb: asks\n---\n\n## Work\ngate: ask\ntools: read\n\nWork.\n' >"$c/workflows/asks.md"
+  cat >"$c/triggers.json" <<'JSON'
+{"rules": [
+ {"name": "fix", "repo": "app", "workflow": "fix-it", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"},
+ {"name": "two", "repo": "app", "workflow": "two-step", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET", "land": "queue"},
+ {"name": "ghost", "repo": "app", "workflow": "ghost", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"},
+ {"name": "asks", "repo": "app", "workflow": "asks", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"},
+ {"name": "sched", "source": "schedule", "repo": "app", "cron": "0 0 29 2 *", "workflow": "fix-it"},
+ {"name": "schedflow", "source": "schedule", "repo": "*", "cron": "0 0 29 2 *", "workflow": "two-step", "land": "pr"}]}
+JSON
+done
+start_fire() {
+  bp=$(free)
+  rp=$(free)
+  if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
+    echo "a free port came back as 7850" >&2
+    exit 1
+  fi
+  local fire=("${common[@]}" PATH="$fire_path" CANOPY_RUN_NAMES=0)
+  env -i "${fire[@]}" CANOPY_CONFIG_DIR="$S/config-bun-fire" FAKE_CLAUDE_LOG="$S/bun-fire.fake" \
+    "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun-fire.log" 2>&1 &
+  pids+=($!)
+  env -i "${fire[@]}" CANOPY_CONFIG_DIR="$S/config-rs-fire" FAKE_CLAUDE_LOG="$S/rs-fire.fake" \
+    "$server" "$S/root" --port "$rp" --web "$here/dist/web" >"$S/rs-fire.log" 2>&1 &
+  pids+=($!)
+  local up=0
+  for _ in $(seq 1 120); do
+    if curl -sf -o /dev/null "http://127.0.0.1:$bp/api/about" && curl -sf -o /dev/null "http://127.0.0.1:$rp/api/about"; then
+      up=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [ $up = 0 ]; then
+    echo "a firing server did not come up; logs in $S" >&2
+    tail -5 "$S/bun-fire.log" "$S/rs-fire.log" >&2
+    exit 1
+  fi
+  for side in bun rs; do
+    local port=$bp
+    [ $side = rs ] && port=$rp
+    curl -sN "http://127.0.0.1:$port/api/events" >"$S/$side-fire.events" 2>/dev/null &
+    pids+=($!)
+  done
+  # the login shell's harness probe and the first scan settle
+  sleep 5
+}
+# settled: every event on both firing servers is past queued and working
+settled() {
+  for _ in $(seq 1 200); do
+    local busy=0 port
+    for port in $bp $rp; do
+      if curl -s "http://127.0.0.1:$port/api/triggers" | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(0 if any(e.get("status") in ("queued", "working", "waiting") for e in d.get("events", [])) else 1)' 2>/dev/null; then
+        busy=1
+      fi
+    done
+    [ $busy = 0 ] && return 0
+    sleep 0.1
+  done
+}
+start_fire
+step fire-rules GET /api/triggers ''
+step fire-asks POST /api/triggers/fire '{"rule": "asks", "title": "No one answers it"}'
+step fire-ghost POST /api/triggers/fire '{"rule": "ghost", "title": "A profile this backend has not got"}'
+settled
+step fire-ghost-after GET /api/triggers ''
+if [ "${CANOPY_PARITY_BRANCHES:-}" = 1 ]; then
+  step fire-run POST /api/triggers/fire '{"rule": "fix", "title": "Fix the badge colour"}'
+  settled
+  step fire-run-after GET /api/triggers ''
+  step fire-flow POST /api/triggers/fire '{"rule": "two", "title": "Look, then fix"}'
+  settled
+  step fire-flow-after GET /api/triggers ''
+  step fire-schedule-run POST /api/triggers/fire '{"rule": "sched", "repo": "app"}'
+  settled
+  step fire-schedule-flow POST /api/triggers/fire '{"rule": "schedflow"}'
+  settled
+  step fire-schedule-after GET /api/triggers ''
+  step fire-flows GET /api/flows ''
+else
+  echo "skipped: the fires that cut a branch (set CANOPY_PARITY_BRANCHES=1 once branch runs are ported)"
+fi
+for side in bun rs; do
+  mask "$S/config-$side-fire/triggers/events.json" >"$S/$side.fire-events-file"
+  grep '^data: {"type":"triggers"' "$S/$side-fire.events" >"$S/$side.fire-frames.raw" || true
+  mask "$S/$side.fire-frames.raw" >"$S/$side.fire-frames"
+done
+compare fire-events-file
+compare fire-frames
 
 echo "trigger steps same: $same of $steps"
 if [ ${#differ[@]} -gt 0 ]; then

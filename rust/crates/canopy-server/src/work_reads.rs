@@ -17,9 +17,10 @@
 //!   its start, as a Bun server in its place would). Otherwise its
 //!   fields are the runner's hello and the keeper's live queue: 501.
 //! - `/api/prs` is `[]` while nothing would bring a branch run back or
-//!   start one (no landing run, queue or group record, no flow record and
-//!   no trigger event queued) and with no `prs/` record; a record's watch
-//!   is read from GitHub on the keeper's loop.
+//!   start one (no landing run, queue or group record, no record of a flow
+//!   on a branch and no trigger event queued; a flow in a checkout is
+//!   canopy-server's own and touches no branch) and with no `prs/` record;
+//!   a record's watch is read from GitHub on the keeper's loop.
 //! - `/api/work` is the ledger under `work/` under the same quiet, where
 //!   every item's facts are empty: the items as stored, unless an open one
 //!   holds a state other than "open", which the keeper would rewrite.
@@ -135,10 +136,35 @@ fn queued_trigger_events(config_dir: &str) -> bool {
     }
 }
 
-/// Nothing the keeper takes back at its start would start a run: no flow
-/// record and no trigger event queued.
+/// Whether `flows/` keeps a record of a flow on a branch, whose steps work a
+/// branch the work ledger, the landing queue and the PR watch follow, none
+/// of which runs here; a record that will not read counts too. The flows
+/// themselves are canopy-server's own (flows.rs), and a flow in a checkout
+/// moves none of those records.
+pub(crate) fn branch_flow_records(config_dir: &str) -> bool {
+    let dir = join(config_dir, "flows");
+    std::fs::read_dir(&dir).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".json") {
+                return false;
+            }
+            match jsjson::read_text(&join(&dir, &name)).map(|t| jsjson::parse(&t)) {
+                Ok(Ok(Some(v))) => v
+                    .get("flow")
+                    .and_then(|f| f.get("branch"))
+                    .is_some_and(|b| !b.is_null()),
+                _ => true,
+            }
+        })
+    })
+}
+
+/// Nothing the keeper takes back at its start would start a run this port
+/// does not follow: no flow record on a branch, and no trigger event queued
+/// (its start cuts a branch, which is not in the port yet).
 fn quiet(config_dir: &str) -> bool {
-    !has_json(&join(config_dir, "flows")) && !queued_trigger_events(config_dir)
+    !branch_flow_records(config_dir) && !queued_trigger_events(config_dir)
 }
 
 /// Whether `landing/` keeps a branch run, a queue or a best-of-N group.
@@ -200,9 +226,16 @@ async fn advice(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Res
 /* ---------- the PR watch ---------- */
 
 /// Nothing on disk would bring back a run, a landing or a PR watch: the
-/// quiet the PR watch, its health check and the held starts answer under.
+/// quiet the PR watch and its health check answer under.
 pub(crate) fn nothing_comes_back(config_dir: &str) -> bool {
-    quiet(config_dir) && !landing_records(config_dir) && !has_json(&join(config_dir, "prs"))
+    quiet(config_dir) && hubs_hold_nothing(config_dir)
+}
+
+/// No landing run, queue or group record and no PR record: the hubs whose
+/// held starts the capacity routes do not list yet hold none (the flows'
+/// and the trigger events' are listed, `flows::wire_capacity`).
+pub(crate) fn hubs_hold_nothing(config_dir: &str) -> bool {
+    !landing_records(config_dir) && !has_json(&join(config_dir, "prs"))
 }
 
 fn prs_answer(config_dir: &str) -> Answer {

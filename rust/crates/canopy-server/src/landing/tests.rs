@@ -5,7 +5,7 @@
 //! half of it.
 
 use super::*;
-use canopy_core::exec::ExecOptions;
+use canopy_core::exec::{ExecOptions, exec};
 use canopy_core::pathx::dirname;
 use canopy_core::touch::touched_of;
 use canopy_core::worktree::{add_run_tree, run_tree_dir};
@@ -3416,7 +3416,11 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
     assert_eq!(not_kept_why(&c), None);
     for (rel, text) in [
         ("flows/owner.lock", "{}"),
-        ("flows/f.json", "{}"),
+        (
+            "flows/f.json",
+            r#"{"flow":{"id":"abcdef01","branch":{"origin":"x1"}}}"#,
+        ),
+        ("flows/g.json", "{"),
         ("landing/groups/g.json", "{}"),
         ("prs/p.json", "{}"),
         ("push/subscriptions.json", r#"[{"endpoint":"x"}]"#),
@@ -3438,7 +3442,12 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         std::fs::write(p, text).unwrap();
         assert!(not_kept_why(&cu).is_some(), "{rel}");
     }
-    // an empty push list and a stopped trigger event leave the queue alone
+    // an empty push list, a stopped trigger event and a flow in a checkout
+    // (canopy-server's own, which hands no branch over) leave the queue alone
+    put(
+        "flows/c.json",
+        r#"{"flow":{"id":"abcdef02","repoId":"app"}}"#,
+    );
     put("push/subscriptions.json", "[]");
     put(
         "triggers/events.json",

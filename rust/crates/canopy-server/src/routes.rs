@@ -3,11 +3,11 @@
 //! agent routing, kept shells, people) are read the way the Bun server
 //! reads them; quick notes have a module of their own (`notes.rs`). The devices list and where each browser is come
 //! from the pages' event streams, as they do there. The other live lists
-//! (flows, fleets, jobs, helpers, agent pulses) are state the Bun server
-//! holds for the work it runs; this port runs none of those yet, so they
-//! answer what a Bun server that runs nothing answers, and any other method
-//! on these paths is 501. The runs are `runs.rs`'s, the shells and the
-//! kept shells `terms.rs`'s.
+//! (jobs, helpers, agent pulses) are state the Bun server holds for the
+//! work it runs; this port runs none of those yet, so they answer what a
+//! Bun server that runs nothing answers, and any other method on these
+//! paths is 501. The runs are `runs.rs`'s, the flows and fleets
+//! `flows.rs`'s, the shells and the kept shells `terms.rs`'s.
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -127,21 +127,6 @@ pub(crate) fn has_json(dir: &str) -> bool {
         d.flatten()
             .any(|e| e.file_name().to_string_lossy().ends_with(".json"))
     })
-}
-
-/// Whether `<config>/flows` holds a flow record, which the Bun server
-/// takes back at its start (`loadFlowRecords`), fleets with it.
-fn flow_records(config_dir: &str) -> bool {
-    has_json(&format!("{config_dir}/flows"))
-}
-
-/// `GET /api/flows` and `/api/fleets`: none here, unless the config dir
-/// keeps flow records the Bun server would have taken back.
-async fn flows(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if flow_records(&s.config_dir) {
-        return not_ported(method, uri).await;
-    }
-    Json(json!([])).into_response()
 }
 
 /// Any method but POST on a people path: the Bun server's 404.
@@ -269,8 +254,6 @@ pub fn first_load() -> Router<Arc<AppState>> {
         .route("/api/client", read(client))
         .route("/api/verdict", read(verdict))
         .route("/api/agents/pulse", read(pulse))
-        .route("/api/flows", read(flows))
-        .route("/api/fleets", read(flows))
         .route("/api/jobs", read(none))
         .route("/api/helpers", read(none))
         .route("/api/devices", read(devices))

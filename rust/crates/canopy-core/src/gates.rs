@@ -183,6 +183,47 @@ pub fn touches_lockfile<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|p| LOCKFILES.contains(&p.as_ref().rsplit('/').next().unwrap_or("")))
 }
 
+/// `gatesScript()`: the shell script a workflow's `@gates` check runs in its
+/// place: each gate in order, said before it runs, stopping at the first
+/// that fails with its exit. `source` is "file", "package" or "none".
+pub fn gates_script(gates: &[Value], source: &str, note: &str) -> String {
+    let say = |s: &str| format!("printf '%s\\n' {}", crate::host::shell_quote(s));
+    let mut lines: Vec<String> = if note.is_empty() {
+        vec![]
+    } else {
+        vec![say(note)]
+    };
+    let field = |g: &Value, k: &str| g.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    if gates.is_empty() {
+        lines.push(say(
+            "no gates: no .canopy/gates.json and no typecheck, lint, test or build script in package.json",
+        ));
+    } else {
+        let names: Vec<String> = gates.iter().map(|g| field(g, "name")).collect();
+        let from = if source == "file" {
+            GATES_FILE
+        } else {
+            "package.json"
+        };
+        lines.push(say(&format!("gates from {from}: {}", names.join(", "))));
+        for g in gates {
+            let (name, run) = (field(g, "name"), field(g, "run"));
+            lines.push(say(&format!("== {name}: {run}")));
+            lines.push("(".into());
+            lines.push(run.clone());
+            lines.push(format!(
+                ") || {{ s=$?; {}; exit $s; }}",
+                say(&format!("gate {name} failed"))
+            ));
+        }
+        lines.push(say("every gate passed"));
+    }
+    let mut all = vec!["{".to_string()];
+    all.extend(lines);
+    all.push("}".into());
+    all.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

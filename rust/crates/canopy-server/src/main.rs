@@ -4,13 +4,14 @@
 //! load (`routes.rs`, `settings_reads.rs` and `work_reads.rs` list them),
 //! the tree, `/api/about`, `/api/sources` and the `/api/events` stream with
 //! the devices on it (`presence.rs`). Quick notes are its own, writes and
-//! reminders included (`notes.rs`), and so is the trigger engine
-//! (`triggers.rs`), which keeps its events once this server takes the
-//! flows lock after the bind, as the Bun server does, and lets go of it on
-//! SIGINT or SIGTERM. Health's checks and the capacity readings run here
-//! too (`selfcheck.rs`, `capacity.rs`), as do the landing queue
-//! (`landing.rs`) and runs on Claude Code with their routes, frames and
-//! transcripts (`runs.rs`).
+//! reminders included (`notes.rs`), and so are the flows (`flows.rs`) and
+//! the trigger engine (`triggers.rs`, firing through `triggerwork.rs`),
+//! which keep their records once this server takes the flows lock after
+//! the bind, as the Bun server does, and let go of it on SIGINT or SIGTERM.
+//! Health's checks and the capacity readings run here too (`selfcheck.rs`,
+//! `capacity.rs`), as do the landing queue (`landing.rs`), runs on Claude
+//! Code with their routes, frames and transcripts (`runs.rs`) and the stall
+//! watchdog (`stalls.rs`).
 //! The rest of the API answers 501;
 //! docs/rust-port.md has the ledger.
 //!
@@ -21,6 +22,7 @@
 
 mod app;
 mod capacity;
+mod flows;
 mod gate;
 mod gated;
 mod harnesses;
@@ -37,9 +39,11 @@ mod runs;
 mod scenarios;
 mod selfcheck;
 mod settings_reads;
+mod stalls;
 mod terms;
 mod tree;
 mod triggers;
+mod triggerwork;
 mod work_reads;
 
 use app::{AppState, Setup, about, read_config, rescan_every};
@@ -167,7 +171,10 @@ async fn main() -> std::process::ExitCode {
         people,
     ));
     // the records the last server left, only now that the port is ours: a
-    // second canopy that fails to bind must not take them
+    // second canopy that fails to bind must not take them. The hooks the
+    // flows and trigger events reach come back to the state, so it is
+    // named first.
+    let _ = state.me.set(Arc::downgrade(&state));
     state.keep_flows().await;
     // the landing records, only now that the port is ours and the flows
     // lock this server takes is taken, since another canopy's keeps them
@@ -213,15 +220,33 @@ async fn main() -> std::process::ExitCode {
             }),
         },
     );
-    let _ = state.health.set(health);
-    let readings = capacity::CapacityHub::new(capacity::CapacityDeps::new(
+    let _ = state.health.set(health.clone());
+    // the trigger rules' poll checks named before health existed
+    state.trigger_outside.health_ready(&health.hub);
+    let mut deps = capacity::CapacityDeps::new(
         state.events.clone(),
         &state.config_dir,
         Arc::new(|| {
             read_config().map(|c| canopy_core::capacity::normalize_capacity(c.raw.get("capacity")))
         }),
-    ));
+    );
+    flows::wire_capacity(&state, &mut deps);
+    let readings = capacity::CapacityHub::new(deps);
     let _ = state.capacity.set(readings.clone());
+    // the governor the runner asks before a start at a priority below
+    // interactive: a flow's later steps, a trigger's run
+    let governor = readings.clone();
+    let _ = state
+        .runs
+        .slots
+        .may
+        .set(Arc::new(move |h: &str, p: &str| match governor.may(h, p) {
+            canopy_core::capacity::Decision::Go => canopy_core::runner::Decision::Go,
+            canopy_core::capacity::Decision::Hold(hold) => canopy_core::runner::Decision::Hold {
+                why: canopy_core::capacity::hold_words(&hold),
+                until: hold.until,
+            },
+        }));
     tokio::spawn(async move {
         if let Err(e) = readings.start().await {
             eprintln!("canopy: capacity {e}");
