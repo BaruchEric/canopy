@@ -32,11 +32,9 @@
 //!   flows lock makes it at its start and answers its volume's free bytes.
 //!   A gates file that is not JSON answers 501 (JavaScriptCore's words).
 //!
-//! Not here, and still 501: `/api/capacity`, whose readings fold in three
-//! harness CLIs' own counts and a run's stream and whose held list reads
-//! the starts five work hubs hold (triggers, flows, the coordinator, PR
-//! fixes, landing fixes), all as of the hub's last refresh. `/api/triggers`
-//! is the trigger engine's own (`triggers.rs`).
+//! Not here: `/api/capacity`, the readings and their routes, is
+//! `capacity.rs`'s, and `/api/triggers` is the trigger engine's own
+//! (`triggers.rs`).
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri, header};

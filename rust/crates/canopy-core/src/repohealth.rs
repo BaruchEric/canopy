@@ -1,9 +1,18 @@
 //! A repo's declared health checks (`src/core/repohealth.ts`, in part):
 //! `.canopy/health.json` read and each check held to its rules. Ported:
 //! `HEALTH_FILE`, `CHECK_EVERY`, `CHECK_EVERY_MIN`, `normalizeCheck`,
-//! `normalizeChecks`, `parseHealthFile`, `healOf`, `repoCheckId` and
-//! `checkTarget`, which `canopy health` reads. Not yet: `mergeChecks` and
-//! what keeps a check from running where, which the server owns.
+//! `normalizeChecks`, `parseHealthFile`, `healOf`, `repoCheckId`,
+//! `checkTarget`, which `canopy health` reads, and `mergeChecks` with what
+//! keeps a check from running where (`blockedWhy`), which canopy-server's
+//! repo checks read. The probes are canopy-server's `repohealth.rs`.
+//!
+//! - `http` and `port` only reach out, so they run for any repo.
+//! - `task`, `compose`, `command` and a `fix` run in the checkout, so only a
+//!   local one, never a seed. From the repo's own file, `compose`, `command`
+//!   and `fix` run only in a repo that is the user's: a clone's file must
+//!   not run code here. canopy's layer is the user's own words, so it may.
+//! - `auto` from a repo's own file holds only in an own repo; elsewhere it
+//!   is a button.
 //!
 //! A check is the JSON the TypeScript makes, keys in its order: the shared
 //! ones (name, fix, heal, while, every), then the kind and its own.
@@ -210,6 +219,118 @@ pub fn heal_of(c: &Value) -> String {
     }
 }
 
+/// Where a repo's checks would run (`CheckContext`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckContext {
+    /// the user's own repo, by the rule tasks use
+    pub own: bool,
+    /// a checkout on this machine's disk (no host, no forge)
+    pub local: bool,
+    /// a seed of the incubator
+    pub seed: bool,
+}
+
+/// `LOOPBACK`: `/^(127\.\d+\.\d+\.\d+|localhost|\[?::1\]?)$/i`.
+fn loopback(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || ["::1", "[::1", "::1]", "[::1]"].contains(&lower.as_str()) {
+        return true;
+    }
+    let parts: Vec<&str> = lower.split('.').collect();
+    parts.len() == 4
+        && parts[0] == "127"
+        && parts[1..]
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `reaches()`: the host an http or port check reaches, None for the other
+/// kinds (or a url that will not parse).
+fn reaches(c: &Value) -> Option<String> {
+    match c.get("kind").and_then(Value::as_str) {
+        Some("port") => Some(
+            c.get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("127.0.0.1")
+                .to_string(),
+        ),
+        Some("http") => url::Url::parse(c.get("url").and_then(Value::as_str).unwrap_or(""))
+            .ok()
+            .map(|u| u.host_str().unwrap_or("").to_string()),
+        _ => None,
+    }
+}
+
+/// `blockedWhy()`: what keeps a check from running here, or None.
+fn blocked_why(c: &Value, ctx: CheckContext) -> Option<String> {
+    // the probe runs where canopy does: a loopback address there is not the
+    // repo's machine
+    if let Some(host) = reaches(c)
+        && !ctx.local
+        && loopback(&host)
+    {
+        return Some(format!("{host} is this machine, not where the repo lives"));
+    }
+    let kind = c.get("kind").and_then(Value::as_str).unwrap_or("");
+    let fix = c.get("fix").is_some();
+    let runs_here = matches!(kind, "task" | "compose" | "command") || fix;
+    if !runs_here {
+        return None;
+    }
+    if ctx.seed {
+        return Some("seeds run no checks of their own".into());
+    }
+    if !ctx.local {
+        return Some("runs only on a checkout on this machine".into());
+    }
+    let from_repo = c.get("source").and_then(Value::as_str) == Some("repo");
+    if !ctx.own && from_repo && (matches!(kind, "compose" | "command") || fix) {
+        return Some("not run: not your repo".into());
+    }
+    None
+}
+
+/// `mergeChecks()`: the repo's checks and canopy's over them, by name (a
+/// check canopy's layer names replaces the repo's whole), each held to what
+/// may run here: `{ ...check, source }`, its heal made a button where the
+/// repo's own `auto` does not hold, and `blocked` last when it may not run.
+pub fn merge_checks(repo: &[Value], canopy: &[Value], ctx: CheckContext) -> Vec<Value> {
+    let mut order: Vec<String> = vec![];
+    let mut by: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for (list, source) in [(repo, "repo"), (canopy, "canopy")] {
+        for c in list {
+            let name = c
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !by.contains_key(&name) {
+                order.push(name.clone());
+            }
+            let mut merged = c.as_object().cloned().unwrap_or_default();
+            merged.insert("source".into(), json!(source));
+            by.insert(name, Value::Object(merged));
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|name| by.remove(&name))
+        .map(|c| {
+            let mut out = c.as_object().cloned().unwrap_or_default();
+            if c.get("heal").and_then(Value::as_str) == Some("auto")
+                && c.get("source").and_then(Value::as_str) == Some("repo")
+                && !ctx.own
+            {
+                out.insert("heal".into(), json!("button"));
+            }
+            if let Some(why) = blocked_why(&c, ctx) {
+                out.insert("blocked".into(), json!(why));
+            }
+            Value::Object(out)
+        })
+        .collect()
+}
+
 /// `repoCheckId()`: the id the hub keeps a repo's check under.
 pub fn repo_check_id(repo_id: &str, name: &str) -> String {
     format!("repo:{repo_id}:{name}")
@@ -391,5 +512,149 @@ mod tests {
         assert_eq!(heal_of(&json!({"heal": "auto"})), "auto");
         assert_eq!(heal_of(&json!({"heal": "auto", "blocked": "x"})), "none");
         assert_eq!(heal_of(&json!({})), "button");
+    }
+
+    const OWN: CheckContext = CheckContext {
+        own: true,
+        local: true,
+        seed: false,
+    };
+    const CLONE: CheckContext = CheckContext {
+        own: false,
+        local: true,
+        seed: false,
+    };
+    const REMOTE: CheckContext = CheckContext {
+        own: true,
+        local: false,
+        seed: false,
+    };
+    const SEED: CheckContext = CheckContext {
+        own: false,
+        local: true,
+        seed: true,
+    };
+
+    fn http() -> Value {
+        json!({"name": "site", "kind": "http", "url": "http://example.com/"})
+    }
+    fn cmd() -> Value {
+        json!({"name": "smoke", "kind": "command", "run": "touch /tmp/x"})
+    }
+    fn task() -> Value {
+        json!({"name": "dev", "kind": "task", "task": "dev", "heal": "auto"})
+    }
+    fn fixed() -> Value {
+        json!({"name": "api", "kind": "port", "port": 9, "fix": "make up"})
+    }
+    fn named<'a>(list: &'a [Value], name: &str) -> &'a Value {
+        list.iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or(&Value::Null)
+    }
+    fn word<'a>(c: &'a Value, key: &str) -> &'a str {
+        c[key].as_str().unwrap_or("")
+    }
+
+    #[test]
+    fn canopys_layer_replaces_the_repos_by_name_keeping_the_repos_order() {
+        let merged = merge_checks(
+            &[http(), cmd()],
+            &[json!({"name": "site", "kind": "port", "port": 80}), task()],
+            OWN,
+        );
+        let got: Vec<String> = merged
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}:{}:{}",
+                    word(c, "name"),
+                    word(c, "kind"),
+                    word(c, "source")
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            ["site:port:canopy", "smoke:command:repo", "dev:task:canopy"]
+        );
+        assert_eq!(
+            merged[0].to_string(),
+            r#"{"name":"site","kind":"port","port":80,"source":"canopy"}"#
+        );
+    }
+
+    #[test]
+    fn an_own_local_repo_runs_everything() {
+        assert!(
+            merge_checks(&[http(), cmd(), task(), fixed()], &[], OWN)
+                .iter()
+                .all(|c| c.get("blocked").is_none())
+        );
+        assert_eq!(heal_of(&merge_checks(&[task()], &[], OWN)[0]), "auto");
+    }
+
+    #[test]
+    fn a_clones_file_runs_no_code_here_and_its_auto_is_a_button() {
+        let merged = merge_checks(&[http(), cmd(), task(), fixed()], &[], CLONE);
+        assert!(named(&merged, "site").get("blocked").is_none());
+        assert_eq!(named(&merged, "smoke")["blocked"], "not run: not your repo");
+        assert_eq!(named(&merged, "api")["blocked"], "not run: not your repo");
+        assert!(named(&merged, "dev").get("blocked").is_none());
+        assert_eq!(named(&merged, "dev")["heal"], "button");
+    }
+
+    #[test]
+    fn canopys_own_layer_may_say_auto_and_run_code_on_a_clone_the_user_wrote_it_here() {
+        assert_eq!(merge_checks(&[], &[task()], CLONE)[0]["heal"], "auto");
+        assert!(
+            merge_checks(&[], &[cmd(), fixed()], CLONE)
+                .iter()
+                .all(|c| c.get("blocked").is_none())
+        );
+    }
+
+    #[test]
+    fn a_repo_on_another_host_gets_only_what_reaches_out() {
+        let merged = merge_checks(&[http(), cmd(), task()], &[], REMOTE);
+        let blocked: Vec<bool> = merged.iter().map(|c| c.get("blocked").is_some()).collect();
+        assert_eq!(blocked, [false, true, true]);
+    }
+
+    #[test]
+    fn on_another_host_a_loopback_target_is_this_machine_so_it_does_not_run() {
+        let merged = merge_checks(
+            &[
+                json!({"name": "dev", "kind": "http", "url": "http://localhost:5173/"}),
+                json!({"name": "db", "kind": "port", "port": 5432}),
+                json!({"name": "pub", "kind": "http", "url": "https://example.com/"}),
+            ],
+            &[],
+            REMOTE,
+        );
+        let why: Vec<Option<&str>> = merged
+            .iter()
+            .map(|c| c.get("blocked").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            why,
+            [
+                Some("localhost is this machine, not where the repo lives"),
+                Some("127.0.0.1 is this machine, not where the repo lives"),
+                None
+            ]
+        );
+        let db = json!({"name": "db", "kind": "port", "port": 5432});
+        assert!(merge_checks(&[db], &[], OWN)[0].get("blocked").is_none());
+    }
+
+    #[test]
+    fn a_seed_runs_none_of_its_own() {
+        assert!(
+            merge_checks(&[task(), cmd()], &[], SEED)
+                .iter()
+                .all(|c| c["blocked"] == "seeds run no checks of their own")
+        );
+        assert_eq!(heal_of(&merge_checks(&[task()], &[], SEED)[0]), "none");
     }
 }

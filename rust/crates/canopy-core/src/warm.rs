@@ -2,8 +2,9 @@
 //! `GET /api/worktrees` reads: a slot's name (`isWarmName`), the record's
 //! file (`WARM_RECORD`) and whether a record holds anything, this machine's
 //! count for a repo (`warmFor` and `normalizeWarm` in core/store.ts), and
-//! the free bytes on the root's volume (`freeBytes` in server/warm.ts). The
-//! refill, the take, staleness and the probe are not ported yet.
+//! the free bytes on the root's volume (`freeBytes` in server/warm.ts), and
+//! the health check's reading of a listing (`worktreesProbe`). The refill,
+//! the take and staleness are not ported yet.
 
 use serde_json::Value;
 
@@ -62,6 +63,70 @@ pub fn free_bytes(dir: &str) -> Option<f64> {
     Some(s.f_bavail as f64 * s.f_bsize as f64)
 }
 
+/// `WARM_FAILS`: refills in a row that may fail before the check says so.
+pub const WARM_FAILS: f64 = 3.0;
+/// `WORKTREE_DISK_MIN`: under this many free bytes no warm tree is refilled.
+pub const WORKTREE_DISK_MIN: f64 = 5.0 * 1024.0 * 1024.0 * 1024.0;
+
+/// `worktreesProbe()`: the worktrees check's reading of a `GET
+/// /api/worktrees` listing: the counts and the free disk, down under
+/// `WORKTREE_DISK_MIN` or when a repo's warm tree failed `WARM_FAILS` times.
+pub fn worktrees_probe(info: &Value) -> crate::health::ProbeResult {
+    use crate::health::ProbeResult;
+    let empty = vec![];
+    let repos = info
+        .get("repos")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let count = |key: &str| -> usize {
+        repos
+            .iter()
+            .map(|r| r.get(key).and_then(Value::as_array).map_or(0, Vec::len))
+            .sum()
+    };
+    let (runs, warm, failures) = (count("runs"), count("warm"), count("fails"));
+    let free = info.get("free").and_then(Value::as_f64).unwrap_or(0.0);
+    let gb = crate::js::to_fixed(free / (1024.0 * 1024.0 * 1024.0), 1);
+    let refills = match failures {
+        0 => String::new(),
+        1 => ", 1 refill failed".into(),
+        n => format!(", {n} refills failed"),
+    };
+    let detail = format!("{runs} run, {warm} warm{refills}, {gb} GB free");
+    if free < WORKTREE_DISK_MIN {
+        let root = info.get("root").and_then(Value::as_str).unwrap_or("");
+        return ProbeResult::Down {
+            why: format!("{gb} GB free under {root}; warm worktrees are not refilled under 5 GB"),
+            detail: Some(detail),
+        };
+    }
+    for repo in repos {
+        let fails = repo
+            .get("fails")
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let failure = fails.iter().find(|f| {
+            f.get("fails")
+                .and_then(Value::as_f64)
+                .is_some_and(|n| n >= WARM_FAILS)
+        });
+        if let Some(f) = failure {
+            let id = repo.get("repoId").and_then(Value::as_str).unwrap_or("");
+            return ProbeResult::Down {
+                why: format!(
+                    "{id}'s warm worktree failed to refill {} times: {}",
+                    crate::js::template(f.get("fails")),
+                    crate::js::template(f.get("why"))
+                ),
+                detail: Some(detail),
+            };
+        }
+    }
+    ProbeResult::Ok {
+        detail: Some(detail),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +175,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(free_bytes(dir.path().to_str().unwrap()).is_some_and(|n| n > 0.0));
         assert_eq!(free_bytes("/no/such/folder/anywhere"), None);
+    }
+
+    #[test]
+    fn worktrees_probe_reports_disk_and_repeated_refill_failures_with_fleet_counts() {
+        use crate::health::ProbeResult;
+        let gb = 1024.0 * 1024.0 * 1024.0;
+        let repo = |fails: Value| {
+            json!({ "repoId": "a", "repoPath": "/r/a", "want": 1,
+                "runs": [{ "dir": "/w/a/x", "id": "x", "runId": "r", "branch": "run/x", "state": "working" }],
+                "warm": [], "refilling": null, "fails": fails, "orphans": [] })
+        };
+        let info = |free: f64, repos: Value| json!({ "root": "/w", "free": free, "repos": repos });
+        assert_eq!(
+            worktrees_probe(&info(50.0 * gb, json!([]))),
+            ProbeResult::Ok {
+                detail: Some("0 run, 0 warm, 50.0 GB free".into())
+            }
+        );
+        assert_eq!(
+            worktrees_probe(&info(4.0 * gb, json!([repo(json!([]))]))),
+            ProbeResult::Down {
+                why: "4.0 GB free under /w; warm worktrees are not refilled under 5 GB".into(),
+                detail: Some("1 run, 0 warm, 4.0 GB free".into())
+            }
+        );
+        let failed =
+            json!([{ "name": "warm-1", "why": "bun install exited 1", "at": 1, "fails": 3 }]);
+        assert_eq!(
+            worktrees_probe(&info(50.0 * gb, json!([repo(failed)]))),
+            ProbeResult::Down {
+                why: "a's warm worktree failed to refill 3 times: bun install exited 1".into(),
+                detail: Some("1 run, 0 warm, 1 refill failed, 50.0 GB free".into())
+            }
+        );
     }
 }

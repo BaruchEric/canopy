@@ -11,8 +11,6 @@ use crate::out::Out;
 use canopy_core::js::{field, list_at, num_at, str_at, template};
 use canopy_core::pathx::pad_end;
 use canopy_core::store::js_number;
-use jiff::Timestamp;
-use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
@@ -25,8 +23,7 @@ pub const CAPACITY_USAGE: &str = "usage: canopy capacity [--json] [--on NAME] [-
   backend, or to --on's. A hold is 0.7 or 70%; --usd is what one 5-hour window is worth in
   Claude dollars, for the estimate from the ledger, and none clears it";
 
-/// `HIT_GRACE` in core/capacity.ts: how long a hit stands past its reset.
-const HIT_GRACE: f64 = 2.0 * 60_000.0;
+use canopy_core::capacity::HIT_GRACE;
 
 /// The tones a harness's line takes (moss, lichen or rust) and the palette
 /// that paints them, render.ts's.
@@ -40,38 +37,9 @@ fn pct(share: f64) -> String {
     format!("{}%", js_number(round(share * 100.0)))
 }
 
-/// `resetWord()` in core/capacity.ts: a reset as its local time today
-/// ("15:00"), or its weekday otherwise ("Thu"), in the zone given.
-pub fn reset_word(ms: f64, now: f64, tz: &TimeZone) -> String {
-    let at = |ms: f64| {
-        if !ms.is_finite() {
-            return None;
-        }
-        Timestamp::from_millisecond(ms.trunc() as i64)
-            .ok()
-            .map(|t| t.to_zoned_datetime(tz.clone()))
-    };
-    let Some(reset) = at(ms) else {
-        return "Invalid Date".into();
-    };
-    let current = at(now);
-    let same_day = current.as_ref().is_some_and(|c| {
-        c.year() == reset.year() && c.month() == reset.month() && c.day() == reset.day()
-    });
-    if same_day {
-        return format!("{:02}:{:02}", reset.hour(), reset.minute());
-    }
-    match reset.weekday() {
-        Weekday::Monday => "Mon",
-        Weekday::Tuesday => "Tue",
-        Weekday::Wednesday => "Wed",
-        Weekday::Thursday => "Thu",
-        Weekday::Friday => "Fri",
-        Weekday::Saturday => "Sat",
-        Weekday::Sunday => "Sun",
-    }
-    .into()
-}
+/// `resetWord()` lives in canopy-core's capacity module, beside the
+/// governor that words its holds with it.
+pub use canopy_core::capacity::reset_word;
 
 /// `hitStands()` in core/capacity.ts: a hit holds work until its reset and
 /// a short grace after it.

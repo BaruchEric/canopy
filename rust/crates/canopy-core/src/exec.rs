@@ -106,7 +106,7 @@ pub const KILL_GRACE: Duration = Duration::from_millis(2_000);
 
 /// a signal to the command's whole process group, or to the command alone
 /// when the group is gone
-fn signal_group(pid: Option<u32>, sig: rustix::process::Signal) {
+pub fn signal_group(pid: Option<u32>, sig: rustix::process::Signal) {
     let Some(pid) = pid.and_then(|p| rustix::process::Pid::from_raw(p as i32)) else {
         return;
     };

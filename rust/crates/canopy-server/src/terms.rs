@@ -35,6 +35,9 @@
 //! - Every other `/api/terms/*` route (restore, paste, say, transcript,
 //!   move, a kept record's DELETE) answers 501 through the fallback.
 //!
+//! Health's tmux check reads the tmux server and the shells held here
+//! through `tmux_base` and `held` (`AppState::shells`).
+//!
 //! Left out: the keep pass that snapshots shells, the sweep's end, the
 //! activity line "opened a shell", and moves. The tmux client's
 //! environment also goes without `TMUX` and `TMUX_PANE`, where the Bun
@@ -273,6 +276,18 @@ impl Terms {
             book,
             api_url: None,
         })
+    }
+
+    /// the argv front for canopy's tmux server, None without one (health's
+    /// tmux check runs `list-sessions` on it)
+    pub fn tmux_base(&self) -> Option<Vec<String>> {
+        self.tmux.clone()
+    }
+
+    /// how many shells the server holds on tmux, which health's tmux check
+    /// counts when the tmux server is gone
+    pub fn held(&self) -> usize {
+        lock(&self.live).len()
     }
 
     #[cfg(test)]
@@ -1132,6 +1147,8 @@ async fn relay(
 /// The shell routes, over the Terms `from_state` makes for this server.
 pub fn routes(state: &Arc<AppState>, keeper: &Arc<Gatekeeper>) -> Router<Arc<AppState>> {
     let t = Arc::new(Terms::from_state(state, keeper.gate.book.clone()));
+    // health's tmux check reads the shells this server holds
+    let _ = state.shells.set(t.clone());
     // the shells the last server left, read before a browser rejoins
     if let Ok(rt) = tokio::runtime::Handle::try_current() {
         let early = t.clone();
