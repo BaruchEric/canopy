@@ -73,3 +73,8 @@ pub mod work;
 pub mod workflow;
 pub mod workflows;
 pub mod workstore;
+// peer sync and what it reads beside it
+pub mod jsdate;
+pub mod peersync;
+pub mod seedmirror;
+pub mod sessions;

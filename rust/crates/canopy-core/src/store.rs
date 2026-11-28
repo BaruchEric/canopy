@@ -86,6 +86,26 @@ pub fn load_config() -> std::io::Result<CanopyConfig> {
     }
 }
 
+/// `loadConfigReadOnly()`: the config, read without ever writing anything:
+/// no quarantine rename of a corrupt file, no folder made. A missing file
+/// still means "this machine never configured anything" (the defaults); a
+/// file that is there but will not read, is not JSON, or is JSON but not a
+/// plain object is None, for the caller to refuse on. The peer gate
+/// answers a peer's ssh key with it and must leave no mark on the machine
+/// it serves.
+pub fn load_config_read_only() -> Option<CanopyConfig> {
+    let raw = match std::fs::read(config_path()) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(CanopyConfig::default()),
+        Err(_) => return None,
+    };
+    let text = String::from_utf8_lossy(&raw);
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) if v.is_object() => Some(normalize(v)),
+        _ => None,
+    }
+}
+
 /// A number as JavaScript's `String(n)` prints it (`js::number_string`).
 pub fn js_number(n: f64) -> String {
     crate::js::number_string(n)

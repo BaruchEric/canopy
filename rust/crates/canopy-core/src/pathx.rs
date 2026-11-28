@@ -143,6 +143,36 @@ pub fn js_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
+/// A string order close to `localeCompare` in the root locale for the ids
+/// canopy makes: control characters, then ASCII's symbols in the root
+/// collation's own order (the order Bun gives them: space, then
+/// `_-,;:!?.'"()[]{}@*/\&#%`^+<=>|~$`), then any other symbol by code
+/// point, then digits, then letters; letters without case first, then lower
+/// case before upper, then code units.
+pub fn locale_cmp(a: &str, b: &str) -> Ordering {
+    const SYMBOLS: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    fn key(c: char) -> (u8, u32) {
+        if c.is_ascii_digit() {
+            (2, c as u32)
+        } else if c.is_alphabetic() {
+            (3, c.to_lowercase().next().unwrap_or(c) as u32)
+        } else if let Some(i) = SYMBOLS.find(c) {
+            (1, i as u32)
+        } else if c.is_control() {
+            (0, c as u32)
+        } else {
+            (1, 0x100 + c as u32)
+        }
+    }
+    let primary = a.chars().map(key).cmp(b.chars().map(key));
+    let case = || {
+        a.chars()
+            .map(|c| c.is_uppercase())
+            .cmp(b.chars().map(|c| c.is_uppercase()))
+    };
+    primary.then_with(case).then_with(|| a.cmp(b))
+}
+
 /// Sort and drop duplicates the way `[...new Set(xs)].sort()` does.
 pub fn js_sorted_unique(mut xs: Vec<String>) -> Vec<String> {
     xs.sort_by(|a, b| js_cmp(a, b));
@@ -200,6 +230,10 @@ pub fn js_squash_ws(s: &str) -> String {
 
 /// A regex class for JavaScript's `\s`, to splice into a pattern.
 pub const JS_S: &str = r"[[\s\x{FEFF}]&&[^\x{85}]]";
+
+/// JavaScript's `.` in a regex without the `s` flag: any character but
+/// the four line terminators (Rust's `.` stops only at `\n`).
+pub const JS_DOT: &str = r"[^\n\r\u{2028}\u{2029}]";
 
 /// What Node's fs functions say when a call fails: `"ENOENT: no such file
 /// or directory, realpath '/x'"`, the code, its words, the call and the
@@ -284,5 +318,61 @@ mod tests {
             "two words and a line "
         );
         assert_eq!(js_squash_ws("a\u{85}b"), "a\u{85}b");
+    }
+
+    #[test]
+    fn locale_order_is_bun_localecompare_for_ascii() {
+        // what Bun's localeCompare sorted each into
+        fn sorted<'a>(words: &[&'a str]) -> Vec<&'a str> {
+            let mut v: Vec<&str> = words.to_vec();
+            v.sort_by(|a, b| locale_cmp(a, b));
+            v
+        }
+        let ascii: Vec<String> = (0x20u8..0x7f).map(|c| format!("x{}y", c as char)).collect();
+        let mut words: Vec<&str> = ascii.iter().map(String::as_str).collect();
+        words.sort_by(|a, b| locale_cmp(a, b));
+        let middle: String = words.iter().map(|w| &w[1..2]).collect();
+        assert_eq!(
+            middle,
+            " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ"
+        );
+        assert_eq!(
+            sorted(&[
+                "-evil",
+                "_incubator/coin",
+                "bad",
+                "div",
+                "newbie",
+                "proj",
+                "B",
+                "a",
+                "a-b",
+                "ab",
+                "a_b",
+                "a.b",
+                "a/b",
+                "A"
+            ]),
+            [
+                "_incubator/coin",
+                "-evil",
+                "a",
+                "A",
+                "a_b",
+                "a-b",
+                "a.b",
+                "a/b",
+                "ab",
+                "B",
+                "bad",
+                "div",
+                "newbie",
+                "proj"
+            ]
+        );
+        assert_eq!(
+            sorted(&["x y", "x\ny", "xay", "x\ty"]),
+            ["x\ty", "x\ny", "x y", "xay"]
+        );
     }
 }
