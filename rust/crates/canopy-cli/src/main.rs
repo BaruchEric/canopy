@@ -9,9 +9,9 @@
 //! `workflow`, `health`, `run`, `runs`, `auth`, `coordinator`, `secrets`,
 //! `new`, `incubator`, `ranger` and `mcp` (an MCP server on stdio) over
 //! HTTP, `tenant` on this host, `fr` on a repo's own git, `library` (the
-//! Library's Python adapter, and `library sync` over HTTP), `helper`'s
-//! arguments, refusals and `--pair` (its loop still goes to the
-//! TypeScript), `push test|ls` (web push, over HTTP), the bare `source`
+//! Library's Python adapter, and `library sync` over HTTP), `helper` (its
+//! arguments, refusals, `--pair` and the loop that runs the desktop
+//! openers), `push test|ls` (web push, over HTTP), the bare `source`
 //! listing, and every verb's `--help`, with output byte for byte the
 //! TypeScript CLI's.
 //! `HTTP_VERBS` lists the HTTP verbs and `fr`: each gets `--backend` in
@@ -41,6 +41,7 @@ mod groups;
 mod health;
 mod help;
 mod helper;
+mod helperd;
 mod incubator;
 mod issues;
 mod jsdate;
@@ -738,8 +739,7 @@ async fn library_verb(
     }
 }
 
-/// `canopy helper`: its refusals and `--pair` here, then the loop in the
-/// TypeScript CLI with what is left of the arguments.
+/// `canopy helper`: its refusals, `--pair`, then the loop until a signal.
 async fn helper_verb(
     args: &[String],
     token: Option<String>,
@@ -751,15 +751,14 @@ async fn helper_verb(
         Ok(p) => p,
         Err(e) => return finish(Err(e)),
     };
-    let planned = helper::plan(args, &p, env_backend.as_deref(), &caller);
-    if planned.pair {
-        let client = ask::Client::new(caller);
-        let paint = render::Paint { color: use_color() };
-        if let Err(e) = helper::pair_now(&p, &client, paint).await {
-            return finish(Err(e));
-        }
+    let client = ask::Client::new(caller);
+    let paint = render::Paint { color: use_color() };
+    if p.pair
+        && let Err(e) = helper::pair_now(&p, &client, paint).await
+    {
+        return finish(Err(e));
     }
-    delegate(&planned.delegate)
+    finish(helper::run_loop(&p, client, paint).await)
 }
 
 /// A verb's kept stdout, then its failure as `finish` says it, or exit 1
@@ -779,7 +778,7 @@ fn finish_out(o: out::Out, r: Result<(), String>) -> ExitCode {
 /// Hand the arguments to the TypeScript CLI. bun takes this process's
 /// place (exec), so a signal sent to canopy-rs reaches it and its exit
 /// code, a signal's included, is the command's: a long-running verb
-/// (`helper`'s loop, `ui`) stops on Ctrl-C or SIGTERM as the TypeScript's
+/// (`ui`) stops on Ctrl-C or SIGTERM as the TypeScript's
 /// own would, and leaves no child behind.
 fn delegate(args: &[String]) -> ExitCode {
     use std::io::Write as _;

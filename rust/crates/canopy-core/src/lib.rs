@@ -78,6 +78,7 @@ pub mod desk;
 pub mod emulatord;
 pub mod emulators;
 pub mod helper;
+pub mod helperd;
 pub mod herdr;
 pub mod openers;
 pub mod secretcrypt;

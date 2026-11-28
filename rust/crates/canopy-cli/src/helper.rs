@@ -2,33 +2,36 @@
 //! half of a headless backend, which dials it and runs the desktop openers
 //! on this machine for the browser here.
 //!
-//! What runs in Rust: the arguments in index.ts's order (`--token`, then
-//! `--backend`, else `$CANOPY_BACKEND` when that is an origin and not a
-//! backend's name, else 127.0.0.1:7850; `--name`, `--code`, `--openers`,
+//! All of it runs in Rust: the arguments in index.ts's order (`--token`,
+//! then `--backend`, else `$CANOPY_BACKEND` when that is an origin and not
+//! a backend's name, else 127.0.0.1:7850; `--name`, `--code`, `--openers`,
 //! `--pair`, `--no-emulators`), the refusals (a backend that is not an
 //! http(s) origin, an opener canopy does not know, a backend no URL parser
-//! takes), and `--pair`: the pair request, its approval by the inbox or the
+//! takes), `--pair` (the pair request, its approval by the inbox or the
 //! first code, and the helper token kept in `token-helper-<host>-<port>`
-//! under the config dir, 0600, the token and a newline (`pair.rs`).
-//!
-//! What still goes to the TypeScript CLI: the loop itself (`runHelper` in
-//! src/core/helperd.ts), which holds a websocket to the backend for the
-//! life of the process, fetches a ticket for each dial, and runs each intent
-//! through src/core/openers.ts and src/core/emulatord.ts, none of which is
-//! ported. Once the refusals pass and any pairing is done, canopy-rs hands
-//! `bun bin/canopy.ts` the same arguments, less `--pair` and the `--code`
-//! it used, so the TypeScript reads the token file this wrote and starts
-//! the loop as it would have. Where taking those words out would change how
-//! the TypeScript reads the rest (a `--code` whose value is another flag),
-//! nothing is paired here and the arguments go over whole.
+//! under the config dir, 0600, `pair.rs`), and the loop: the line that says
+//! where it dials, then `helperd::run_helper` with this machine's openers
+//! (or the `--openers` given), its simulators and emulators read at each
+//! dial (none with `--no-emulators`), the helper token read before each
+//! dial, and each line of progress stamped with the time, until SIGINT or
+//! SIGTERM ends it with 0. Each intent runs through canopy-core's openers
+//! on the real machine (`desk::Here`).
 
 use crate::api::{Caller, LOCAL};
 use crate::ask::Client;
+use crate::helperd::{BoxFut, Devices, HelperOptions, Log, Run, Token, run_helper};
 use crate::jsdate::locale_time_string;
-use crate::pair::{POLL, PairOptions, WINDOW, pair_flow, pair_label, save_token};
+use crate::pair::{
+    POLL, PairOptions, WINDOW, hostname, pair_flow, pair_label, read_helper_token, save_token,
+};
 use crate::render::Paint;
+use canopy_core::desk::{Desk, Here, this_platform};
+use canopy_core::emulatord::local_emulators;
+use canopy_core::helper::{HELPER_DEAD, HELPER_PING};
+use canopy_core::helperd::{TICKET_TIMEOUT, helper_name, local_openers, run_intent};
 use canopy_core::pathx::{fs_error_words, js_trim};
 use canopy_core::types::is_opener_id;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The helper's arguments as index.ts reads them.
@@ -45,29 +48,23 @@ pub struct Parsed {
     pub no_emulators: bool,
     /// `helperTokenFile(backend)`
     pub token_path: String,
-    /// Where `--pair` and the `--code` it used stood among the arguments.
-    pair_words: Vec<usize>,
 }
-
-/// The words after the verb, each with where it stood in the arguments.
-type Words = Vec<(usize, String)>;
 
 /// index.ts's `opt()`: a flag and the word after it, taken out only when a
 /// word follows.
-fn opt(w: &mut Words, name: &str) -> Option<(String, [usize; 2])> {
-    let i = w.iter().position(|(_, a)| a == name)?;
-    if i + 1 >= w.len() {
-        return None;
-    }
-    let (at_value, value) = w.remove(i + 1);
-    let (at_flag, _) = w.remove(i);
-    Some((value, [at_flag, at_value]))
+fn opt(w: &mut Vec<String>, name: &str) -> Option<String> {
+    crate::opt(w, name)
 }
 
 /// index.ts's `flag()`: a bare flag taken out.
-fn flag(w: &mut Words, name: &str) -> Option<usize> {
-    let i = w.iter().position(|(_, a)| a == name)?;
-    Some(w.remove(i).0)
+fn flag(w: &mut Vec<String>, name: &str) -> bool {
+    match w.iter().position(|a| a == name) {
+        Some(i) => {
+            w.remove(i);
+            true
+        }
+        None => false,
+    }
 }
 
 /// `/^https?:\/\//`.
@@ -84,11 +81,10 @@ pub fn parse(
     env_backend: Option<&str>,
     caller: &Caller,
 ) -> Result<Parsed, String> {
-    let mut w: Words = args.iter().cloned().enumerate().skip(1).collect();
+    let mut w: Vec<String> = args.iter().skip(1).cloned().collect();
     opt(&mut w, "--token");
     let env_origin = env_backend.filter(|b| is_http(b)).map(String::from);
     let backend = opt(&mut w, "--backend")
-        .map(|(v, _)| v)
         .or(env_origin)
         .unwrap_or_else(|| LOCAL.to_string());
     if !is_http(&backend) {
@@ -96,11 +92,11 @@ pub fn parse(
             "--backend must be an http(s) origin, got {backend}"
         ));
     }
-    let name = opt(&mut w, "--name").map(|(v, _)| v);
+    let name = opt(&mut w, "--name");
     let code = opt(&mut w, "--code");
     let openers = match opt(&mut w, "--openers") {
         None => None,
-        Some((listed, _)) => {
+        Some(listed) => {
             let mut out = Vec::new();
             for raw in listed.split(',') {
                 let v = js_trim(raw);
@@ -119,67 +115,16 @@ pub fn parse(
         .helper_token_file(&backend)
         .ok_or_else(|| "Invalid URL".to_string())?;
     let pair = flag(&mut w, "--pair");
-    let no_emulators = flag(&mut w, "--no-emulators").is_some();
-    let mut pair_words = Vec::new();
-    if let Some(at) = pair {
-        pair_words.push(at);
-        if let Some((_, at)) = &code {
-            pair_words.extend(at);
-        }
-    }
+    let no_emulators = flag(&mut w, "--no-emulators");
     Ok(Parsed {
         backend,
         name,
-        code: code.map(|(v, _)| v),
+        code,
         openers,
-        pair: pair.is_some(),
+        pair,
         no_emulators,
         token_path,
-        pair_words,
     })
-}
-
-/// What canopy-rs does with a helper's arguments once they pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
-    /// Pair here before the loop starts.
-    pub pair: bool,
-    /// The arguments the TypeScript CLI gets for the loop.
-    pub delegate: Vec<String>,
-}
-
-/// Pair here only when the arguments without `--pair` and its `--code`
-/// read the same to the TypeScript, less the pairing; else hand them over
-/// whole and let the TypeScript pair.
-pub fn plan(args: &[String], p: &Parsed, env_backend: Option<&str>, caller: &Caller) -> Plan {
-    let whole = Plan {
-        pair: false,
-        delegate: args.to_vec(),
-    };
-    if !p.pair {
-        return whole;
-    }
-    let rest: Vec<String> = args
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !p.pair_words.contains(i))
-        .map(|(_, a)| a.clone())
-        .collect();
-    match parse(&rest, env_backend, caller) {
-        Ok(again)
-            if !again.pair
-                && again.backend == p.backend
-                && again.name == p.name
-                && again.openers == p.openers
-                && again.no_emulators == p.no_emulators =>
-        {
-            Plan {
-                pair: true,
-                delegate: rest,
-            }
-        }
-        _ => whole,
-    }
 }
 
 /// `--pair`: the pair request and its approval, then the token kept, each
@@ -226,6 +171,79 @@ pub async fn pair_now(p: &Parsed, client: &Client, paint: Paint) -> Result<(), S
         let _ = std::io::stdout().flush();
     };
     pair_here(p, client, paint, POLL, WINDOW, &say).await
+}
+
+/// The helper's loop: the line that says where it dials, then the helper
+/// kept connected until SIGINT or SIGTERM, which end the command with 0.
+pub async fn run_loop(p: &Parsed, client: Client, paint: Paint) -> Result<(), String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+    let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+    let desk: Arc<dyn Desk> = Arc::new(Here);
+    let name = p.name.clone().unwrap_or_else(|| helper_name(&hostname()));
+    let openers = p.openers.clone().unwrap_or_else(|| local_openers(&*desk));
+    let log: Log = Arc::new(move |line: String| {
+        use std::io::Write as _;
+        let stamp = paint.dim(&locale_time_string(canopy_core::types::now_ms() as f64));
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{stamp} {line}");
+        let _ = out.flush();
+    });
+    let run: Run = {
+        let (desk, log) = (desk.clone(), log.clone());
+        Arc::new(move |intent| {
+            let (d, log) = (desk.clone(), log.clone());
+            Box::pin(async move { run_intent(d, &intent.ask, log).await })
+        })
+    };
+    let emulators: Option<Devices> = (!p.no_emulators).then(|| {
+        let desk = desk.clone();
+        Arc::new(move || {
+            let d = desk.clone();
+            Box::pin(async move { local_emulators(&*d).await }) as BoxFut<_>
+        }) as Devices
+    });
+    let token_path = p.token_path.clone();
+    let token: Token = Arc::new(move || read_helper_token(&token_path));
+    let listed = if openers.is_empty() {
+        "no openers".to_string()
+    } else {
+        openers.join(", ")
+    };
+    {
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(
+            out,
+            "{} {} {} {}",
+            paint.moss("canopy helper"),
+            paint.dim("→"),
+            paint.sky(&p.backend),
+            paint.dim(&format!("as {name}: {listed}"))
+        );
+        let _ = out.flush();
+    }
+    let handle = run_helper(HelperOptions {
+        backend: p.backend.clone(),
+        name,
+        openers,
+        platform: this_platform().to_string(),
+        log,
+        run,
+        emulators,
+        ping: Duration::from_millis(HELPER_PING),
+        dead: Duration::from_millis(HELPER_DEAD),
+        token,
+        ticket_timeout: Duration::from_millis(TICKET_TIMEOUT),
+        client: Arc::new(client),
+    });
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+    }
+    // the socket's close goes out before the process does, as ws.close() does
+    let _ = tokio::time::timeout(Duration::from_millis(500), handle.stopped()).await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -345,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn pairing_here_hands_over_the_rest_without_pair_and_its_code() {
+    fn pair_code_name_and_no_emulators_are_read_in_index_ts_order() {
         let d = Scratch::new();
         let c = caller(&d);
         let a = args(&[
@@ -359,77 +377,28 @@ mod tests {
             "lap",
             "--token",
             "t",
+            "--no-emulators",
         ]);
         let p = parse(&a, None, &c).unwrap();
-        assert!(p.pair);
+        assert!(p.pair && p.no_emulators);
         assert_eq!(p.code.as_deref(), Some("ABC123"));
         assert_eq!(p.name.as_deref(), Some("lap"));
         assert_eq!(
-            plan(&a, &p, None, &c),
-            Plan {
-                pair: true,
-                delegate: args(&[
-                    "helper",
-                    "--backend",
-                    "http://b:1",
-                    "--name",
-                    "lap",
-                    "--token",
-                    "t"
-                ]),
-            }
+            p.openers, None,
+            "the machine's own openers without --openers"
         );
-        let plain = args(&["helper", "--code", "X", "--backend", "http://b:1"]);
-        let p = parse(&plain, None, &c).unwrap();
-        assert_eq!(
-            plan(&plain, &p, None, &c),
-            Plan {
-                pair: false,
-                delegate: plain.clone()
-            },
-            "no --pair, nothing paired here and every word goes over"
-        );
-        // --code reads "--pair" as its value, so nothing pairs on either side
+        // --code reads "--pair" as its value, so nothing pairs
         let odd = args(&["helper", "--code", "--pair", "--backend", "http://b:1"]);
         let p = parse(&odd, None, &c).unwrap();
         assert!(!p.pair);
-        assert!(!plan(&odd, &p, None, &c).pair);
+        assert_eq!(p.code.as_deref(), Some("--pair"));
         // --name reads --pair as the name once --backend is out
         let named = args(&["helper", "--name", "--pair", "--backend", "http://b:1"]);
         let p = parse(&named, None, &c).unwrap();
         assert_eq!((p.name.as_deref(), p.pair), (Some("--pair"), false));
-    }
-
-    #[test]
-    fn a_reparse_that_would_differ_leaves_the_pairing_to_typescript() {
-        let d = Scratch::new();
-        let c = caller(&d);
-        let a = args(&[
-            "helper",
-            "--pair",
-            "--backend",
-            "http://b:1",
-            "--name",
-            "lap",
-        ]);
-        let mut p = parse(&a, None, &c).unwrap();
-        assert_eq!(
-            plan(&a, &p, None, &c),
-            Plan {
-                pair: true,
-                delegate: args(&["helper", "--backend", "http://b:1", "--name", "lap"]),
-            }
-        );
-        // were the words taken out to leave the name without its flag, the
-        // TypeScript would read the rest another way: it pairs instead
-        p.pair_words = vec![1, 4];
-        assert_eq!(
-            plan(&a, &p, None, &c),
-            Plan {
-                pair: false,
-                delegate: a.clone()
-            }
-        );
+        // an empty --openers offers nothing, as index.ts reads it
+        let none = args(&["helper", "--openers", "", "--backend", "http://b:1"]);
+        assert_eq!(parse(&none, None, &c).unwrap().openers, Some(vec![]));
     }
 
     /// auth.test.ts: "canopy auth login sends cli, and canopy helper --pair
