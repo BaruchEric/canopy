@@ -1,6 +1,7 @@
 //! `new Date(ms).toLocaleString()` as Bun prints it. Bun formats in en-US
 //! whatever LANG says ("11/27/2025, 7:20:00 PM", plain spaces), in the zone
-//! TZ names, else the system's. `toISOString()` is canopy-core's (jsdate.rs).
+//! TZ names, else the system's. `toISOString()` is canopy-core's `js.rs`
+//! (`iso_string`).
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;

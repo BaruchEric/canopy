@@ -12,10 +12,10 @@
 //! is on its way to disk.
 //!
 //! The facts an item's state is read from come from `WorkDeps::facts`:
-//! canopy-server's are the runner's live runs and the landing records with
-//! their queue entries (`server_facts`). A flow on the item's branch, and a
-//! PR's state, are the flows and PR watch ports' to add; canopy-server
-//! runs neither yet, so neither counts.
+//! canopy-server's are the runner's live runs, the active flows that carry
+//! the item, and the landing records with their queue entries (`work_facts`
+//! in `branches.rs`). A PR's state is the PR watch's to add; canopy-server
+//! does not run the PR watch yet, so it does not count.
 //!
 //! The routes (`handle`): `GET /api/work` with `repo` and `state`, `GET
 //! /api/work/one`, `GET /api/work/export`, `POST /api/work/note` and `POST

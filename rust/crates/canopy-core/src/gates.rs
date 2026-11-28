@@ -1,9 +1,11 @@
-//! A repo's gates for the landing queue (`src/core/gates.ts`):
+//! A repo's gates for the landing queue (`src/core/gates.ts`, all of it):
 //! `.canopy/gates.json` in the main checkout, else the `package.json`
 //! scripts named typecheck, lint, test and build. canopy-server reads them
-//! for the worktrees listing's `fileWarm`; the flow engine reads
-//! `GATES_CHECK`. The script the gates run as and the lockfile check are not
-//! ported yet.
+//! for the worktrees listing's `fileWarm` and the landing queue's passes;
+//! the flow engine reads `GATES_CHECK`, and `check.rs` runs a workflow's
+//! `@gates` check as `gates_script` writes it. The landing queue asks
+//! `touches_lockfile` whether a rebase changed a lockfile, which runs the
+//! gates file's `setup` again.
 //!
 //! A gates file that is not JSON says so with JavaScriptCore's own words for
 //! why, which this port cannot give; `GatesError::not_json` marks that case
