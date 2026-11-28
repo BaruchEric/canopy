@@ -3,15 +3,17 @@
 //! its hooks, its frames on `/api/events`, its records under
 //! `<config>/flows` and its routes.
 //!
-//! The runner's every change reaches the engine through a `RunFeed`
-//! (`flowrun.rs`): the engine starts and stops step runs with its lock
-//! held, and the runner tells of the change inside that call, so the run
-//! is queued and handed to `Flows::on_run` (then to the trigger engine's
-//! `on_run`) on a task of its own, in order. Every route drains the feed
-//! before it asks the engine anything. The runner's `workflow` option (the
-//! verb a run starting in a checkout is told it shares it with) reads the
-//! flows as their last frame left them (`seen`), never the engine, so a
-//! start made with the engine's lock held cannot wait on it.
+//! The runner's every change reaches the engine on the server's one
+//! ordered hook task (`branches.rs`, `HookQueue`): the engine starts and
+//! stops step runs with its lock held, and the runner tells of the change
+//! inside that call, so the run is queued and handed to `Flows::on_run`
+//! first of the hubs, in order, unless it came inside the engine's own
+//! start of a step's run (`flowrun::inside_step_start`). Every route waits
+//! for that task (`settled`) before it asks the engine anything. The
+//! runner's `workflow` option (the verb a run starting in a checkout is
+//! told it shares it with) reads the flows as their last frame left them
+//! (`seen`), never the engine, so a start made with the engine's lock held
+//! cannot wait on it.
 //!
 //! Hooks, as index.ts gives them: a change is a `flow` frame, the capacity
 //! hub's touch and the trigger engine's `on_flow`; a flow let go is
@@ -33,8 +35,8 @@
 //! is taken), and the flows the last server left come back there, before
 //! the trigger engine takes its events. A record this port cannot run as
 //! the Bun server would stays on disk untouched and is not taken back: an
-//! incubator seed's flow (a stage, agent A's part) and a coordinator card's
-//! flow (one with a loadout, `equip`); while one is left, `GET /api/flows`
+//! incubator seed's flow (a stage) and a coordinator card's flow (one with
+//! a loadout, `equip`); while one is left, `GET /api/flows`
 //! answers 501. A stop lets go of the records first (`detach`), then stops
 //! every flow, as index.ts's stop does.
 //!
@@ -47,24 +49,27 @@
 //!   branch (a live run, a flow, or a start `BranchStarts` reports) and
 //!   whether the PR watch holds it (`BranchStarts::prs_holds`).
 //! - `POST /api/repos/flow?id=` and `POST /api/fleet` start a workflow with
-//!   the repo's committed modes, after the Bun server's refusals. They
-//!   answer 501 where a step needs a part canopy-server does not have: a
-//!   step routed to codex or Antigravity (their drivers are agent A's), an
-//!   incubator seed (its stages), an incubator built-in check, a verdict or
-//!   judge gate with a gateway key set, or a modes file that is not JSON
-//!   (JavaScriptCore's words are not copied).
+//!   the repo's committed modes, after the Bun server's refusals. A step
+//!   runs on the harness its route names: Claude Code, codex or
+//!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
+//!   canopy-server does not have: an incubator seed (its stages), an
+//!   incubator built-in check, a verdict or judge gate with a gateway key
+//!   set, or a modes file that is not JSON (JavaScriptCore's words are not
+//!   copied).
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
 //!   graph under its committed modes, 501 for a modes file that is not
 //!   JSON.
 //!
-//! Runs on a branch of their own are agent C's. Everything the flows hub
-//! and the trigger engine need of them goes through `BranchStarts`, named
-//! after the TypeScript functions they stand for; canopy-server hands in
-//! `UnwiredBranches` until C's part is wired in. An implementation must:
-//! - `wired`: true once branch runs start here at all. While false, a
-//!   trigger event's start answers `StartOutcome::Waits` after every check
-//!   the Bun server makes before its branch (the event stays queued), and
-//!   a resume or follow-up of an event answers 501 after its refusals.
+//! Everything the flows hub and the trigger engine need of runs on a
+//! branch of their own goes through `BranchStarts`, named after the
+//! TypeScript functions they stand for; canopy-server hands in
+//! `branches.rs`'s `ServerStarts`. An implementation must:
+//! - `unported(repo)`: the part of a branch start in `repo` this port does
+//!   not have, or None. A trigger event's start asks it after every check
+//!   the Bun server makes before its branch, and answers
+//!   `StartOutcome::Waits` when it names one (the event stays queued,
+//!   `/api/triggers` answers 501 while it does, and the landing hub stops
+//!   answering, since the Bun server's would hold the run).
 //! - `with_branch_start(repo_id, job)`: `withBranchStart` in index.ts: run
 //!   `job` once every branch start queued before it on that repo is done,
 //!   one at a time per repo, in the order asked, the same queue a group and
@@ -87,18 +92,19 @@
 //! - `branch_busy(origin)`: the part of `branchBusy` this hub cannot see: a
 //!   start marked on the branch (`state.branchStarting`). The runs on it,
 //!   live or being resumed by the stall watchdog (stalls.rs), and the flows
-//!   on it are added here.
+//!   on it are added here (`FlowsHub::branch_busy`, which is the server's
+//!   one `branchBusy`).
 //! - `prs_holds(origin)`: `state.prs.holds(origin)`.
 //! - `start_branch_fix(rec, reason, note, queue_line, priority)`:
 //!   `startingOn(state, rec.id, () => startBranchFix(state, rec, reason,
 //!   note, queueLine, { priority }))`, the run as JSON.
 
+use axum::Extension;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::{Extension, Json};
 use canopy_core::actions::ActionSpec;
 use canopy_core::check::{gate_tools, gates_check, run_check};
 use canopy_core::flow::{
@@ -106,7 +112,6 @@ use canopy_core::flow::{
     Flows, StartOpts, StepAgent, fleet_skip_reason, is_request_id,
 };
 use canopy_core::flowmodes::{MODES_NOT_JSON, apply_modes};
-use canopy_core::flowrun::RunFeed;
 use canopy_core::flowstore::{FlowFiles, load_flow_records};
 use canopy_core::gates::GATES_CHECK;
 use canopy_core::js::truthy;
@@ -122,14 +127,12 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, not_ported};
+use crate::routes::{BodyRefusal, bun_json, not_ported};
 use crate::triggers::{StartOutcome, TriggerError, Triggers, Valid};
 
-/* ---------- branch runs: agent C's part ---------- */
+/* ---------- branch runs ---------- */
 
-/// Why a branch start was refused, by the TypeScript's error class. The
-/// variants `UnwiredBranches` never makes are the implementation's.
-#[allow(dead_code)]
+/// Why a branch start was refused, by the TypeScript's error class.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BranchRefusal {
     /// `SlotsFullError`: the repo's branch slots are full; a trigger waits
@@ -154,7 +157,6 @@ impl BranchRefusal {
 }
 
 /// `startBranchRun`'s arguments, by name, for the implementation to read.
-#[allow(dead_code)]
 pub struct BranchRunArgs {
     pub repo: Repo,
     pub action: String,
@@ -178,7 +180,7 @@ pub type BranchJob =
 /// What the flows hub and the trigger engine need of branch runs (the
 /// module header says what an implementation must do).
 pub trait BranchStarts: Send + Sync {
-    fn wired(&self) -> bool;
+    fn unported(&self, repo: &Repo) -> Option<String>;
     fn with_branch_start(
         &self,
         repo_id: &str,
@@ -207,65 +209,12 @@ pub trait BranchStarts: Send + Sync {
     ) -> BoxFuture<Result<Value, BranchRefusal>>;
 }
 
-/// The words a branch start answers while no branch run starts here.
-pub const BRANCH_NOT_HERE: &str =
-    "a run on a branch of its own (the landing queue) is not in the Rust port yet";
-
-/// No branch runs here yet: every start is refused with 501's words, and
-/// nothing is starting, held or busy.
-pub struct UnwiredBranches;
-
-impl BranchStarts for UnwiredBranches {
-    fn wired(&self) -> bool {
-        false
-    }
-    fn with_branch_start(
-        &self,
-        _: &str,
-        _: BranchJob,
-    ) -> BoxFuture<Result<StartOutcome, TriggerError>> {
-        Box::pin(async { Err(TriggerError::with(501, BRANCH_NOT_HERE)) })
-    }
-    fn start_branch_run(&self, _: BranchRunArgs) -> BoxFuture<Result<Value, BranchRefusal>> {
-        Box::pin(async { Err(BranchRefusal::Http(501, BRANCH_NOT_HERE.into())) })
-    }
-    fn mint_work(&self, _: Value, _: &str) -> Result<String, String> {
-        Err(BRANCH_NOT_HERE.into())
-    }
-    fn close_work(&self, _: &str, _: &str, _: &str) {}
-    fn cut_branch(
-        &self,
-        _: Repo,
-        _: String,
-        _: bool,
-        _: String,
-        _: Option<String>,
-    ) -> BoxFuture<Result<FlowBranch, BranchRefusal>> {
-        Box::pin(async { Err(BranchRefusal::Http(501, BRANCH_NOT_HERE.into())) })
-    }
-    fn branch_busy(&self, _: &str) -> bool {
-        false
-    }
-    fn prs_holds(&self, _: &str) -> bool {
-        false
-    }
-    fn start_branch_fix(
-        &self,
-        _: Value,
-        _: String,
-        _: String,
-        _: bool,
-        _: Option<String>,
-    ) -> BoxFuture<Result<Value, BranchRefusal>> {
-        Box::pin(async { Err(BranchRefusal::Http(501, BRANCH_NOT_HERE.into())) })
-    }
-}
-
 /* ---------- the hub ---------- */
 
 /// The flows as their last frame left them, in the order first seen: what
-/// the runner's `workflow` option and the trigger engine read without the
-/// engine's lock.
+/// the runner's `workflow` option, the trigger engine and the branch starts
+/// (`branches.rs`'s `FlowBranches`) read without the engine's lock, since
+/// they are asked inside the engine's own hooks.
 #[derive(Clone, Default)]
 pub struct Seen(Arc<Mutex<Vec<Flow>>>);
 
@@ -309,12 +258,18 @@ impl Seen {
             .iter()
             .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
     }
+    /// Whether a flow as last sent matches `pick`.
+    pub fn any(&self, pick: impl Fn(&Flow) -> bool) -> bool {
+        self.lock().iter().any(pick)
+    }
 }
 
 /// The flows hub.
 pub struct FlowsHub {
     pub flows: Flows,
-    pub feed: RunFeed,
+    /// the server's one ordered hook task, which hands the engine every
+    /// change of the runner's (`branches.rs`)
+    pub hooks: Arc<crate::branches::HookQueue>,
     pub runner: Runner,
     pub seen: Seen,
     pub branches: Arc<dyn BranchStarts>,
@@ -336,6 +291,10 @@ pub struct FlowsSetup {
     pub triggers: Arc<Triggers>,
     pub landing: Arc<crate::landing::LandingHub>,
     pub me: Arc<OnceLock<Weak<AppState>>>,
+    /// the ordered hook task the runner's changes reach the engine on
+    pub hooks: Arc<crate::branches::HookQueue>,
+    /// the branch starts (`branches::ServerStarts`)
+    pub branches: Arc<dyn BranchStarts>,
 }
 
 fn words() -> FlowWords {
@@ -404,7 +363,6 @@ impl FlowsHub {
     pub fn new(s: FlowsSetup) -> Arc<FlowsHub> {
         let seen = Seen::default();
         let files: Arc<Mutex<Option<FlowFiles>>> = Arc::default();
-        let slot: Arc<OnceLock<Flows>> = Arc::new(OnceLock::new());
         let (ev1, ev2, ev3, ev4) = (
             s.events.clone(),
             s.events.clone(),
@@ -531,23 +489,12 @@ impl FlowsHub {
         };
         let runner_dyn: Arc<dyn canopy_core::flow::FlowRunner> = Arc::new(s.runner.clone());
         let flows = Flows::new(runner_dyn, hooks, words());
-        let _ = slot.set(flows.clone());
-        let to_flows = slot.clone();
-        let to_triggers = s.triggers.clone();
-        let feed = RunFeed::new(move |run: Value, inside_start: bool| {
-            if let Some(f) = to_flows.get()
-                && !inside_start
-            {
-                f.on_run(&run);
-            }
-            to_triggers.on_run(&run);
-        });
         Arc::new(FlowsHub {
             flows,
-            feed,
+            hooks: s.hooks,
             runner: s.runner,
             seen,
-            branches: Arc::new(UnwiredBranches),
+            branches: s.branches,
             stalls: OnceLock::new(),
             files,
             left: Mutex::new(vec![]),
@@ -584,7 +531,7 @@ impl FlowsHub {
         let raw = canopy_core::store::load_config()
             .map(|c| c.raw)
             .unwrap_or(Value::Null);
-        self.feed.drain();
+        self.settled().await;
         self.flows.restore(
             back,
             &|path| repos.iter().find(|r| r.path == path).cloned(),
@@ -594,6 +541,13 @@ impl FlowsHub {
         for f in self.flows.list() {
             self.seen.add(&f);
         }
+    }
+
+    /// Once the ordered hook task has handed the engine every change of the
+    /// runner's made so far, as the TypeScript's engine hears each inside
+    /// the change.
+    pub async fn settled(&self) {
+        self.hooks.drained().await;
     }
 
     /// Stops writing records, as a server on its way down does before it
@@ -688,67 +642,6 @@ impl FlowsHub {
     }
 }
 
-/* ---------- the capacity governor's pumps ---------- */
-
-/// The capacity hub's view of the starts the flows and the trigger engine
-/// hold (`heldStarts`), its wake (`wakeForCapacity`) and its "Start anyway"
-/// (`releaseHeld`) for theirs. The coordinator's cards, the PR watch's
-/// fixes and the landing queue's fixes are not wired here; while a record
-/// could bring one back the capacity routes answer 501 (`capacity.rs`).
-pub fn wire_capacity(state: &Arc<AppState>, deps: &mut crate::capacity::CapacityDeps) {
-    let w = Arc::downgrade(state);
-    deps.held = Some(Arc::new(move || {
-        let Some(s) = w.upgrade() else {
-            return vec![];
-        };
-        let mut all = s.triggers.held_starts();
-        all.extend(s.flows.flows.held_starts());
-        all.sort_by(|a, b| {
-            let since = |v: &Value| v["since"].as_f64().unwrap_or(f64::NAN);
-            since(a)
-                .partial_cmp(&since(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        all
-    }));
-    let w = Arc::downgrade(state);
-    deps.wake = Some(Arc::new(move || {
-        let Some(s) = w.upgrade() else {
-            return;
-        };
-        let Some(cap) = s.capacity.get().cloned() else {
-            return;
-        };
-        let go = |h: &str, p: &str| matches!(cap.may(h, p), canopy_core::capacity::Decision::Go);
-        s.flows.feed.drain();
-        s.flows.flows.resume_capacity_parks(go);
-        s.triggers.wake(&|| go("claude", "low"));
-    }));
-    let w = Arc::downgrade(state);
-    deps.release = Some(Arc::new(move |id: String| {
-        let w = w.clone();
-        Box::pin(async move {
-            let Some(s) = w.upgrade() else {
-                return Err(format!("no held start {id}"));
-            };
-            let (kind, key) = id.split_once(':').unwrap_or((id.as_str(), ""));
-            match kind {
-                "trigger" => s
-                    .triggers
-                    .release(key)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.message),
-                "flow" => {
-                    s.flows.feed.drain();
-                    s.flows.flows.resume(key, FlowChoice::Continue).map(|_| ())
-                }
-                _ => Err(format!("no held start {id}")),
-            }
-        })
-    }));
-}
-
 /* ---------- step agents and starts ---------- */
 
 /// `stepAgentFor(cfg, path, profile, workflow, role)`: the step's own
@@ -841,7 +734,9 @@ fn steps(wf: &Value) -> &[Value] {
 }
 
 /// `harnessRefusal`: a harness this backend lacks, in the words the page
-/// shows ("codex is not installed on mini").
+/// shows ("codex is not installed on mini"); none for a repo on another
+/// host. The one check a run, a fix, a flow's steps and a trigger's make
+/// (`needHarness`).
 pub fn harness_refusal(s: &AppState, raw: &Value, harness: &str, path: &str) -> Option<String> {
     if canopy_core::host::parse_locator(path).host.is_some() {
         return None;
@@ -861,18 +756,7 @@ pub fn harness_refusal(s: &AppState, raw: &Value, harness: &str, path: &str) -> 
 
 /// Why a workflow cannot start here when the Bun server would start it, or
 /// None: the parts the module header names.
-fn missing_part(s: &AppState, wf: &Value, raw: &Value, paths: &[String]) -> Option<String> {
-    let name = wf["name"].as_str().unwrap_or("");
-    for path in paths {
-        let agent = step_agent_for(raw, path);
-        for st in steps(wf).iter().filter(|st| truthy(st.get("body"))) {
-            let a = agent(st.get("agent").and_then(Value::as_str), name, "flow").ok()?;
-            let h = a.get("harness").and_then(Value::as_str).unwrap_or("claude");
-            if h != "claude" && harness_refusal(s, raw, h, path).is_none() {
-                return Some(format!("a flow step on {h}"));
-            }
-        }
-    }
+fn missing_part(s: &AppState, wf: &Value) -> Option<String> {
     let incubator = ["@pick-check", "@questions", "@advice"];
     if steps(wf).iter().any(|st| {
         st.get("check")
@@ -937,11 +821,10 @@ pub async fn with_repo_modes(repo: &Repo, wf: &Value) -> Result<Value, String> {
 /* ---------- routes ---------- */
 
 fn refuse(status: u16, error: impl Into<String>) -> Response {
-    (
+    bun_json(
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(json!({ "error": error.into() })),
+        json!({ "error": error.into() }),
     )
-        .into_response()
 }
 
 fn part_refusal(what: &str) -> Response {
@@ -1003,16 +886,16 @@ fn hub_of(s: &AppState) -> &Arc<FlowsHub> {
 /// `GET /api/flows`, `DELETE /api/flows?id=`.
 async fn flows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     let hub = hub_of(&s);
-    hub.feed.drain();
+    hub.settled().await;
     match method {
         Method::GET => {
             if hub.leaves_records() {
                 return not_ported(method, uri).await;
             }
-            Json(json!(hub.flows.list())).into_response()
+            bun_json(StatusCode::OK, json!(hub.flows.list()))
         }
         Method::DELETE => match hub.flows.dismiss(&query(&uri, "id").unwrap_or_default()) {
-            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Ok(()) => bun_json(StatusCode::OK, json!({ "ok": true })),
             Err(e) => refuse(400, e),
         },
         _ => not_ported(method, uri).await,
@@ -1033,9 +916,9 @@ async fn resume_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -
         return refuse(400, "missing flow id or choice");
     };
     let hub = hub_of(&s);
-    hub.feed.drain();
+    hub.settled().await;
     match hub.flows.resume(id, choice) {
-        Ok(f) => Json(json!(f)).into_response(),
+        Ok(f) => bun_json(StatusCode::OK, json!(f)),
         Err(e) => refuse(400, e),
     }
 }
@@ -1051,12 +934,12 @@ async fn pickup_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -
         return refuse(400, "missing flow id");
     };
     let hub = hub_of(&s);
-    hub.feed.drain();
+    hub.settled().await;
     if let Some(refused) = hub.pickup_refusal(&s.landing, id) {
         return refuse(409, refused);
     }
     match hub.flows.pick_up(id) {
-        Ok(f) => Json(json!(f)).into_response(),
+        Ok(f) => bun_json(StatusCode::OK, json!(f)),
         Err(e) => refuse(
             if e.starts_with("unknown flow") {
                 404
@@ -1078,9 +961,9 @@ async fn stop_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> 
         return refuse(400, "missing flow id");
     };
     let hub = hub_of(&s);
-    hub.feed.drain();
+    hub.settled().await;
     match hub.flows.stop(id) {
-        Ok(f) => Json(json!(f)).into_response(),
+        Ok(f) => bun_json(StatusCode::OK, json!(f)),
         Err(e) => refuse(400, e),
     }
 }
@@ -1091,7 +974,7 @@ async fn fleets_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) 
     if hub.leaves_records() {
         return not_ported(method, uri).await;
     }
-    Json(json!(hub.flows.fleets())).into_response()
+    bun_json(StatusCode::OK, json!(hub.flows.fleets()))
 }
 
 /// `POST /api/fleet`, `DELETE /api/fleet?id=`.
@@ -1102,13 +985,13 @@ async fn fleet_route(
     body: axum::body::Bytes,
 ) -> Response {
     let hub = hub_of(&s).clone();
-    hub.feed.drain();
+    hub.settled().await;
     if method == Method::DELETE {
         return match hub
             .flows
             .dismiss_fleet(&query(&uri, "id").unwrap_or_default())
         {
-            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Ok(()) => bun_json(StatusCode::OK, json!({ "ok": true })),
             Err(e) => refuse(400, e),
         };
     }
@@ -1151,7 +1034,7 @@ async fn fleet_route(
             .unwrap_or("")
             .to_string();
         let now = hub.flows.get_fleet(&id).unwrap_or(again);
-        return Json(Value::Object(now)).into_response();
+        return bun_json(StatusCode::OK, Value::Object(now));
     }
     let all = s.result.read().await.repos.clone();
     let repos: Vec<Repo> = ids
@@ -1228,7 +1111,7 @@ async fn fleet_route(
         })
         .map(|r| r.path.clone())
         .collect();
-    if let Some(why) = missing_part(&s, &wf, &raw, &runnable) {
+    if let Some(why) = missing_part(&s, &wf) {
         return part_refusal(&why);
     }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, &runnable) {
@@ -1268,7 +1151,7 @@ async fn fleet_route(
         .unwrap_or("")
         .to_string();
     let now = hub.flows.get_fleet(&id).unwrap_or(fleet);
-    (StatusCode::CREATED, Json(Value::Object(now))).into_response()
+    bun_json(StatusCode::CREATED, Value::Object(now))
 }
 
 /// `POST /api/fleet/stop`.
@@ -1281,9 +1164,9 @@ async fn fleet_stop_route(State(s): State<Arc<AppState>>, body: axum::body::Byte
         return refuse(400, "missing fleet id");
     };
     let hub = hub_of(&s);
-    hub.feed.drain();
+    hub.settled().await;
     match hub.flows.stop_fleet(id) {
-        Ok(f) => Json(Value::Object(f)).into_response(),
+        Ok(f) => bun_json(StatusCode::OK, Value::Object(f)),
         Err(e) => refuse(400, e),
     }
 }
@@ -1333,7 +1216,7 @@ async fn start_route(
         Some(_) => return refuse(400, "request must be 32 hex digits"),
     };
     let hub = hub_of(&s).clone();
-    hub.feed.drain();
+    hub.settled().await;
     if let Some(r) = &request
         && let Some(again) = hub.flows.for_request(r)
     {
@@ -1346,7 +1229,10 @@ async fn start_route(
             .unwrap_or("")
             .to_string();
         hub.flows.when_started(Some(&id)).await;
-        return Json(Value::Object(hub.flows.get(&id).unwrap_or(again))).into_response();
+        return bun_json(
+            StatusCode::OK,
+            Value::Object(hub.flows.get(&id).unwrap_or(again)),
+        );
     }
     let (bundled, config_dir, path) = (bundled_dir(), s.config_dir.clone(), repo.path.clone());
     let entries =
@@ -1391,7 +1277,7 @@ async fn start_route(
     if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
         return part_refusal("an incubator stage's flow");
     }
-    if let Some(why) = missing_part(&s, &wf, &raw, std::slice::from_ref(&repo.path)) {
+    if let Some(why) = missing_part(&s, &wf) {
         return part_refusal(&why);
     }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, std::slice::from_ref(&repo.path)) {
@@ -1421,7 +1307,7 @@ async fn start_route(
                 .to_string();
             hub.flows.when_started(Some(&id)).await;
             let now = hub.flows.get(&id).unwrap_or(flow);
-            (StatusCode::CREATED, Json(Value::Object(now))).into_response()
+            bun_json(StatusCode::CREATED, Value::Object(now))
         }
         Err(e) => refuse(400, e),
     }
@@ -1473,7 +1359,7 @@ async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Ur
             e
         })
         .collect();
-    Json(json!(listed)).into_response()
+    bun_json(StatusCode::OK, json!(listed))
 }
 
 pub fn routes() -> Router<Arc<AppState>> {

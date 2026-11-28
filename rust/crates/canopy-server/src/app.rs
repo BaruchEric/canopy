@@ -90,6 +90,9 @@ pub struct AppState {
     pub flows: Arc<crate::flows::FlowsHub>,
     /// the trigger engine's outside hooks, which feed health its poll checks
     pub trigger_outside: Arc<crate::triggerwork::ServerOutside>,
+    /// branch runs' side: the work ledger, the live collisions and the
+    /// runner's ordered hooks (`branches.rs`)
+    pub branches: Arc<crate::branches::Branches>,
     /// this state, for the runner's hooks, which come back to it
     pub me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>,
 }
@@ -194,7 +197,7 @@ impl AppState {
             result.clone(),
             notes.clone(),
             events.clone(),
-            Arc::new(crate::triggerwork::ServerWork { me: me.clone() }),
+            Arc::new(crate::triggerwork::ServerWork::new(me.clone())),
             trigger_outside.clone(),
         );
         tokio::spawn(tick_every(triggers.clone(), tick));
@@ -203,7 +206,9 @@ impl AppState {
             result.clone(),
             events.clone(),
             s.gates.evaluator,
+            me.clone(),
         );
+        let branches = crate::branches::Branches::new(me.clone(), &s.config_dir, events.clone());
         let backend = canopy_core::backends::self_name(
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
             &hostname(),
@@ -213,6 +218,10 @@ impl AppState {
             events.clone(),
             backend,
             crate::runs::status_hook(me.clone()),
+            crate::runs::RunWire {
+                me: me.clone(),
+                hooks: branches.queue(),
+            },
         ));
         runs.recover().await;
         // the stall watchdog, whose stopped runs the trigger engine follows
@@ -232,18 +241,16 @@ impl AppState {
             triggers: triggers.clone(),
             landing: landing.clone(),
             me: me.clone(),
+            hooks: branches.queue(),
+            branches: Arc::new(crate::branches::ServerStarts { me: me.clone() }),
         });
-        // every change of the runner's reaches the flows and the trigger
-        // engine through the hub's feed, and a run starting in a checkout
-        // hears of the workflow going there from the flows as last sent
+        // every change of the runner's reaches the flows first on the one
+        // ordered hook task (`branches.rs`); the branch starts read the flows
+        // and the stall hub's resumes, and a run starting in a checkout hears
+        // of the workflow going there from the flows as last sent
         let _ = flows.stalls.set(stalls.clone());
-        let feed = flows.feed.clone();
-        let _ = runs
-            .slots
-            .after
-            .set(Arc::new(move |run: &canopy_core::runtypes::Run| {
-                feed.push(run)
-            }));
+        let _ = branches.flows.set(flows.clone());
+        let _ = branches.stalls.set(stalls.clone());
         let seen = flows.seen.clone();
         let _ = runs
             .slots
@@ -272,13 +279,15 @@ impl AppState {
             runs,
             flows,
             trigger_outside,
+            branches,
             me,
         })
     }
 
     /// Takes the flows lock for this server, as index.ts does once its port
-    /// is bound, and with it the trigger events the last server left. A
-    /// canopy that holds it already keeps them instead. True when held.
+    /// is bound, and with it the records the last server left: the work
+    /// ledger, the landing queue, the flows and the trigger events. A canopy
+    /// that holds it already keeps them instead. True when held.
     pub async fn keep_flows(&self) -> bool {
         use canopy_core::flowslock::{FlowsLock, booted_at, flows_dir, lock_flows};
         let dir = flows_dir(&self.config_dir);
@@ -290,13 +299,26 @@ impl AppState {
                     .flows_lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
-                // the flows the last server left, then the trigger events
-                // waiting on them, as index.ts's adopt takes them
+                // as index.ts's adopt takes them: the work ledger first, so
+                // a run a restored record starts is written on its item; the
+                // landing records read where nothing else would move them;
+                // the flows the last server left; the landing queue worked,
+                // with what the restored flows' runs said meanwhile; then
+                // the trigger events waiting on both
+                self.branches.work.adopt().await;
+                let landing = crate::landing::keeps_records(&self.config_dir);
+                if landing {
+                    self.landing.adopt_records().await;
+                }
                 let repos = self.result.read().await.repos.clone();
                 self.flows.keep(repos).await;
+                if landing {
+                    self.flows.settled().await;
+                    self.landing.adopt().await;
+                    self.landing.start();
+                }
                 self.triggers.adopt().await;
-                // the start's pump of the events taken back, settled before
-                // the landing queue reads them (`landing::keep_records`)
+                // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
                 true
             }
@@ -319,15 +341,17 @@ impl AppState {
         }
     }
 
-    /// What a stop does to the records: the flows and the trigger engine
-    /// let go and finish their writes, so the records keep what was running
-    /// for the next server; then every flow and run stops, and the flows
-    /// lock is released.
+    /// What a stop does to the records: the flows, the landing queue, the
+    /// trigger engine and the work ledger let go and finish their writes, so
+    /// the records keep what was running for the next server; then every
+    /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
         self.flows.detach().await;
+        self.landing.detach();
         self.triggers.detach();
         self.triggers.idle().await;
-        self.flows.feed.drain();
+        self.branches.work.detach().await;
+        self.flows.settled().await;
         self.flows.flows.stop_all();
         self.runs.runner.stop_all();
         self.runs.runner.stop_logged_and_wait().await;
@@ -1090,8 +1114,9 @@ mod tests {
 
     /// The server takes the flows lock as index.ts does after its bind,
     /// keeps the trigger events from then on, answers `GET /api/triggers`
-    /// only while no start waits on a runner this port does not have, and
-    /// lets go of the lock when it stops.
+    /// only while no start waits on a part this port does not have (here
+    /// the repo's warm worktree pool), and lets go of the lock when it
+    /// stops.
     #[tokio::test]
     async fn the_server_takes_the_flows_lock_keeps_the_trigger_events_and_lets_go_on_stop() {
         let root = tempfile::tempdir().unwrap();
@@ -1104,12 +1129,18 @@ mod tests {
         )
         .unwrap();
         let config_dir = config.to_str().unwrap().to_string();
+        let warm = json!({ "warm": { root.path().join("a/repo").to_string_lossy(): 2 } });
         let state = Arc::new(
             AppState::start(Setup {
                 root: root.path().to_str().unwrap().into(),
                 config_dir: config_dir.clone(),
                 about: about("/r"),
-                config: Box::new(|| Ok(CanopyConfig::default())),
+                config: Box::new(move || {
+                    Ok(CanopyConfig {
+                        raw: warm.clone(),
+                        ..CanopyConfig::default()
+                    })
+                }),
                 harnesses: Box::new(|| vec!["claude"]),
                 people: Arc::new(People::new(&config_dir)),
                 gates: Gates {
@@ -1151,7 +1182,8 @@ mod tests {
         let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
         assert_eq!(info["keeping"], true);
         assert_eq!(info["events"], json!([]));
-        // a test fire records its event and waits for a runner: queued here
+        // a test fire records its event; its start waits on the warm pool,
+        // which this port does not have: queued here
         let fired = send(&addr, "POST", "/api/triggers/fire", r#"{"rule":"shop"}"#).await;
         assert!(fired.starts_with("HTTP/1.1 201"), "{fired}");
         let event = body(&fired)["event"].clone();
@@ -1164,10 +1196,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kept["events"][0]["id"], event["id"]);
-        // the Bun server would have started it, so the list is not answered
+        // the Bun server would have started it, so the list is not answered,
+        // nor the landing queue, which would hold its run
         let waits = get(&addr, "/api/triggers", 1 << 16).await;
         assert!(waits.starts_with("HTTP/1.1 501"), "{waits}");
-        // taken off the queue, nothing waits, and the list is answered again
+        assert!(state.landing.unsure());
+        // taken off the queue, nothing waits; the list stays unanswered, as
+        // the landing hub does: the Bun server's queue holds the stopped run
         let id = event["id"].as_str().unwrap();
         let stopped = send(
             &addr,
@@ -1178,8 +1213,12 @@ mod tests {
         .await;
         assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
         assert_eq!(body(&stopped)["reason"], "taken off the queue");
-        let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
-        assert_eq!(info["events"][0]["status"], "stopped");
+        let unheld = get(&addr, "/api/triggers", 1 << 16).await;
+        assert!(unheld.starts_with("HTTP/1.1 501"), "{unheld}");
+        assert_eq!(
+            state.triggers.info().await["events"][0]["status"],
+            "stopped"
+        );
         // a resume reaches the runner this port does not have
         let resumed = send(
             &addr,

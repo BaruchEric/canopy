@@ -10,7 +10,7 @@
 //! - A repo on another host has its file read over ssh at most every five
 //!   minutes; a forge-only repo has canopy's layer alone.
 //! - A run that stops working on a repo has that repo's down checks probed
-//!   again at once (`on_run`), whatever their `every`; the runs port calls it.
+//!   again at once (`on_run`), whatever their `every`; the runner's hooks call it (`branches.rs`).
 //!
 //! The probes run what the Bun server's run: an http check fetches with no
 //! redirect followed and five seconds to answer, a port check opens a TCP
@@ -622,8 +622,6 @@ impl RepoHealth {
     /// `onRun()`: a run changed. When one stops working on a repo, that
     /// repo's checks that are down or gave up are probed again now. A run
     /// first seen at rest ended no turn.
-    // a hook the runs port calls; until then only the tests do
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_run(&self, run_id: &str, repo_id: &str, status: &str) {
         let was = {
             let mut k = lock(&self.kept);

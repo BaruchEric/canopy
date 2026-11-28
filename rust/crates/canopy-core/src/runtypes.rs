@@ -63,6 +63,13 @@ impl RunStatus {
         )
     }
 
+    /// The status a run's JSON names, if it is one.
+    pub fn of(run: &Value) -> Option<RunStatus> {
+        run.get("status")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_value(Value::String(s.into())).ok())
+    }
+
     /// One of the four a run ends in (`KeptRunHead["status"]`).
     pub fn terminal(self) -> bool {
         matches!(
@@ -70,6 +77,14 @@ impl RunStatus {
             RunStatus::Done | RunStatus::Failed | RunStatus::Limited | RunStatus::Stopped
         )
     }
+}
+
+/// `isRunActive()`: a run that is working, waiting on someone or idle
+/// between turns, read off a run's JSON as `GET /api/runs` answers it (and
+/// as the hubs hear it). The one copy: the landing queue, the live
+/// collisions, the work ledger, the trigger engine and the flows read it.
+pub fn is_run_active(run: &Value) -> bool {
+    RunStatus::of(run).is_some_and(RunStatus::active)
 }
 
 /// `RunTool["status"]`.

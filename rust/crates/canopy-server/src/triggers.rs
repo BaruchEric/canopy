@@ -14,19 +14,18 @@
 //! stream `{"type":"triggers","events":[...],"digest"?}`. A server without
 //! the lock answers a hook 503 and polls nothing.
 //!
-//! Work this port does not hold goes through two traits of this module, so
-//! the next wave wires them:
+//! Work this module does not hold goes through two traits of its own:
 //!
 //! - `TriggerWork` starts, resumes and stops an event's branch run or flow
 //!   (`start`, `resume`, `stopRun`, `stopFlow`, `runKnown`, `flowKnown`,
 //!   `followUp` in the TypeScript's deps). canopy-server hands in
-//!   `triggerwork.rs`'s `ServerWork`, on the runner and the flows hub: a
-//!   start makes every check the Bun server makes before it cuts a branch,
-//!   and then, while branch runs are not in this port (`BranchStarts` in
-//!   flows.rs, agent C's part), answers `StartOutcome::Waits`, which leaves
-//!   the event queued as the engine recorded it; a resume picks a stopped
-//!   flow on a branch up, and a fix run on the event's branch answers 501
-//!   after its refusals; stops are the runner's and the engine's own.
+//!   `triggerwork.rs`'s `ServerWork`, on the runner, the flows hub and the
+//!   branch runs (`BranchStarts` in flows.rs): a start makes every check
+//!   the Bun server makes and cuts the branch, unless it needs a part this
+//!   port does not have, where it answers `StartOutcome::Waits`, which
+//!   leaves the event queued as the engine recorded it; a resume picks a
+//!   stopped flow on a branch up or starts a fix run on the event's branch;
+//!   stops are the runner's and the engine's own.
 //! - `TriggerOutside` reads and writes the outside services: the issue list
 //!   and read for a poll or a hook (gh and Forgejo's API, in index.ts), the
 //!   writes back (a comment, a close, Sentry's resolve, Linear's comment,
@@ -34,15 +33,17 @@
 //!   ranger's DM, the health checks a poll reports to and the work ledger.
 //!   canopy-server hands in `triggerwork.rs`'s `ServerOutside`: a call that
 //!   would reach a service fails with "... is not in the Rust port yet"
-//!   (`UnwiredOutside`), the ledger's notes go nowhere (it is not ported),
+//!   (`UnwiredOutside`), the ledger's notes and links go to the work ledger,
 //!   the ranger's DM is not sent, and the rules and their poll reports are
 //!   health checks, one per rule, as index.ts keeps them.
 //!
 //! How each route goes:
 //!
-//! - `GET /api/triggers` answers in full, but 501 while the firing waits on
-//!   branch runs (an event is queued that the Bun server would have
-//!   started), while `triggers.json` is not JSON (JavaScriptCore's words
+//! - `GET /api/triggers` answers in full, but 501 while an event is queued
+//!   that the Bun server would have started (its start waited on a part
+//!   this port does not have, `TriggerWork::waits_on`), while the landing
+//!   hub has stopped answering (an event follows its branch's entry there,
+//!   `landing.rs`), while `triggers.json` is not JSON (JavaScriptCore's words
 //!   are not copied), and while a rule's problem is a modes file that is
 //!   not JSON (the same). The flows the events follow are this server's own
 //!   now (`flows.rs`), so flow records on disk no longer make it 501.
@@ -53,8 +54,9 @@
 //! - `POST /api/triggers/poll` answers 501 once a poll would list a repo's
 //!   issues; its refusals before that are the Bun server's. The tick's
 //!   polls mark the rule polled and report that the listing is not here.
-//! - `POST /api/triggers/resume` answers its refusals, then 501 from
-//!   `TriggerWork`.
+//! - `POST /api/triggers/resume` answers its refusals, then picks the flow
+//!   up or starts the fix run through `TriggerWork` (501 only for a part
+//!   the fix needs that this port does not have).
 //! - A Linear agent session's hook answers its skips and refusals, then 501:
 //!   the session hears canopy through Linear's API.
 //! - `GET /api/linear/install` and `/callback` answer as the Bun server
@@ -179,9 +181,11 @@ pub trait TriggerWork: Send + Sync {
     fn flow_known(&self, id: &str) -> bool;
     /// None when this backend cannot carry an event on
     fn follow_up(&self, event: Value, text: String) -> Option<BoxFut<Result<Value, TriggerError>>>;
-    /// whether a start reaches a runner; a start that only waits does not
-    fn wired(&self) -> bool {
-        true
+    /// whether the event's last start only waited on a part this backend
+    /// does not have (`StartOutcome::Waits`), so the Bun server would have
+    /// started it
+    fn waits_on(&self, _event: &str) -> bool {
+        false
     }
 }
 
@@ -823,10 +827,12 @@ impl Triggers {
     /// config dir (the module header says when).
     pub async fn info_unheld(&self, info: &Value, config_dir: &str) -> bool {
         let _ = config_dir;
-        let waits = !self.deps_wired()
-            && info["events"]
-                .as_array()
-                .is_some_and(|l| l.iter().any(|e| model::s(e, "status") == Some("queued")));
+        let waits = info["events"].as_array().is_some_and(|l| {
+            l.iter().any(|e| {
+                model::s(e, "status") == Some("queued")
+                    && self.deps.work.waits_on(model::s(e, "id").unwrap_or(""))
+            })
+        });
         let unworded = info["problems"]
             .as_array()
             .is_some_and(|l| l.iter().any(|p| p.as_str() == Some(TRIGGERS_NOT_JSON)))
@@ -835,10 +841,6 @@ impl Triggers {
                     .any(|r| model::s(r, "problem").is_some_and(|p| p.starts_with(MODES_NOT_JSON)))
             });
         waits || unworded
-    }
-
-    fn deps_wired(&self) -> bool {
-        self.deps.work.wired()
     }
 
     /* ---------- records ---------- */
@@ -1636,8 +1638,7 @@ impl Triggers {
         for next in moved {
             self.set(next);
         }
-        let status = model::s(run, "status").unwrap_or("");
-        if !matches!(status, "working" | "waiting" | "idle") {
+        if !canopy_core::runtypes::is_run_active(run) {
             self.pump_later();
         }
     }
@@ -3437,7 +3438,9 @@ async fn route(State(s): State<Arc<AppState>>, req: Request) -> Response {
                 && reply.status == 200
             {
                 let info = reply.value();
-                if s.triggers.info_unheld(&info, &s.config_dir).await {
+                // an event follows its branch's landing entry: once the
+                // landing hub stops answering, so does this list
+                if s.triggers.info_unheld(&info, &s.config_dir).await || s.landing.unsure() {
                     return crate::routes::not_ported(parts.method, parts.uri).await;
                 }
             }

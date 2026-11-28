@@ -4,10 +4,10 @@
 //! dependants come the check and the gate. Fleets run one workflow over many
 //! repos, three at a time.
 //!
-//! What the engine reaches outside itself, each named here so the next wave
-//! wires it:
-//! - `FlowRunner`: the runner (`runner.ts`, the runs port's), shaped after
-//!   exactly what flow.ts takes from it: start a step's run, read a run,
+//! What the engine reaches outside itself, each named here (canopy-server's
+//! flows hub wires them, `flows.rs`):
+//! - `FlowRunner`: the runner (`runner.ts`; `flowrun.rs` holds it), shaped
+//!   after exactly what flow.ts takes from it: start a step's run, read a run,
 //!   the run at work in a checkout, the runs going there, stop, dismiss, and
 //!   `whenReleased`. A run is its JSON as the runner holds it.
 //! - `FlowHooks`: the server's side: change, gone and fleet events, the
@@ -39,14 +39,13 @@
 //! included: `flow/tests/records.rs` runs the scenarios of
 //! `scripts/flow-records.ts` on both engines and compares the files.
 //!
-//! Where it differs from the TypeScript: the runner and the real runner's
-//! own end-to-end cases (flow-runner.test.ts) wait for the runner's port; a
-//! continuation whose flow was dismissed or pruned while its await was out
+//! Where it differs from the TypeScript: a continuation whose flow was
+//! dismissed or pruned while its await was out
 //! stops there, where the TypeScript's would go on with an object no one
 //! holds (every such path there checks and stops too, or changes nothing a
 //! hook sees); `restore` returns the lines it printed for records it
 //! skipped. Nothing here makes an HTTP route: `/api/flows` and its writes
-//! are the next wave's.
+//! are canopy-server's (`flows.rs`).
 
 use crate::actions::{busy_with, check_when};
 use crate::exec::{AbortController, AbortSignal};

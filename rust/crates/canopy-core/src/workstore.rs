@@ -1,6 +1,8 @@
 //! The work ledger on disk (`src/core/workstore.ts`): one JSON file per item
 //! under `<configDir>/work/`, read back with each record checked as
-//! `isWorkItem` checks it. The write stays in the TypeScript.
+//! `isWorkItem` checks it, and written whole (`writeWorkItem`) as
+//! `JSON.stringify(item, null, 2)` and a newline, through a temp file
+//! beside it and a rename.
 
 use crate::jsjson::{self, Unheld};
 use crate::pathx::{join, js_cmp};
@@ -126,10 +128,61 @@ pub fn read_work_items(dir: &str) -> Result<Vec<Value>, ReadError> {
     Ok(items)
 }
 
+/// `writeWorkItem()`: a whole item through a temp file in the same folder
+/// and a rename, `JSON.stringify(item, null, 2)` and a newline.
+pub fn write_work_item(dir: &str, item: &Value) -> Result<(), String> {
+    let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+    if !is_work_id(id) {
+        return Err(format!("invalid work id: {id}"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| crate::fserr::bun_message(&e, "mkdir", dir))?;
+    let path = join(dir, &format!("{id}.json"));
+    // a random word beside the pid: two containers on one folder can share a pid
+    let word: String = crate::js::random_uuid().chars().take(8).collect();
+    let temporary = format!("{path}.tmp-{}-{word}", std::process::id());
+    let text = format!("{}\n", jsjson::stringify_pretty(item));
+    let r = std::fs::write(&temporary, text)
+        .map_err(|e| crate::fserr::bun_message(&e, "open", &temporary))
+        .and_then(|()| {
+            std::fs::rename(&temporary, &path)
+                .map_err(|e| crate::fserr::bun_rename_message(&e, &temporary, &path))
+        });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_write_replaces_the_file_whole_and_leaves_no_temp_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("work2");
+        let dir_s = dir.to_str().unwrap();
+        write_work_item(dir_s, &item("w-testaaaa")).unwrap();
+        let mut renamed = item("w-testaaaa");
+        renamed["title"] = json!("renamed");
+        write_work_item(dir_s, &renamed).unwrap();
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["w-testaaaa.json"]);
+        assert_eq!(
+            read_work_items(dir_s).unwrap()[0]["title"],
+            json!("renamed")
+        );
+        let text = std::fs::read_to_string(dir.join("w-testaaaa.json")).unwrap();
+        assert!(text.starts_with("{\n  \"id\": \"w-testaaaa\",\n"));
+        assert!(text.ends_with("\"updatedAt\": 1\n}\n"));
+        assert!(text.contains("\"runs\": [],"));
+        assert!(write_work_item(dir_s, &json!({"id": "nope"})).is_err());
+    }
 
     fn item(id: &str) -> Value {
         json!({ "id": id, "title": format!("work {id}"), "repos": ["r"], "state": "open", "from": { "kind": "note" }, "runs": [], "branches": [], "prs": [], "events": [], "notes": [], "createdAt": 1, "updatedAt": 1 })

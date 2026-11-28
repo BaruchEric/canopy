@@ -28,6 +28,20 @@ use crate::app::AppState;
 use crate::gate::GateCaller;
 
 /// An API path this port does not answer yet: say so plainly.
+/// `Response.json(body, { status })`: a JSON answer with the content type
+/// Bun gives it, `application/json;charset=utf-8`.
+pub fn bun_json(status: StatusCode, body: Value) -> Response {
+    (
+        status,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/json;charset=utf-8",
+        )],
+        body.to_string(),
+    )
+        .into_response()
+}
+
 pub async fn not_ported(method: Method, uri: Uri) -> Response {
     let body = json!({ "error": format!("{method} {} is not in the Rust port yet", uri.path()) });
     (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()

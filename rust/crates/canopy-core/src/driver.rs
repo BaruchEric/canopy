@@ -20,7 +20,8 @@
 //! future that is already registered), so a cancel that follows on the next
 //! wire line finds it, as the TypeScript's synchronous `park` does.
 //!
-//! What the next wave's drivers need, all here already:
+//! What the codex and Antigravity drivers (`codexrun.rs`, `antigravity.rs`)
+//! take from it:
 //! - Codex (`codexrun.ts`, JSON-RPC over `codex app-server`): `spawn` and
 //!   `track` (a stage run's process through the stage runner, as `SpawnFn`
 //!   and `TrackFn` over `Proc`), `ask` with its own `ApprovalFacts` (a

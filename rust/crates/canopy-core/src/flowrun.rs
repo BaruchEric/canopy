@@ -13,7 +13,9 @@
 //!
 //! The engine calls every method here with its own lock held. None of them
 //! calls back into the engine: the runner's `on_change` must hand a run to
-//! `Flows::on_run` later (canopy-server queues it), and its `workflow`
+//! `Flows::on_run` later (a `RunFeed` here and in the tests; canopy-server
+//! hands it to its one ordered hook task, marked with `inside_step_start`,
+//! in branches.rs), and its `workflow`
 //! option must not ask `Flows` (a flow's own steps never ask it, since they
 //! carry the flow's owner token).
 
@@ -144,6 +146,15 @@ thread_local! {
     static IN_STEP_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether the runner's change being told now came inside the engine's own
+/// start of a step's run, which the TypeScript's engine hears before the
+/// step holds the run's id and so does nothing with: a runner's `on_change`
+/// reads it there and marks the change for whoever hands it to
+/// `Flows::on_run` later (`RunFeed`, and canopy-server's ordered hook task).
+pub fn inside_step_start() -> bool {
+    IN_STEP_START.with(std::cell::Cell::get)
+}
+
 struct FeedInner {
     queue: Mutex<VecDeque<(Value, bool)>>,
     /// held while runs are handed over, so they go in the order they came
@@ -188,7 +199,7 @@ impl RunFeed {
             .queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push_back((json_of(run), IN_STEP_START.with(std::cell::Cell::get)));
+            .push_back((json_of(run), inside_step_start()));
         let me = self.clone();
         self.inner.rt.spawn(async move { me.drain() });
     }

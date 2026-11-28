@@ -7,21 +7,30 @@
 //!   governor at the event's priority, which leaves a held event queued
 //!   with its words; the workflow as a trigger runs it; the branch slots;
 //!   each step's profile, Claude Code and installed), then the branch run
-//!   or the flow on a branch through `BranchStarts` (flows.rs). While no
-//!   branch run starts here (`UnwiredBranches`) the start answers
-//!   `StartOutcome::Waits` at that point, which leaves the event queued as
-//!   recorded, and `/api/triggers` answers 501 while one waits.
+//!   or the flow on a branch through `BranchStarts` (flows.rs, answered by
+//!   branches.rs). A start that needs a part this port does not have (the
+//!   warm pool, a gates file that is not JSON: `BranchStarts::unported`)
+//!   answers `StartOutcome::Waits` at that point, before anything is
+//!   written, which leaves the event queued as recorded; `waits_on` names
+//!   it, `/api/triggers` answers 501 while one waits, and the landing hub
+//!   stops answering, since the Bun server's would hold the run. An event
+//!   that opens a PR starts as there (`landing.rs` says when that PR's
+//!   part stops it).
 //! - `resume` picks a stopped flow on a branch up where it stopped, with
 //!   the pickup's refusals, or carries the event's branch on with a fix
-//!   run through `BranchStarts::start_branch_fix` (501 while unwired), after
-//!   the branch-gone, busy and PR-held refusals.
+//!   run through `BranchStarts::start_branch_fix`, after the branch-gone,
+//!   busy and PR-held refusals; the fix answers 501 for a part it needs
+//!   that this port does not have (a loadout, canopy's tools, remembered
+//!   rules).
 //! - `follow_up` does the same with the session's message.
 //! - `stop_run` and `stop_flow` are the runner's and the engine's own
 //!   stops; `run_known` and `flow_known` read what they hold.
 //!
 //! `ServerOutside` keeps every outside service unwired (`UnwiredOutside`:
 //! gh, Forgejo, Sentry, Linear and the ranger's DM answer that they are
-//! not in the Rust port yet), but feeds health as index.ts does: one check
+//! not in the Rust port yet), writes the work ledger's lines and links on
+//! the ledger (`branches.rs`'s `WorkHub`), and feeds health as index.ts
+//! does: one check
 //! per rule, `canopy:triggers:<name>` labelled "issue polls: <name>", added
 //! and removed as the rules change (`rulesChanged`) and reported ok until a
 //! poll or a hook reports on it (`reportPoll`). Rules named before the
@@ -37,6 +46,7 @@ use canopy_core::trigger::{Incoming, Plan, TriggerRule, opens_pr, trigger_plan};
 use canopy_core::types::Repo;
 use canopy_core::workflows::{bundled_dir, find_workflow, load_workflows};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::app::AppState;
@@ -122,6 +132,8 @@ pub async fn trigger_spec(
 /// The runner and the flows behind trigger events.
 pub struct ServerWork {
     pub me: Arc<OnceLock<Weak<AppState>>>,
+    /// the events whose last start waited on a part this port does not have
+    waiting: Arc<Mutex<HashSet<String>>>,
 }
 
 fn plain(message: impl Into<String>) -> TriggerError {
@@ -136,6 +148,13 @@ fn from_branch(e: BranchRefusal) -> TriggerError {
 }
 
 impl ServerWork {
+    pub fn new(me: Arc<OnceLock<Weak<AppState>>>) -> ServerWork {
+        ServerWork {
+            me,
+            waiting: Arc::default(),
+        }
+    }
+
     fn state(&self) -> Option<Arc<AppState>> {
         self.me.get().and_then(Weak::upgrade)
     }
@@ -243,9 +262,13 @@ async fn start_trigger_run(
         }
         current()?;
     }
-    // past here the Bun server cuts a branch; with no branch runs in this
-    // port the event stays queued as recorded
-    if !hub.branches.wired() {
+    // past here the Bun server cuts a branch; a part of that this port
+    // does not have leaves the event queued as recorded
+    if let Some(why) = hub.branches.unported(&repo) {
+        s.landing.mark_unsure(&format!(
+            "a trigger event in {} waits: {why}, where the Bun server would start its run",
+            repo.name
+        ));
         return Ok(StartOutcome::Waits);
     }
     let pr = opens_pr(&event);
@@ -384,7 +407,20 @@ impl TriggerWork for ServerWork {
             return Box::pin(async { Ok(StartOutcome::Waits) });
         };
         let priority = priority.unwrap_or_else(|| "low".into());
-        Box::pin(start_trigger_run(s, event, repo, valid, priority))
+        let (id, waiting) = (
+            event["id"].as_str().unwrap_or("").to_string(),
+            self.waiting.clone(),
+        );
+        Box::pin(async move {
+            let out = start_trigger_run(s, event, repo, valid, priority).await;
+            let mut w = waiting.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(out, Ok(StartOutcome::Waits)) {
+                w.insert(id);
+            } else {
+                w.remove(&id);
+            }
+            out
+        })
     }
 
     fn resume(
@@ -397,7 +433,7 @@ impl TriggerWork for ServerWork {
         };
         Box::pin(async move {
             let hub = s.flows.clone();
-            hub.feed.drain();
+            hub.settled().await;
             // a flow still kept is picked up at the step it stopped in; one
             // the server has let go of leaves its branch to a run
             if let Some(id) = event["flowId"].as_str()
@@ -462,7 +498,6 @@ impl TriggerWork for ServerWork {
 
     fn stop_flow(&self, id: &str) -> Result<(), String> {
         let s = self.state().ok_or_else(|| format!("unknown flow: {id}"))?;
-        s.flows.feed.drain();
         s.flows.flows.stop(id).map(|_| ())
     }
 
@@ -505,8 +540,11 @@ impl TriggerWork for ServerWork {
         }))
     }
 
-    fn wired(&self) -> bool {
-        self.state().is_none_or(|s| s.flows.branches.wired())
+    fn waits_on(&self, event: &str) -> bool {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(event)
     }
 }
 
@@ -705,9 +743,13 @@ impl TriggerOutside for ServerOutside {
         }
     }
     fn work_note(&self, id: &str, text: &str) {
-        self.unwired.work_note(id, text);
+        if let Some(s) = self.me.get().and_then(Weak::upgrade) {
+            s.branches.work.note(id, text, "canopy");
+        }
     }
     fn work_link(&self, id: &str, event: &str) {
-        self.unwired.work_link(id, event);
+        if let Some(s) = self.me.get().and_then(Weak::upgrade) {
+            s.branches.work.link(id, None, Some(event));
+        }
     }
 }

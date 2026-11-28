@@ -15,7 +15,7 @@
 //! counts distinct worktrees against `BRANCH_RUNS_PER_REPO` and reads the
 //! worktree's state through `branch_state` when the run ends.
 //!
-//! The API the flow, landing and trigger engines build on (the next wave):
+//! The API the flow, landing and trigger engines build on:
 //! - `Runner::start(StartArgs) -> Result<Run, RunError>` starts a run and
 //!   hands back its first state. `StartExtras::flow_owner` (a token from
 //!   `flow_owner()`) marks a flow's steps, which pass the checkout cap
@@ -295,6 +295,17 @@ pub fn default_driver(harness: &str) -> Arc<dyn RunDriver> {
 /// `defaultDriver(harness, version)`: codex and Antigravity hear `version`
 /// in their handshake.
 pub fn default_driver_at(harness: &str, version: &str) -> Arc<dyn RunDriver> {
+    default_driver_with(harness, version, None)
+}
+
+/// `default_driver_at`, with Claude Code's driver waiting on `drained`
+/// after each line of the harness (`ClaudeOptions::drained`): the server's
+/// hooks hear what a line changed before the next is read.
+pub fn default_driver_with(
+    harness: &str,
+    version: &str,
+    drained: Option<crate::claudedrive::DrainFn>,
+) -> Arc<dyn RunDriver> {
     let client = Some(crate::codexrun::ClientInfo::canopy(version));
     match harness {
         "antigravity" => Arc::new(crate::antigravity::AntigravityDriver::new(
@@ -309,7 +320,10 @@ pub fn default_driver_at(harness: &str, version: &str) -> Arc<dyn RunDriver> {
                 ..Default::default()
             },
         )),
-        _ => Arc::new(ClaudeDriver::new(ClaudeOptions::default())),
+        _ => Arc::new(ClaudeDriver::new(ClaudeOptions {
+            drained,
+            ..Default::default()
+        })),
     }
 }
 
@@ -1745,8 +1759,11 @@ impl Runner {
         let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |t: &str| ctx.note(t));
         let runner = self.clone();
         let live = live.clone();
+        // called here, as the TypeScript's async prepare runs to its first
+        // await at once: what it says first is on the run the start answers
+        let preparing = prepare(say);
         tokio::spawn(async move {
-            let out = prepare(say).await;
+            let out = preparing.await;
             live.st().preparing = false;
             match out {
                 Ok(()) => {

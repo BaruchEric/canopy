@@ -4,14 +4,16 @@
 //! load (`routes.rs`, `settings_reads.rs` and `work_reads.rs` list them),
 //! the tree, `/api/about`, `/api/sources` and the `/api/events` stream with
 //! the devices on it (`presence.rs`). Quick notes are its own, writes and
-//! reminders included (`notes.rs`), and so are the flows (`flows.rs`) and
-//! the trigger engine (`triggers.rs`, firing through `triggerwork.rs`),
-//! which keep their records once this server takes the flows lock after
-//! the bind, as the Bun server does, and let go of it on SIGINT or SIGTERM.
-//! Health's checks and the capacity readings run here too (`selfcheck.rs`,
-//! `capacity.rs`), as do the landing queue (`landing.rs`), runs on Claude
-//! Code with their routes, frames and transcripts (`runs.rs`) and the stall
-//! watchdog (`stalls.rs`).
+//! reminders included (`notes.rs`), and so are the flows (`flows.rs`), the
+//! trigger engine (`triggers.rs`, firing through `triggerwork.rs`), the
+//! work ledger (`work.rs`) and the landing queue (`landing.rs`), which keep
+//! their records once this server takes the flows lock after the bind, as
+//! the Bun server does, and let go of it on SIGINT or SIGTERM. Health's
+//! checks and the capacity readings run here too (`selfcheck.rs`,
+//! `capacity.rs`), as do runs on Claude Code, codex and Antigravity, in a
+//! checkout or on a branch of their own, with their routes, frames and
+//! transcripts (`runs.rs`, `branches.rs`), the live collisions
+//! (`collisions.rs`) and the stall watchdog (`stalls.rs`).
 //! The rest of the API answers 501;
 //! docs/rust-port.md has the ledger.
 //!
@@ -45,6 +47,11 @@ mod tree;
 mod triggers;
 mod triggerwork;
 mod work_reads;
+// branch runs, the landing queue's runs, the work ledger and the live
+// collisions
+mod branches;
+mod collisions;
+mod work;
 
 use app::{AppState, Setup, about, read_config, rescan_every};
 use canopy_core::pathx::resolve;
@@ -176,12 +183,6 @@ async fn main() -> std::process::ExitCode {
     // named first.
     let _ = state.me.set(Arc::downgrade(&state));
     state.keep_flows().await;
-    // the landing records, only now that the port is ours and the flows
-    // lock this server takes is taken, since another canopy's keeps them
-    tokio::spawn(landing::keep_records(
-        state.landing.clone(),
-        state.config_dir.clone(),
-    ));
     // a stop signal lets go of the records the way the Bun server's stop
     // does, then exits; a second signal, or a stop that hangs, exits at once
     let stopping = state.clone();
@@ -230,23 +231,13 @@ async fn main() -> std::process::ExitCode {
             read_config().map(|c| canopy_core::capacity::normalize_capacity(c.raw.get("capacity")))
         }),
     );
-    flows::wire_capacity(&state, &mut deps);
+    // the starts the flows, the landing queue and the trigger engine hold,
+    // woken when the readings change and started by "start anyway"
+    // (`branches.rs`); the runner's governor reads the hub through the
+    // state (`branches::may`)
+    branches::wire_capacity(&state, &mut deps);
     let readings = capacity::CapacityHub::new(deps);
     let _ = state.capacity.set(readings.clone());
-    // the governor the runner asks before a start at a priority below
-    // interactive: a flow's later steps, a trigger's run
-    let governor = readings.clone();
-    let _ = state
-        .runs
-        .slots
-        .may
-        .set(Arc::new(move |h: &str, p: &str| match governor.may(h, p) {
-            canopy_core::capacity::Decision::Go => canopy_core::runner::Decision::Go,
-            canopy_core::capacity::Decision::Hold(hold) => canopy_core::runner::Decision::Hold {
-                why: canopy_core::capacity::hold_words(&hold),
-                until: hold.until,
-            },
-        }));
     tokio::spawn(async move {
         if let Err(e) = readings.start().await {
             eprintln!("canopy: capacity {e}");

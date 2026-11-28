@@ -16,11 +16,11 @@
 //!
 //! The count is the branch's landing record's `stalls`. What the hub
 //! reaches goes through `StallDeps`; canopy-server's (`ServerStalls`) is
-//! the runner, the landing queue's records, the trigger engine and the
-//! fix run `BranchStarts::start_branch_fix` starts (flows.rs), which
-//! answers 501 until branch runs are wired in, so a resume is left for
-//! Eric with that why. The work ledger's "stalled" note is not here (the
-//! ledger is not in the port).
+//! the runner, the landing queue's records, the trigger engine, the fix
+//! run branches.rs's `start_branch_fix` starts (a resume that needs a part
+//! this port does not have, a loadout or canopy's tools, does not start
+//! and is left for Eric with that why), and the work ledger, which gets a
+//! "stalled" note on the branch's item for a run left.
 
 use canopy_core::runtypes::Run;
 use canopy_core::stall::{
@@ -246,19 +246,16 @@ impl StallDeps for ServerStalls {
             // a PR's fix keeps the PR's words; any other run gets the
             // landing queue's line, as a resume by hand does
             let queue_line = rec.get("pr").is_none_or(Value::is_null);
-            let run = s
-                .flows
-                .branches
-                .start_branch_fix(
-                    rec,
-                    message,
-                    "resume after a stall".into(),
-                    queue_line,
-                    None,
-                )
-                .await
-                .map_err(|e| e.message())?;
-            serde_json::from_value(run).map_err(|e| e.to_string())
+            crate::branches::start_branch_fix(
+                &s,
+                &rec,
+                &message,
+                "resume after a stall",
+                queue_line,
+                crate::branches::FixStart::default(),
+            )
+            .await
+            .map_err(|e| e.message())
         })
     }
     fn carried(&self, from: &Run, to: &Run) {
@@ -269,6 +266,11 @@ impl StallDeps for ServerStalls {
     fn left(&self, run: &Run, why: &str) {
         if let Some(s) = self.state() {
             s.triggers.stalled(&json_of(run), why);
+            if let Some(work) = run.branch.as_ref().and_then(|b| b.work.as_deref()) {
+                s.branches
+                    .work
+                    .note(work, &format!("stalled: {why}"), "canopy");
+            }
         }
     }
     fn coordinator_active(&self, id: &str) -> bool {

@@ -27,11 +27,10 @@
 #
 # A third pair fires through the engine's start, with `claude` on its PATH
 # the stand-in src/core/testdata/fake-claude.ts in chat mode: the rules'
-# problems, a fire refused for a workflow that asks, and one whose step's
-# profile this backend has not got, each event file and its frames. The
-# fires that reach their branch (a run, a flow, a schedule's of each) run
-# only with CANOPY_PARITY_BRANCHES=1, since canopy-server does not cut
-# branches until agent C's branch runs are wired in (`BranchStarts`).
+# problems, a fire refused for a workflow that asks, one whose step's
+# profile this backend has not got, and the fires that cut a branch (a
+# run, a flow, a schedule's of each, two of them opening a PR once ready),
+# each event file and its frames.
 #
 #   bash scripts/rust-trigger-parity.sh
 #
@@ -168,14 +167,25 @@ sleep 5
 for side in bun rs; do wc -l <"$S/$side.events" >"$S/$side.mark"; done
 
 # mask.py <file>: the text with each random event id (8 hex digits, quoted)
-# as <id>, each install state as <state>, the port in an install's way
-# back, each clock this run made as <ms>, and canopy-server's config dir
-# named as the Bun server's.
+# as <id>, each work item's id as <work1>, <work2> and on in the order the
+# file names them, a branch run's worktree folder as <tree>, each install
+# state as <state>, the port in an install's way back, each clock this run
+# made as <ms>, a flow's time at work as <dur>, and canopy-server's config
+# dir named as the Bun server's.
 cat >"$S/mask.py" <<'PY'
 import re, sys
 t0 = int(sys.argv[1])
 text = open(sys.argv[2], encoding="utf-8", errors="replace").read().replace("/config-rs", "/config-bun")
 text = re.sub(r'"[0-9a-f]{8}"', '"<id>"', text)
+works = []
+def work(m):
+    if m.group(0) not in works:
+        works.append(m.group(0))
+    return f"<work{works.index(m.group(0)) + 1}>"
+text = re.sub(r"(?<![a-z0-9])w-[a-z2-7]{8}(?![a-z0-9])", work, text)
+text = re.sub(r"(/worktrees/[^/\"\s]+/)[0-9a-f]{8}\b", r"\1<tree>", text)
+# a flow's time at work follows the machine's load
+text = re.sub(r'"workMs":[0-9.]+', '"workMs":"<dur>"', text)
 text = re.sub(r"state=[A-Za-z0-9_-]{32}", "state=<state>", text)
 # a fire by hand keys its event by its time, in base 36
 text = re.sub(r"manual-[a-z0-9]{8}\b", "manual-<key>", text)
@@ -433,8 +443,7 @@ compare held-files
 # 1), and its workflows are a config dir's own. A fire that the profile
 # check refuses fails the same on both. A fire that reaches its branch (a
 # one-step workflow's run, a longer one's flow, a schedule's of each) cuts
-# a branch, which canopy-server leaves to the branch runs agent C ports:
-# those steps run with CANOPY_PARITY_BRANCHES=1 and are skipped otherwise.
+# a branch and starts there on both.
 mkdir -p "$S/fire-bin"
 cat >"$S/fire-bin/claude" <<SH
 #!/bin/sh
@@ -521,26 +530,45 @@ step fire-asks POST /api/triggers/fire '{"rule": "asks", "title": "No one answer
 step fire-ghost POST /api/triggers/fire '{"rule": "ghost", "title": "A profile this backend has not got"}'
 settled
 step fire-ghost-after GET /api/triggers ''
-if [ "${CANOPY_PARITY_BRANCHES:-}" = 1 ]; then
-  step fire-run POST /api/triggers/fire '{"rule": "fix", "title": "Fix the badge colour"}'
-  settled
-  step fire-run-after GET /api/triggers ''
-  step fire-flow POST /api/triggers/fire '{"rule": "two", "title": "Look, then fix"}'
-  settled
-  step fire-flow-after GET /api/triggers ''
-  step fire-schedule-run POST /api/triggers/fire '{"rule": "sched", "repo": "app"}'
-  settled
-  step fire-schedule-flow POST /api/triggers/fire '{"rule": "schedflow"}'
-  settled
-  step fire-schedule-after GET /api/triggers ''
-  step fire-flows GET /api/flows ''
-else
-  echo "skipped: the fires that cut a branch (set CANOPY_PARITY_BRANCHES=1 once branch runs are ported)"
-fi
+step fire-run POST /api/triggers/fire '{"rule": "fix", "title": "Fix the badge colour"}'
+settled
+step fire-run-after GET /api/triggers ''
+step fire-flow POST /api/triggers/fire '{"rule": "two", "title": "Look, then fix"}'
+settled
+step fire-flow-after GET /api/triggers ''
+step fire-schedule-run POST /api/triggers/fire '{"rule": "sched", "repo": "app"}'
+settled
+step fire-schedule-flow POST /api/triggers/fire '{"rule": "schedflow"}'
+settled
+step fire-schedule-after GET /api/triggers ''
+step fire-flows GET /api/flows ''
 for side in bun rs; do
   mask "$S/config-$side-fire/triggers/events.json" >"$S/$side.fire-events-file"
   grep '^data: {"type":"triggers"' "$S/$side-fire.events" >"$S/$side.fire-frames.raw" || true
-  mask "$S/$side.fire-frames.raw" >"$S/$side.fire-frames"
+  # each event's own path through the frames, and the daily line's: the
+  # schedule's flows on app and web run at once, so how their frames
+  # interleave follows the machine, not canopy
+  python3 - "$S/$side.fire-frames.raw" >"$S/$side.fire-paths.raw" <<'PY'
+import json, sys
+paths = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    frame = json.loads(line[len("data: "):])
+    for e in frame["events"]:
+        key = json.dumps([e.get("rule"), e.get("repoId"), e.get("title")])
+        state = json.dumps(e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        path = paths.setdefault(key, [])
+        if not path or path[-1] != state:
+            path.append(state)
+    digest = json.dumps(frame.get("digest"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    path = paths.setdefault("digest", [])
+    if not path or path[-1] != digest:
+        path.append(digest)
+for key in sorted(paths):
+    print("== " + key)
+    for state in paths[key]:
+        print(state)
+PY
+  mask "$S/$side.fire-paths.raw" >"$S/$side.fire-frames"
 done
 compare fire-events-file
 compare fire-frames

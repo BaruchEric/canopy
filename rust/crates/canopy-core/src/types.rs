@@ -257,14 +257,9 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `isRunActive()`: a run that is working, waiting on someone or idle
-/// between turns, read off a run's JSON as `GET /api/runs` answers it.
-pub fn is_run_active(run: &serde_json::Value) -> bool {
-    matches!(
-        run.get("status").and_then(serde_json::Value::as_str),
-        Some("working" | "waiting" | "idle")
-    )
-}
+/// `isRunActive()`, which runtypes.rs holds, for the callers that read it
+/// from here.
+pub use crate::runtypes::is_run_active;
 
 /// `statusFingerprint()`: what a status says about the work in a repo, as
 /// one string to compare before and after: the files with their states,

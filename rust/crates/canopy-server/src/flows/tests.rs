@@ -1,14 +1,12 @@
 //! The flows hub over a real socket: `flows.test.ts` (flows outlive the
 //! server) as one case of named steps in the TypeScript's order, the cases
-//! of `workflow-modes.test.ts` that need no branch run, and the trigger
-//! engine firing through `ServerWork` up to the branch it cannot cut yet.
+//! of `workflow-modes.test.ts`, and the trigger engine firing through
+//! `ServerWork` onto a branch of its own.
 //!
 //! Not ported from workflow-modes.test.ts: "an active held branch owns its
-//! work before any Run exists and refuses manual close" (the work ledger's
-//! routes are not in canopy-server), and the trigger cases' starts that
-//! cut a branch ("Healthy modes still start work", the wildcard schedule's
-//! queue and PR flows), which wait on `BranchStarts`; this port's answer
-//! there, the event left queued, is checked instead.
+//! work before any Run exists and refuses manual close", whose scratch
+//! keeps a held flow on a branch with its work item, which this file's
+//! scratch does not write.
 
 use super::*;
 use crate::app::{Setup, about, router};
@@ -602,9 +600,6 @@ async fn a_malformed_repo_policy_marks_only_its_trigger_rule_and_refuses_firing_
         rules[1]["problem"],
         ".canopy/workflows.json must be an object"
     );
-    // the Bun server cuts the healthy rule's branch and starts its run;
-    // with no branch runs here the event waits on the queue, and the list
-    // says that is not its answer
     let (status, accepted) = call(
         &s.addr,
         "POST",
@@ -613,9 +608,103 @@ async fn a_malformed_repo_policy_marks_only_its_trigger_rule_and_refuses_firing_
     )
     .await;
     assert_eq!(status, 201, "{accepted}");
-    assert_eq!(accepted["kind"], "queued");
-    assert!(s.starts.lock().unwrap().is_empty());
-    assert_eq!(call(&s.addr, "GET", "/api/triggers", "").await.0, 501);
+    assert_eq!(accepted["kind"], "started");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.starts.lock().unwrap().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(s.starts.lock().unwrap().len(), 1);
+}
+
+/// The flow the list holds once its status is done, or a panic after five
+/// seconds (`done()` in the TypeScript).
+async fn flow_done(s: &Served, id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, flows) = call(&s.addr, "GET", "/api/flows", "").await;
+        if let Some(f) = flows
+            .as_array()
+            .and_then(|l| l.iter().find(|f| f["id"] == id && f["status"] == "done"))
+        {
+            return f.clone();
+        }
+        assert!(Instant::now() < deadline, "flow {id} did not finish");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn wildcard_schedule_fire_validates_each_committed_mode_and_starts_healthy_queue_and_pr_flows()
+ {
+    let (_scratch, root, config) = modes_scratch().await;
+    std::fs::write(
+        format!("{config}/workflows/graph-modes.md"),
+        "---\nblurb: schedule flow\n---\n\n## Work\nmode: auto\ntools: read\n\nDo the work.\n\n## Docs\nmode: auto\ntools: read\n\nRead the docs.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        format!("{config}/triggers.json"),
+        json!({ "rules": [
+            { "name": "schedule-queue", "source": "schedule", "cron": "0 5 * * 1", "repo": "*", "workflow": "graph-modes" },
+            { "name": "schedule-pr", "source": "schedule", "cron": "0 5 * * 1", "repo": "*", "workflow": "graph-modes", "land": "pr" },
+        ] })
+        .to_string(),
+    )
+    .unwrap();
+    let s = serve_on(&root, &config, Play::Ends).await;
+    for (rule, land, pr) in [
+        ("schedule-queue", "queue", false),
+        ("schedule-pr", "pr", true),
+    ] {
+        let (status, body) = call(
+            &s.addr,
+            "POST",
+            "/api/triggers/fire",
+            &json!({ "rule": rule }).to_string(),
+        )
+        .await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(body["kind"], "fired", "{body}");
+        let event = &body["events"][0];
+        assert_eq!(
+            [
+                &event["repoId"],
+                &event["service"],
+                &event["source"],
+                &event["land"]
+            ],
+            [
+                &json!("auto"),
+                &json!("schedule"),
+                &json!("manual"),
+                &json!(land)
+            ],
+            "{body}"
+        );
+        let skipped = body["skipped"].as_array().expect("skipped repos");
+        assert!(
+            skipped.iter().any(|k| k["repo"] == "held"
+                && k["why"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("waits for a go"))),
+            "{body}"
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|k| k["repo"] == "broken"
+                    && k["why"] == ".canopy/workflows.json must be an object"),
+            "{body}"
+        );
+        let flow_id = event["flowId"].as_str().expect("a flow id").to_string();
+        let flow = flow_done(&s, &flow_id).await;
+        assert!(flow["branch"].is_object(), "{flow}");
+        if pr {
+            assert_eq!(flow["branch"]["openPr"], json!(true));
+        } else {
+            assert!(flow["branch"].get("openPr").is_none(), "{flow}");
+        }
+    }
 }
 
 /// A trigger event's resume picks its stopped flow on a branch up where it

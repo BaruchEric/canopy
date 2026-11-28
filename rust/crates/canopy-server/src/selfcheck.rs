@@ -48,7 +48,7 @@
 //! on it) or peer sync on, a source on another host or forge, anything
 //! held in the worktrees (`GET /api/worktrees`'s own condition),
 //! `keepShells` where tmux runs (the keep pass snapshots shells), a record
-//! that would bring back a run, landing or PR watch, a local source that
+//! that would bring back or open a PR watch (`pr_watch_idle`), a local source that
 //! does not scan, or a repo check on a task (the task hub is not ported).
 //! `/api/repos/health` answers 501 for a repo with a remote, whose checks
 //! turn on whether GitHub says it is the user's.
@@ -266,7 +266,7 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the remote repos refresh is not in the Rust port yet"
     } else if flag(&raw, "keepShells", false) && s.gates.tmux {
         "the keep pass is not in the Rust port yet"
-    } else if !crate::work_reads::nothing_comes_back(&dir) {
+    } else if !crate::work_reads::pr_watch_idle(&dir) {
         "the PR watch is not in the Rust port yet"
     } else if sources
         .iter()
