@@ -241,8 +241,8 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the tailchan, registry and asks streams are not in the Rust port yet"
     } else if ranger_on && s.gates.tmux {
         "the ranger is not in the Rust port yet"
-    } else if env_set("CANOPY_STAGE_SOCKET") || env_set("CANOPY_COORD_SOCKET") {
-        "the stage runner and the coordinator are not in the Rust port yet"
+    } else if env_set("CANOPY_COORD_SOCKET") {
+        "the coordinator is not in the Rust port yet"
     } else if raw
         .get("librarySync")
         .and_then(Value::as_str)
@@ -632,15 +632,7 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
     });
 
     // the stage runner redials on its own watch; health only reports it
-    hub.add(CheckDef::fed(
-        "canopy:stages",
-        "stage runner",
-        canopy.clone(),
-        HealMode::SelfHeal,
-    ));
-    if !env_set("CANOPY_STAGE_SOCKET") {
-        hub.report("canopy:stages", ProbeResult::off());
-    }
+    state.stages.register_health(hub);
 }
 
 /// `watchCheck()`'s stand-in: a local source as a check, ok while its last

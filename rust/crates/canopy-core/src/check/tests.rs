@@ -399,3 +399,109 @@ fn with_no_runner_set_up_a_stage_check_says_the_words_it_is_handed() {
         }
     );
 }
+
+#[tokio::test]
+async fn stage_check_runs_through_runner_and_marks_unfenced_or_dead_as_away() {
+    use crate::runner::StageExec;
+    use crate::stageclient::StageClient;
+    use crate::stageclient::tests::{fenced_state, start_fake_runner};
+    use crate::stagewire::Fenced;
+
+    let tmp = scratch();
+    let dir = std::fs::canonicalize(tmp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let root = format!("{dir}/_incubator");
+    let seed = format!("{root}/coin");
+    std::fs::create_dir_all(&seed).unwrap();
+    let sock = format!("{dir}/stage-check.sock");
+    let (st, stop) = start_fake_runner(&sock, fenced_state(&root)).await;
+    let client = StageClient::new(&sock);
+
+    // StageExec::Away refuses immediately with custom away words
+    let r = run_check_stage(
+        &seed,
+        "echo hi",
+        true,
+        StageExec::Away,
+        "stages are off",
+        vec![],
+        None,
+        Some(5_000),
+    )
+    .await;
+    assert_eq!(r.exit, 127);
+    assert_eq!(r.output, "stages are off");
+    assert!(r.away);
+
+    // Running through a fenced stage runner returns stdout/exit and away=false
+    let r = run_check_stage(
+        &seed,
+        "echo checked; exit 2",
+        true,
+        StageExec::Runner(client.clone()),
+        STAGE_AWAY,
+        vec![],
+        None,
+        Some(5_000),
+    )
+    .await;
+    assert_eq!(r.exit, 2);
+    assert_eq!(r.output, "checked");
+    assert!(!r.away);
+
+    // A command that itself exits 127 while the runner answers is NOT away
+    let r = run_check_stage(
+        &seed,
+        "echo 'the stage runner is not answering' >&2; exit 127",
+        true,
+        StageExec::Runner(client.clone()),
+        STAGE_AWAY,
+        vec![],
+        None,
+        Some(5_000),
+    )
+    .await;
+    assert_eq!(r.exit, 127);
+    assert!(!r.away);
+
+    // Unfenced runner refusal is marked away with the runner's reason
+    {
+        let mut s = st.lock().unwrap();
+        s.fenced = Fenced::Unchecked;
+        s.reason = Some("the fence is unchecked".into());
+    }
+    let r = run_check_stage(
+        &seed,
+        "echo hi",
+        true,
+        StageExec::Runner(client.clone()),
+        STAGE_AWAY,
+        vec![],
+        None,
+        Some(5_000),
+    )
+    .await;
+    assert_eq!(r.exit, 126);
+    assert_eq!(r.output, "the fence is unchecked");
+    assert!(r.away);
+
+    // Dead socket is marked away with STAGE_AWAY
+    let _ = stop.send(true);
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let r = run_check_stage(
+        &seed,
+        "echo hi",
+        true,
+        StageExec::Runner(client),
+        STAGE_AWAY,
+        vec![],
+        None,
+        Some(5_000),
+    )
+    .await;
+    assert_eq!(r.exit, 127);
+    assert_eq!(r.output, STAGE_AWAY);
+    assert!(r.away);
+}

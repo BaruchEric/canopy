@@ -2878,3 +2878,181 @@ async fn the_browsers_answer_reaches_the_prompt() {
     assert_eq!(asked.await, RunAnswer::allow());
     assert_eq!(s.get(&run.id).status, RunStatus::Working);
 }
+
+#[tokio::test]
+async fn stage_exec_and_coord_exec_wire_runner_and_hold_quiet() {
+    use crate::stageclient::StageClient;
+    use crate::stageclient::tests::{fenced_state, start_fake_runner};
+    use crate::stagewire::{Fenced, STAGE_AWAY};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let root = format!("{dir}/_incubator");
+    let seed = format!("{root}/coin");
+    std::fs::create_dir_all(&seed).unwrap();
+    let sock = format!("{dir}/runner-stage.sock");
+    let (st, stop) = start_fake_runner(&sock, fenced_state(&root)).await;
+    let client = StageClient::new(&sock);
+
+    let mut seed_repo = repo("_incubator/coin");
+    seed_repo.name = "coin".into();
+    seed_repo.path = seed.clone();
+
+    // StageExec::Away refuses with stage_away words
+    let s_away = drivers_setup(RunnerOptions {
+        stage: Some(Arc::new(|r| r.id.starts_with("_incubator/"))),
+        stage_exec: Some(Arc::new(|| StageExec::Away)),
+        stage_away: Some(Arc::new(|| "stages off here".into())),
+        ..Default::default()
+    });
+    let err = s_away
+        .start(seed_repo.clone(), "ask", spec("ask"), "go", agent(), |_| {})
+        .unwrap_err();
+    assert_eq!(err, RunError::StageAway("stages off here".into()));
+
+    // Before hello, harnesses_now() is None -> StageAway
+    let c_cold = client.clone();
+    let s_cold = drivers_setup(RunnerOptions {
+        stage: Some(Arc::new(|r| r.id.starts_with("_incubator/"))),
+        stage_exec: Some(Arc::new(move || StageExec::Runner(c_cold.clone()))),
+        ..Default::default()
+    });
+    let err = s_cold
+        .start(seed_repo.clone(), "ask", spec("ask"), "go", agent(), |_| {})
+        .unwrap_err();
+    assert_eq!(err, RunError::StageAway(STAGE_AWAY.into()));
+
+    // After hello, missing harness in runner is refused
+    st.lock().unwrap().harnesses = vec!["codex".into()];
+    client.hello(None).await;
+    let err = s_cold
+        .start(seed_repo.clone(), "ask", spec("ask"), "go", agent(), |_| {})
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "claude is not installed in the stages container"
+    );
+
+    // With claude available, stage run gets spawn + track, and hold_quiet keeps
+    // live_in / live_any / stage_alive_in true while seed stays busy
+    st.lock().unwrap().harnesses = vec!["claude".into()];
+    client.hello(None).await;
+
+    let c_live = client.clone();
+    let s_live = drivers_setup(RunnerOptions {
+        stage: Some(Arc::new(|r| r.id.starts_with("_incubator/"))),
+        stage_exec: Some(Arc::new(move || StageExec::Runner(c_live.clone()))),
+        quiet_wait_ms: Some(60),
+        ..Default::default()
+    });
+    let run = s_live
+        .start(seed_repo.clone(), "ask", spec("ask"), "go", agent(), |_| {})
+        .unwrap();
+    let ctx = s_live.ctx(0);
+    assert!(ctx.stage);
+    assert!(ctx.spawn.is_some());
+    assert!(ctx.track.is_some());
+
+    // Keep seed marked busy so hold_quiet stays held past quiet_wait_ms
+    st.lock().unwrap().live_by_seed.insert(seed.clone(), 1);
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<Option<i32>>();
+    let fake_proc = crate::driver::Proc {
+        stdin: None,
+        stdout: None,
+        stderr: None,
+        exited: Box::pin(async move { exit_rx.await.unwrap_or(None) }),
+        kill: Arc::new(|| {}),
+        fence_refusal: None,
+    };
+    let tracked = (ctx.track.as_ref().unwrap())(fake_proc);
+    assert!(s_live.runner.live_in(&seed));
+    assert!(s_live.runner.live_any());
+    assert!(s_live.runner.stage_alive_in(&seed));
+
+    let _ = exit_tx.send(Some(0));
+    assert_eq!(tracked.exited.await, Some(0));
+    // Process exited and quiet_wait elapsed, but seed is still busy -> still live_in
+    assert!(s_live.runner.live_in(&seed));
+    // Clear busy -> hold_quiet releases and live_in clears
+    st.lock().unwrap().live_by_seed.insert(seed.clone(), 0);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while s_live.runner.live_in(&seed) && std::time::Instant::now() < end {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!s_live.runner.live_in(&seed));
+    ctx.exited(DriveExit {
+        code: Some(0),
+        stderr: String::new(),
+        error: None,
+    });
+    s_live.runner.when_ended(&run.id).unwrap().await;
+
+    // Fence refusal sets ctx.away and ctx.away_why
+    {
+        let mut g = st.lock().unwrap();
+        g.fenced = Fenced::False;
+        g.reason = Some("the fence is down".into());
+    }
+    let run2 = s_live
+        .start(seed_repo.clone(), "ask", spec("ask"), "go", agent(), |_| {})
+        .unwrap();
+    let ctx2 = s_live.ctx(1);
+    let raw = (ctx2.spawn.as_ref().unwrap())(
+        &["sh".into(), "-c".into(), "exit 0".into()],
+        &seed,
+        &vec![],
+    )
+    .unwrap();
+    let tracked2 = (ctx2.track.as_ref().unwrap())(raw);
+    let code = tracked2.exited.await;
+    assert_eq!(code, Some(126));
+    ctx2.exited(DriveExit {
+        code,
+        stderr: "the fence is down\n".into(),
+        error: None,
+    });
+    let final2 = s_live.get(&run2.id);
+    assert_eq!(final2.away, Some(true));
+    assert_eq!(final2.away_why.as_deref(), Some("the fence is down"));
+
+    // Coordinator run uses coord_exec + coord_away, separate from stage_exec
+    let s_coord = drivers_setup(RunnerOptions {
+        coord_exec: Some(Arc::new(|| None)),
+        coord_away: Some(Arc::new(|| "coord runner down".into())),
+        ..Default::default()
+    });
+    let err = s_coord
+        .start(repo("a"), "coordinate", spec("ask"), "plan", agent(), |_| {})
+        .unwrap_err();
+    assert_eq!(err, RunError::StageAway("coord runner down".into()));
+
+    // Stage ground rules vs job ground rules (stage-env.test.ts)
+    let mut step = spec("ask");
+    step.mode = ActionMode::Job;
+    step.task = "Task: research. Finish with one sentence.".into();
+    let s_stage = drivers_setup(RunnerOptions {
+        stage: Some(Arc::new(|r| r.path.starts_with("/root/_incubator/"))),
+        ..Default::default()
+    });
+    let mut r_seed = repo("_incubator/a");
+    r_seed.name = "a".into();
+    r_seed.path = "/root/_incubator/a".into();
+    let mut r_plain = repo("b");
+    r_plain.path = "/root/b".into();
+    s_stage
+        .start(r_seed, "ask", step.clone(), "go", agent(), |_| {})
+        .unwrap();
+    s_stage
+        .start(r_plain, "ask", step, "go", agent(), |_| {})
+        .unwrap();
+    let msg0 = s_stage.driver(0).started.lock().unwrap()[0].clone();
+    let msg1 = s_stage.driver(1).started.lock().unwrap()[0].clone();
+    assert!(msg0.contains("No one watches this run"));
+    assert!(!msg0.contains("AskUserQuestion"));
+    assert!(msg1.contains("Ask with AskUserQuestion"));
+
+    let _ = stop.send(true);
+}

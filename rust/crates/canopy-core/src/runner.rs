@@ -33,16 +33,10 @@
 //!   worktree goes next. `get`, `list`, `active_for`, `busy_for` and
 //!   `branch_slots_for` answer what is going.
 //!
-//! Left out until their parts are ported: an incubator stage's process
-//! through the stage runner and a coordinator's through its own
-//! (`stageExec`, `coordExec`, `track`, `liveIn`'s counts, `whenQuiet`'s
-//! drains: `RunnerOptions::stage` only marks a seed's runs, which then run
-//! here unisolated, as the TypeScript's do without a stage runner; a
-//! coordinate run is refused as away, as the TypeScript's is without a
-//! coordinator's runner), the remembered rules' scope check for an answer that
-//! remembers (`rememberScope`, which needs remember.ts and offer.ts), and
-//! the workflow a checkout's run is told it shares the checkout with
-//! comes through `RunnerOptions::workflow` once flows exist.
+//! Stage processes run through the configured runner. Their checkout stays
+//! busy until the process exits and the stage runner reports it quiet.
+//! Coordinator processes use a separate client when supplied. Server-side
+//! coordinator wiring and the scope check for remembered rules are pending.
 
 use crate::actions::{
     ActionMode, ActionSpec, branch_prompt, build_prompt, busy_with, checkout_full, sharing_note,
@@ -51,8 +45,8 @@ use crate::agent::normalize_agent;
 use crate::capacity::Heard;
 use crate::claudedrive::{ClaudeDriver, ClaudeOptions, cli_args};
 use crate::driver::{
-    BoxFut, DriveSpec, RememberHook, RunCtx, RunCtxHooks, RunCtxInit, RunDriver, WireTap,
-    answer_misfit,
+    BoxFut, DriveSpec, Proc, RememberHook, RunCtx, RunCtxHooks, RunCtxInit, RunDriver, TrackFn,
+    WireTap, answer_misfit,
 };
 use crate::runlog::{RunLog, RunLogger};
 use crate::runname::{clean_name, name_from_words, run_title, unique_name};
@@ -62,6 +56,8 @@ use crate::runtypes::{
     RunBranchState, RunEquip, RunFork, RunSide, RunStall, RunStatus, WireDir, WorkspaceScope,
 };
 use crate::sidequestion::{side_message, side_note, side_refusal};
+use crate::stageclient::{QuietHold, StageClient, hold_quiet};
+use crate::stagewire::STAGE_AWAY;
 use crate::stall::{
     STALL_AFTER, StallStep, WRAP_UP_NOTE, no_wrap_up_note, stall_step, stall_stop_note,
     wrap_up_message,
@@ -263,6 +259,21 @@ pub type RememberFactory =
     Arc<dyn Fn(Option<&FlowStepName>, &str) -> Arc<dyn RememberHook> + Send + Sync>;
 pub type NamerFn = Arc<dyn Fn(String) -> BoxFut<Option<String>> + Send + Sync>;
 
+/// What `stage_exec` answers for an incubator stage run or check:
+/// - `Runner(client)`: run isolated through the stage runner
+/// - `Away`: stage runner is unavailable, unfenced, or off (refuse as away)
+/// - `Unisolated`: run locally without the stage runner
+#[derive(Clone)]
+pub enum StageExec {
+    Runner(Arc<StageClient>),
+    Away,
+    Unisolated,
+}
+
+pub type StageExecFn = Arc<dyn Fn() -> StageExec + Send + Sync>;
+pub type CoordExecFn = Arc<dyn Fn() -> Option<Arc<StageClient>> + Send + Sync>;
+pub type AwayReasonFn = Arc<dyn Fn() -> String + Send + Sync>;
+
 /// `RunnerOptions`.
 #[derive(Default, Clone)]
 pub struct RunnerOptions {
@@ -276,6 +287,16 @@ pub struct RunnerOptions {
     pub version: Option<String>,
     /// whether a repo's runs are an incubator stage's
     pub stage: Option<StageFn>,
+    /// the stage runner's client for a stage run; absent runs unisolated
+    pub stage_exec: Option<StageExecFn>,
+    /// why a stage run cannot start when `stage_exec` gives `StageExec::Away`
+    pub stage_away: Option<AwayReasonFn>,
+    /// the coordinator's runner, a second stage runner; absent or None refuses as away
+    pub coord_exec: Option<CoordExecFn>,
+    /// why a coordinate run cannot start when `coord_exec` gives None
+    pub coord_away: Option<AwayReasonFn>,
+    /// how long a stage run's end waits for the runner to call its seed quiet
+    pub quiet_wait_ms: Option<u64>,
     /// the remembered rules' say over one run's permissions
     pub remembered: Option<RememberFactory>,
     /// the capacity governor: whether a start at this priority may go
@@ -284,6 +305,21 @@ pub struct RunnerOptions {
     pub namer: Option<NamerFn>,
     /// the verb of the workflow going in a repo's checkout, if one is
     pub workflow: Option<WorkflowFn>,
+}
+
+/// Why a stage run cannot start through the stage runner, in the words the
+/// browser shows: the runner's own list of harnesses is what counts.
+fn stage_refusal(client: &StageClient, harness: &str) -> Result<Option<String>, RunError> {
+    let Some(have) = client.harnesses_now() else {
+        return Err(RunError::StageAway(STAGE_AWAY.into()));
+    };
+    if have.iter().any(|h| h == harness) {
+        Ok(None)
+    } else {
+        Ok(Some(format!(
+            "{harness} is not installed in the stages container"
+        )))
+    }
 }
 
 /// `defaultDriver`: the driver a harness gets when nothing is swapped in;
@@ -393,6 +429,11 @@ struct LiveState {
     preparing: bool,
     preparation: Latch,
     cleanup: Option<CleanupFn>,
+    /// each of a stage run's processes, settled once it has exited and its
+    /// seed is quiet or `quiet_wait_ms` is up
+    drains: Vec<Latch>,
+    /// each of a stage run's processes, settled once `hold_quiet` has released
+    releases: Vec<Latch>,
 }
 
 struct Live {
@@ -439,6 +480,13 @@ struct Inner {
     live: Mutex<Vec<Arc<Live>>>,
     logged: Mutex<HashMap<String, Arc<Live>>>,
     owned: Mutex<HashMap<String, Arc<Live>>>,
+    /// repo path -> how many stage processes are alive there
+    procs: Mutex<HashMap<String, usize>>,
+    /// coordinator folder -> how many of its processes are alive there
+    coord_procs: Mutex<HashMap<String, usize>>,
+    /// every seed a stage run left still busy, let go of on `stop_all`
+    holds: Mutex<Vec<(u64, QuietHold)>>,
+    next_hold: AtomicU64,
     /// held from a start's checks to its run being in the map
     starting: Mutex<()>,
     owners: AtomicU64,
@@ -463,6 +511,10 @@ impl Runner {
                 live: Mutex::new(vec![]),
                 logged: Mutex::new(HashMap::new()),
                 owned: Mutex::new(HashMap::new()),
+                procs: Mutex::new(HashMap::new()),
+                coord_procs: Mutex::new(HashMap::new()),
+                holds: Mutex::new(vec![]),
+                next_hold: AtomicU64::new(1),
                 starting: Mutex::new(()),
                 owners: AtomicU64::new(0),
             }),
@@ -585,13 +637,18 @@ impl Runner {
         origins.len()
     }
 
-    /// `liveIn`: no stage or coordinator process is tracked in this port.
-    pub fn live_in(&self, _path: &str) -> bool {
-        false
+    /// `liveIn`: whether a stage run's process (or a coordinator's, by its
+    /// folder) is alive at `path`.
+    pub fn live_in(&self, path: &str) -> bool {
+        lock(&self.me.procs).get(path).copied().unwrap_or(0) > 0
+            || lock(&self.me.coord_procs).get(path).copied().unwrap_or(0) > 0
     }
 
-    /// `liveAny`: a stage run that is active.
+    /// `liveAny`: a stage run that is active, or a stage process `live_in` some seed.
     pub fn live_any(&self) -> bool {
+        if !lock(&self.me.procs).is_empty() {
+            return true;
+        }
         self.lives()
             .iter()
             .any(|l| l.stage && l.ctx.lock().run.active())
@@ -608,11 +665,36 @@ impl Runner {
             .count()
     }
 
-    /// `stageAliveIn`: a stage run active on the repo at `path`.
+    /// `stageAliveIn`: a stage run active on the repo at `path`, or a stage
+    /// process `live_in` it.
     pub fn stage_alive_in(&self, path: &str) -> bool {
+        if self.live_in(path) {
+            return true;
+        }
         self.lives()
             .iter()
             .any(|l| l.repo.path == path && l.stage && l.ctx.lock().run.active())
+    }
+
+    /// `whenQuiet`: settles once every stage process started in the repo at
+    /// `path` has exited and the seed is quiet, or after `max_ms`.
+    pub async fn when_quiet(&self, path: &str, max_ms: Option<u64>) {
+        let drains: Vec<Latch> = self
+            .lives()
+            .into_iter()
+            .filter(|l| l.repo.path == path)
+            .flat_map(|l| l.st().drains.clone())
+            .collect();
+        if drains.is_empty() {
+            return;
+        }
+        let limit = std::time::Duration::from_millis(max_ms.unwrap_or(2 * QUIET_WAIT));
+        let _ = tokio::time::timeout(limit, async move {
+            for d in drains {
+                d.wait().await;
+            }
+        })
+        .await;
     }
 
     /// `childRefusal`: why run `parent` may not start a child now.
@@ -733,20 +815,56 @@ impl Runner {
                 "an incubator stage works in its seed, not on a branch".into(),
             ));
         }
-        // a coordinator runs only through its own runner, which this port
-        // does not have: refused as away, as the TypeScript does without one
-        if coordinate {
-            return Err(RunError::StageAway(crate::driver::STAGE_AWAY.into()));
-        }
         let cwd = extras.cwd.clone().unwrap_or_else(|| match &branch_run {
             Some(b) => b.dir.clone(),
             None => repo.path.clone(),
         });
+        // a coordinator runs through its own runner, never the stages'
+        let client: Option<Arc<StageClient>> = if coordinate {
+            match self.me.opts.coord_exec.as_ref().and_then(|f| f()) {
+                Some(c) => Some(c),
+                None => {
+                    let why = self
+                        .me
+                        .opts
+                        .coord_away
+                        .as_ref()
+                        .map_or_else(|| STAGE_AWAY.to_string(), |f| f());
+                    return Err(RunError::StageAway(why));
+                }
+            }
+        } else if stage {
+            match self
+                .me
+                .opts
+                .stage_exec
+                .as_ref()
+                .map_or(StageExec::Unisolated, |f| f())
+            {
+                StageExec::Runner(c) => Some(c),
+                StageExec::Away => {
+                    let why = self
+                        .me
+                        .opts
+                        .stage_away
+                        .as_ref()
+                        .map_or_else(|| STAGE_AWAY.to_string(), |f| f());
+                    return Err(RunError::StageAway(why));
+                }
+                StageExec::Unisolated => None,
+            }
+        } else {
+            None
+        };
         let driver = match &self.me.opts.driver {
             Some(make) => make(&harness),
             None => default_driver_at(&harness, self.me.opts.version.as_deref().unwrap_or("0")),
         };
-        if let Some(missing) = driver.check() {
+        let missing = match &client {
+            Some(c) => stage_refusal(c, &harness)?,
+            None => driver.check(),
+        };
+        if let Some(missing) = missing {
             return Err(RunError::Plain(missing));
         }
         let chat = spec.mode == ActionMode::Chat;
@@ -934,6 +1052,13 @@ impl Runner {
         let wire: Option<WireTap> = log
             .clone()
             .map(|l| -> WireTap { Arc::new(move |dir: WireDir, line: &str| l.wire(dir, line)) });
+        let track: Option<TrackFn> = if stage {
+            Some(self.make_track(live_cell.clone(), repo.path.clone(), client.clone(), false))
+        } else if coordinate && client.is_some() {
+            Some(self.make_track(live_cell.clone(), cwd.clone(), client.clone(), true))
+        } else {
+            None
+        };
         let ctx = RunCtx::new(
             run,
             RunCtxInit {
@@ -944,8 +1069,8 @@ impl Runner {
                 env,
                 pass: extras.env.clone(),
                 stage,
-                spawn: None,
-                track: None,
+                spawn: client.as_ref().map(|c| c.spawn_fn()),
+                track,
                 label: driver.label().to_string(),
                 remember,
             },
@@ -974,6 +1099,8 @@ impl Runner {
                 preparing: false,
                 preparation: Latch::new(true),
                 cleanup: extras.cleanup.take(),
+                drains: vec![],
+                releases: vec![],
             }),
             process,
             ended: Latch::new(false),
@@ -1651,6 +1778,17 @@ impl Runner {
         Some(Box::pin(async move { runner.release(&live).await }))
     }
 
+    async fn wait_drains_and_releases(&self, live: &Live) {
+        let drains = live.st().drains.clone();
+        for d in drains {
+            d.wait().await;
+        }
+        let releases = live.st().releases.clone();
+        for r in releases {
+            r.wait().await;
+        }
+    }
+
     async fn release(&self, live: &Live) {
         let prep = live.st().preparation.clone();
         prep.wait().await;
@@ -1661,6 +1799,7 @@ impl Runner {
         if let Some(l) = latch {
             l.wait().await;
         }
+        self.wait_drains_and_releases(live).await;
     }
 
     /// `stopAndWait`: stops a run and waits until its process, setup and
@@ -1689,6 +1828,7 @@ impl Runner {
         let prep = live.st().preparation.clone();
         prep.wait().await;
         live.ended.wait().await;
+        self.wait_drains_and_releases(&live).await;
         self.settle(&live).await;
     }
 
@@ -1728,12 +1868,135 @@ impl Runner {
 
     /// `stopAll`: stops everything, for server shutdown.
     pub fn stop_all(&self) {
+        let holds: Vec<QuietHold> = lock(&self.me.holds)
+            .drain(..)
+            .map(|(_, h)| h)
+            .collect();
+        for h in holds {
+            h.cancel();
+        }
         for live in self.lives() {
             if live.ctx.status().active() {
                 let id = live.id();
                 let _ = self.stop(&id, Some("when canopy stopped"));
             }
         }
+    }
+
+    /// `track`: holds the seed (or coordinator folder) busy for one process,
+    /// checks fence refusals and runner disappearance on exit, and runs
+    /// `hold_quiet` until the stage runner says nothing remains there.
+    fn make_track(
+        &self,
+        live_cell: Arc<OnceLock<Weak<Live>>>,
+        path: String,
+        client: Option<Arc<StageClient>>,
+        coord: bool,
+    ) -> TrackFn {
+        let me = Arc::downgrade(&self.me);
+        Arc::new(move |proc: Proc| {
+            let Some(inner) = me.upgrade() else {
+                return proc;
+            };
+            let counts = if coord {
+                &inner.coord_procs
+            } else {
+                &inner.procs
+            };
+            {
+                let mut m = lock(counts);
+                *m.entry(path.clone()).or_insert(0) += 1;
+            }
+            let drain_latch = Latch::new(false);
+            if let Some(live) = live_cell.get().and_then(Weak::upgrade) {
+                live.st().drains.push(drain_latch.clone());
+            }
+
+            let fence_slot = proc.fence_refusal.clone();
+            let raw_exited = proc.exited;
+            let path_c = path.clone();
+            let client_c = client.clone();
+            let live_c = live_cell.clone();
+            let inner_c = inner.clone();
+            let drain_c = drain_latch.clone();
+
+            let exited: BoxFut<Option<i32>> = Box::pin(async move {
+                let code = raw_exited.await;
+                if let Some(live) = live_c.get().and_then(Weak::upgrade) {
+                    let unfenced = fence_slot
+                        .as_ref()
+                        .and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                    if let Some(why) = unfenced {
+                        let mut st = live.ctx.lock();
+                        if !st.stopping {
+                            st.away = true;
+                            st.away_why = Some(why);
+                        }
+                    } else if (code.is_none() || code == Some(127))
+                        && let Some(c) = &client_c
+                    {
+                        let stopping = live.ctx.lock().stopping;
+                        if !stopping && c.hello(None).await.is_none() {
+                            live.ctx.lock().away = true;
+                        }
+                    }
+                }
+
+                let drop_count = {
+                    let inner_d = inner_c.clone();
+                    let path_d = path_c.clone();
+                    move || {
+                        let counts = if coord {
+                            &inner_d.coord_procs
+                        } else {
+                            &inner_d.procs
+                        };
+                        let mut m = lock(counts);
+                        if let Some(n) = m.get_mut(&path_d) {
+                            if *n > 1 {
+                                *n -= 1;
+                            } else {
+                                m.remove(&path_d);
+                            }
+                        }
+                    }
+                };
+
+                if let Some(c) = client_c {
+                    let wait_ms = inner_c.opts.quiet_wait_ms.unwrap_or(QUIET_WAIT);
+                    let hold = hold_quiet(c, path_c, wait_ms, "runner", None, None);
+                    let hold_id = inner_c.next_hold.fetch_add(1, Ordering::SeqCst);
+                    lock(&inner_c.holds).push((hold_id, hold.clone()));
+                    let rel_latch = Latch::new(false);
+                    if let Some(live) = live_c.get().and_then(Weak::upgrade) {
+                        live.st().releases.push(rel_latch.clone());
+                    }
+                    let hold_for_rel = hold.clone();
+                    let inner_rel = inner_c.clone();
+                    tokio::spawn(async move {
+                        hold_for_rel.released().await;
+                        lock(&inner_rel.holds).retain(|(id, _)| *id != hold_id);
+                        drop_count();
+                        rel_latch.set();
+                    });
+                    let _ = hold.settled().await;
+                } else {
+                    drop_count();
+                }
+
+                drain_c.set();
+                code
+            });
+
+            Proc {
+                stdin: proc.stdin,
+                stdout: proc.stdout,
+                stderr: proc.stderr,
+                exited,
+                kill: proc.kill,
+                fence_refusal: proc.fence_refusal,
+            }
+        })
     }
 
     fn drive(&self, live: &Live, message: String) {
@@ -1850,6 +2113,8 @@ impl Runner {
         let Some(read) = self.me.hooks.status.clone() else {
             return;
         };
+        // a stage run's processes first: the seed is read only once it is quiet
+        self.wait_drains_and_releases(live).await;
         let after = read(run.repo_id.clone())
             .await
             .map(|s| status_fingerprint(Some(&s)));

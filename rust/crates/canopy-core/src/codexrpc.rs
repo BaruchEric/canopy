@@ -833,6 +833,7 @@ mod tests {
             stderr: Some(Box::pin(stderr_client)),
             exited: Box::pin(async move { rx.await.unwrap_or(None) }),
             kill: Arc::new(move || k.store(true, Ordering::SeqCst)),
+            fence_refusal: None,
         };
         (
             proc,

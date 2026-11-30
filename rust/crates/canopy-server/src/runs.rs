@@ -154,10 +154,12 @@ impl Runs {
     /// `run` frame, a run let go as `run-gone`, and an ended run's repo is
     /// read again through `status`.
     pub fn new(
+        root: &str,
         config_dir: &str,
         events: broadcast::Sender<String>,
         backend: String,
         status: canopy_core::runner::StatusHook,
+        stages: Arc<crate::stages::StageRuntime>,
         wire: RunWire,
     ) -> Runs {
         let dir = canopy_core::pathx::join(config_dir, "runs");
@@ -196,6 +198,9 @@ impl Runs {
         let version = canopy_core::version::read_version(&canopy_core::version::canopy_dir())
             .unwrap_or_else(|| "0".into());
         let at = version.clone();
+        let root_stage = root.to_string();
+        let stages_exec = stages.clone();
+        let stages_away = stages;
         let runner = Runner::new(
             hooks,
             RunnerOptions {
@@ -211,7 +216,14 @@ impl Runs {
                 })),
                 backend: Some(backend),
                 version: Some(version),
-                stage: None,
+                stage: Some(Arc::new(move |r: &Repo| {
+                    canopy_core::scan::is_seed_path(&root_stage, &r.path)
+                })),
+                stage_exec: Some(Arc::new(move || stages_exec.stage_for())),
+                stage_away: Some(Arc::new(move || stages_away.stage_away())),
+                coord_exec: None,
+                coord_away: None,
+                quiet_wait_ms: None,
                 remembered: None,
                 may: Some(crate::branches::may(me)),
                 namer,
@@ -643,7 +655,8 @@ async fn route_for(
         None => resolve_agent(&routing, &repo.path, role, None, Some(&scope)),
     };
     let _ = resolve_claude;
-    if route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
+    let seed = canopy_core::scan::is_seed_path(&s.root, &repo.path);
+    if !seed && route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
         return Err(Box::new(part_refusal("canopy's tools for a run")));
     }
     let harness = route
@@ -888,14 +901,14 @@ pub async fn start_run(
     } else if let Some(full) = s.runs.runner.checkout_refusal(&repo, None) {
         return refuse(409, full);
     }
-    if seed {
-        return part_refusal("an incubator stage's run");
-    }
     let raw = match crate::routes::config(&s).await {
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
     if loadout.as_deref().is_some_and(|l| l != none) {
+        if seed {
+            return refuse(400, "an incubator seed's run takes no loadout");
+        }
         return part_refusal("a run's loadout");
     }
     if let Some(what) = missing_part(&s, &raw)
@@ -904,6 +917,9 @@ pub async fn start_run(
         return part_refusal(what);
     }
     if b.get("canopyTools") == Some(&Value::Bool(true)) {
+        if seed {
+            return refuse(400, "an incubator seed's run holds no canopy tools");
+        }
         return part_refusal("canopy's tools for a run");
     }
     let routed = match route_for(&s, &repo, action, &raw, None).await {

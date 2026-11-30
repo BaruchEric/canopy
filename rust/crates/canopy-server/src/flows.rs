@@ -52,8 +52,7 @@
 //!   the repo's committed modes, after the Bun server's refusals. A step
 //!   runs on the harness its route names: Claude Code, codex or
 //!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
-//!   canopy-server does not have: an incubator seed (its stages), an
-//!   incubator built-in check, a verdict or judge gate with a gateway key
+//!   canopy-server does not have: an incubator built-in check, a verdict or judge gate with a gateway key
 //!   set, or a modes file that is not JSON (JavaScriptCore's words are not
 //!   copied).
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
@@ -287,6 +286,7 @@ pub struct FlowsSetup {
     pub root: String,
     pub config_dir: String,
     pub runner: Runner,
+    pub stages: Arc<crate::stages::StageRuntime>,
     pub events: broadcast::Sender<String>,
     pub triggers: Arc<Triggers>,
     pub landing: Arc<crate::landing::LandingHub>,
@@ -324,7 +324,11 @@ fn send(events: &broadcast::Sender<String>, frame: Value) {
 }
 
 /// `checkEnv()` with the step's own limit: a step's check line in its repo.
+/// A seed's check routes through `StageRuntime::run_seed_check` so it runs in
+/// the stages container (or unisolated / away) and holds the seed busy.
 async fn step_check(
+    root: String,
+    stages: Arc<crate::stages::StageRuntime>,
     repo: Repo,
     line: String,
     signal: canopy_core::exec::AbortSignal,
@@ -345,6 +349,11 @@ async fn step_check(
             output: format!("no built-in check {command}"),
             away: false,
         };
+    }
+    if canopy_core::scan::is_seed_path(&root, &repo.path) {
+        return stages
+            .run_seed_check(&repo.path, &command, signal, timeout)
+            .await;
     }
     run_check(
         &repo.path,
@@ -398,8 +407,19 @@ impl FlowsHub {
             on_fleet_gone: Box::new(move |id| {
                 send(&ev4, json!({ "type": "fleet-gone", "id": id }));
             }),
-            check: Box::new(|repo, line, signal, timeout| {
-                Box::pin(step_check(repo.clone(), line.to_string(), signal, timeout))
+            check: Box::new({
+                let root_chk = s.root.clone();
+                let stages_chk = s.stages.clone();
+                move |repo, line, signal, timeout| {
+                    Box::pin(step_check(
+                        root_chk.clone(),
+                        stages_chk.clone(),
+                        repo.clone(),
+                        line.to_string(),
+                        signal,
+                        timeout,
+                    ))
+                }
             }),
             check_tools: Some(Box::new(|repo, line| {
                 if line != GATES_CHECK {
@@ -421,12 +441,28 @@ impl FlowsHub {
                     let Some(st) = me.get().and_then(Weak::upgrade) else {
                         return Ok(None);
                     };
+                    let seed = st
+                        .result
+                        .read()
+                        .await
+                        .repos
+                        .iter()
+                        .find(|r| {
+                            r.id == repo_id && canopy_core::scan::is_seed_path(&st.root, &r.path)
+                        })
+                        .map(|r| r.path.clone());
+                    if let Some(path) = seed {
+                        st.runs.runner.when_quiet(&path, None).await;
+                    }
                     Ok(crate::runs::fresh_status(&st, &repo_id).await)
                 })
             })),
             fingerprint: Some(Box::new(|repo| {
                 let path = repo.path.clone();
                 Box::pin(async move {
+                    if canopy_core::seedgit::seed_busy(&path) {
+                        return Ok(None);
+                    }
                     let opts = canopy_core::git::StatusOptions::default();
                     Ok(canopy_core::git::get_status(&path, &opts)
                         .await
@@ -1084,12 +1120,6 @@ async fn fleet_route(
         .filter(|r| fleet_skip_reason(r, &wf).is_none())
         .cloned()
         .collect();
-    if eligible
-        .iter()
-        .any(|r| canopy_core::scan::is_seed_path(&s.root, &r.path))
-    {
-        return part_refusal("an incubator stage's flow");
-    }
     let mut by_repo: Vec<(String, Result<Value, String>)> = vec![];
     for repo in &eligible {
         by_repo.push((repo.id.clone(), with_repo_modes(repo, &wf).await));
@@ -1274,9 +1304,6 @@ async fn start_route(
     };
     if let Some(r) = step_profile_refusal(&raw, &wf) {
         return refuse(400, r);
-    }
-    if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
-        return part_refusal("an incubator stage's flow");
     }
     if let Some(why) = missing_part(&s, &wf) {
         return part_refusal(&why);

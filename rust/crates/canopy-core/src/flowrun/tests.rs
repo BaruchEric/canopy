@@ -4,9 +4,6 @@
 //! may hold its lock inside the call that made the change; a case drains
 //! it before it asks the engine anything, where the TypeScript's runner
 //! would have told the engine inside the change.
-//!
-//! Not ported: "driver exit still waits for owned process drain and seed
-//! release before checking", which needs the stage runner's client.
 
 use super::*;
 use crate::agent::default_agent;
@@ -825,4 +822,212 @@ async fn stopping_during_branch_preparation_keeps_the_reservation_until_preparat
     assert!(f.count() == 0 || f.driver(0).ctx().is_none());
     assert!(f.handed.lock().unwrap().is_empty());
     f.runner.stop_logged_and_wait().await;
+}
+
+#[tokio::test]
+async fn driver_exit_still_waits_for_owned_process_drain_and_seed_release_before_checking() {
+    use crate::runner::StageExec;
+    use crate::stageclient::StageClient;
+    use crate::stageclient::tests::{fenced_state, start_fake_runner};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let root = format!("{dir}/_incubator");
+    let seed = format!("{root}/graph");
+    std::fs::create_dir_all(&seed).unwrap();
+    let sock = format!("{dir}/flow-stage.sock");
+    let (st, stop) = start_fake_runner(&sock, fenced_state(&root)).await;
+    let client = StageClient::new(&sock);
+    client.hello(None).await;
+
+    let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
+    let proc_exit_tx = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<Option<i32>>>));
+
+    struct StageDriver {
+        ctx: Mutex<Option<Arc<RunCtx>>>,
+        proc_exit_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<Option<i32>>>>>,
+    }
+
+    impl RunDriver for StageDriver {
+        fn harness(&self) -> &'static str {
+            "claude"
+        }
+        fn label(&self) -> &'static str {
+            "Stage flow test"
+        }
+        fn caps(&self) -> DriverCaps {
+            DriverCaps::default()
+        }
+        fn check(&self) -> Option<String> {
+            None
+        }
+        fn start(&self, ctx: Arc<RunCtx>, _message: String) {
+            let id = ctx
+                .env
+                .iter()
+                .find(|(k, _)| k == "CANOPY_RUN")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            ctx.session(&format!("session-{id}"));
+            let (tx, rx) = tokio::sync::oneshot::channel::<Option<i32>>();
+            *self.proc_exit_tx.lock().unwrap() = Some(tx);
+            let raw = crate::driver::Proc {
+                stdin: None,
+                stdout: None,
+                stderr: None,
+                exited: Box::pin(async move { rx.await.unwrap_or(None) }),
+                kill: Arc::new(|| {}),
+                fence_refusal: None,
+            };
+            let tracked = (ctx.track.as_ref().expect("missing seed tracker"))(raw);
+            tokio::spawn(async move {
+                let _ = tracked.exited.await;
+            });
+            *self.ctx.lock().unwrap() = Some(ctx);
+        }
+        fn say(&self, _text: String) {}
+        fn stop(&self) {}
+    }
+
+    let drivers: Arc<Mutex<Vec<Arc<StageDriver>>>> = Arc::new(Mutex::new(vec![]));
+    let cell: Arc<OnceLock<Flows>> = Arc::new(OnceLock::new());
+    let feed = RunFeed::new({
+        let cell = cell.clone();
+        move |run, inside| {
+            if !inside && let Some(flows) = cell.get() {
+                flows.on_run(&run);
+            }
+        }
+    });
+    let drv_list = drivers.clone();
+    let tx_slot = proc_exit_tx.clone();
+    let c_for_runner = client.clone();
+    let runner = Runner::new(
+        RunnerHooks {
+            on_change: Arc::new({
+                let feed = feed.clone();
+                move |r| feed.push(r)
+            }),
+            on_gone: Arc::new(|_| {}),
+            on_heard: None,
+            status: None,
+            branch_state: None,
+        },
+        RunnerOptions {
+            driver: Some(Arc::new(move |_| {
+                let d = Arc::new(StageDriver {
+                    ctx: Mutex::new(None),
+                    proc_exit_tx: tx_slot.clone(),
+                });
+                drv_list.lock().unwrap().push(d.clone());
+                d
+            })),
+            stage: Some(Arc::new(|_| true)),
+            stage_exec: Some(Arc::new(move || StageExec::Runner(c_for_runner.clone()))),
+            quiet_wait_ms: Some(20),
+            ..RunnerOptions::default()
+        },
+    );
+
+    let r_fp = reads.clone();
+    let r_chk = reads.clone();
+    let flows = Flows::new(
+        Arc::new(runner.clone()),
+        FlowHooks {
+            on_change: Box::new(|_| {}),
+            on_gone: Box::new(|_| {}),
+            on_fleet: Box::new(|_| {}),
+            on_fleet_gone: Box::new(|_| {}),
+            fingerprint: Some(Box::new(move |_| {
+                let r = r_fp.clone();
+                Box::pin(async move {
+                    let mut g = r.lock().unwrap();
+                    g.push("fingerprint".into());
+                    Ok(Some(g.len().to_string()))
+                })
+            })),
+            check: Box::new(move |_, _, _, _| {
+                let r = r_chk.clone();
+                Box::pin(async move {
+                    r.lock().unwrap().push("check".into());
+                    crate::flow::CheckResult {
+                        exit: 0,
+                        output: "ok".into(),
+                        away: false,
+                    }
+                })
+            }),
+            evaluator: None,
+            ..FlowHooks::default()
+        },
+        words(),
+    );
+    let _ = cell.set(flows.clone());
+
+    let mut stage_repo = repo();
+    stage_repo.path = seed.clone();
+    // Hold seed busy so hold_quiet stays active past quiet_wait_ms
+    st.lock().unwrap().live_by_seed.insert(seed.clone(), 1);
+
+    let flow = flows
+        .start(
+            stage_repo,
+            workflow("## First\ncheck: echo first\n\nwrite\n"),
+            "",
+            agent(),
+            StartOpts::default(),
+        )
+        .unwrap();
+    let id = flow["id"].as_str().unwrap().to_string();
+    flows.when_started(None).await;
+    feed.drain();
+    let run_id = flows.get(&id).unwrap()["steps"][0]["runId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let ctx = drivers.lock().unwrap()[0].ctx.lock().unwrap().clone().unwrap();
+    ctx.result(
+        RunResult {
+            text: "done".into(),
+            cost_usd: None,
+            duration_ms: 1.0,
+            turns: 1.0,
+            tokens: None,
+            model: None,
+            provider: None,
+        },
+        None,
+    );
+    ctx.exited(DriveExit {
+        code: Some(0),
+        stderr: String::new(),
+        error: None,
+    });
+    flush().await;
+    feed.drain();
+    assert_eq!(*reads.lock().unwrap(), vec!["fingerprint"]);
+    assert_eq!(flows.get(&id).unwrap()["status"], "working");
+
+    // Process exits, but seed stays busy in runner -> flow still waits
+    let tx = proc_exit_tx.lock().unwrap().take().unwrap();
+    let _ = tx.send(Some(0));
+    flush().await;
+    feed.drain();
+    assert!(runner.live_in(&seed));
+    assert_eq!(*reads.lock().unwrap(), vec!["fingerprint"]);
+
+    // Seed goes quiet -> hold_quiet releases -> run settles -> flow runs check and finishes
+    st.lock().unwrap().live_by_seed.insert(seed.clone(), 0);
+    runner.when_ended(&run_id).unwrap().await;
+    flush().await;
+    feed.drain();
+    assert!(!runner.live_in(&seed));
+    assert_eq!(*reads.lock().unwrap(), vec!["fingerprint", "fingerprint", "check"]);
+    assert_eq!(flows.get(&id).unwrap()["status"], "done");
+
+    let _ = stop.send(true);
 }

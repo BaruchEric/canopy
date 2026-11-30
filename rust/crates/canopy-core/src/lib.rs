@@ -90,6 +90,8 @@ pub mod sidequestion;
 pub mod spec;
 pub mod specdrift;
 pub mod sprout;
+pub mod sproutnote;
+pub mod stageclient;
 pub mod stagewire;
 pub mod stalecopy;
 pub mod stall;

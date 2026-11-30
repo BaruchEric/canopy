@@ -24,7 +24,7 @@ pub enum Keeping {
 }
 
 impl Keeping {
-    fn why(self) -> Option<String> {
+    pub(crate) fn why(self) -> Option<String> {
         let reason = match self {
             Self::Owner { .. } => return None,
             Self::Starting => "it is still taking its projects back; try again in a moment".into(),
@@ -92,14 +92,11 @@ fn projects(
     Some((StatusCode::OK, Value::Array(records)))
 }
 
-fn stages(keeping: Keeping, runner: bool, unisolated: bool) -> Option<Value> {
-    if runner || matches!(keeping, Keeping::Owner { empty: false }) {
+fn stages(keeping: Keeping, runtime: &crate::stages::StageRuntime) -> Option<Value> {
+    if matches!(keeping, Keeping::Owner { empty: false }) {
         return None;
     }
-    let mode = if unisolated { "unisolated" } else { "off" };
-    Some(
-        json!({ "isolated": false, "mode": mode, "waiting": null, "unfenced": null, "login": null, "notKeeping": keeping.why() }),
-    )
+    Some(runtime.stages_now(keeping.why(), None))
 }
 
 async fn route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
@@ -123,11 +120,7 @@ async fn route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
                 projects(&s.config_dir, &s.root, keeping, Some(&id))?
             }
             "/api/incubator/advice" => (StatusCode::OK, advice_answer(&s.config_dir)?),
-            "/api/incubator/stages" => {
-                let runner = std::env::var("CANOPY_STAGE_SOCKET").is_ok_and(|v| !v.is_empty());
-                let unisolated = std::env::var("CANOPY_INCUBATOR_UNISOLATED").as_deref() == Ok("1");
-                (StatusCode::OK, stages(keeping, runner, unisolated)?)
-            }
+            "/api/incubator/stages" => (StatusCode::OK, stages(keeping, &s.stages)?),
             _ if !matches!(keeping, Keeping::Owner { .. }) => {
                 (StatusCode::NOT_FOUND, json!({ "error": "not found" }))
             }
@@ -187,14 +180,18 @@ mod tests {
     #[test]
     fn stages_report_which_server_keeps_the_projects() {
         let empty = Keeping::Owner { empty: true };
-        let off = stages(empty, false, false).unwrap();
+        let rt_off = crate::stages::StageRuntime::new(None, false);
+        let rt_uniso = crate::stages::StageRuntime::new(None, true);
+        let rt_runner = crate::stages::StageRuntime::new(Some("/tmp/unused.sock".into()), false);
+        let off = stages(empty, &rt_off).unwrap();
         assert_eq!(
             off.to_string(),
             r#"{"isolated":false,"mode":"off","waiting":null,"unfenced":null,"login":null,"notKeeping":null}"#
         );
-        assert_eq!(stages(empty, false, true).unwrap()["mode"], "unisolated");
-        assert!(stages(empty, true, false).is_none());
-        assert!(stages(Keeping::Owner { empty: false }, false, false).is_none());
+        assert_eq!(stages(empty, &rt_uniso).unwrap()["mode"], "unisolated");
+        assert_eq!(stages(empty, &rt_runner).unwrap()["mode"], "runner");
+        assert_eq!(stages(empty, &rt_runner).unwrap()["isolated"], false);
+        assert!(stages(Keeping::Owner { empty: false }, &rt_off).is_none());
         for (keeping, reason) in [
             (
                 Keeping::Starting,
@@ -210,7 +207,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                stages(keeping, false, false).unwrap()["notKeeping"],
+                stages(keeping, &rt_off).unwrap()["notKeeping"],
                 format!("this canopy is not keeping the incubator right now: {reason}")
             );
         }

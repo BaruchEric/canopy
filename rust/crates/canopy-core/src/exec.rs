@@ -210,6 +210,14 @@ fn live_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
 /// group and keeps a pipe (a daemon) stops being waited on after
 /// `KILL_GRACE`. An aborted signal and `idle_ms` of silence end it the same way.
 pub async fn exec<S: AsRef<str>>(cmd: &[S], opts: &ExecOptions) -> ExecResult {
+    exec_output(cmd, opts, None).await
+}
+
+async fn exec_output<S: AsRef<str>>(
+    cmd: &[S],
+    opts: &ExecOptions,
+    file: Option<&str>,
+) -> ExecResult {
     let Some((prog, args)) = cmd.split_first() else {
         return ExecResult::fail(127, "no command");
     };
@@ -234,7 +242,13 @@ pub async fn exec<S: AsRef<str>>(cmd: &[S], opts: &ExecOptions) -> ExecResult {
     } else {
         Stdio::null()
     });
-    c.stdout(Stdio::piped());
+    c.stdout(match file {
+        Some(path) => match tokio::fs::File::create(path).await {
+            Ok(f) => Stdio::from(f.into_std().await),
+            Err(e) => return ExecResult::fail(1, format!("{path}: {e}")),
+        },
+        None => Stdio::piped(),
+    });
     c.stderr(Stdio::piped());
     let timed = opts.timeout_ms.filter(|t| *t > 0);
     let idle = opts.idle_ms.filter(|t| *t > 0);
@@ -373,8 +387,7 @@ pub async fn on_host<S: AsRef<str>>(
 }
 
 /// Where canopy's git in a seed runs instead of here: on an isolated
-/// backend, the stage runner. Not ported yet; the hook is here so the
-/// server can set it when the stage runner is.
+/// backend, the stage runner also handles binary git output.
 pub trait SeedGitHook: Send + Sync {
     /// the seeds this hook answers for; every seed by default
     fn covers(&self, _path: &str) -> bool {
@@ -384,6 +397,14 @@ pub trait SeedGitHook: Send + Sync {
         &self,
         path: String,
         args: Vec<String>,
+        timeout_ms: u64,
+        env: Vec<(String, String)>,
+    ) -> Pin<Box<dyn Future<Output = ExecResult> + Send>>;
+    fn to_file(
+        &self,
+        path: String,
+        args: Vec<String>,
+        file: String,
         timeout_ms: u64,
         env: Vec<(String, String)>,
     ) -> Pin<Box<dyn Future<Output = ExecResult> + Send>>;
@@ -408,13 +429,7 @@ fn seed_git_hook(path: &str) -> Option<Arc<dyn SeedGitHook>> {
 }
 
 /// The names the stage runner takes in a seed's git env.
-pub const SEED_GIT_ENV: &[&str] = &[
-    "GIT_OPTIONAL_LOCKS",
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-];
+pub use crate::stagewire::SEED_GIT_ENV;
 
 /// a refusal for an env the stage runner would refuse
 fn off_git_env(env: &[(String, String)]) -> Option<ExecResult> {
@@ -483,39 +498,62 @@ pub async fn git_with<S: AsRef<str>>(
     let opts = ExecOptions {
         timeout_ms: Some(timeout.total),
         idle_ms: timeout.idle,
-        env: genv.clone(),
+        env: genv,
         ..Default::default()
     };
     let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
-    if loc.host.is_none() {
-        let path = loc.path.as_str();
-        let roots = seedgit::seed_roots_now();
-        let seeds = seedgit::seeds_root_of(path, &roots);
-        if seeds.is_some() && seedgit::seed_busy(path) {
-            return ExecResult::fail(128, SEED_BUSY);
-        }
-        if let Some(refused) = seedgit::seed_git_refusal(path).await {
-            return ExecResult::fail(128, refused);
-        }
-        if let Some(seeds) = seeds {
-            if let Some(hook) = seed_git_hook(path) {
-                if let Some(off) = off_git_env(&genv) {
-                    return off;
-                }
-                return hook.run(path.to_string(), args, timeout.total, genv).await;
-            }
-            let mut argv: Vec<String> = vec!["git".into()];
-            argv.extend(SEED_GIT_FLAGS.iter().map(|s| s.to_string()));
-            argv.extend(["-C".to_string(), path.to_string()]);
-            argv.extend(args);
-            let mut env = genv;
-            env.push(("GIT_CEILING_DIRECTORIES".into(), seeds));
-            return exec(&argv, &ExecOptions { env, ..opts }).await;
-        }
+    if loc.host.is_some() {
+        let mut argv = vec!["git".into(), "-C".into(), loc.path];
+        argv.extend(args);
+        return on_host(loc.host.as_deref(), &argv, &opts).await;
     }
-    let mut argv: Vec<String> = vec!["git".into(), "-C".into(), loc.path.clone()];
+    local_git(&loc.path, args, opts, None).await
+}
+
+/// Stream git's raw bytes to a file, including bundles made inside a seed.
+pub async fn git_to_file(path: &str, args: &[String], file: &str, timeout_ms: u64) -> ExecResult {
+    let opts = ExecOptions {
+        timeout_ms: Some(timeout_ms),
+        env: vec![("GIT_OPTIONAL_LOCKS".into(), "0".into())],
+        ..Default::default()
+    };
+    local_git(path, args.to_vec(), opts, Some(file)).await
+}
+
+async fn local_git(
+    path: &str,
+    args: Vec<String>,
+    mut opts: ExecOptions,
+    file: Option<&str>,
+) -> ExecResult {
+    let seeds = seedgit::seeds_root_of(path, &seedgit::seed_roots_now());
+    if seeds.is_some() && seedgit::seed_busy(path) {
+        return ExecResult::fail(128, SEED_BUSY);
+    }
+    if let Some(refused) = seedgit::seed_git_refusal(path).await {
+        return ExecResult::fail(128, refused);
+    }
+    let mut argv = vec!["git".to_string()];
+    if let Some(seeds) = seeds {
+        if let Some(hook) = seed_git_hook(path) {
+            if let Some(off) = off_git_env(&opts.env) {
+                return off;
+            }
+            let timeout = opts.timeout_ms.unwrap_or(30_000);
+            return match file {
+                Some(file) => {
+                    hook.to_file(path.into(), args, file.into(), timeout, opts.env)
+                        .await
+                }
+                None => hook.run(path.into(), args, timeout, opts.env).await,
+            };
+        }
+        argv.extend(SEED_GIT_FLAGS.iter().map(|s| s.to_string()));
+        opts.env.push(("GIT_CEILING_DIRECTORIES".into(), seeds));
+    }
+    argv.extend(["-C".into(), path.into()]);
     argv.extend(args);
-    on_host(loc.host.as_deref(), &argv, &opts).await
+    exec_output(&argv, &opts, file).await
 }
 
 /// `Bun.which`: an executable file of that name on PATH, its full path.

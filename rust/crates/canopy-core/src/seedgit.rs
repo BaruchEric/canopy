@@ -952,6 +952,23 @@ mod tests {
                 }
             })
         }
+
+        fn to_file(
+            &self,
+            path: String,
+            args: Vec<String>,
+            file: String,
+            timeout_ms: u64,
+            env: Vec<(String, String)>,
+        ) -> Pin<Box<dyn Future<Output = ExecResult> + Send>> {
+            let result = self.run(path, args, timeout_ms, env);
+            Box::pin(async move {
+                let mut result = result.await;
+                tokio::fs::write(file, [0xff, 0x00]).await.unwrap();
+                result.stdout.clear();
+                result
+            })
+        }
     }
 
     #[tokio::test]
@@ -996,6 +1013,28 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(git(&plain, &["status", "--porcelain"]).await.stdout, "");
         assert_eq!(seen.lock().unwrap().len(), 1);
+        let file = format!("{}/blob", w.root);
+        let args = vec!["status".to_string(), "--porcelain".to_string()];
+        let refused = crate::exec::git_to_file(&dir, &args, &file, 5000).await;
+        assert!(refused.stderr.contains("core.pager"));
+        assert!(!std::path::Path::new(&file).exists());
+        let other = w.seed("bundle").await;
+        let r = crate::exec::git_to_file(&other, &args, &file, 5000).await;
+        assert_eq!(r.code, 0);
+        assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0]);
+        let bytes = [0, 0xff, 10];
+        std::fs::write(format!("{plain}/file"), bytes).unwrap();
+        let blob = git(&plain, &["hash-object", "-w", "file"]).await.stdout;
+        let r = crate::exec::git_to_file(
+            &plain,
+            &["cat-file".into(), "blob".into(), blob.trim().into()],
+            &file,
+            5000,
+        )
+        .await;
+        assert_eq!(r.code, 0);
+        assert!(r.stdout.is_empty());
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
         set_seed_git(None);
     }
 }

@@ -46,6 +46,7 @@ mod runs;
 mod scenarios;
 mod selfcheck;
 mod settings_reads;
+mod stages;
 mod stalls;
 mod terms;
 mod tree;
@@ -192,6 +193,7 @@ async fn main() -> std::process::ExitCode {
     // flows and trigger events reach come back to the state, so it is
     // named first.
     let _ = state.me.set(Arc::downgrade(&state));
+    state.stages.install_busy_hook(state.runs.runner.clone());
     state.keep_flows().await;
     // a stop signal lets go of the records the way the Bun server's stop
     // does, then exits; a second signal, or a stop that hangs, exits at once
@@ -232,6 +234,11 @@ async fn main() -> std::process::ExitCode {
         },
     );
     let _ = state.health.set(health.clone());
+    state.stages.start_watch(
+        state.clone(),
+        stages::STAGE_EVERY_MS,
+        stages::STAGE_GRACE_MS,
+    );
     // the trigger rules' poll checks named before health existed
     state.trigger_outside.health_ready(&health.hub);
     let mut deps = capacity::CapacityDeps::new(

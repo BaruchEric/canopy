@@ -134,6 +134,9 @@ pub struct Proc {
     pub stderr: Option<Pin<Box<dyn tokio::io::AsyncRead + Send>>>,
     pub exited: BoxFut<Option<i32>>,
     pub kill: Arc<dyn Fn() + Send + Sync>,
+    /// Populated by `StageClient` when the stage runner refused this spawn
+    /// because its fence was not confirmed, apart from stderr text.
+    pub fence_refusal: Option<Arc<Mutex<Option<String>>>>,
 }
 
 /// `RpcSpawn`: starts a process with every stdio stream piped.
@@ -179,6 +182,7 @@ pub fn plain_spawn(argv: &[String], cwd: &str, env: &Env) -> std::io::Result<Pro
         stderr: stderr.map(|s| Box::pin(s) as Pin<Box<dyn tokio::io::AsyncRead + Send>>),
         exited,
         kill,
+        fence_refusal: None,
     })
 }
 

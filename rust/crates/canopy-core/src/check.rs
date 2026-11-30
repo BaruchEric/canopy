@@ -2,22 +2,23 @@
 //! (`src/core/check.ts`): the line runs in the repo under a plain `sh`
 //! that waits for a login shell (`sh -lc`), so the user's PATH applies and
 //! the line never leads a session of its own; over ssh for a remote repo.
-//! Output is stdout then stderr, trimmed, its last 4000 UTF-16 units kept.
+//! A stage's check through the stage runner (`run_check_stage`) runs plain
+//! `sh -c` in the stages container. Output is stdout then stderr, trimmed,
+//! its last 4000 UTF-16 units kept.
 //!
 //! `@gates` becomes the repo's gates as a script (`gates_check`), read from
 //! HEAD's `.canopy/gates.json`, else the working tree's `package.json`
 //! scripts; `gate_tools` gives the Bash rules that let a step run them.
 //!
-//! Not ported: a stage's check through the stage runner (`StageClient`).
-//! `run_check` with `stage` set runs here, with a stage's environment, as
-//! the TypeScript does with no client given; a caller with no stage runner
-//! set up answers away itself (`stage_away`). A gates file that is not JSON
-//! fails with serde's words where the TypeScript gives JavaScriptCore's.
+//! A gates file that is not JSON fails with serde's words where the
+//! TypeScript gives JavaScriptCore's.
 
 use crate::exec::{AbortSignal, ExecOptions, ExecResult, exec, first_line, git, on_host};
 use crate::flow::CheckResult;
 use crate::gates::{GATES_FILE, gates_script, package_gates, parse_gates_file};
 use crate::host::{parse_locator, shell_quote};
+use crate::runner::StageExec;
+use crate::stagewire::STAGE_AWAY;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -68,6 +69,71 @@ pub fn stage_away(away: &str) -> CheckResult {
         output: away.to_string(),
         away: true,
     }
+}
+
+/// `runCheck()` with an optional stage runner (`StageExec`): a stage check
+/// with `StageExec::Runner` runs `sh -c` in the stages container, with
+/// `StageExec::Away` returns away immediately, and with `StageExec::Unisolated`
+/// runs here under `stageEnv`.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_check_stage(
+    repo_path: &str,
+    command: &str,
+    stage: bool,
+    client: StageExec,
+    away: &str,
+    env: Vec<(String, String)>,
+    signal: Option<AbortSignal>,
+    timeout_ms: Option<u64>,
+) -> CheckResult {
+    if stage {
+        match client {
+            StageExec::Away => return stage_away(away),
+            StageExec::Runner(c) => {
+                let loc = parse_locator(repo_path);
+                let timeout = timeout_ms.unwrap_or(CHECK_TIMEOUT);
+                let r = c
+                    .exec(
+                        &["sh".into(), "-c".into(), command.into()],
+                        &loc.path,
+                        &vec![],
+                        timeout,
+                        signal,
+                    )
+                    .await;
+                if let Some(unfenced) = r.unfenced {
+                    return CheckResult {
+                        exit: i64::from(r.code),
+                        output: unfenced,
+                        away: true,
+                    };
+                }
+                let exec_res = ExecResult {
+                    code: r.code,
+                    stdout: r.stdout,
+                    stderr: r.stderr,
+                };
+                let output = capped(&exec_res);
+                if r.code == 127
+                    && exec_res.stderr.starts_with(STAGE_AWAY)
+                    && c.hello(None).await.is_none()
+                {
+                    return CheckResult {
+                        exit: i64::from(r.code),
+                        output: STAGE_AWAY.into(),
+                        away: true,
+                    };
+                }
+                return CheckResult {
+                    exit: i64::from(r.code),
+                    output,
+                    away: false,
+                };
+            }
+            StageExec::Unisolated => {}
+        }
+    }
+    run_check(repo_path, command, stage, env, signal, timeout_ms).await
 }
 
 /// `runCheck()` with no stage client: `stage` is an incubator seed's check,

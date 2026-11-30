@@ -18,6 +18,7 @@ cd rust && cargo test --workspace && cargo clippy --workspace --all-targets -- -
 bash scripts/rust-parity.sh [folder]   # canopy-rs against the TypeScript CLI, byte for byte
 bash scripts/rust-server-parity.sh     # canopy-server's first-load routes, quick notes, health and capacity against a scratch Bun server
 bash scripts/rust-incubator-reader-parity.sh  # incubator reads and write refusals while another server holds the flows lock
+bash scripts/rust-stage-parity.sh        # stage runner integration (/api/incubator/stages, canopy:stages/stage-login health, seed git, stage runs & flows) against startStageRunner
 bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fires, polls, stop, dismiss) on both servers, step by step
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
 bash scripts/rust-run-parity.sh        # runs on the stand-in claude, codex and agy through each server: answers, frames, run logs

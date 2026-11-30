@@ -76,6 +76,8 @@ pub struct AppState {
     pub flows_lock: std::sync::Mutex<Option<canopy_core::flowslock::Held>>,
     /// The incubator serves disk records read-only until it owns restoration.
     pub incubator: RwLock<crate::incubator::Keeping>,
+    /// The stage runner client, watch and seed hooks (`stages.rs`).
+    pub stages: Arc<crate::stages::StageRuntime>,
     /// the health hub and the capacity readings, set by `main` once the
     /// gate is built (`selfcheck.rs`, `capacity.rs`); unset, their routes
     /// answer 501. `shells` is the shell routes' own, for health's tmux check.
@@ -176,7 +178,9 @@ impl AppState {
     /// `start`; a test's own period). The engine keeps nothing until
     /// `keep_flows` takes the flows lock.
     pub async fn start_with_tick(s: Setup, tick: std::time::Duration) -> Result<Self, String> {
+        let stages = crate::stages::StageRuntime::from_env();
         let cfg = (s.config)()?;
+        stages.install_git_hooks(&s.root);
         let backend = backend_caps(&(s.harnesses)());
         let result = build_tree(
             &s.root,
@@ -194,6 +198,18 @@ impl AppState {
             .and_then(|x| x.error.clone())
         {
             return Err(e);
+        }
+        if stages.has_runner() {
+            let (runtime, root, dir, raw) = (
+                stages.clone(),
+                s.root.clone(),
+                s.config_dir.clone(),
+                cfg.raw.clone(),
+            );
+            tokio::task::spawn_blocking(move || runtime.refresh_claude_stages(&root, &dir, &raw))
+                .await
+                .map_err(|e| e.to_string())?;
+            stages.first_hello().await;
         }
         let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
@@ -227,10 +243,12 @@ impl AppState {
             &hostname(),
         );
         let runs = Arc::new(crate::runs::Runs::new(
+            &s.root,
             &s.config_dir,
             events.clone(),
             backend,
             crate::runs::status_hook(me.clone()),
+            stages.clone(),
             crate::runs::RunWire {
                 me: me.clone(),
                 hooks: branches.queue(),
@@ -250,6 +268,7 @@ impl AppState {
             root: s.root.clone(),
             config_dir: s.config_dir.clone(),
             runner: runs.runner.clone(),
+            stages: stages.clone(),
             events: events.clone(),
             triggers: triggers.clone(),
             landing: landing.clone(),
@@ -286,6 +305,7 @@ impl AppState {
             triggers,
             flows_lock: std::sync::Mutex::new(None),
             incubator: RwLock::new(crate::incubator::Keeping::Starting),
+            stages,
             health: std::sync::OnceLock::new(),
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
@@ -417,6 +437,7 @@ impl AppState {
         self.prs.idle().await;
         self.triggers.detach();
         self.triggers.idle().await;
+        self.stages.stop();
         self.branches.work.detach().await;
         self.flows.settled().await;
         self.flows.flows.stop_all();

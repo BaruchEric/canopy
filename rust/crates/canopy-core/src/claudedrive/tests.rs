@@ -1285,6 +1285,7 @@ fn canned(stdout: Vec<u8>, stderr: Option<(u64, String)>, code: i32) -> SpawnFn 
             stderr: Some(Box::pin(rx)),
             exited: Box::pin(async move { Some(code) }),
             kill: Arc::new(|| {}),
+            fence_refusal: None,
         })
     })
 }

@@ -14,6 +14,17 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
+/// `STAGE_WORKFLOWS`: every workflow a stage runs as a flow in the seed:
+/// what a backend's stages need a harness for.
+pub const STAGE_WORKFLOWS: &[&str] = &[
+    "clarify",
+    "scout",
+    "build-new",
+    "renovate",
+    "extend",
+    "retro",
+];
+
 /// `oneLine(s, max)`: every run of whitespace one space, trimmed, cut to
 /// `max` UTF-16 units.
 pub fn one_line(s: &str, max: usize) -> String {
