@@ -237,15 +237,6 @@ async fn place(
     (status, Json(r.body)).into_response()
 }
 
-/// `GET /api/layouts`: the presets and the user's own profiles from
-/// `screen-layouts.json`. The Bun server reads the file once at its start;
-/// this reads it at each call, so an edit by hand shows at once.
-async fn layouts(State(s): State<Arc<AppState>>) -> Json<Value> {
-    let raw = std::fs::read_to_string(format!("{}/screen-layouts.json", s.config_dir)).ok();
-    let profiles = canopy_core::screenlayouts::list_profiles(raw.as_deref());
-    Json(json!({ "profiles": profiles }))
-}
-
 /// `GET /api/peers` while peer sync is off: the config's peers and nothing
 /// seen, since only a pass fills that in. With sync on or dry the Bun server
 /// runs passes this port does not, so the route is not ported then.
@@ -266,7 +257,6 @@ async fn peers(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
 pub fn first_load() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/peers", read(peers))
-        .route("/api/layouts", read(layouts))
         .route("/api/backends", read(backends))
         .route("/api/workspaces", read(workspaces_route))
         .route("/api/launchers", read(launchers))

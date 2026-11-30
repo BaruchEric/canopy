@@ -34,6 +34,7 @@ mod health;
 mod healthstore;
 mod incubator;
 mod landing;
+mod layouts;
 mod notes;
 mod people;
 mod presence;
