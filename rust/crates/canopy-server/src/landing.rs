@@ -43,7 +43,7 @@
 //! keeps them: no
 //! flows lock, no record of a card's flow on a branch (flows.rs leaves
 //! those on disk; every other flow is canopy-server's own and hands its
-//! branch over here), no group or pre-existing PR record, no push
+//! branch over here), no group awaiting work or cleanup, no push
 //! subscription, and a `notices.json` the Bun
 //! server's start reads. A queued trigger event starts here as there.
 //! The flows lock (`flowslock.rs`) is the server's, taken in `keep_flows`
@@ -60,9 +60,7 @@
 //! `drop_branch` with a why and give `group_bulk_eligible`.
 //!
 //! The routes, kept or not:
-//! - `GET /api/landing`: the hub's info with `groups: []`, as index.ts
-//!   answers it (the groups hub's info is empty with no group record),
-//!   the live collisions in it.
+//! - `GET /api/landing`: the hub's info with the adopted groups and live collisions.
 //! - `GET /api/landing/diff?id=&path=`: one file of a run's sorted diff.
 //! - `POST /api/landing/land`, `land-all`, `seen`, `drop`, `orphan`: in full.
 //! - `POST /api/landing/fix` and `/api/landing/followup`: every refusal
@@ -148,6 +146,9 @@ pub trait LandingDeps: Send + Sync + 'static {
     /// the info changed: send the `landing` frame (the server lays the
     /// groups on)
     fn broadcast(&self, info: Value);
+    fn groups(&self) -> Option<Vec<Value>> {
+        Some(Vec::new())
+    }
     /// a run worktree was removed: the warm pool refills
     fn tree_removed(&self, _repo_path: &str) {}
     /// ends what runs in a worktree before its folder goes; the lines say
@@ -562,6 +563,10 @@ impl LandingHub {
             "notices": st.notices,
             "collisions": deps.collisions(),
         })
+    }
+
+    pub fn public_frame(&self) -> Option<String> {
+        Some(group_frame(self.info(), self.deps.groups()?))
     }
 
     /// `publish()`: the info to every stream, then a look at the stopped
@@ -2996,16 +3001,30 @@ impl ServerDeps {
     }
 }
 
-/// `{ ...info, groups }` as index.ts lays the groups on; the groups hub's
-/// info is empty where canopy-server keeps the records (no group record).
-pub fn with_groups(info: Value) -> Value {
-    with(&info, "groups", json!([]))
+pub fn group_frame(info: Value, groups: Vec<Value>) -> String {
+    jsjson::to_js(&json!({"type": "landing", "landing": with_groups(info, groups)})).to_string()
+}
+
+fn with_groups(mut info: Value, groups: Vec<Value>) -> Value {
+    info["groups"] = Value::Array(groups);
+    info
 }
 
 impl LandingDeps for ServerDeps {
+    fn groups(&self) -> Option<Vec<Value>> {
+        let Some(s) = self.state() else {
+            return Some(Vec::new());
+        };
+        s.groups
+            .snapshot()
+            .records
+            .map(|groups| groups.as_ref().clone())
+    }
+
     fn broadcast(&self, info: Value) {
-        let frame = json!({ "type": "landing", "landing": with_groups(info.clone()) });
-        let _ = self.events.send(jsjson::to_js(&frame).to_string());
+        if let Some(groups) = self.groups() {
+            let _ = self.events.send(group_frame(info.clone(), groups));
+        }
         if let Some(s) = self.state() {
             crate::branches::landing_heard(&s, &info);
         }
@@ -3147,8 +3166,7 @@ impl LandingDeps for ServerDeps {
 /// Why canopy-server leaves the landing records alone (and answers 501),
 /// or None where it keeps them as a Bun server alone on this config dir
 /// would. See the header.
-pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
-    let has_json = crate::routes::has_json;
+pub fn not_kept_why(config_dir: &str, groups_known: bool) -> Option<&'static str> {
     // the lock this server took is no lock at all: a Bun server here would
     // have taken it too
     if canopy_core::flowslock::held_elsewhere(config_dir) {
@@ -3159,7 +3177,7 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
             "a card's flow on a branch, which this port leaves on disk, hands its branch over",
         );
     }
-    if has_json(&join(config_dir, "landing/groups")) {
+    if !groups_known {
         return Some("best-of-N groups land and drop their members");
     }
     let prs = join(config_dir, "prs");
@@ -3250,8 +3268,8 @@ pub fn new_hub(
 /// once the flows lock is taken, after the port is bound, as index.ts
 /// adopts only once the port is its own: a server that fails to bind lands
 /// nothing.
-pub fn keeps_records(config_dir: &str) -> bool {
-    match not_kept_why(config_dir) {
+pub fn keeps_records(config_dir: &str, groups_known: bool) -> bool {
+    match not_kept_why(config_dir, groups_known) {
         None => true,
         Some(why) => {
             eprintln!("canopy-server: the landing queue is left alone: {why}");
@@ -3264,7 +3282,7 @@ pub fn keeps_records(config_dir: &str) -> bool {
 /// in the way: a test's `keep_flows` without the flows.
 #[cfg(test)]
 pub async fn keep_records(hub: Arc<LandingHub>, config_dir: String) {
-    if keeps_records(&config_dir) {
+    if keeps_records(&config_dir, crate::groups::finished(&config_dir).is_ok()) {
         hub.adopt().await;
         hub.start();
     }
@@ -3317,7 +3335,10 @@ pub async fn handle(
     body: &[u8],
 ) -> Reply {
     if path == "/api/landing" && method == Method::GET {
-        return Reply::Json(200, with_groups(hub.info()));
+        return match hub.deps.groups() {
+            Some(groups) => Reply::Json(200, with_groups(hub.info(), groups)),
+            None => Reply::NotPorted,
+        };
     }
     if path == "/api/landing/followup" && method == Method::POST {
         return match object_body(body) {

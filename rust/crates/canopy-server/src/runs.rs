@@ -289,10 +289,8 @@ pub fn status_hook(
     )
 }
 
-/// Whether the export's line on where a branch went is this port's to
-/// give: the landing hub and PR hub keep their records (or there are none)
-/// and still answer. A flow on a branch hands its branch to the landing hub here.
-fn export_known(s: &AppState) -> bool {
+/// Both export and pruning depend on the landing queue and PR watches.
+fn runlog_facts_known(s: &AppState) -> bool {
     let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(&s.config_dir, sub));
     let landing =
         has("landing") || has("landing/runs") || has("landing/queue") || has("landing/groups");
@@ -344,22 +342,6 @@ fn export_place(s: &AppState, run: &Run) -> Option<String> {
         ));
     }
     None
-}
-
-/// Whether `POST /api/runs/prune` knows every run held by the hubs:
-/// flows, landing and PR watches are kept here (or absent on disk), and no
-/// unported group record sits on disk.
-fn prune_known(s: &AppState) -> bool {
-    let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(&s.config_dir, sub));
-    if has("landing/groups") {
-        return false;
-    }
-    let landing = has("landing") || has("landing/runs") || has("landing/queue");
-    let prs = has("prs");
-    !s.landing.unsure()
-        && (s.landing.keeping() || !landing)
-        && !s.prs.unsure()
-        && (s.prs.keeps() || !prs)
 }
 
 fn query(uri: &Uri, key: &str) -> Option<String> {
@@ -480,7 +462,7 @@ async fn one(
             not_ported(method, uri).await
         }
         _ => {
-            if !export_known(&s) {
+            if !runlog_facts_known(&s) {
                 return not_ported(method, uri).await;
             }
             let secrets = match s.runs.logger.current_secrets(&[]) {
@@ -519,7 +501,7 @@ async fn one(
 
 /// `POST /api/runs/prune`.
 async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if !prune_known(&s) {
+    if !runlog_facts_known(&s) {
         return not_ported(method, uri).await;
     }
     let raw = match crate::routes::config(&s).await {
@@ -742,8 +724,9 @@ pub async fn start_run(
         None => 1.0,
         Some(v) => v.as_f64().unwrap_or(f64::NAN),
     };
-    if times.fract() != 0.0 || !(1.0..=3.0).contains(&times) {
-        return refuse(400, "times must be 1 to 3");
+    let group_max = canopy_core::group::GROUP_MAX;
+    if times.fract() != 0.0 || !(1.0..=group_max as f64).contains(&times) {
+        return refuse(400, format!("times must be 1 to {group_max}"));
     }
     if boolish("autoLand") {
         return refuse(400, "autoLand must be true or false");

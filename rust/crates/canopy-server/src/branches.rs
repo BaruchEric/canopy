@@ -65,7 +65,7 @@ use canopy_core::actions::{ActionSpec, action_spec, branch_line, branch_prompt_w
 use canopy_core::driver::BoxFut;
 use canopy_core::flow::{BoxFuture, BranchStart as FlowBranch, Prepare};
 use canopy_core::js::{field, str_at, truthy_at};
-use canopy_core::route::{AgentScope, Routing, resolve_agent};
+use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent};
 use canopy_core::runner::{
     BRANCH_RUNS_PER_REPO, BranchStart, RunError, StartArgs, StartExtras, mint_run_id,
 };
@@ -906,7 +906,11 @@ pub async fn start_branch_fix(
             "remembered rules answering a run's prompts".into(),
         ));
     }
-    let agent = job_agent(s, &repo, &raw)?;
+    let profile = s
+        .groups
+        .member_profile(rec)
+        .filter(|p| crate::flows::has_profile(&raw, p));
+    let agent = job_agent(s, &repo, &raw, profile.as_deref())?;
     let harness = agent
         .get("harness")
         .and_then(Value::as_str)
@@ -1031,13 +1035,19 @@ pub async fn start_branch_fix(
 
 /// The job route's agent for a fix (`agentFor(cfg, path, "job", ..., ask)`),
 /// with `needHarness`'s refusal.
-fn job_agent(s: &AppState, repo: &Repo, raw: &Value) -> Result<Value, StartError> {
+fn job_agent(
+    s: &AppState,
+    repo: &Repo,
+    raw: &Value,
+    profile: Option<&str>,
+) -> Result<Value, StartError> {
     let routing = Routing::from_config(raw);
     let scope = AgentScope {
         kind: "task".into(),
         name: "ask".into(),
     };
-    let route = resolve_agent(&routing, &repo.path, "job", None, Some(&scope));
+    let pick = profile.map(|p| LaunchPick::Profile(p.to_owned()));
+    let route = resolve_agent(&routing, &repo.path, "job", pick.as_ref(), Some(&scope));
     let harness = route
         .settings
         .get("harness")

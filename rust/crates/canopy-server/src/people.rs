@@ -11,7 +11,7 @@ use canopy_auth::{AuthPeople, Caller, CallersMode, Invited};
 use canopy_core::pathx::{js_trim, js_ws};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub const OWNER_ID: &str = "owner";
@@ -418,6 +418,21 @@ impl People {
 
     fn path(&self) -> String {
         canopy_core::pathx::join(&self.dir, "people.json")
+    }
+
+    /// Group and landing records span the backend. Only an active person
+    /// whose teams allow the whole backend may see them.
+    pub async fn can_read_groups(self: &Arc<Self>, user: Option<&str>) -> bool {
+        let Some(user) = user else { return true };
+        let people = self.clone();
+        let user = user.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let file = people.file();
+            file.person_of(Some(&user))
+                .is_some_and(|p| file.scope_of(&p).is_none())
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub fn file(&self) -> PeopleFile {

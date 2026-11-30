@@ -3409,11 +3409,12 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         std::fs::create_dir_all(dirname(&p)).unwrap();
         std::fs::write(p, text).unwrap();
     };
-    assert_eq!(not_kept_why(&c), None);
+    assert_eq!(not_kept_why(&c, true), None);
+    assert!(not_kept_why(&c, false).is_some());
     put("landing/runs/r.json", r#"{"id":"r","state":"ready"}"#);
     put("landing/queue/q.json", r#"[{"id":"r","state":"red"}]"#);
     put("landing/notices.json", r#"[{"id":"n","at":1}]"#);
-    assert_eq!(not_kept_why(&c), None);
+    assert_eq!(not_kept_why(&c, true), None);
     for (rel, text) in [
         ("flows/owner.lock", "{}"),
         (
@@ -3421,7 +3422,6 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
             r#"{"flow":{"id":"abcdef01","branch":{"origin":"x1"},"equip":{}}}"#,
         ),
         ("flows/g.json", "{"),
-        ("landing/groups/g.json", "{}"),
         ("push/subscriptions.json", r#"[{"endpoint":"x"}]"#),
         ("landing/notices.json", "["),
     ] {
@@ -3430,7 +3430,7 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         let p = join(&cu, rel);
         std::fs::create_dir_all(dirname(&p)).unwrap();
         std::fs::write(p, text).unwrap();
-        assert!(not_kept_why(&cu).is_some(), "{rel}");
+        assert!(not_kept_why(&cu, true).is_some(), "{rel}");
     }
     put("landing/runs/p.json", r#"{"id":"p","openPr":true}"#);
     // the work ledger and the governor's wake run here: a branch with a
@@ -3456,7 +3456,7 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         "triggers/events.json",
         r#"{"events":[{"id":"e","key":"k","status":"queued"}]}"#,
     );
-    assert_eq!(not_kept_why(&c), None);
+    assert_eq!(not_kept_why(&c, true), None);
 }
 
 /* ---------- a follow-up on a branch (landing-run.test.ts) ---------- */

@@ -158,10 +158,23 @@ pub async fn check(
     if let Some(r) = keeper.gate.gate(&areq, caller.as_ref()) {
         return reply(r);
     }
+    let path = areq.path().to_string();
+    let group_route =
+        path == "/api/groups" || path.starts_with("/api/groups/") || path == "/api/landing";
+    if group_route
+        && let Some(people) = &keeper.people
+        && !people
+            .can_read_groups(caller.as_ref().and_then(|c| c.user.as_deref()))
+            .await
+    {
+        return reply(Reply::json(
+            403,
+            json!({"error": "your teams' folders hold what you reach here, and this is not one of the things they reach; an owner or an admin sees it"}),
+        ));
+    }
     if api && !library_origin_allowed(&return_leg(&areq), &keeper.policy) {
         return foreign();
     }
-    let path = areq.path().to_string();
     // an invite is spent by writing people.json, which this port does not do
     if path == "/api/auth/join" {
         return reply(Reply::json(

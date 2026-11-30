@@ -27,6 +27,8 @@ mod capacity;
 mod flows;
 mod gate;
 mod gated;
+mod group_records;
+mod groups;
 mod harnesses;
 mod health;
 mod healthstore;

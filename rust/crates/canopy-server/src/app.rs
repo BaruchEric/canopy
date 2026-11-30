@@ -83,6 +83,8 @@ pub struct AppState {
     /// the landing queue (`landing.rs`), which keeps its records where
     /// `not_kept_why` finds nothing in the way
     pub landing: Arc<crate::landing::LandingHub>,
+    /// The public best-of-N records restored under the flows lock.
+    pub groups: crate::groups::Groups,
     /// The PR watch (`prs.rs`), keeping its records once the flows lock is held.
     pub prs: Arc<crate::prs::PrHub>,
     /// the runner and its transcripts (`runs.rs`)
@@ -280,6 +282,7 @@ impl AppState {
             shells: std::sync::OnceLock::new(),
             landing,
             prs,
+            groups: Default::default(),
             runs,
             flows,
             trigger_outside,
@@ -310,17 +313,25 @@ impl AppState {
                 // with what the restored flows' runs said meanwhile; then
                 // the trigger events waiting on both
                 self.branches.work.adopt().await;
-                let landing = crate::landing::keeps_records(&self.config_dir);
+                let dir = self.config_dir.clone();
+                let (groups, landing) = tokio::task::spawn_blocking(move || {
+                    let groups = crate::groups::finished(&dir);
+                    let landing = crate::landing::keeps_records(&dir, groups.is_ok());
+                    (groups.ok(), landing)
+                })
+                .await
+                .unwrap_or_default();
                 if landing {
                     self.landing.adopt_records().await;
                     // A restored branch flow may settle and open a PR during adoption.
                     self.prs.adopt_records().await;
-                } else if crate::routes::has_json(&canopy_core::pathx::join(&self.config_dir, "prs"))
-                    || crate::routes::has_json(&canopy_core::pathx::join(
-                        &self.config_dir,
-                        "landing/runs",
-                    ))
-                {
+                } else if crate::routes::has_json(&canopy_core::pathx::join(
+                    &self.config_dir,
+                    "prs",
+                )) || crate::routes::has_json(&canopy_core::pathx::join(
+                    &self.config_dir,
+                    "landing/runs",
+                )) {
                     self.prs.mark_unsure("landing records were not kept");
                 }
                 let repos = self.result.read().await.repos.clone();
@@ -332,12 +343,17 @@ impl AppState {
                     self.prs.finish_adopt();
                     self.prs.start();
                 }
+                self.groups.restore(groups, true);
+                if landing && let Some(frame) = self.landing.public_frame() {
+                    let _ = self.events.send(frame);
+                }
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
                 true
             }
             Ok(Ok(FlowsLock::NotOwner { holder })) => {
+                self.groups.restore(Some(Vec::new()), false);
                 if holder != 0 {
                     eprintln!(
                         "flows: canopy pid {holder} keeps the records in {dir}; flows started here are not kept across a restart"
@@ -362,6 +378,7 @@ impl AppState {
     /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
         self.flows.detach().await;
+        self.groups.detach();
         self.prs.stop();
         {
             let _turn = self.landing.pr_open.write().await;
@@ -535,6 +552,7 @@ async fn events(
     State(s): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     caller: Option<Extension<GateCaller>>,
+    Extension(book): Extension<Arc<canopy_auth::CallerBook>>,
     uri: Uri,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let hello = stream::once(async { Ok(Event::default().comment("hello")) });
@@ -556,9 +574,30 @@ async fn events(
         state: s.clone(),
         key: opened,
     };
+    let named_caller = caller
+        .and_then(|Extension(GateCaller(c, _))| c)
+        .filter(|c| c.user.is_some())
+        .map(|c| c.id);
     let frames = BroadcastStream::new(rx).filter_map(move |f| {
         let _held = &closer;
-        async move { f.ok().map(|data| Ok(Event::default().data(data))) }
+        let people = s.people.clone();
+        let named = named_caller.as_ref().map(|id| book.by_id(id));
+        async move {
+            let data = f.ok()?;
+            if let Some(named) = named {
+                let caller = named?;
+                #[derive(serde::Deserialize)]
+                struct Frame {
+                    r#type: String,
+                }
+                if serde_json::from_str::<Frame>(&data).ok()?.r#type == "landing"
+                    && !people.can_read_groups(caller.user.as_deref()).await
+                {
+                    return None;
+                }
+            }
+            Some(Ok(Event::default().data(data)))
+        }
     });
     Sse::new(hello.chain(frames)).keep_alive(
         KeepAlive::new()
@@ -578,6 +617,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(first_load())
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
+        .merge(crate::groups::routes())
         .merge(crate::landing::routes())
         .merge(crate::notes::routes())
         .merge(crate::triggers::routes())
@@ -589,6 +629,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
         .with_state(state)
+        .layer(Extension(keeper.gate.book.clone()))
         .layer(axum::middleware::from_fn_with_state(keeper, gate::check))
 }
 
@@ -602,6 +643,7 @@ mod tests {
     struct Served {
         addr: String,
         keeper: Arc<Gatekeeper>,
+        state: Arc<AppState>,
         _root: tempfile::TempDir,
         _web: tempfile::TempDir,
     }
@@ -658,7 +700,7 @@ mod tests {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let app = router(state, keeper.clone(), web.path().to_str().unwrap());
+        let app = router(state.clone(), keeper.clone(), web.path().to_str().unwrap());
         tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -670,6 +712,7 @@ mod tests {
         Served {
             addr,
             keeper,
+            state,
             _root: root,
             _web: web,
         }
@@ -932,6 +975,103 @@ mod tests {
         assert!(
             auth.starts_with("HTTP/1.1 200") && auth.contains(r#""mode":"enforce""#),
             "{auth}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_group_with_work_outstanding_keeps_the_landing_queue_and_pruning_off() {
+        let s = serve(CallersMode::Log, &[]).await;
+        let dir = std::path::Path::new(&s.state.config_dir).join("landing/groups");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("g-00000001.json");
+        let record = json!({
+            "id":"g-00000001", "repoId":"app", "repoPath":"/app", "action":"ask", "note":"job",
+            "expectedMembers":1,"members":[{"origin":"a","run":"run","profile":null}],
+            "autoLand":false,"startedAt":0,"state":"dropped","keptUntil":{"a":10}
+        })
+        .to_string();
+        std::fs::write(&path, &record).unwrap();
+        assert!(s.state.keep_flows().await);
+        for path in ["/api/groups", "/api/landing"] {
+            assert!(
+                get(&s.addr, path, 4096).await.starts_with("HTTP/1.1 501"),
+                "{path}"
+            );
+        }
+        assert!(
+            send(&s.addr, "POST", "/api/runs/prune", "{}")
+                .await
+                .starts_with("HTTP/1.1 501")
+        );
+        assert!(s.state.landing.public_frame().is_none());
+        s.state.stop().await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+    }
+
+    #[tokio::test]
+    async fn a_team_scoped_caller_cannot_read_groups_from_routes_or_landing_frames() {
+        let s = serve(CallersMode::Enforce, &[]).await;
+        let roster = json!({
+            "teams":[{"id":"t-aaaaaaaa","name":"Shop","folders":["/shop"],"created":1}],
+            "people":[{"id":"p-bbbbbbbb","name":"Ali","role":"member","teams":["t-aaaaaaaa"],"created":1}]
+        });
+        std::fs::write(
+            s._root.path().join("config/people.json"),
+            roster.to_string(),
+        )
+        .unwrap();
+        let token = s
+            .keeper
+            .gate
+            .book
+            .mint(
+                CallerKind::Page,
+                MintOpts {
+                    user: Some("p-bbbbbbbb".into()),
+                    ..MintOpts::label("scoped page")
+                },
+            )
+            .token;
+        let header = format!("X-Canopy-Token: {token}");
+        for path in ["/api/groups", "/api/landing"] {
+            let res = req(&s.addr, "GET", path, &[&header], 1 << 14).await;
+            assert!(
+                res.starts_with("HTTP/1.1 403") && res.contains("your teams' folders"),
+                "{res}"
+            );
+        }
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut events = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{}/api/events", s.addr))
+            .header("X-Canopy-Token", token)
+            .send()
+            .await
+            .unwrap();
+        assert!(events.status().is_success());
+        let frame = crate::landing::group_frame(json!({}), vec![json!({"note":"private group"})]);
+        s.state.events.send(frame).unwrap();
+        s.state
+            .events
+            .send(json!({"type":"scan","at":123}).to_string())
+            .unwrap();
+        let mut heard = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(chunk) = events.chunk().await.unwrap() {
+                heard.extend_from_slice(&chunk);
+                if String::from_utf8_lossy(&heard).contains(r#""at":123"#) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let heard = String::from_utf8(heard).unwrap();
+        assert!(
+            heard.contains(r#""at":123"#) && !heard.contains("private group"),
+            "{heard}"
         );
     }
 

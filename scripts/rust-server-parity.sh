@@ -170,6 +170,13 @@ cat >"$S/seed/incubator/improvements.json" <<'JSON'
   "Bad Key": {"key": "Bad Key", "lesson": "l", "from": []},
   "mismatch": {"key": "other", "lesson": "l", "from": []}}}
 JSON
+mkdir -p "$S/seed/landing/groups"
+cat >"$S/seed/landing/groups/g-abc12345.json" <<'JSON'
+{"id":"g-abc12345","repoId":"app","repoPath":"/nowhere/app","action":"ask","note":"try both",
+ "expectedMembers":2,"members":[{"run":"first","origin":"branch-a","profile":"fast"},{"run":"second","origin":"branch-b","profile":null}],
+ "state":"landed","winner":"branch-b","autoLand":true,"startedAt":10,"endedAt":20,
+ "_dispatch":{"kind":"land","status":"done","winner":"branch-b"},"keptUntil":{}}
+JSON
 cat >"$S/seed/landing/notices.json" <<'JSON'
 [{"id": "n1", "at": 1764300000000, "repoId": "app", "text": "landed run/a on its own"},
  {"id": "n2", "at": 1764300009000.0, "repoId": "web", "text": "held back"},
@@ -451,29 +458,46 @@ nstep() {
 
 # Compare both responses with the reference server and require the expected
 # status, so a shared empty list or error cannot hide a missed route.
-prstep() {
+expectstep() {
   local expected=$1 name=$2
   shift
   nstep "$@"
   if [ "$(head -1 "$S/rs.n-$name")" != "status $expected" ]; then
-    differ+=("pr-$name-status")
+    differ+=("$name-status")
   fi
 }
-prstep 200 empty-watch GET /api/prs
-prstep 400 bad-body POST /api/prs/open 'not json'
-prstep 400 missing-run POST /api/prs/open '{}'
-prstep 400 bad-draft POST /api/prs/open '{"run":"missing-branch","draft":"yes"}'
-prstep 400 bad-auto-fix POST /api/prs/set '{"run":"missing-watch","autoFix":"yes"}'
-prstep 400 bad-auto-merge POST /api/prs/set '{"run":"missing-watch","autoMerge":1}'
-prstep 404 wrong-method GET /api/prs/open
-prstep 404 wrong-method-put PUT /api/prs
-prstep 404 unknown-path GET /api/prs/nope
-prstep 404 unknown-post POST /api/prs/nope '{"run":"missing-watch"}'
-prstep 404 unknown-prefix POST /api/prsomething '{"run":"missing-watch"}'
-prstep 404 open-absent POST /api/prs/open '{"run":"missing-branch"}'
-prstep 404 set-absent POST /api/prs/set '{"run":"missing-watch"}'
-prstep 404 close-absent POST /api/prs/close '{"run":"missing-watch"}'
-prstep 404 rebase-absent POST /api/prs/rebase '{"run":"missing-watch"}'
+expectstep 200 empty-watch GET /api/prs
+expectstep 400 bad-body POST /api/prs/open 'not json'
+expectstep 400 missing-run POST /api/prs/open '{}'
+expectstep 400 bad-draft POST /api/prs/open '{"run":"missing-branch","draft":"yes"}'
+expectstep 400 bad-auto-fix POST /api/prs/set '{"run":"missing-watch","autoFix":"yes"}'
+expectstep 400 bad-auto-merge POST /api/prs/set '{"run":"missing-watch","autoMerge":1}'
+expectstep 404 wrong-method GET /api/prs/open
+expectstep 404 wrong-method-put PUT /api/prs
+expectstep 404 unknown-path GET /api/prs/nope
+expectstep 404 unknown-post POST /api/prs/nope '{"run":"missing-watch"}'
+expectstep 404 unknown-prefix POST /api/prsomething '{"run":"missing-watch"}'
+expectstep 404 open-absent POST /api/prs/open '{"run":"missing-branch"}'
+expectstep 404 set-absent POST /api/prs/set '{"run":"missing-watch"}'
+expectstep 404 close-absent POST /api/prs/close '{"run":"missing-watch"}'
+expectstep 404 rebase-absent POST /api/prs/rebase '{"run":"missing-watch"}'
+
+# A finished group stays on disk with its private dispatch journal. The
+# public reads and an idempotent drop return only the public projection.
+expectstep 200 group-list GET /api/groups
+expectstep 200 group-landing GET /api/landing
+expectstep 200 group-drop POST /api/groups/drop '{"group":"g-abc12345","keep":["first","branch-b"]}'
+expectstep 409 group-pick POST /api/groups/pick '{"group":"g-abc12345","run":"first"}'
+expectstep 409 group-review POST /api/groups/review '{"group":"g-abc12345"}'
+expectstep 400 group-invalid POST /api/groups/drop 'not json'
+expectstep 400 group-required POST /api/groups/review 'null'
+expectstep 400 group-keep POST /api/groups/drop '{"group":"g-abc12345","keep":[1]}'
+expectstep 400 group-outsider POST /api/groups/drop '{"group":"g-abc12345","keep":["missing"]}'
+expectstep 404 group-unknown POST /api/groups/pick '{"group":"missing"}'
+expectstep 404 group-method PUT /api/groups
+for side in bun rs; do
+  cmp "$S/seed/landing/groups/g-abc12345.json" "$S/config-$side/landing/groups/g-abc12345.json" || differ+=("$side-group-file")
+done
 
 # a reminder months away, so its words hold still between the two runs
 at="$(($(date +%Y) + 1))-06-01 09:00"
@@ -562,7 +586,7 @@ hsame0=$nsame
 health_steps
 
 echo "same: $same"
-echo "reminder, trigger file, PR and notes steps same: $hsame0 of $hs0"
+echo "reminder, trigger file, PR, group and notes steps same: $hsame0 of $hs0"
 echo "health and capacity steps same: $((nsame - hsame0)) of $((nsteps - hs0))"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
 if [ ${#differ[@]} -gt 0 ]; then
