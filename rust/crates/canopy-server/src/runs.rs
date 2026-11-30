@@ -12,8 +12,9 @@
 //!   branch went from the landing hub, while that hub keeps the records
 //!   (or none is on disk) and still answers, and no PR record is on disk
 //!   (the PR watch says where a PR'd branch went), else 501.
-//!   `/replay` answers its 404 and 409 and is otherwise 501: the replay
-//!   folds a kept wire (wirereplay.ts), which is not ported.
+//!   `/replay` folds a kept wire (`canopy_core::wirereplay`) and redacts it
+//!   again with the current secrets. Fork remains 501: it cuts a kept wire
+//!   (`forkcut.ts`, `wirereplay.ts`).
 //! - `POST /api/runs/prune` prunes the kept transcripts past the sweep's
 //!   transcript span under the same quiet (the runs it holds are the live
 //!   runs and the transcripts still being written), else 501.
@@ -70,14 +71,17 @@ use axum::{Extension, Json, Router};
 use canopy_auth::rights::CallerKind;
 use canopy_core::actions::action_spec;
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
+use canopy_core::redact::redact_line;
 use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent, resolve_claude};
 use canopy_core::runlog::{
     DiskRunLogger, DiskRunLoggerOpts, RunLogger, is_run_id, list_kept, prune_kept, read_kept_run,
+    read_wire,
 };
 use canopy_core::runnamer::{Namer, NamerOpts};
 use canopy_core::runner::{RunError, Runner, RunnerHooks, RunnerOptions, StartArgs, StartExtras};
 use canopy_core::runtypes::{Run, RunAnswer, parse_answer};
 use canopy_core::types::Repo;
+use canopy_core::wirereplay::{ReplayOptions, redact_replay, replay_wire};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -472,7 +476,42 @@ async fn one(
             if !run.kept && run.active() {
                 return refuse(409, "the run is still going");
             }
-            not_ported(method, uri).await
+            let (dir, id) = (s.runs.dir.clone(), id.clone());
+            let lines = tokio::task::spawn_blocking(move || read_wire(&dir, &id))
+                .await
+                .ok()
+                .flatten();
+            let Some(lines) = lines else {
+                return refuse(404, "no wire is kept for that run");
+            };
+            let secrets = match s.runs.logger.current_secrets(&[]) {
+                Ok(p) => p.secrets,
+                Err(_) => return refuse(503, "current transcript secrets are unavailable"),
+            };
+            let repo_path = s
+                .result
+                .read()
+                .await
+                .repos
+                .iter()
+                .find(|repo| repo.id == run.repo_id)
+                .map(|repo| repo.path.clone())
+                .unwrap_or_default();
+            let cwd = run
+                .branch
+                .as_ref()
+                .map(|branch| branch.dir.clone())
+                .unwrap_or(repo_path);
+            let cwd = redact_line(&cwd, &secrets).0;
+            let replay = replay_wire(
+                &lines,
+                &run,
+                ReplayOptions {
+                    cwd,
+                    home: std::env::var("HOME").unwrap_or_default(),
+                },
+            );
+            ok(serde_json::to_value(redact_replay(replay, &secrets)).unwrap_or(Value::Null))
         }
         _ => {
             if !runlog_facts_known(&s) {

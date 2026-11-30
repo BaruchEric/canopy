@@ -11,6 +11,7 @@ use crate::people::People;
 use canopy_auth::{CallerBook, CallerGate, CallersMode, OriginPolicy};
 use canopy_core::claudedrive::{ClaudeDriver, ClaudeOptions};
 use canopy_core::driver::{DriveExit, DriverCaps, RunCtx};
+use canopy_core::runtypes::RunStatus;
 use canopy_core::store::CanopyConfig;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,9 +22,15 @@ struct Served {
     _root: tempfile::TempDir,
 }
 
+struct Prepared {
+    root: tempfile::TempDir,
+    state: Arc<AppState>,
+    keeper: Arc<Gatekeeper>,
+}
+
 /// A server on a scratch root holding the repos `app` and `lib`, each a
 /// git repo with one commit, with defaults for its config.
-async fn serve() -> Served {
+async fn prepared() -> Prepared {
     let root = tempfile::tempdir().unwrap();
     for name in ["app", "lib"] {
         let dir = root.path().join(name);
@@ -81,6 +88,19 @@ async fn serve() -> Served {
         .join("no-kit.json")
         .to_string_lossy()
         .into_owned();
+    Prepared {
+        root,
+        state,
+        keeper,
+    }
+}
+
+async fn serve() -> Served {
+    let Prepared {
+        root,
+        state,
+        keeper,
+    } = prepared().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let app = router(state.clone(), keeper, root.path().to_str().unwrap());
@@ -116,6 +136,21 @@ async fn call(addr: &str, method: &str, path: &str, body: &str) -> (u16, String)
 
 fn json_of(body: &str) -> Value {
     serde_json::from_str(body).unwrap_or(Value::Null)
+}
+
+async fn direct_replay(state: &Arc<AppState>, id: &str) -> (u16, String) {
+    let response = super::one(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(format!("{id}/replay")),
+        axum::http::Method::GET,
+        axum::http::Uri::from_static("/api/runs/replay"),
+    )
+    .await;
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Holds the run open, doing nothing, until it is stopped.
@@ -626,7 +661,9 @@ async fn live_memory_the_kept_list_export_and_validation() {
     let (status, _) = call(&s.addr, "GET", "/api/runs/no.pe", "").await;
     assert_eq!(status, 404);
     let (status, _) = call(&s.addr, "GET", &format!("/api/runs/{id}/replay"), "").await;
-    assert_eq!(status, 501);
+    assert_eq!(status, 200);
+    let (_, text) = call(&s.addr, "GET", &format!("/api/runs/{id}/replay"), "").await;
+    assert_eq!(json_of(&text)["source"], "record");
     let (status, text) = call(&s.addr, "POST", "/api/runs/prune", "").await;
     assert_eq!((status, json_of(&text)["kept"].as_u64()), (200, Some(1)));
     // every change went down the stream as a run frame, the end among them
@@ -645,5 +682,132 @@ async fn live_memory_the_kept_list_export_and_validation() {
     assert_eq!(
         (status, json_of(&text)["kept"].as_bool()),
         (200, Some(true))
+    );
+}
+
+fn saved_replay_run(id: &str) -> Run {
+    Run {
+        id: id.into(),
+        repo_id: "app".into(),
+        action: "ask".into(),
+        verb: "Ask".into(),
+        progress: "".into(),
+        expects_change: false,
+        chat: false,
+        harness: "claude".into(),
+        agent_settings: None,
+        note: "".into(),
+        status: RunStatus::Done,
+        started_at: 1_000,
+        steps: vec![],
+        prompt: None,
+        by: None,
+        who: None,
+        parent: None,
+        depth: None,
+        canopy_tools: false,
+        add_dirs: None,
+        equip: None,
+        unattended: false,
+        group: None,
+        priority: None,
+        fork_of: None,
+        side_of: None,
+        name: None,
+        name_by: None,
+        workspace: None,
+        also_in: None,
+        flow_step: None,
+        branch: None,
+        session: None,
+        proposal: None,
+        proposal_state: None,
+        todos: None,
+        result: None,
+        error: None,
+        ended_at: Some(2_000),
+        limited: None,
+        outcome: None,
+        stall: None,
+        away: None,
+        away_why: None,
+        kept: false,
+        held: false,
+        tasks: None,
+        next_card: None,
+    }
+}
+
+#[tokio::test]
+async fn saved_wire_replay_redacts_current_secrets_and_refuses_missing_wire() {
+    let Prepared {
+        root: _root,
+        state,
+        keeper: _keeper,
+    } = prepared().await;
+    let id = "fixture1";
+    let folder = std::path::Path::new(&state.runs.dir).join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("run.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string(&saved_replay_run(id)).unwrap()
+        ),
+    )
+    .unwrap();
+    let home = std::env::var("HOME").expect("tests need HOME for the saved secret fixture");
+    let fixture = include_str!("replay-fixture.jsonl").replace("SECRET_VALUE", &home);
+    std::fs::write(folder.join("wire.jsonl"), fixture).unwrap();
+    std::fs::write(
+        std::path::Path::new(&state.config_dir).join("secrets-applied.json"),
+        r#"{"fixture":{"HOME":"stamp"}}"#,
+    )
+    .unwrap();
+
+    let (status, text) = direct_replay(&state, id).await;
+    assert_eq!(status, 200, "{text}");
+    let replay = json_of(&text);
+    assert_eq!(replay["source"], "wire");
+    assert!(text.contains("<redacted:HOME>"), "{text}");
+    assert!(!text.contains(&home), "{text}");
+    assert_eq!(
+        replay["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["text"].as_str())
+            .collect::<Vec<_>>(),
+        vec!["hello", "the secret is <redacted:HOME>"]
+    );
+    assert_eq!(replay["steps"][2]["tool"]["title"], "echo <redacted:HOME>");
+    assert_eq!(replay["steps"][2]["tool"]["output"], "<redacted:HOME>");
+
+    std::fs::write(
+        std::path::Path::new(&state.config_dir).join("secrets-applied.json"),
+        "not json",
+    )
+    .unwrap();
+    let (status, text) = direct_replay(&state, id).await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (503, Some("current transcript secrets are unavailable"))
+    );
+
+    let missing = "fixture-missing";
+    let missing_folder = std::path::Path::new(&state.runs.dir).join(missing);
+    std::fs::create_dir_all(&missing_folder).unwrap();
+    std::fs::write(
+        missing_folder.join("run.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string(&saved_replay_run(missing)).unwrap()
+        ),
+    )
+    .unwrap();
+    let (status, text) = direct_replay(&state, missing).await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (404, Some("no wire is kept for that run"))
     );
 }

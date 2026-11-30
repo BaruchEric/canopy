@@ -1,0 +1,7 @@
+{"canopy":"start","at":1000,"harness":"claude"}
+{"canopy":"in","at":1001,"line":"{\"type\":\"user\",\"message\":{\"content\":\"First message from the user:\\nhello\"}}"}
+{"canopy":"tick","at":1100}
+{"type":"assistant","message":{"content":[{"type":"text","text":"the secret is SECRET_VALUE"}]}}
+{"canopy":"tick","at":1200}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"secret-tool","name":"Bash","input":{"command":"echo SECRET_VALUE"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"secret-tool","content":"SECRET_VALUE"}]}}

@@ -4,7 +4,7 @@
 //! stopped, while text, tool calls, plans and usage arrive as
 //! `session/update` notifications. This reducer is the pure half of the
 //! Antigravity driver (`antigravity.rs`); the live driver and a kept-wire
-//! replay (wirereplay.ts, not ported yet) can both feed it the same
+//! replay (wirereplay.rs) can both feed it the same
 //! notifications. The TypeScript's fold keeps the text steps it made and
 //! grows them in place; this one keeps each message's id and text and
 //! hands the grown text back through `FoldOut::text_set`.
