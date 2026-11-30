@@ -111,7 +111,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | Module | Lines | Status | Rust | Notes |
 |---|---:|---|---|---|
 | `access.ts` | 122 | partial | core `meta.rs` | listRemotes only |
-| `acpfold.ts` | 379 | ported | core `acpfold.rs` | text steps grow through `FoldOut::text_set` |
+| `acpfold.ts` | 379 | ported | core `acpfold.rs` | text steps grow through `FoldOut::text_set`; kept-wire replay uses the same reducer |
 | `actions.ts` | 576 | ported | core `actions.rs` | every prompt byte for byte, checked against 144 the TypeScript wrote (`actions/prompts.json`); `checkWhen` and `busyWith`; a cut through a surrogate pair prints U+FFFD |
 | `activity.ts` | 811 | not started |  |  |
 | `agent.ts` | 66 | partial | core `agent.rs` | `normalizeAgent` and `sameAgent`; no `describeAgent` or `withHarness` |
@@ -135,14 +135,14 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `cards.ts` | 67 | ported | core `cards.rs` |  |
 | `chan.ts` | 319 | not started |  |  |
 | `check.ts` | 145 | ported | core `check.rs` | `runCheck` (local, over ssh, with a stage's env, and through `StageClient` via `run_check_stage`), `checkGates`, `gatesCheck`, `gateTools`, `runGate`, `runScenario`, `ledLine`, `capped` |
-| `claudedrive.ts` | 794 | ported | core `claudedrive.rs` | no `noteCliCommands` (mentions.ts) or replay (wirereplay.ts); stderr awaited up to 1 s at exit; a reply's waiter acts before the next wire line; the `drained` option waits after each line until canopy-server's hook task has caught up |
+| `claudedrive.ts` | 794 | ported | core `claudedrive.rs` | no `noteCliCommands` (mentions.ts); stderr awaited up to 1 s at exit; a reply's waiter acts before the next wire line; the `drained` option waits after each line until canopy-server's hook task has caught up |
 | `claudefold.ts` | 276 | ported | core `claudefold.rs` | the `FoldOut` trait, which the codex and agy folds share |
 | `cli.ts` | 14 | not started |  |  |
 | `client.ts` | 57 | partial | auth `origin.rs` | isLoopback and isLoopbackHost only |
 | `clips.ts` | 504 | partial | core `clips.rs` | `CLIP_FILE_MAX`, the secret checks, `textHead`, the UTF-8 read, `sniffType`, `sizeWord`, `clipKey`, the order, the kinds, `clipLine`, `agoWord`, `isClipId`, `sourceOf`, `clipLabel`, `parseDevice`, `parseFile`, `fileName`, `mediaType`, `parseClip`, `parseClips`, `pruneClips`; not `putClip`, `takeClip`, `applyClips`, `mintClipId`, `clipText` or the swatches |
 | `codexfold.ts` | 368 | ported | core `codexfold.rs` | its cases live in codexrun.test.ts |
 | `codexrpc.ts` | 363 | ported | core `codexrpc.rs` | the JSON-RPC client both drivers use; a chunk's answers reach their waiters after its last line; `RpcOptions::drained` is awaited after each line, before the next is dispatched |
-| `codexrun.ts` | 1100 | ported | core `codexrun.rs` | the real-codex test and the replay cases left out; the `drained` option waits after each line until canopy-server's hook task has caught up (through `codexrpc.rs`) |
+| `codexrun.ts` | 1100 | ported | core `codexrun.rs` | the real-codex test left out; the `drained` option waits after each line until canopy-server's hook task has caught up (through `codexrpc.rs`) |
 | `codextrust.ts` | 80 | ported | core `codextrust.rs` |  |
 | `compose.ts` | 92 | not started |  |  |
 | `coordinator.ts` | 1104 | partial | core `coordinator.rs` | `cardCarries`, `cardCounts`, `isProjectCard`, `NO_LOADOUT`, `isGoalAnchor` |
@@ -315,7 +315,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `voicewire.ts` | 227 | not started |  |  |
 | `warm.ts` | 233 | partial | core `warm.rs` | `WARM_MAX`, `WARM_RECORD`, `isWarmName`, `worktreesProbe`, `WARM_FAILS`, `WORKTREE_DISK_MIN`, and whether a record surely holds nothing (not the full `parseWarmRecord`) |
 | `webpush.ts` | 206 | not started |  |  |
-| `wirereplay.ts` | 409 | not started |  | `GET /api/runs/<id>/replay` answers 501 past its refusals |
+| `wirereplay.ts` | 409 | ported | core `wirereplay.rs`, server `runs.rs` | saved-wire replay for Claude, Codex and ACP, prompt placement, current-secret redaction and 404/409/503 errors; fork remains `forkcut.ts` and 501 |
 | `work.ts` | 257 | partial | core `work.rs` | `WORK_STATES`, `isWorkId`, `workIdOf`, `fromWord`, `noteStamp`, `stateOf` with `WorkFacts`, `mintId`, `branchSlug`, `workBranchName`, `titleOf`, `addNote`, `handoffOf`, `exportMarkdown`; not `trailerOf` |
 | `workflow.ts` | 373 | ported | core `workflow.rs` | the whole parser, with `readOnlyTools`, `readOnlyStep`, `chained` and `unattendedRefusal` |
 | `workflows.ts` | 71 | ported | core `workflows.rs` | `readFlowModes` reads the modes file at HEAD; a read error such as EISDIR is worded differently |

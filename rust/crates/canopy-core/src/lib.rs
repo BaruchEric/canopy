@@ -116,6 +116,7 @@ pub mod understand;
 pub mod verdict;
 pub mod version;
 pub mod warm;
+pub mod wirereplay;
 pub mod work;
 pub mod workflow;
 pub mod workflows;

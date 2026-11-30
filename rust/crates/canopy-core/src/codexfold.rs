@@ -7,7 +7,7 @@
 //! warnings as notes, and a completed turn as its result. `codex_thread`
 //! takes the answer to `thread/start` and `codex_turn` starts the count for
 //! a message sent as a turn. The live driver calls these as the wire
-//! arrives; the replay of a kept wire (wirereplay.ts, not ported yet) is
+//! arrives; the replay of a kept wire (wirereplay.rs) is
 //! their other caller. Approvals, the turn limit, interrupts and the
 //! process stay in the driver. The clock is passed in.
 //!

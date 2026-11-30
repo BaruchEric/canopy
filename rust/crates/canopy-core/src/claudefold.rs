@@ -5,7 +5,7 @@
 //! shows: Claude's words and tool calls as steps, a tool's result on its
 //! call, the main thread's checklist, the model the init names and a turn's
 //! result. The live driver calls it on every message it folds; the replay
-//! of a kept wire (wirereplay.ts, not ported yet) is its other caller. The
+//! of a kept wire (wirereplay.rs) is its other caller. The
 //! home folder and the clock are passed in.
 
 use crate::actions::describe_tool;
