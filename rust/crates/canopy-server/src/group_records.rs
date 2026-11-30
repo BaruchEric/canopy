@@ -314,6 +314,31 @@ pub(crate) fn load(dir: &Path) -> io::Result<Vec<Value>> {
     Ok(groups)
 }
 
+/// Whether `landing/groups` holds any group file whose JSON JavaScript can read
+/// but serde cannot hold.
+pub(crate) fn has_unheld(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !is_group_file(name) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(entry.path()) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if matches!(jsjson::parse(&text), Err(Unheld)) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

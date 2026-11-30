@@ -399,7 +399,6 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
         );
     }
     for body in [
-        json!({"action": "ask", "note": "x", "branch": true, "times": 2}),
         json!({"action": "coordinate", "note": "x"}),
         json!({"action": "ask", "note": "x", "loadout": "docs"}),
         json!({"action": "ask", "note": "x", "branch": true, "devTask": true}),

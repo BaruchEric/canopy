@@ -380,12 +380,13 @@ impl FlowsHub {
             on_change: Box::new(move |flow| {
                 seen1.put(flow);
                 send(&ev1, json!({ "type": "flow", "flow": flow }));
-                if let Some(cap) = me_touch
-                    .get()
-                    .and_then(Weak::upgrade)
-                    .and_then(|st| st.capacity.get().cloned())
-                {
-                    cap.touch();
+                if let Some(st) = me_touch.get().and_then(Weak::upgrade) {
+                    if let Some(cap) = st.capacity.get() {
+                        cap.touch();
+                    }
+                    if let Some(repo_id) = flow.get("repoId").and_then(Value::as_str) {
+                        st.groups.recheck(repo_id);
+                    }
                 }
                 triggers.on_flow(&Value::Object(flow.clone()));
             }),

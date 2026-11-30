@@ -181,8 +181,21 @@ function onHostRequest(m: Record<string, unknown>): void {
   if (mode === "propose" && r["subtype"] === "set_permission_mode") build();
 }
 
-function onUser(): void {
+function onUser(m?: Record<string, unknown>): void {
   turns += 1;
+  if (mode === "compare") {
+    const content = ((m?.["message"] ?? {}) as Record<string, unknown>)["content"];
+    const text = typeof content === "string" ? content : "";
+    if (text.startsWith("Compare the ready branches")) {
+      const branches = [...text.matchAll(/^## (.+)$/gm)].map((x) => x[1] ?? "").filter(Boolean);
+      const ranking = process.env["FAKE_COMPARE_ORDER"] === "prompt" ? branches : [...branches].sort();
+      const why = Object.fromEntries(ranking.map((b) => [b, "This branch is sound."]));
+      result(`<<<compare\n${JSON.stringify({ ranking, why })}\n>>>\nSound work.`);
+    } else {
+      result(`done:${process.env["CANOPY_RUN"] ?? ""}`);
+    }
+    return;
+  }
   if (mode === "die") {
     process.stderr.write("boom\n");
     process.exit(3);
@@ -482,7 +495,7 @@ for await (const chunk of Bun.stdin.stream()) {
       else if (m["type"] === "control_request") steerControl(m);
       continue;
     }
-    if (m["type"] === "user") onUser();
+    if (m["type"] === "user") onUser(m);
     else if (m["type"] === "control_response") onResponse(m);
     else if (m["type"] === "control_request") onHostRequest(m);
   }

@@ -83,8 +83,11 @@ pub struct AppState {
     /// the landing queue (`landing.rs`), which keeps its records where
     /// `not_kept_why` finds nothing in the way
     pub landing: Arc<crate::landing::LandingHub>,
-    /// The public best-of-N records restored under the flows lock.
-    pub groups: crate::groups::Groups,
+    /// Durable best-of-N groups (`groups.rs`), kept under the flows lock.
+    pub groups: Arc<crate::groups::GroupHub>,
+    /// Wiring for `GroupHub`, exposed for integration test hooks (e.g. reviewer preflight).
+    #[cfg(test)]
+    pub group_deps: Arc<crate::groups::ServerGroupDeps>,
     /// The PR watch (`prs.rs`), keeping its records once the flows lock is held.
     pub prs: Arc<crate::prs::PrHub>,
     /// the runner and its transcripts (`runs.rs`)
@@ -213,6 +216,9 @@ impl AppState {
             me.clone(),
         );
         let prs = crate::prs::new_hub(&s.config_dir, s.gates.evaluator, me.clone());
+        let (groups, group_deps) = crate::groups::new_hub(&s.config_dir, me.clone());
+        #[cfg(not(test))]
+        let _ = group_deps;
         let branches = crate::branches::Branches::new(me.clone(), &s.config_dir, events.clone());
         let backend = canopy_core::backends::self_name(
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
@@ -282,7 +288,9 @@ impl AppState {
             shells: std::sync::OnceLock::new(),
             landing,
             prs,
-            groups: Default::default(),
+            groups,
+            #[cfg(test)]
+            group_deps,
             runs,
             flows,
             trigger_outside,
@@ -314,25 +322,31 @@ impl AppState {
                 // the trigger events waiting on both
                 self.branches.work.adopt().await;
                 let dir = self.config_dir.clone();
-                let (groups, landing) = tokio::task::spawn_blocking(move || {
-                    let groups = crate::groups::finished(&dir);
-                    let landing = crate::landing::keeps_records(&dir, groups.is_ok());
-                    (groups.ok(), landing)
+                let landing = tokio::task::spawn_blocking(move || {
+                    crate::landing::keeps_records(&dir)
                 })
                 .await
-                .unwrap_or_default();
+                .unwrap_or(false);
                 if landing {
                     self.landing.adopt_records().await;
                     // A restored branch flow may settle and open a PR during adoption.
                     self.prs.adopt_records().await;
-                } else if crate::routes::has_json(&canopy_core::pathx::join(
-                    &self.config_dir,
-                    "prs",
-                )) || crate::routes::has_json(&canopy_core::pathx::join(
-                    &self.config_dir,
-                    "landing/runs",
-                )) {
-                    self.prs.mark_unsure("landing records were not kept");
+                } else {
+                    if crate::routes::has_json(&canopy_core::pathx::join(
+                        &self.config_dir,
+                        "prs",
+                    )) || crate::routes::has_json(&canopy_core::pathx::join(
+                        &self.config_dir,
+                        "landing/runs",
+                    )) {
+                        self.prs.mark_unsure("landing records were not kept");
+                    }
+                    if crate::routes::has_json(&canopy_core::pathx::join(
+                        &self.config_dir,
+                        "landing/groups",
+                    )) {
+                        self.groups.mark_unsure();
+                    }
                 }
                 let repos = self.result.read().await.repos.clone();
                 self.flows.keep(repos).await;
@@ -342,10 +356,9 @@ impl AppState {
                     self.landing.start();
                     self.prs.finish_adopt();
                     self.prs.start();
-                }
-                self.groups.restore(groups, true);
-                if landing && let Some(frame) = self.landing.public_frame() {
-                    let _ = self.events.send(frame);
+                    self.groups.on_landing(self.landing.info());
+                    self.groups.on_prs(self.prs.info());
+                    self.groups.adopt().await;
                 }
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
@@ -353,7 +366,6 @@ impl AppState {
                 true
             }
             Ok(Ok(FlowsLock::NotOwner { holder })) => {
-                self.groups.restore(Some(Vec::new()), false);
                 if holder != 0 {
                     eprintln!(
                         "flows: canopy pid {holder} keeps the records in {dir}; flows started here are not kept across a restart"
@@ -979,18 +991,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_group_with_work_outstanding_keeps_the_landing_queue_and_pruning_off() {
+    async fn a_group_with_unheld_json_keeps_the_landing_queue_and_pruning_off() {
         let s = serve(CallersMode::Log, &[]).await;
         let dir = std::path::Path::new(&s.state.config_dir).join("landing/groups");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("g-00000001.json");
-        let record = json!({
-            "id":"g-00000001", "repoId":"app", "repoPath":"/app", "action":"ask", "note":"job",
-            "expectedMembers":1,"members":[{"origin":"a","run":"run","profile":null}],
-            "autoLand":false,"startedAt":0,"state":"dropped","keptUntil":{"a":10}
-        })
-        .to_string();
-        std::fs::write(&path, &record).unwrap();
+        let record = r#"{"id":"g-00000001","repoId":"app","repoPath":"/app","action":"ask","note":"\ud800","expectedMembers":1,"members":[{"origin":"a","run":"run","profile":null}],"autoLand":false,"startedAt":0,"state":"dropped"}"#;
+        std::fs::write(&path, record).unwrap();
         assert!(s.state.keep_flows().await);
         for path in ["/api/groups", "/api/landing"] {
             assert!(
@@ -1006,6 +1013,27 @@ mod tests {
         assert!(s.state.landing.public_frame().is_none());
         s.state.stop().await;
         assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+    }
+
+    #[tokio::test]
+    async fn a_group_with_due_cleanup_is_adopted_and_cleaned_up() {
+        let s = serve(CallersMode::Log, &[]).await;
+        let dir = std::path::Path::new(&s.state.config_dir).join("landing/groups");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("g-00000001.json");
+        let record = json!({
+            "id":"g-00000001", "repoId":"app", "repoPath":"/app", "action":"ask", "note":"job",
+            "expectedMembers":1,"members":[{"origin":"a","run":"run","profile":null}],
+            "autoLand":false,"startedAt":0,"state":"dropped","keptUntil":{"a":10}
+        })
+        .to_string();
+        std::fs::write(&path, &record).unwrap();
+        assert!(s.state.keep_flows().await);
+        s.state.groups.idle().await;
+        let res = get(&s.addr, "/api/groups", 4096).await;
+        assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+        assert!(res.contains(r#""keptUntil":{}"#), "{res}");
+        s.state.stop().await;
     }
 
     #[tokio::test]

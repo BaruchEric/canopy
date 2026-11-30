@@ -298,6 +298,7 @@ fn runlog_facts_known(s: &AppState) -> bool {
     !s.prs.unsure()
         && (s.prs.keeps() || !prs)
         && !s.landing.unsure()
+        && !s.groups.unsure()
         && (s.landing.keeping() || !landing)
 }
 
@@ -803,7 +804,33 @@ pub async fn start_run(
         return refuse(400, "a group or a coordinator takes no name");
     }
     if times > 1.0 {
-        return part_refusal("a best-of-N group");
+        let caller = caller_of(&caller);
+        let by = device_name_of(&s, b.get("client"));
+        let profiles = b.get("profiles").cloned();
+        let auto_land = b.get("autoLand") == Some(&Value::Bool(true));
+        let pr = b.get("pr") == Some(&Value::Bool(true));
+        let reviewers = (b.get("reviewers").and_then(Value::as_f64) == Some(2.0)).then_some(2);
+        return match crate::branches::start_group(
+            &s,
+            crate::branches::GroupStartArgs {
+                repo,
+                action: action.to_string(),
+                note,
+                by,
+                who: Some(by_whom(&caller)),
+                times: times as usize,
+                profiles,
+                auto_land,
+                pr,
+                priority: priority.unwrap_or_else(|| "low".into()),
+                reviewers,
+            },
+        )
+        .await
+        {
+            Ok(group) => created(canopy_core::jsjson::to_js(&group)),
+            Err(e) => e.response(),
+        };
     }
     if action == "coordinate" {
         if b.get("branch") == Some(&Value::Bool(true)) || b.get("pr") == Some(&Value::Bool(true)) {

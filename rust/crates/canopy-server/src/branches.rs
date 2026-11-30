@@ -340,6 +340,7 @@ async fn hear_one(me: &Me, c: Change) {
                 s.flows.flows.on_run(&run);
             }
             s.landing.on_run(&run).await;
+            s.groups.on_run(&run);
             s.branches.collisions.on_run(&run).await;
             s.prs.on_run(&run);
             s.triggers.on_run(&run);
@@ -850,6 +851,254 @@ pub async fn start_branch_run(
     .await
 }
 
+/// `startGroup()`: fan-out a best-of-N group in one repo, rolling back every
+/// tree, run, landing record, work item and group file if any member fails.
+pub struct GroupStartArgs {
+    pub repo: Repo,
+    pub action: String,
+    pub note: String,
+    pub by: Option<String>,
+    pub who: Option<String>,
+    pub times: usize,
+    pub profiles: Option<Value>,
+    pub auto_land: bool,
+    pub pr: bool,
+    pub priority: String,
+    pub reviewers: Option<u8>,
+}
+
+pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, StartError> {
+    let GroupStartArgs {
+        repo,
+        action,
+        note,
+        by,
+        who,
+        times,
+        profiles,
+        auto_land,
+        pr,
+        priority,
+        reviewers,
+    } = args;
+    with_branch_start(s, &repo.id, async {
+        if action == "compare" || action == "coordinate" {
+            return Err(StartError::Http(
+                400,
+                "that action does not start a branch group".into(),
+            ));
+        }
+        if repo.host.is_some() || repo.forge.is_some() {
+            return Err(StartError::Http(
+                400,
+                "branch groups run only in local checkouts".into(),
+            ));
+        }
+        if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
+            return Err(StartError::Http(
+                400,
+                "an incubator seed works in its seed, not in branch groups".into(),
+            ));
+        }
+        let spec =
+            action_spec(&action).ok_or_else(|| StartError::Http(400, "unknown action".into()))?;
+        if spec.note_required && canopy_core::pathx::js_trim(&note).is_empty() {
+            return Err(StartError::Http(
+                400,
+                "write what the agent should do first".into(),
+            ));
+        }
+        let going = branch_slots_taken(s, &repo.id).max(s.runs.runner.branch_slots_for(&repo.id));
+        if going + times > BRANCH_RUNS_PER_REPO {
+            return Err(StartError::Http(
+                409,
+                format!(
+                    "{} has {} free branch slots; this group needs {times}",
+                    repo.name,
+                    BRANCH_RUNS_PER_REPO.saturating_sub(going)
+                ),
+            ));
+        }
+        let raw = (s.config)()
+            .map(|c| c.raw)
+            .map_err(|e| StartError::Http(500, e))?;
+        if s.groups.unsure() {
+            return Err(StartError::NotPorted(
+                "a group record serde cannot hold".into(),
+            ));
+        }
+        if crate::runs::remembered_rules(&s.config_dir) {
+            return Err(StartError::NotPorted(
+                "remembered rules answering a run's prompts".into(),
+            ));
+        }
+        if let Some(what) = branch_refusal(&raw, &repo, &note, false) {
+            return Err(StartError::NotPorted(what.into()));
+        }
+        let routing = Routing::from_config(&raw);
+        let scope = AgentScope {
+            kind: "task".into(),
+            name: action.clone(),
+        };
+        let profile_list = canopy_core::group::member_profiles(profiles.as_ref(), times);
+        let mut lineup: Vec<(Option<String>, Value, String)> = Vec::with_capacity(times);
+        for (i, item) in profile_list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let profile = item.as_str().map(String::from);
+            if let Some(p) = profile.as_deref()
+                && !crate::flows::has_profile(&raw, p)
+            {
+                return Err(StartError::Http(400, format!("unknown agent profile {p}")));
+            }
+            let pick = profile.as_deref().map(|p| LaunchPick::Profile(p.to_string()));
+            let route = resolve_agent(&routing, &repo.path, "job", pick.as_ref(), Some(&scope));
+            if route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
+                return Err(StartError::NotPorted("canopy's tools for a run".into()));
+            }
+            let harness = route
+                .settings
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("claude")
+                .to_string();
+            if action == "propose" && harness != "claude" {
+                return Err(StartError::Http(
+                    400,
+                    format!(
+                        "plan, then build needs Claude Code; member {} runs {harness}",
+                        i + 1
+                    ),
+                ));
+            }
+            lineup.push((profile, route.settings, harness));
+        }
+        let mut seen_harnesses = HashSet::new();
+        for (_, _, harness) in &lineup {
+            if !seen_harnesses.insert(harness.as_str()) {
+                continue;
+            }
+            if let Some(why) = crate::flows::harness_refusal(s, &raw, harness, &repo.path) {
+                return Err(StartError::Http(400, why));
+            }
+            need_capacity(s, harness, &priority)?;
+        }
+        let group = s
+            .groups
+            .create(crate::groups::CreateGroup {
+                repo_id: repo.id.clone(),
+                repo_path: repo.path.clone(),
+                action: action.clone(),
+                note: note.clone(),
+                auto_land,
+                expected_members: times,
+                started_at: canopy_core::types::now_ms() as f64,
+                pr,
+                reviewers,
+            })
+            .await
+            .map_err(|e| StartError::Http(e.status, e.message))?;
+        let group_id = field(&group, "id");
+        let mut cut_branches: Vec<RunBranch> = Vec::new();
+        let mut items: Vec<String> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
+        let res: Result<Value, StartError> = async {
+            let mut cuts: Vec<BranchStart> = Vec::with_capacity(times);
+            for _ in 0..times {
+                let work = WorkStart::of_note(&note);
+                let item = s
+                    .branches
+                    .work
+                    .mint(&work.title, work.from, std::slice::from_ref(&repo.id))
+                    .map_err(|e| StartError::Http(500, e))?;
+                let item_id = field(&item, "id");
+                items.push(item_id.clone());
+                let mut cut = cut_branch(s, &repo, &note, false, &item_id, None).await?;
+                if let Some(b) = cut.branch.as_mut() {
+                    b.group = Some(group_id.clone());
+                    cut_branches.push(b.clone());
+                }
+                cuts.push(cut);
+            }
+            for (i, cut) in cuts.into_iter().enumerate() {
+                let (profile, agent, _) = &lineup[i];
+                let origin = cut
+                    .branch
+                    .as_ref()
+                    .map(|b| b.origin.clone())
+                    .unwrap_or_default();
+                let mut start_args =
+                    StartArgs::new(repo.clone(), &action, spec.clone(), &note, agent.clone());
+                start_args.by = by.clone();
+                start_args.branch = Some(cut);
+                start_args.extras = StartExtras {
+                    group: Some(group_id.clone()),
+                    priority: Some(priority.clone()),
+                    who: who.clone(),
+                    ..Default::default()
+                };
+                let run = s
+                    .runs
+                    .runner
+                    .start(start_args)
+                    .map_err(|e| from_run_error(e, true))?;
+                let run_id = run.id.clone();
+                runs.push(run);
+                s.branches.changes.drained().await;
+                s.groups
+                    .add_member(
+                        &group_id,
+                        crate::groups::GroupMember {
+                            run: run_id,
+                            origin,
+                            profile: profile.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(|e| StartError::Http(e.status, e.message))?;
+            }
+            Ok(s.groups.get_public(&group_id).unwrap_or(group))
+        }
+        .await;
+        match res {
+            Ok(g) => Ok(g),
+            Err(err) => {
+                // Stop every member before removing any tree. Their final state events
+                // must settle before records are forgotten, or they could resurrect one.
+                let stops: Vec<_> = runs
+                    .iter()
+                    .map(|r| s.runs.runner.stop_and_wait(&r.id))
+                    .collect();
+                futures_util::future::join_all(stops).await;
+                s.branches.changes.drained().await;
+                s.landing.idle().await;
+                for b in &cut_branches {
+                    let _ = remove_run_tree(&repo.path, &b.dir, Some(&b.name), None).await;
+                    s.landing.forget(&b.origin).await;
+                }
+                for run in &runs {
+                    let _ = s.runs.runner.dismiss(&run.id);
+                }
+                let message = err.message();
+                for id in &items {
+                    s.branches.work.close(
+                        id,
+                        "dropped",
+                        &format!("the group did not start: {message}"),
+                        "canopy",
+                    );
+                }
+                let _ = s.groups.remove(&group_id).await;
+                Err(err)
+            }
+        }
+    })
+    .await
+}
+
 /// A runner's refusal as a start's. With `branch`, the runner's own
 /// statuses (409 for full slots or a child refused, 503 away); plain ones
 /// are 400 there.
@@ -1240,9 +1489,10 @@ pub fn wire_capacity(s: &Arc<AppState>, deps: &mut crate::capacity::CapacityDeps
     }));
 }
 
-/// The landing hub's broadcast beyond its frame: the trigger engine, the
-/// work ledger, the live collisions and the capacity frame hear it.
+/// The landing hub's broadcast beyond its frame: the groups, trigger engine,
+/// the work ledger, the live collisions and the capacity frame hear it.
 pub fn landing_heard(s: &AppState, info: &Value) {
+    s.groups.on_landing(info.clone());
     let notices = canopy_core::js::list_at(info, "notices").to_vec();
     let entries = canopy_core::js::list_at(info, "entries").to_vec();
     s.triggers.on_landing(&notices, &entries);

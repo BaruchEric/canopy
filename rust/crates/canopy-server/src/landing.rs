@@ -3015,10 +3015,15 @@ impl LandingDeps for ServerDeps {
         let Some(s) = self.state() else {
             return Some(Vec::new());
         };
-        s.groups
-            .snapshot()
-            .records
-            .map(|groups| groups.as_ref().clone())
+        if s.groups.unsure() {
+            return None;
+        }
+        Some(s.groups.info())
+    }
+
+    fn group_bulk_eligible(&self, rec: &Value) -> bool {
+        self.state()
+            .is_some_and(|s| s.groups.can_bulk_land(rec))
     }
 
     fn broadcast(&self, info: Value) {
@@ -3166,7 +3171,7 @@ impl LandingDeps for ServerDeps {
 /// Why canopy-server leaves the landing records alone (and answers 501),
 /// or None where it keeps them as a Bun server alone on this config dir
 /// would. See the header.
-pub fn not_kept_why(config_dir: &str, groups_known: bool) -> Option<&'static str> {
+pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
     // the lock this server took is no lock at all: a Bun server here would
     // have taken it too
     if canopy_core::flowslock::held_elsewhere(config_dir) {
@@ -3177,8 +3182,8 @@ pub fn not_kept_why(config_dir: &str, groups_known: bool) -> Option<&'static str
             "a card's flow on a branch, which this port leaves on disk, hands its branch over",
         );
     }
-    if !groups_known {
-        return Some("best-of-N groups land and drop their members");
+    if crate::group_records::has_unheld(std::path::Path::new(&join(config_dir, "landing/groups"))) {
+        return Some("a group record holds what serde cannot read");
     }
     let prs = join(config_dir, "prs");
     if let Ok(rd) = std::fs::read_dir(&prs) {
@@ -3268,8 +3273,8 @@ pub fn new_hub(
 /// once the flows lock is taken, after the port is bound, as index.ts
 /// adopts only once the port is its own: a server that fails to bind lands
 /// nothing.
-pub fn keeps_records(config_dir: &str, groups_known: bool) -> bool {
-    match not_kept_why(config_dir, groups_known) {
+pub fn keeps_records(config_dir: &str) -> bool {
+    match not_kept_why(config_dir) {
         None => true,
         Some(why) => {
             eprintln!("canopy-server: the landing queue is left alone: {why}");
@@ -3282,7 +3287,7 @@ pub fn keeps_records(config_dir: &str, groups_known: bool) -> bool {
 /// in the way: a test's `keep_flows` without the flows.
 #[cfg(test)]
 pub async fn keep_records(hub: Arc<LandingHub>, config_dir: String) {
-    if keeps_records(&config_dir, crate::groups::finished(&config_dir).is_ok()) {
+    if keeps_records(&config_dir) {
         hub.adopt().await;
         hub.start();
     }
