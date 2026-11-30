@@ -69,6 +69,8 @@ pub struct AppState {
     pub presence: Presence,
     /// quick notes, whose reminders the trigger tick delivers
     pub notes: Arc<Notes>,
+    /// the screen layout profiles and their changed built-ins
+    pub layouts: Arc<crate::layouts::Layouts>,
     /// the trigger engine (`triggers.rs`), which keeps its events while
     /// this server holds the flows lock
     pub triggers: Arc<Triggers>,
@@ -213,6 +215,7 @@ impl AppState {
         }
         let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
+        let layouts = Arc::new(crate::layouts::Layouts::new(&s.config_dir, events.clone()));
         let result = Arc::new(RwLock::new(result));
         let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
         let trigger_outside = Arc::new(crate::triggerwork::ServerOutside::new(me.clone()));
@@ -301,6 +304,7 @@ impl AppState {
             gates: s.gates,
             presence: Presence::default(),
             notes,
+            layouts,
             triggers,
             flows_lock: std::sync::Mutex::new(None),
             incubator: RwLock::new(crate::incubator::Keeping::Starting),
@@ -673,6 +677,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::incubator::routes())
         .merge(crate::groups::routes())
         .merge(crate::landing::routes())
+        .merge(crate::layouts::routes())
         .merge(crate::notes::routes())
         .merge(crate::triggers::routes())
         .merge(crate::runs::routes())
@@ -692,6 +697,7 @@ mod tests {
     use super::*;
     use canopy_auth::rights::CallerKind;
     use canopy_auth::{CallerBook, CallerGate, CallersMode, MintOpts, OriginPolicy};
+    use axum::http::StatusCode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     struct Served {
@@ -700,6 +706,13 @@ mod tests {
         state: Arc<AppState>,
         _root: tempfile::TempDir,
         _web: tempfile::TempDir,
+    }
+
+    struct AppParts {
+        keeper: Arc<Gatekeeper>,
+        state: Arc<AppState>,
+        root: tempfile::TempDir,
+        web: tempfile::TempDir,
     }
 
     /// A server on a scratch root, page and callers book, with the gate in
@@ -715,6 +728,33 @@ mod tests {
     }
 
     async fn serve_with(mode: CallersMode, origins: &[&str], gates: Gates) -> Served {
+        let AppParts {
+            keeper,
+            state,
+            root,
+            web,
+        } = app_parts(mode, origins, gates).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let app = router(state.clone(), keeper.clone(), web.path().to_str().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        Served {
+            addr,
+            keeper,
+            state,
+            _root: root,
+            _web: web,
+        }
+    }
+
+    async fn app_parts(mode: CallersMode, origins: &[&str], gates: Gates) -> AppParts {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("a/repo/.git")).unwrap();
         let web = tempfile::tempdir().unwrap();
@@ -752,23 +792,11 @@ mod tests {
             loopback_wanted: false,
             people: Some(state.people.clone()),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let app = router(state.clone(), keeper.clone(), web.path().to_str().unwrap());
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap()
-        });
-        Served {
-            addr,
+        AppParts {
             keeper,
             state,
-            _root: root,
-            _web: web,
+            root,
+            web,
         }
     }
 
@@ -1313,6 +1341,229 @@ mod tests {
             body(&get(addr, "/api/notes", 1 << 14).await),
             json!({ "notes": [] })
         );
+    }
+
+    #[tokio::test]
+    async fn layout_routes_write_scratch_state_and_broadcast_changes() {
+        let s = app_parts(
+            CallersMode::Log,
+            &[],
+            Gates {
+                tmux: false,
+                chan: false,
+                voice: false,
+                evaluator: false,
+            },
+        )
+        .await;
+        let mut events = s.state.events.subscribe();
+        let mine = r#"{"name":"desk","device":"Studio Display","width":5120,"height":2880,"dpr":2,"layout":{"arrange":"columns","columnWidth":640}}"#;
+
+        let initial: Value = serde_json::from_str(
+            &local_layout_request(&s, "GET", "/api/layouts", "").await.1,
+        )
+        .unwrap();
+        assert_eq!(initial["profiles"].as_array().unwrap().len(), 16);
+
+        let created = local_layout_request(
+            &s,
+            "POST",
+            "/api/layouts",
+            &format!(r#"{{"profile":{mine}}}"#),
+        )
+        .await;
+        assert_eq!(created.0, StatusCode::CREATED, "{created:?}");
+        let created_body: Value = serde_json::from_str(&created.1).unwrap();
+        let id = created_body["profile"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(id.starts_with("p-") && id.len() == 14, "{id}");
+        assert_eq!(created_body["profile"]["layout"]["columnWidth"], 640);
+        let frame = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(frame["type"], "layouts");
+        assert!(frame["profiles"].as_array().unwrap().iter().any(|p| p["id"] == id));
+
+        let file = s.root.path().join("config/screen-layouts.json");
+        let expected = format!(
+            "{{\n  \"profiles\": [\n    {{\n      \"id\": \"{id}\",\n      \"name\": \"desk\",\n      \"device\": \"Studio Display\",\n      \"width\": 5120,\n      \"height\": 2880,\n      \"dpr\": 2,\n      \"layout\": {{\n        \"arrange\": \"columns\",\n        \"columnWidth\": 640\n      }}\n    }}\n  ],\n  \"presets\": {{}}\n}}\n"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+
+        let changed = local_layout_request(
+            &s,
+            "PUT",
+            &format!("/api/layouts?id={id}"),
+            r#"{"profile":{"name":"desk, left","device":"Studio Display","width":5120,"height":2880,"dpr":2,"layout":{"arrange":"tabs"}}}"#,
+        )
+        .await;
+        assert_eq!(changed.0, StatusCode::OK, "{changed:?}");
+        let changed_body: Value = serde_json::from_str(&changed.1).unwrap();
+        assert_eq!(changed_body["profile"]["name"], "desk, left");
+        let frame: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(1), events.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["type"], "layouts");
+        assert_eq!(frame["profiles"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["name"], "desk, left");
+
+        let bad = local_layout_request(
+            &s,
+            "POST",
+            "/api/layouts",
+            r#"{"profile":{"name":"","width":5120,"height":2880}}"#,
+        )
+        .await;
+        assert_eq!(bad.0, StatusCode::BAD_REQUEST, "{bad:?}");
+        assert!(bad.1.contains("a profile needs a name"), "{bad:?}");
+        let preset_delete = local_layout_request(&s, "DELETE", "/api/layouts?id=preset-1920x1080", "").await;
+        assert_eq!(preset_delete.0, StatusCode::BAD_REQUEST, "{preset_delete:?}");
+        let own_reset = local_layout_request(
+            &s,
+            "POST",
+            &format!("/api/layouts/reset?id={id}"),
+            "",
+        )
+        .await;
+        assert_eq!(own_reset.0, StatusCode::BAD_REQUEST, "{own_reset:?}");
+
+        let gone = local_layout_request(&s, "DELETE", &format!("/api/layouts?id={id}"), "").await;
+        assert_eq!(gone.0, StatusCode::OK, "{gone:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"profiles\": [],\n  \"presets\": {}\n}\n");
+    }
+
+    #[tokio::test]
+    async fn layout_routes_edit_copy_reset_and_refuse_bad_requests() {
+        let s = app_parts(
+            CallersMode::Log,
+            &[],
+            Gates {
+                tmux: false,
+                chan: false,
+                voice: false,
+                evaluator: false,
+            },
+        )
+        .await;
+        let mut events = s.state.events.subscribe();
+        let file = s.root.path().join("config/screen-layouts.json");
+        let edited = local_layout_request(
+            &s,
+            "PUT",
+            "/api/layouts?id=preset-1920x1080",
+            r#"{"profile":{"name":"full HD alt","device":"monitor","width":1920,"height":1080,"dpr":1,"layout":{"arrange":"tabs"}}}"#,
+        )
+        .await;
+        assert_eq!(edited.0, StatusCode::OK, "{edited:?}");
+        let edited_body: Value = serde_json::from_str(&edited.1).unwrap();
+        assert_eq!(edited_body["profile"]["builtin"], true);
+        assert_eq!(edited_body["profile"]["edited"], true);
+        assert_eq!(edited_body["profile"]["layout"]["arrange"], "tabs");
+        let _: Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"profiles\": [],\n  \"presets\": {\n    \"preset-1920x1080\": {\n      \"name\": \"full HD alt\",\n      \"device\": \"monitor\",\n      \"width\": 1920,\n      \"height\": 1080,\n      \"dpr\": 1,\n      \"layout\": {\n        \"arrange\": \"tabs\"\n      }\n    }\n  }\n}\n"
+        );
+
+        let reset = local_layout_request(
+            &s,
+            "POST",
+            "/api/layouts/reset?id=preset-1920x1080",
+            "",
+        )
+        .await;
+        assert_eq!(reset.0, StatusCode::OK, "{reset:?}");
+        let reset_body: Value = serde_json::from_str(&reset.1).unwrap();
+        assert_eq!(reset_body["profiles"][4]["builtin"], true);
+        assert!(reset_body["profiles"][4].get("edited").is_none());
+        let _: Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"profiles\": [],\n  \"presets\": {}\n}\n"
+        );
+
+        let copied = local_layout_request(
+            &s,
+            "POST",
+            "/api/layouts",
+            r#"{"from":"preset-1920x1080"}"#,
+        )
+        .await;
+        assert_eq!(copied.0, StatusCode::CREATED, "{copied:?}");
+        let copied_body: Value = serde_json::from_str(&copied.1).unwrap();
+        assert_eq!(copied_body["profile"]["name"], "full HD copy");
+        let copied_id = copied_body["profile"]["id"].as_str().unwrap().to_string();
+        let _: Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+
+        let bad_json = local_layout_request(&s, "POST", "/api/layouts", "{").await;
+        assert_eq!(bad_json.0, StatusCode::BAD_REQUEST, "{bad_json:?}");
+        assert!(bad_json.1.contains("the body is not JSON"), "{bad_json:?}");
+        let not_object = local_layout_request(&s, "POST", "/api/layouts", "[]").await;
+        assert_eq!(not_object.0, StatusCode::BAD_REQUEST, "{not_object:?}");
+        assert!(not_object.1.contains("the body is an object"), "{not_object:?}");
+        let unsupported = local_layout_request(&s, "PATCH", "/api/layouts", "").await;
+        assert_eq!(unsupported.0, StatusCode::NOT_FOUND, "{unsupported:?}");
+        let unsupported_reset =
+            local_layout_request(&s, "GET", "/api/layouts/reset", "").await;
+        assert_eq!(unsupported_reset.0, StatusCode::NOT_FOUND, "{unsupported_reset:?}");
+        assert!(events.try_recv().is_err());
+
+        let unknown_put = local_layout_request(
+            &s,
+            "PUT",
+            "/api/layouts?id=p-000000000000",
+            r#"{"profile":{"name":"x","width":200,"height":200}}"#,
+        )
+        .await;
+        assert_eq!(unknown_put.0, StatusCode::NOT_FOUND, "{unknown_put:?}");
+        let unknown_delete =
+            local_layout_request(&s, "DELETE", "/api/layouts?id=p-000000000000", "").await;
+        assert_eq!(unknown_delete.0, StatusCode::NOT_FOUND, "{unknown_delete:?}");
+        let unknown_reset = local_layout_request(
+            &s,
+            "POST",
+            "/api/layouts/reset?id=preset-1x1",
+            "",
+        )
+        .await;
+        assert_eq!(unknown_reset.0, StatusCode::NOT_FOUND, "{unknown_reset:?}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(&copied_id));
+    }
+
+    async fn local_layout_request(
+        s: &AppParts,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (StatusCode, String) {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tower::util::ServiceExt;
+
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", "127.0.0.1")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+        ));
+        let response = router(s.state.clone(), s.keeper.clone(), s.web.path().to_str().unwrap())
+            .oneshot(req)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
     /// The next notes frame the stream carries within `wait` of real time,
