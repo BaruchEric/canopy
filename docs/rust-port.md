@@ -210,7 +210,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `leftovers.ts` | 127 | not started |  |  |
 | `library.ts` | 252 | partial | core `library.rs`, cli `library.rs`, auth `origin.rs` | `libraryArgs`, `libraryStateDir`, `libraryCommand` and the origin gate; not the `Library` worker or `libraryCall` |
 | `libsync.ts` | 432 | partial | core `store.rs` | `LIBRARY_SYNC_MODES` only |
-| `loadout.ts` | 482 | not started |  |  |
+| `loadout.ts` | 482 | ported | `canopy-core::loadout` | parsing, defaults, cards, per-run equipment, skill overrides and provider settings; live run application remains pending |
 | `mentions.ts` | 310 | not started |  | the claude driver's `noteCliCommands` waits on it |
 | `meta.ts` | 261 | ported | core `meta.rs` |  |
 | `move.ts` | 243 | not started |  |  |

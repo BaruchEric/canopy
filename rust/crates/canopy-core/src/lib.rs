@@ -58,6 +58,7 @@ pub mod keep;
 pub mod landing;
 pub mod launch;
 pub mod library;
+pub mod loadout;
 pub mod meta;
 pub mod notes;
 pub mod pathx;
