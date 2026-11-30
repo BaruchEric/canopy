@@ -86,9 +86,11 @@ mod worktrees;
 use canopy_core::git::{StatusOptions, get_status};
 use canopy_core::gitwrite::{GitError, commit, drop_stale_copies, pull, push};
 use canopy_core::pathx::resolve;
+use canopy_core::route::{Routing, resolve_agent};
 use canopy_core::scan::{DEFAULT_IGNORE, ScanOptions, scan};
 use canopy_core::stalecopy::newest_stale;
-use canopy_core::store::load_config;
+use canopy_core::store::{load_config, load_config_value};
+use canopy_core::suggest::{SuggestOptions, suggest_message};
 use canopy_core::treelines::tree_lines;
 use canopy_core::types::now_ms;
 use canopy_core::version::{canopy_dir, read_build, version_line};
@@ -176,6 +178,10 @@ enum Plan {
         message: Option<String>,
         all: bool,
         push: bool,
+        ai: bool,
+    },
+    Suggest {
+        repo: Option<String>,
     },
     Push {
         repo: Option<String>,
@@ -376,7 +382,7 @@ fn plan(args: &[String]) -> Plan {
         // commit, push and pull read only the first word left for the repo,
         // so a --backend after it changes nothing; before it, the repo would
         // be "--backend", and that stays with the TypeScript CLI
-        Some("commit" | "push" | "pull") => {}
+        Some("commit" | "push" | "pull" | "suggest") => {}
         // another backend for any other local verb: only the TypeScript CLI
         // knows that yet
         _ if pointed.is_some() => return Plan::Delegate,
@@ -400,8 +406,7 @@ fn plan(args: &[String]) -> Plan {
                 None => opt(&mut a, "--message"),
             };
             drop_backend(&mut a);
-            // --ai asks an agent for the message, which is not ported yet
-            if ai || flagged(&a) {
+            if flagged(&a) {
                 return Plan::Delegate;
             }
             Plan::Commit {
@@ -409,8 +414,12 @@ fn plan(args: &[String]) -> Plan {
                 message,
                 all,
                 push,
+                ai,
             }
         }
+        Some("suggest") => Plan::Suggest {
+            repo: rest.first().cloned(),
+        },
         Some("push") => {
             // web push's test and list, over HTTP; a repo by either name is ./test or ./ls
             if rest
@@ -491,9 +500,23 @@ async fn commit_cmd(
     message: Option<String>,
     all: bool,
     push_after: bool,
+    ai: bool,
 ) -> Result<(), String> {
     let repo = resolve(&repo.ok_or("usage: canopy commit <repo>")?);
     let st = get_status(&repo, &StatusOptions::default()).await?;
+    let mut message = message;
+    if ai && message.as_deref().is_none_or(|m| m.is_empty()) {
+        let agent = suggest_agent(&repo)?;
+        let suggestion =
+            suggest_message(&repo, &st.files, &agent, &SuggestOptions::default()).await?;
+        let paint = render::Paint { color: use_color() };
+        println!(
+            "{} {}",
+            paint.dim(&format!("message ({}):", suggestion.source.as_str())),
+            suggestion.message
+        );
+        message = Some(suggestion.message);
+    }
     let Some(message) = message.filter(|m| !m.is_empty()) else {
         return Err("pass -m \"message\" or --ai".into());
     };
@@ -505,6 +528,26 @@ async fn commit_cmd(
     if push_after {
         println!("{}", push(&repo).await.map_err(git_err)?);
     }
+    Ok(())
+}
+
+fn suggest_agent(repo: &str) -> Result<serde_json::Value, String> {
+    let config = load_config_value().map_err(|e| e.to_string())?;
+    let routes = Routing::from_config(&config);
+    Ok(resolve_agent(&routes, repo, "suggest", None, None).settings)
+}
+
+/// canopy suggest <repo>: status first, with no changes refused, then the
+/// routed agent's message or the heuristic fallback.
+async fn suggest_cmd(repo: Option<String>) -> Result<(), String> {
+    let repo = resolve(&repo.ok_or("usage: canopy suggest <repo>")?);
+    let st = get_status(&repo, &StatusOptions::default()).await?;
+    if st.files.is_empty() {
+        return Err("no changes to describe".into());
+    }
+    let agent = suggest_agent(&repo)?;
+    let suggestion = suggest_message(&repo, &st.files, &agent, &SuggestOptions::default()).await?;
+    println!("{}", suggestion.message);
     Ok(())
 }
 
@@ -843,6 +886,8 @@ fn delegate(args: &[String]) -> ExitCode {
 fn reads_config(p: &Plan) -> bool {
     match p {
         Plan::Tree { .. } | Plan::Sources { .. } => true,
+        Plan::Suggest { .. } => true,
+        Plan::Commit { ai, .. } => *ai,
         Plan::Spec { rest, .. } => rest.first().is_none_or(|s| s == "status"),
         Plan::Http { verb, .. } => verb == "tenant" || verb == "tenants",
         _ => false,
@@ -891,7 +936,9 @@ async fn main() -> ExitCode {
             message,
             all,
             push,
-        } => finish(commit_cmd(repo, message, all, push).await),
+            ai,
+        } => finish(commit_cmd(repo, message, all, push, ai).await),
+        Plan::Suggest { repo } => finish(suggest_cmd(repo).await),
         Plan::Push { repo, drop_stale } => finish(push_cmd(repo, drop_stale).await),
         Plan::Pull { repo } => finish(pull_cmd(repo).await),
         Plan::Help { verb } => {
@@ -1369,6 +1416,7 @@ mod tests {
                 message: message.map(String::from),
                 all,
                 push,
+                ai: false,
             };
         assert_eq!(
             plan(&args(&["commit", "--all", "r", "-m", "fix it"])),
@@ -1388,7 +1436,6 @@ mod tests {
             Plan::Delegate
         );
         assert_eq!(plan(&args(&["commit"])), commit(None, None, false, false));
-        assert_eq!(plan(&args(&["commit", "r", "--ai"])), Plan::Delegate);
         assert_eq!(
             plan(&args(&["commit", "r", "-m", "-h"])),
             Plan::Help {
@@ -1404,6 +1451,23 @@ mod tests {
             plan(&args(&["commit", "r", "-m", "x", "--backend", "http://b"])),
             commit(Some("r"), Some("x"), false, false)
         );
+        assert_eq!(
+            plan(&args(&["commit", "r", "--ai"])),
+            Plan::Commit {
+                repo: Some("r".into()),
+                message: None,
+                all: false,
+                push: false,
+                ai: true,
+            }
+        );
+        assert_eq!(
+            plan(&args(&["suggest", "r"])),
+            Plan::Suggest {
+                repo: Some("r".into())
+            }
+        );
+        assert_eq!(plan(&args(&["suggest"])), Plan::Suggest { repo: None });
         assert_eq!(
             plan(&args(&["commit", "--backend", "http://b", "r"])),
             Plan::Delegate,

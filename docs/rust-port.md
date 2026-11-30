@@ -288,7 +288,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `stall.ts` | 95 | ported | core `stall.rs` |  |
 | `steer.ts` | 68 | not started |  |  |
 | `store.ts` | 698 | partial | core `store.rs`, `warm.rs`, `history.rs`, `ranger.rs` | the whole `normalize`, `loadConfig`, `loadConfigReadOnly`, `saveConfig`, `withConfig`, `slugify`, `uniqueId`, `defaultLabel`, `addSource`, `removeSource` and `providersDir`, checked byte for byte against what the TypeScript's `saveConfig` wrote (`config-shapes.json`); a config serde_json cannot hold goes to the TypeScript CLI and is never moved aside; not the other setters, `agentFor`, `launchFor` or `tasksFor` |
-| `suggest.ts` | 190 | not started |  |  |
+| `suggest.ts` | 190 | ported | core `suggest.rs` | heuristic fallback, Claude and Codex invocation parity, provider settings, scratch seeding and non-zero/empty-output fallback |
 | `sweep.ts` | 265 | partial | core `sweep.rs` | the kinds, `mayClose`, `DEFAULT_SWEEP`, `RUNS_KEEP` and `normalizeSweep`; the planner waits on the server |
 | `sweepstore.ts` | 182 | partial | core `sweepstore.rs` | `parseEquip` and `AGENT_EFFORTS` |
 | `tailchan.ts` | 427 | partial | core `term.rs` | `shellHandle` only |
@@ -395,7 +395,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `groups.ts` | 141 | ported | cli `groups.rs` |  |
 | `health.ts` | 523 | ported | cli `health.rs`, `ask.rs` | list, show, heal, watch, checks, add, rm, lint, init; `ask`, `targetsOf` and the error classes in `ask.rs` |
 | `incubator.ts` | 307 | ported | cli `incubator.rs` | new and every subcommand, pick-check included; forms go multipart through `Ask::fetch` |
-| `index.ts` | 946 | partial | cli `main.rs`, `ranger.rs`, `helper.rs`, `helperd.rs`, `library.rs`, `sources.rs`, `spec.rs`, `peers.rs` | tree, status, version, commit, push, pull, note, awake, issues, pr, prs, scenarios, sweep, kit, loadouts, groups, work, land, queue, collisions, floorplan, archify, diagnosis, understand, capacity, costs, plugins, people, clip, clips, worktrees, fr, workflow, health, run, runs, auth, tenant, coordinator, mcp, secrets, new, incubator, ranger, library, helper (its loop included), push test and ls, source (the listing, add and rm), spec (status, sync, check, drift), peers, help and `--token` run in Rust; `ui`, `open`, `launch`, `ws` and `suggest` go to the TS CLI, and so does any verb that reads a config.json serde_json cannot hold |
+| `index.ts` | 946 | partial | cli `main.rs`, `ranger.rs`, `helper.rs`, `helperd.rs`, `library.rs`, `sources.rs`, `spec.rs`, `peers.rs` | tree, status, version, commit, commit `--ai`, push, pull, note, awake, issues, pr, prs, scenarios, sweep, kit, loadouts, groups, work, land, queue, collisions, floorplan, archify, diagnosis, understand, capacity, costs, plugins, people, clip, clips, worktrees, fr, workflow, health, run, runs, auth, tenant, coordinator, mcp, secrets, new, incubator, ranger, library, helper (its loop included), push test and ls, source (the listing, add and rm), spec (status, sync, check, drift), peers, suggest, help and `--token` run in Rust; `ui`, `open`, `launch` and `ws` go to the TS CLI, and so does any verb that reads a config.json serde_json cannot hold |
 | `issues.ts` | 65 | ported | cli `issues.rs` |  |
 | `kit.ts` | 95 | ported | cli `kit.rs` |  |
 | `land.ts` | 164 | ported | cli `land.rs` | land, queue and collisions |
