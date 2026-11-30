@@ -2,8 +2,8 @@
 //! (`src/server/scenarios.ts`): where a repo's set lives, its settings in
 //! the main checkout, the copy a pass hands each line as `SCENARIO_DIR`,
 //! and the pass itself (`runScenarioSet`). The `/api/scenarios` routes
-//! (the set's files, adding and removing one, a pass on demand) are not
-//! ported, and answer 501 in the fallback.
+//! expose the same set files, mutations and on-demand pass as the Bun
+//! server; Jev-dependent passes remain explicitly gated below.
 //!
 //! A judge scenario is judged by Jev through the AI gateway in the Bun
 //! server. That client is not ported: canopy-server's judge (`ScenarioJudge`
@@ -11,20 +11,33 @@
 //! is, and says `NotPorted` where one is, which stops the pass with that
 //! reason rather than judging differently.
 
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
 use canopy_core::evidence::read_evidence;
 use canopy_core::fserr::bun_message;
+use canopy_core::gates::is_gate_name;
+use canopy_core::host::parse_locator;
 use canopy_core::js::num;
 use canopy_core::landing::tail;
-use canopy_core::pathx::join;
+use canopy_core::pathx::{join, js_cmp};
 use canopy_core::scenario::{
-    MAX_TIMEOUT, SCENARIOS_FILE, ScenarioSet, ScenarioSettings, parse_scenario_set,
-    parse_scenarios_file, score_of,
+    MAX_TIMEOUT, SCENARIOS_FILE, ScenarioSet, ScenarioSettings, parse_scenario, parse_scenario_set,
+    parse_scenarios_file, scenario_template, score_of,
 };
+use canopy_core::types::{Repo, ScanResult, now_ms};
 use canopy_core::verdict::{EvidenceFile, decide_scenario, scenario_state};
 use canopy_core::worktree::repo_key;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{RwLock, broadcast};
 
 /// what a judge reached after the set's budget is spent says
 pub const OUT_OF_TIME: &str = "the set's time ran out";
@@ -32,6 +45,9 @@ pub const OUT_OF_TIME: &str = "the set's time ran out";
 pub const NO_JUDGE_KEY: &str = "no gateway key";
 /// `JUDGE_OFF`
 pub const JUDGE_OFF: &str = "the judge is off in .canopy/scenarios.json";
+/// The stable public refusal for a configured Jev evaluator in this backend.
+pub const JUDGE_NOT_PORTED: &str = "the judge is not in the Rust port yet";
+const BAD_NAME: &str = "name must be a short name of letters, digits, dots, dashes or underscores";
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -104,9 +120,12 @@ pub fn set_dir_of(root: &str, repo_path: &str) -> String {
     join(root, &repo_key(repo_path))
 }
 
-/// `readScenarioSet()`: every `*.md` in the set folder, parsed; a missing
-/// folder is an empty set, and any other failure is Bun's words for it.
-pub async fn read_scenario_set(root: &str, repo_path: &str) -> Result<ScenarioSet, String> {
+/// Every `*.md` in the set folder with its text as written; a missing folder
+/// has none, and any other failure is Bun's words for it.
+pub async fn read_scenario_files(
+    root: &str,
+    repo_path: &str,
+) -> Result<Vec<(String, String)>, String> {
     let dir = set_dir_of(root, repo_path);
     tokio::task::spawn_blocking(move || {
         let names: Vec<String> = match std::fs::read_dir(&dir) {
@@ -114,7 +133,7 @@ pub async fn read_scenario_set(root: &str, repo_path: &str) -> Result<ScenarioSe
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ScenarioSet::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(bun_message(&e, "scandir", &dir)),
         };
         let mut files = vec![];
@@ -123,10 +142,434 @@ pub async fn read_scenario_set(root: &str, repo_path: &str) -> Result<ScenarioSe
             let bytes = std::fs::read(&path).map_err(|e| bun_message(&e, "open", &path))?;
             files.push((n, String::from_utf8_lossy(&bytes).into_owned()));
         }
-        Ok(parse_scenario_set(&files))
+        Ok(files)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// `readScenarioSet()`: every `*.md` in the set folder, parsed; a missing
+/// folder is an empty set, and any other failure is Bun's words for it.
+pub async fn read_scenario_set(root: &str, repo_path: &str) -> Result<ScenarioSet, String> {
+    Ok(parse_scenario_set(
+        &read_scenario_files(root, repo_path).await?,
+    ))
+}
+
+/// A refusal or failure produced by the scenario routes. The HTTP adapter is
+/// kept below the model and runner so the latter remain usable by the landing
+/// queue and by focused route tests.
+#[derive(Debug)]
+pub(crate) enum ScenarioFailure {
+    Status(u16, Value),
+    Internal(String),
+    NotPorted,
+}
+
+impl From<String> for ScenarioFailure {
+    fn from(error: String) -> Self {
+        Self::Internal(error)
+    }
+}
+
+/// The read-only part of the `/api/scenarios` handler. Mutations and passes
+/// are added after this route's file and repo parity is checked.
+type RunDirFn = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
+type ClockFn = dyn Fn() -> f64 + Send + Sync;
+
+pub struct ScenarioRoutes {
+    root: String,
+    repos: Arc<RwLock<ScanResult>>,
+    run_dir: Option<Arc<RunDirFn>>,
+    runner: Option<Arc<dyn ScenarioRunner>>,
+    judge: Option<Arc<dyn ScenarioJudge>>,
+    events: Option<broadcast::Sender<String>>,
+    now: Option<Arc<ClockFn>>,
+}
+
+impl ScenarioRoutes {
+    fn with_deps(
+        root: String,
+        repos: Arc<RwLock<ScanResult>>,
+        run_dir: Arc<RunDirFn>,
+        runner: Arc<dyn ScenarioRunner>,
+        judge: Option<Arc<dyn ScenarioJudge>>,
+        events: broadcast::Sender<String>,
+        now: Arc<ClockFn>,
+    ) -> Self {
+        Self {
+            root,
+            repos,
+            run_dir: Some(run_dir),
+            runner: Some(runner),
+            judge,
+            events: Some(events),
+            now: Some(now),
+        }
+    }
+
+    async fn repo_for(&self, id: Option<&str>) -> Result<Repo, ScenarioFailure> {
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            return Err(ScenarioFailure::Status(
+                400,
+                json!({"error": "repo is required"}),
+            ));
+        };
+        let repo = self
+            .repos
+            .read()
+            .await
+            .repos
+            .iter()
+            .find(|repo| repo.id == id)
+            .cloned()
+            .ok_or_else(|| ScenarioFailure::Status(404, json!({"error": "no repo by that id"})))?;
+        if parse_locator(&repo.path).host.is_some() || repo.forge.is_some() {
+            return Err(ScenarioFailure::Status(
+                400,
+                json!({"error": "scenarios run only for a repo on this backend"}),
+            ));
+        }
+        Ok(repo)
+    }
+
+    /// Handle the two GET resources. The HTTP adapter supplies the query
+    /// parameter and turns `ScenarioFailure` into an Axum response later.
+    async fn get(&self, path: &str, repo_id: Option<&str>) -> Result<Value, ScenarioFailure> {
+        let repo = self.repo_for(repo_id).await?;
+        match path {
+            "/api/scenarios" => self.list(&repo).await,
+            "/api/scenarios/names" => {
+                let set = read_scenario_set(&self.root, &repo.path).await?;
+                Ok(json!({
+                    "names": set.scenarios.iter().map(|s| json!({"name": s.name, "kind": s.kind})).collect::<Vec<_>>(),
+                    "errors": set.errors.iter().map(|(file, _)| json!({"file": file})).collect::<Vec<_>>(),
+                }))
+            }
+            _ => Err(ScenarioFailure::Status(404, json!({"error": "not found"}))),
+        }
+    }
+
+    async fn list(&self, repo: &Repo) -> Result<Value, ScenarioFailure> {
+        let files = read_scenario_files(&self.root, &repo.path).await?;
+        let set = parse_scenario_set(&files);
+        let mut sorted = files.clone();
+        sorted.sort_by(|a, b| js_cmp(&a.0, &b.0));
+        let mut text_of = HashMap::new();
+        for (file, text) in sorted {
+            if let Ok(parsed) = parse_scenario(&file, &text) {
+                text_of.entry(parsed.name).or_insert(text);
+            }
+        }
+        let scenarios = set
+            .scenarios
+            .iter()
+            .map(|scenario| {
+                let mut item = Map::new();
+                item.insert("name".into(), json!(scenario.name));
+                item.insert("kind".into(), json!(scenario.kind));
+                if let Some(run) = &scenario.run {
+                    item.insert("run".into(), json!(run));
+                }
+                item.insert(
+                    "text".into(),
+                    json!(text_of.remove(&scenario.name).unwrap_or_default()),
+                );
+                Value::Object(item)
+            })
+            .collect::<Vec<_>>();
+        let errors = set
+            .errors
+            .iter()
+            .map(|(file, error)| json!({"file": file, "error": error}))
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "dir": set_dir_of(&self.root, &repo.path),
+            "scenarios": scenarios,
+            "errors": errors,
+        }))
+    }
+
+    async fn add(
+        &self,
+        repo: &Repo,
+        body: &Map<String, Value>,
+    ) -> Result<(u16, Value), ScenarioFailure> {
+        let Some(name) = body
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| is_gate_name(n))
+        else {
+            return Err(ScenarioFailure::Status(400, json!({"error": BAD_NAME})));
+        };
+        let kind = match body.get("kind") {
+            None | Some(Value::Null) => "command",
+            Some(Value::String(kind)) if kind == "command" || kind == "judge" => kind.as_str(),
+            _ => {
+                return Err(ScenarioFailure::Status(
+                    400,
+                    json!({"error": "kind must be command or judge"}),
+                ));
+            }
+        };
+        let run = match body.get("run") {
+            None => None,
+            Some(Value::String(run)) if !run.contains(['\r', '\n']) => Some(run.as_str()),
+            _ => {
+                return Err(ScenarioFailure::Status(
+                    400,
+                    json!({"error": "run must be one line"}),
+                ));
+            }
+        };
+        let dir = set_dir_of(&self.root, &repo.path);
+        let file = join(&dir, &format!("{name}.md"));
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| ScenarioFailure::Internal(bun_message(&e, "mkdir", &dir)))?;
+        let mut handle = match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .await
+        {
+            Ok(handle) => handle,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(ScenarioFailure::Status(
+                    409,
+                    json!({"error": format!("a scenario named {name} is there already")}),
+                ));
+            }
+            Err(e) => {
+                return Err(ScenarioFailure::Internal(bun_message(&e, "open", &file)));
+            }
+        };
+        handle
+            .write_all(scenario_template(name, kind, run).as_bytes())
+            .await
+            .map_err(|e| ScenarioFailure::Internal(bun_message(&e, "write", &file)))?;
+        self.told(repo).await;
+        Ok((201, json!({"path": file})))
+    }
+
+    async fn remove(
+        &self,
+        repo: &Repo,
+        name: Option<&str>,
+    ) -> Result<(u16, Value), ScenarioFailure> {
+        let Some(name) = name.filter(|name| is_gate_name(name)) else {
+            return Err(ScenarioFailure::Status(400, json!({"error": BAD_NAME})));
+        };
+        let file = join(&set_dir_of(&self.root, &repo.path), &format!("{name}.md"));
+        match tokio::fs::remove_file(&file).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ScenarioFailure::Status(
+                    404,
+                    json!({"error": format!("no scenario named {name}")}),
+                ));
+            }
+            Err(e) => return Err(ScenarioFailure::Internal(bun_message(&e, "unlink", &file))),
+        }
+        self.told(repo).await;
+        Ok((200, json!({"ok": true})))
+    }
+
+    async fn told(&self, repo: &Repo) {
+        let Some(events) = &self.events else {
+            return;
+        };
+        let set = read_scenario_set(&self.root, &repo.path)
+            .await
+            .unwrap_or_default();
+        let frame = json!({
+            "type": "scenarios",
+            "repoId": repo.id,
+            "names": set.scenarios.iter().map(|s| json!({"name": s.name, "kind": s.kind})).collect::<Vec<_>>(),
+            "errors": set.errors.iter().map(|(file, _)| json!({"file": file})).collect::<Vec<_>>(),
+        });
+        let _ = events.send(frame.to_string());
+    }
+
+    async fn pass(
+        &self,
+        repo: &Repo,
+        run: Option<&Value>,
+    ) -> Result<(u16, Value), ScenarioFailure> {
+        let run = match run {
+            None => None,
+            Some(Value::String(run)) => Some(run.as_str()),
+            Some(_) => {
+                return Err(ScenarioFailure::Status(
+                    400,
+                    json!({"error": "run must be a branch run's id"}),
+                ));
+            }
+        };
+        let dir = if let Some(run) = run {
+            let Some(run_dir) = self.run_dir.as_ref().and_then(|f| f(run, &repo.path)) else {
+                return Err(ScenarioFailure::Status(
+                    404,
+                    json!({"error": "no branch run by that id"}),
+                ));
+            };
+            run_dir
+        } else {
+            repo.path.clone()
+        };
+        let settings = read_scenario_settings(&repo.path)
+            .await
+            .map_err(|fault| ScenarioFailure::Status(409, json!({"error": fault.error})))?;
+        let set = read_scenario_set(&self.root, &repo.path).await?;
+        let head = canopy_core::worktree::rev_of(&dir, "HEAD")
+            .await
+            .unwrap_or_default();
+        let clock: Arc<ClockFn> = self
+            .now
+            .clone()
+            .unwrap_or_else(|| Arc::new(|| now_ms() as f64));
+        let now = clock();
+        let runner = self
+            .runner
+            .as_deref()
+            .ok_or_else(|| ScenarioFailure::Internal("scenario runner is not configured".into()))?;
+        let mut on_done = |_result: &Value, _next: Option<&str>| {};
+        let result = run_scenario_set(
+            ScenarioPass {
+                dir: &dir,
+                set_dir: &set_dir_of(&self.root, &repo.path),
+                set: &set,
+                settings: &settings,
+                run: runner,
+                judge: self.judge.as_deref(),
+                evidence: None,
+                skip_judge: false,
+                head: &head,
+                now,
+                clock: &*clock,
+            },
+            &mut on_done,
+        )
+        .await;
+        match result {
+            Ok(result) => Ok((200, result)),
+            Err(error) if error == JUDGE_NOT_PORTED => Err(ScenarioFailure::NotPorted),
+            Err(error) => Err(ScenarioFailure::Internal(error)),
+        }
+    }
+
+    /// Dispatch the exact Bun route matrix. The adapter passes query values
+    /// separately so URL decoding stays URLSearchParams-compatible.
+    async fn handle(
+        &self,
+        method: &str,
+        path: &str,
+        repo_id: Option<&str>,
+        name: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Value), ScenarioFailure> {
+        if method == "GET" {
+            return Ok((200, self.get(path, repo_id).await?));
+        }
+        if method == "DELETE" {
+            let repo = self.repo_for(repo_id).await?;
+            if path != "/api/scenarios" {
+                return Err(ScenarioFailure::Status(404, json!({"error": "not found"})));
+            }
+            return self.remove(&repo, name).await;
+        }
+        if method != "POST" || (path != "/api/scenarios" && path != "/api/scenarios/run") {
+            return Err(ScenarioFailure::Status(404, json!({"error": "not found"})));
+        }
+        let body =
+            body.ok_or_else(|| ScenarioFailure::Status(400, json!({"error": "malformed body"})))?;
+        let body = match crate::routes::object_body(body) {
+            Ok(body) => body,
+            Err(crate::routes::BodyRefusal::Malformed) => {
+                return Err(ScenarioFailure::Status(
+                    400,
+                    json!({"error": "malformed body"}),
+                ));
+            }
+            Err(crate::routes::BodyRefusal::Unheld) => return Err(ScenarioFailure::NotPorted),
+        };
+        let repo_id = body.get("repo").and_then(Value::as_str);
+        let repo = self.repo_for(repo_id).await?;
+        if path == "/api/scenarios" {
+            self.add(&repo, &body).await
+        } else {
+            self.pass(&repo, body.get("run")).await
+        }
+    }
+}
+
+impl ScenarioRoutes {
+    fn from_state(state: &Arc<crate::app::AppState>) -> Self {
+        let landing = state.landing.clone();
+        let run_dir: Arc<RunDirFn> = Arc::new(move |run, repo_path| {
+            let record = landing.record(run)?;
+            if record.get("repoPath").and_then(Value::as_str) != Some(repo_path) {
+                return None;
+            }
+            record.get("dir").and_then(Value::as_str).map(str::to_owned)
+        });
+        let judge: Option<Arc<dyn ScenarioJudge>> = state
+            .gates
+            .evaluator
+            .then(|| Arc::new(crate::landing::JevNotPorted) as Arc<dyn ScenarioJudge>);
+        Self::with_deps(
+            scenarios_root(&state.config_dir),
+            state.result.clone(),
+            run_dir,
+            Arc::new(crate::landing::RunScenario),
+            judge,
+            state.events.clone(),
+            Arc::new(|| now_ms() as f64),
+        )
+    }
+}
+
+fn scenario_response(status: u16, body: Value) -> Response {
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+async fn route(
+    State(state): State<Arc<crate::app::AppState>>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let handler = ScenarioRoutes::from_state(&state);
+    let repo = crate::routes::param(&uri, "repo");
+    let name = crate::routes::param(&uri, "name");
+    let body = (method == Method::POST).then_some(body.as_ref());
+    match handler
+        .handle(
+            method.as_str(),
+            uri.path(),
+            repo.as_deref(),
+            name.as_deref(),
+            body,
+        )
+        .await
+    {
+        Ok((status, answer)) => scenario_response(status, answer),
+        Err(ScenarioFailure::Status(status, answer)) => scenario_response(status, answer),
+        Err(ScenarioFailure::Internal(error)) => scenario_response(500, json!({"error": error})),
+        Err(ScenarioFailure::NotPorted) => crate::routes::not_ported(method, uri).await,
+    }
+}
+
+pub fn routes() -> Router<Arc<crate::app::AppState>> {
+    Router::new()
+        .route("/api/scenarios", any(route))
+        .route("/api/scenarios/", any(route))
+        .route("/api/scenarios/{*rest}", any(route))
 }
 
 /// Why the settings cannot be read: the words, and whether they are
@@ -362,7 +805,7 @@ pub async fn run_scenario_set(
                     let out_of_time = (p.clock)() >= deadline;
                     match answer {
                         Err(JudgeError::NotPorted) => {
-                            return Err("the judge is not in the Rust port yet".into());
+                            return Err(JUDGE_NOT_PORTED.into());
                         }
                         Ok(a) if !out_of_time => {
                             let j = decide_scenario(&a);
@@ -404,4 +847,347 @@ pub async fn run_scenario_set(
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(gone)).await;
     out?;
     Ok(finish(&results, passed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use tempfile::tempdir;
+
+    struct PassingRunner;
+
+    impl ScenarioRunner for PassingRunner {
+        fn run<'a>(
+            &'a self,
+            _cwd: &'a str,
+            _line: &'a str,
+            _set_dir: &'a str,
+            _timeout_ms: u64,
+        ) -> Fut<'a, Result<CheckOutcome, String>> {
+            Box::pin(async {
+                Ok(CheckOutcome {
+                    exit: Some(0),
+                    output: String::new(),
+                })
+            })
+        }
+    }
+
+    struct NotPortedJudge;
+
+    impl ScenarioJudge for NotPortedJudge {
+        fn judge<'a>(&'a self, _state: &'a str) -> Fut<'a, Result<Value, JudgeError>> {
+            Box::pin(async { Err(JudgeError::NotPorted) })
+        }
+    }
+
+    fn repo(id: &str, path: &str) -> Repo {
+        Repo {
+            id: id.into(),
+            path: path.into(),
+            ..Repo::default()
+        }
+    }
+
+    fn handler(
+        root: &Path,
+        repos: Vec<Repo>,
+        judge: Option<Arc<dyn ScenarioJudge>>,
+    ) -> (ScenarioRoutes, broadcast::Receiver<String>) {
+        let result = ScanResult {
+            root: root.to_string_lossy().into_owned(),
+            sources: vec![],
+            repos,
+            scanned_at: 0,
+            backend: json!({}),
+        };
+        let result = Arc::new(RwLock::new(result));
+        let (events, receiver) = broadcast::channel(8);
+        let run_dir: Arc<RunDirFn> = Arc::new(|_, _| None);
+        let routes = ScenarioRoutes::with_deps(
+            root.to_string_lossy().into_owned(),
+            result,
+            run_dir,
+            Arc::new(PassingRunner),
+            judge,
+            events,
+            Arc::new(|| 0.0),
+        );
+        (routes, receiver)
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_list_and_names_match_the_bun_shapes() {
+        let temp = tempdir().unwrap();
+        let repo_path = temp.path().join("checkout");
+        std::fs::create_dir(&repo_path).unwrap();
+        let root = temp.path().join("config/scenarios");
+        let set_dir = set_dir_of(root.to_str().unwrap(), repo_path.to_str().unwrap());
+        write(
+            &Path::new(&set_dir).join("smoke.md"),
+            "---\nname: smoke\nkind: command\nrun: true\n---\n",
+        );
+        write(&Path::new(&set_dir).join("broken.md"), "not frontmatter\n");
+        let (routes, _) = handler(&root, vec![repo("repo", repo_path.to_str().unwrap())], None);
+
+        let list = routes.get("/api/scenarios", Some("repo")).await.unwrap();
+        assert_eq!(list["dir"], json!(set_dir));
+        assert_eq!(list["scenarios"][0]["name"], json!("smoke"));
+        assert_eq!(list["scenarios"][0]["run"], json!("true"));
+        assert_eq!(
+            list["scenarios"][0]["text"],
+            json!("---\nname: smoke\nkind: command\nrun: true\n---\n")
+        );
+        assert_eq!(list["errors"][0]["file"], json!("broken.md"));
+        assert!(
+            list["errors"][0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("broken.md")
+        );
+
+        let names = routes
+            .get("/api/scenarios/names", Some("repo"))
+            .await
+            .unwrap();
+        assert_eq!(
+            names,
+            json!({
+                "names": [{"name": "smoke", "kind": "command"}],
+                "errors": [{"file": "broken.md"}],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn repo_validation_matches_bun() {
+        let temp = tempdir().unwrap();
+        let local = temp.path().join("local");
+        std::fs::create_dir(&local).unwrap();
+        let (routes, _) = handler(
+            temp.path(),
+            vec![
+                repo("local", local.to_str().unwrap()),
+                repo("remote", "ssh://builder/worktree"),
+                Repo {
+                    forge: Some(json!({"url": "https://forge.invalid/repo"})),
+                    ..repo("forge", "/forge-only")
+                },
+            ],
+            None,
+        );
+
+        assert!(matches!(
+            routes.get("/api/scenarios", None).await,
+            Err(ScenarioFailure::Status(400, _))
+        ));
+        assert!(matches!(
+            routes.get("/api/scenarios", Some("missing")).await,
+            Err(ScenarioFailure::Status(404, _))
+        ));
+        assert!(matches!(
+            routes.get("/api/scenarios", Some("remote")).await,
+            Err(ScenarioFailure::Status(400, _))
+        ));
+        assert!(matches!(
+            routes.get("/api/scenarios", Some("forge")).await,
+            Err(ScenarioFailure::Status(400, _))
+        ));
+    }
+
+    #[tokio::test]
+    async fn add_run_remove_and_broadcast_match_the_bun_routes() {
+        let temp = tempdir().unwrap();
+        let repo_path = temp.path().join("checkout");
+        std::fs::create_dir(&repo_path).unwrap();
+        let root = temp.path().join("config/scenarios");
+        let (mut routes, mut events) =
+            handler(&root, vec![repo("repo", repo_path.to_str().unwrap())], None);
+        let body = json!({
+            "repo": "repo",
+            "name": "smoke",
+            "kind": "command",
+            "run": "true",
+        })
+        .to_string();
+
+        let (status, answer) = routes
+            .handle(
+                "POST",
+                "/api/scenarios",
+                Some("repo"),
+                None,
+                Some(body.as_bytes()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, 201);
+        let file = Path::new(&set_dir_of(
+            &root.to_string_lossy(),
+            &repo_path.to_string_lossy(),
+        ))
+        .join("smoke.md");
+        assert_eq!(answer["path"], json!(file.to_string_lossy()));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "---\nname: smoke\nkind: command\nrun: true\n---\n"
+        );
+        let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["type"], json!("scenarios"));
+        assert_eq!(event["repoId"], json!("repo"));
+        assert_eq!(
+            event["names"],
+            json!([{ "name": "smoke", "kind": "command" }])
+        );
+
+        let duplicate = routes
+            .handle(
+                "POST",
+                "/api/scenarios",
+                Some("repo"),
+                None,
+                Some(body.as_bytes()),
+            )
+            .await;
+        assert!(matches!(duplicate, Err(ScenarioFailure::Status(409, _))));
+
+        let (status, result) = routes
+            .handle(
+                "POST",
+                "/api/scenarios/run",
+                Some("repo"),
+                None,
+                Some(br#"{"repo":"repo"}"#),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(result["total"], json!(1));
+        assert_eq!(result["passed"], json!(1));
+        assert_eq!(result["results"][0]["name"], json!("smoke"));
+
+        let branch_dir = repo_path.to_string_lossy().into_owned();
+        routes.run_dir = Some(Arc::new(move |run, _| {
+            (run == "branch").then(|| branch_dir.clone())
+        }));
+        let (_, branch_result) = routes
+            .handle(
+                "POST",
+                "/api/scenarios/run",
+                Some("repo"),
+                None,
+                Some(br#"{"repo":"repo","run":"branch"}"#),
+            )
+            .await
+            .unwrap();
+        assert_eq!(branch_result["passed"], json!(1));
+
+        let deleted = routes
+            .handle(
+                "DELETE",
+                "/api/scenarios",
+                Some("repo"),
+                Some("smoke"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted, (200, json!({"ok": true})));
+        assert!(!file.exists());
+        assert!(events.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn malformed_mutations_and_unknown_runs_keep_their_statuses() {
+        let temp = tempdir().unwrap();
+        let repo_path = temp.path().join("checkout");
+        std::fs::create_dir(&repo_path).unwrap();
+        let (routes, _) = handler(
+            temp.path(),
+            vec![repo("repo", repo_path.to_str().unwrap())],
+            None,
+        );
+        let malformed = routes
+            .handle("POST", "/api/scenarios", Some("repo"), None, Some(br#"[]"#))
+            .await;
+        assert!(matches!(malformed, Err(ScenarioFailure::Status(400, _))));
+        let bad_name = routes
+            .handle(
+                "POST",
+                "/api/scenarios",
+                Some("repo"),
+                None,
+                Some(br#"{"repo":"repo","name":"no space"}"#),
+            )
+            .await;
+        assert!(matches!(bad_name, Err(ScenarioFailure::Status(400, _))));
+        let bad_run = routes
+            .handle(
+                "POST",
+                "/api/scenarios/run",
+                Some("repo"),
+                None,
+                Some(br#"{"repo":"repo","run":"missing"}"#),
+            )
+            .await;
+        assert!(matches!(bad_run, Err(ScenarioFailure::Status(404, _))));
+        let bad_delete = routes
+            .handle(
+                "DELETE",
+                "/api/scenarios",
+                Some("repo"),
+                Some("missing"),
+                None,
+            )
+            .await;
+        assert!(matches!(bad_delete, Err(ScenarioFailure::Status(404, _))));
+    }
+
+    #[tokio::test]
+    async fn judge_runs_are_explicitly_gated_and_no_key_is_publicly_stable() {
+        let temp = tempdir().unwrap();
+        let repo_path = temp.path().join("checkout");
+        std::fs::create_dir(&repo_path).unwrap();
+        let root = temp.path().join("config/scenarios");
+        let set_dir = set_dir_of(root.to_str().unwrap(), repo_path.to_str().unwrap());
+        write(
+            &Path::new(&set_dir).join("visual.md"),
+            "---\nname: visual\nkind: judge\n---\nThe screen is usable.\n",
+        );
+        let (gated, _) = handler(
+            &root,
+            vec![repo("repo", repo_path.to_str().unwrap())],
+            Some(Arc::new(NotPortedJudge)),
+        );
+        let gated_result = gated
+            .handle(
+                "POST",
+                "/api/scenarios/run",
+                Some("repo"),
+                None,
+                Some(br#"{"repo":"repo"}"#),
+            )
+            .await;
+        assert!(matches!(gated_result, Err(ScenarioFailure::NotPorted)));
+
+        let (without_key, _) =
+            handler(&root, vec![repo("repo", repo_path.to_str().unwrap())], None);
+        let (_, result) = without_key
+            .handle(
+                "POST",
+                "/api/scenarios/run",
+                Some("repo"),
+                None,
+                Some(br#"{"repo":"repo"}"#),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["results"][0]["unjudged"], json!(NO_JUDGE_KEY));
+    }
 }
