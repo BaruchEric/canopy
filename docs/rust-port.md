@@ -185,7 +185,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `going.ts` | 55 | not started |  |  |
 | `group.ts` | 238 | ported | core `group.rs` | member profiles, settling, winner selection, reviewer agreement, compare parsing and prompts, file spread and state words |
 | `guards.ts` | 121 | not started |  |  |
-| `handoff.ts` | 93 | partial | cli `transcripts.rs` | `forkLine` only |
+| `handoff.ts` | 93 | ported | core `handoff.rs`, cli `transcripts.rs` | step selection, step summary, changed-file detection, fenced handoff brief and `forkLine`; TS fixture parity in core tests, with the CLI reusing the JSON wrapper |
 | `harness.ts` | 284 | ported | core `harness.rs` | the table, models, efforts, the cross-harness checks and every argv builder (`splitArgs`, `agentArgs`, `agentArgv`, `resumeArgv`, `continueArgv`, `resumeKindArgv`, `withProviderFile`, `tomlString`) |
 | `harnessshare.ts` | 201 | partial | core `harnessshare.rs` | no `barWidths`, `cardsOf`, `harnessSlot` or `weekKey` |
 | `health.ts` | 130 | ported | core `health.rs` | the model and its types |

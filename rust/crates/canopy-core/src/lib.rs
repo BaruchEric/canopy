@@ -49,6 +49,7 @@ pub mod group;
 pub mod harness;
 pub mod harnessshare;
 pub mod health;
+pub mod handoff;
 pub mod history;
 pub mod historymerge;
 pub mod host;
