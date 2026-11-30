@@ -291,7 +291,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `steer.ts` | 68 | not started |  |  |
 | `store.ts` | 698 | partial | core `store.rs`, `warm.rs`, `history.rs`, `ranger.rs` | the whole `normalize`, `loadConfig`, `loadConfigReadOnly`, `saveConfig`, `withConfig`, `slugify`, `uniqueId`, `defaultLabel`, `addSource`, `removeSource` and `providersDir`, checked byte for byte against what the TypeScript's `saveConfig` wrote (`config-shapes.json`); a config serde_json cannot hold goes to the TypeScript CLI and is never moved aside; not the other setters, `agentFor`, `launchFor` or `tasksFor` |
 | `suggest.ts` | 190 | ported | core `suggest.rs` | heuristic fallback, Claude and Codex invocation parity, provider settings, scratch seeding and non-zero/empty-output fallback |
-| `sweep.ts` | 265 | partial | core `sweep.rs` | the kinds, `mayClose`, `DEFAULT_SWEEP`, `RUNS_KEEP` and `normalizeSweep`; the planner waits on the server |
+| `sweep.ts` | 265 | ported | core `sweep.rs` | the kinds, `mayClose`, `DEFAULT_SWEEP`, `RUNS_KEEP`, `normalizeSweep`, settings patching, comments and the pure planner; actual closes remain in `server/sweep.ts` |
 | `sweepstore.ts` | 182 | partial | core `sweepstore.rs` | `parseEquip` and `AGENT_EFFORTS` |
 | `tailchan.ts` | 427 | partial | core `term.rs` | `shellHandle` only |
 | `taskrun.ts` | 165 | not started |  | tmux tasks; a run's start does not need it |
