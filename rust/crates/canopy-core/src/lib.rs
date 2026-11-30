@@ -69,6 +69,7 @@ pub mod procs;
 pub mod prscenarios;
 pub mod ranger;
 pub mod redact;
+pub mod remember;
 pub mod remote;
 pub mod repohealth;
 pub mod retro;

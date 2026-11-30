@@ -240,7 +240,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `push.ts` | 351 | not started |  |  |
 | `ranger.ts` | 365 | partial | core `ranger.rs` | `normalizeRanger`, `rangerHandle`, `parseWake`, the defaults, `TELEGRAM_PLUGIN`; not `patchRanger`, `readWake`, the argv, the brief or `wakeLine` |
 | `redact.ts` | 121 | ported | core `redact.rs` |  |
-| `remember.ts` | 265 | not started |  |  |
+| `remember.ts` | 265 | ported | core `remember.rs` | rule matching, scopes, on-disk path containment and `remembered.json` persistence; runner and session integration remains pending |
 | `remote.ts` | 75 | ported | core `remote.rs` |  |
 | `repohealth.ts` | 203 | ported | core `repohealth.rs` | `mergeChecks` and `blockedWhy`; bad JSON is worded by serde, so a route that would show it answers 501 |
 | `retro.ts` | 374 | partial | core `retro.rs` | `parseAdvice`, `parseImprovements`, `offered`, `adviceWorkflow`; a cut that halves a surrogate pair is refused (501); fold, decide, the markdown and the retro itself wait on the server |
