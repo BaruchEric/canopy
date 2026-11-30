@@ -363,7 +363,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `registry.ts` | 233 | partial | server `gated.rs` | the answer with no broker |
 | `repohealth.ts` | 391 | partial | server `repohealth.rs` | the probes, heals and sync with the scan; `onRun` from the runner's hooks; a task's status and restart, the GitHub "own" check and the config writes are parameters with nothing wired; a saved health file is picked up after the 30-second rescan, not by a watcher |
 | `runtools.ts` | 85 | not started |  | canopy's tools for a run answer 501 |
-| `scenarios.ts` | 324 | partial | server `scenarios.rs` | the set and settings reads, `copySet`, `runScenarioSet`; not the `/api/scenarios` routes |
+| `scenarios.ts` | 324 | ported | server `scenarios.rs` | set/settings reads, `copySet`, `runScenarioSet` and `/api/scenarios` list/names/add/remove/run routes; an active gateway judge is explicitly 501 because Jev is not ported |
 | `scope.ts` | 145 | not started |  |  |
 | `secrets.ts` | 332 | partial | server `settings_reads.rs` | `GET /api/secrets` for a reader that pulls nothing (no socket, no pin with a remote, no key on a Mac) |
 | `stacks.ts` | 85 | not started |  |  |

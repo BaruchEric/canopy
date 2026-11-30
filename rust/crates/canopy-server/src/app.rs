@@ -679,6 +679,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::incubator::routes())
         .merge(crate::groups::routes())
         .merge(crate::landing::routes())
+        .merge(crate::scenarios::routes())
         .merge(crate::notes::routes())
         .merge(crate::triggers::routes())
         .merge(crate::runs::routes())
