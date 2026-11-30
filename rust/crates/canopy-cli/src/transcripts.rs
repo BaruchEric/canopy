@@ -5,8 +5,8 @@
 //! one and set its model, and prune the transcripts past their span.
 //!
 //! `RUN_ID` (runlog.ts), `runSubject` and `nameFailure` (runname.ts) are
-//! canopy-core's, shared with the server's runs; `forkLine` (handoff.ts)
-//! is still here, since nothing else in the port reads it yet.
+//! canopy-core's, shared with the server's runs; `forkLine` (handoff.ts) is
+//! re-exported from canopy-core for the CLI's JSON response shape.
 
 use crate::api::Caller;
 use crate::ask::{
@@ -16,8 +16,11 @@ use crate::jsdate::iso_string;
 use crate::out::Out;
 use crate::run::RunEnv;
 use canopy_core::diagnosis::locale_number;
+pub use canopy_core::handoff::fork_line_value as fork_line;
+#[cfg(test)]
+use canopy_core::js::num_at;
 use canopy_core::js::{
-    field, list_at, num, num_at, number_string, str_at, template, to_fixed, truthy, truthy_at,
+    field, list_at, num, number_string, str_at, template, to_fixed, truthy, truthy_at,
 };
 use canopy_core::pathx::{js_trim, pad_end, resolve_from};
 use canopy_core::treelines::ago_f;
@@ -57,25 +60,6 @@ fn side_failure(message: &str) -> String {
     } else {
         message.into()
     }
-}
-
-/// `forkLine()` in core/handoff.ts: "forked from run 3f2a at step 41, the
-/// transcript cut there and resumed".
-pub fn fork_line(f: &Value) -> String {
-    let at = field(f, "at");
-    let where_ = if truthy_at(f, "step") {
-        format!("at step {at}")
-    } else {
-        let one = num_at(f, "at") == Some(1.0);
-        format!("at its end ({at} step{})", if one { "" } else { "s" })
-    };
-    let how = match str_at(f, "how") {
-        Some("cut") => "the transcript cut there and resumed",
-        Some("whole") => "the whole session resumed, the cut said in words",
-        Some("brief") => "a brief of the steps to there",
-        _ => "undefined",
-    };
-    format!("forked from run {} {where_}, {how}", field(f, "run"))
 }
 
 /// A number field as `-` would read it: a number as it is, null as 0, and
