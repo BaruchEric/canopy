@@ -9,13 +9,13 @@ use crate::pathx::{js_cmp, js_len, locale_cmp};
 use crate::runtypes::RunEquip;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
-pub const NO_LOADOUT: &str = "none";
+pub use crate::coordinator::NO_LOADOUT;
 pub const DEFAULT_PROVIDER: &str = "default";
-pub const LAUNCH_SOURCE: &str = "launch";
+pub use crate::types::LAUNCH_SOURCE;
 pub const TREES_SOURCE: &str = "trees";
 
 pub const AGENT_LAYERS: [&str; 10] = [
@@ -801,7 +801,7 @@ fn glob_match(pattern: &str, value: &str) -> bool {
             .split('*')
             .map(regex::escape)
             .collect::<Vec<_>>()
-            .join(".*")
+            .join(&format!("{}*", crate::pathx::JS_DOT))
     );
     Regex::new(&expression).is_ok_and(|regex| regex.is_match(value))
 }
@@ -817,7 +817,7 @@ pub fn repo_keys_for(repos: &BTreeMap<String, String>, rel: &str) -> Vec<String>
             globs.push(key.clone());
         }
     }
-    globs.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| locale_cmp(a, b)));
+    globs.sort_by(|a, b| js_len(b).cmp(&js_len(a)).then_with(|| locale_cmp(a, b)));
     exact.extend(globs);
     exact
 }
@@ -1271,7 +1271,7 @@ pub fn merge_provider_settings(
 mod tests {
     use super::*;
     use crate::runtypes::RunEquip;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::BTreeMap;
 
     fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1655,6 +1655,10 @@ mod tests {
 
     #[test]
     fn repo_keys_and_defaults_keys_match_source_rules() {
+        let unicode = map(&[("界*", "x"), ("*ab", "y")]);
+        assert_eq!(repo_keys_for(&unicode, "界ab"), vec!["*ab", "界*"]);
+        assert!(!glob_match("a*b", "a\rb"));
+
         let repos = map(&[
             ("a/*", "x"),
             ("a/b", "x"),
