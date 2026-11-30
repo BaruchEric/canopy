@@ -193,7 +193,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `helper.ts` | 231 | ported | core `helper.rs` | intents and registrations as JSON in the TypeScript's key order |
 | `helperd.ts` | 267 | ported | core `helperd.rs`, cli `helperd.rs` | `helperUrl`, `helperName`, `localOpeners` and `runIntent` in core over the `Desk`; `runHelper` (the ticket, the websocket, the ping deadline, the retry) in the CLI |
 | `herdr.ts` | 248 | ported | core `herdr.rs` | `open_herdr` through the `Desk` |
-| `history.ts` | 248 | partial | core `history.rs`, server `settings_reads.rs` | `locateHistory`, `RING_DAYS`, the projects/activity overview, local-day windows and failure fallback; session reads remain unported |
+| `history.ts` | 248 | ported | core `history.rs`, server `settings_reads.rs` | `locateHistory`, `RING_DAYS`, the projects/activity overview, local-day windows and failure fallback; session listing/detail/search and the Obsidian/plain note opener, with the existing server overview cache |
 | `historymerge.ts` | 32 | ported | core `historymerge.rs` |  |
 | `host.ts` | 110 | ported | core `host.rs` |  |
 | `improvements.ts` | 94 | partial | server `work_reads.rs` | the read behind `offers()` (a file that will not read is empty); the writes wait on the server |
