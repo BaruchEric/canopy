@@ -1,25 +1,55 @@
 //! The processes under a shell's pane (`src/core/procs.ts`), for telling
 //! which agent it runs when what tmux says is not enough: a bun-installed
-//! codex runs as `node`, so only the argv under the shell tells. Linux
-//! reads `/proc`; a Mac asks `ps`. The parsers and the walk are pure and
+//! codex runs as `node`, so its pane's command and title name no harness, and
+//! only the argv of the process under the shell does. Linux reads `/proc`
+//! (canopy shares the shells container's pid namespace on the mini, so it sees
+//! their processes); a Mac asks `ps`. The parsers and the walk are pure and
 //! tested; the reads are best effort and come back empty rather than fail.
-//!
-//! Only the pid, ppid and argv are read. The comm, state, CPU time and
-//! start the TypeScript also keeps (for the ports list and the scan) are
-//! not ported yet.
 
+use crate::js::round;
+use crate::keep::agent_in;
+use crate::pathx::{js_trim, js_ws};
+use crate::shellname::is_shell_command;
+use crate::tmux::PaneInfo;
+use regex::Regex;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 
 /// One process off the table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
     pub argv: Vec<String>,
+    /// the kernel's name for it (`/proc/<pid>/stat`'s, or `ps -o comm`'s,
+    /// which on a Mac is the executable's path), when it was read
+    pub comm: Option<String>,
+    /// the one-letter state (`Z` for a zombie), on Linux
+    pub state: Option<String>,
+    /// when it started, unix ms, when it could be told
+    pub started_at: Option<i64>,
+    /// the CPU time it has used so far, user and system, in ms, when read
+    pub cpu_ms: Option<i64>,
+}
+
+/// Fields extracted from `/proc/<pid>/stat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatFields {
+    pub comm: String,
+    pub state: String,
+    pub ppid: u32,
+    /// user + system CPU time in clock ticks (fields 14 and 15 added)
+    pub cpu: Option<u64>,
+    /// start time in clock ticks after boot (field 22)
+    pub start: Option<u64>,
 }
 
 /// how many processes under a pane are looked at, at most
 pub const TREE_CAP: usize = 64;
+
+/// clock ticks a second in `/proc/<pid>/stat` (USER_HZ, 100 on every
+/// Linux canopy runs on)
+pub const CLOCK_TICKS: u64 = 100;
 
 /// The ppid out of a `/proc/<pid>/stat` line: the field after the state,
 /// which comes after the command in parens, and the command may itself hold
@@ -27,7 +57,66 @@ pub const TREE_CAP: usize = 64;
 pub fn parse_stat_ppid(stat: &str) -> Option<u32> {
     let close = stat.rfind(')')?;
     let rest = stat.get(close + 2..)?;
-    rest.split(' ').nth(1)?.parse::<u32>().ok()
+    js_trim(rest.split(' ').nth(1)?).parse::<u32>().ok()
+}
+
+/// The `/proc/<pid>/stat` fields the process table keeps: the command
+/// (in parens, and it may hold spaces and parens itself), the state letter
+/// after it, the ppid, the CPU time used in clock ticks (utime and stime,
+/// fields 14 and 15, added) and the start time in clock ticks after boot
+/// (field 22). `None` for a line that is not one.
+pub fn parse_stat(stat: &str) -> Option<StatFields> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    if close < open {
+        return None;
+    }
+    let rest: Vec<&str> = stat.get(close + 2..)?.split(' ').collect();
+    let ppid = js_trim(rest.get(1).copied()?).parse::<u32>().ok()?;
+    let parse_u64 = |i: usize| -> Option<u64> {
+        let s = js_trim(rest.get(i).copied()?);
+        if s.is_empty() {
+            return None;
+        }
+        s.parse::<u64>().ok()
+    };
+    let cpu = match (parse_u64(11), parse_u64(12)) {
+        (Some(u), Some(s)) => Some(u.saturating_add(s)),
+        _ => None,
+    };
+    let start = parse_u64(19);
+    Some(StatFields {
+        comm: stat[open + 1..close].to_string(),
+        state: rest.first().copied().unwrap_or("").to_string(),
+        ppid,
+        cpu,
+        start,
+    })
+}
+
+static BTIME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^btime[ \t]+(\d+)[ \t\r]*$").unwrap());
+
+/// The boot time out of `/proc/stat`, unix seconds: its `btime` line. A
+/// container reads the host's, which is what its processes' start ticks
+/// count from.
+pub fn parse_boot_time(text: &str) -> Option<i64> {
+    BTIME_RE
+        .captures(text)?
+        .get(1)?
+        .as_str()
+        .parse::<i64>()
+        .ok()
+}
+
+/// a stat start time as unix ms, off the boot time (with `CLOCK_TICKS`)
+pub fn tick_time(boot_secs: i64, ticks: u64) -> i64 {
+    tick_time_hz(boot_secs, ticks, CLOCK_TICKS)
+}
+
+/// a stat start time as unix ms, off the boot time with a custom `hz`
+pub fn tick_time_hz(boot_secs: i64, ticks: u64, hz: u64) -> i64 {
+    round((boot_secs as f64) * 1000.0 + ((ticks as f64) * 1000.0) / (hz as f64)) as i64
 }
 
 /// `/proc/<pid>/cmdline`: NUL-separated words, none for a kernel thread.
@@ -38,22 +127,34 @@ pub fn parse_cmdline(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// `ps -axo pid=,ppid=,args=`: one process a line, the args split on
-/// whitespace.
+static PS_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(\d+)\s+(.*)$").unwrap());
+
+/// `ps -axo pid=,ppid=,args=`: one process a line. The args are split on
+/// spaces, which is enough for the program and script words read here.
 pub fn parse_ps(text: &str) -> Vec<Proc> {
     let mut out = vec![];
     for line in text.split('\n') {
-        let mut words = line.split_whitespace();
-        let (Some(pid), Some(ppid)) = (words.next(), words.next()) else {
+        let Some(caps) = PS_LINE_RE.captures(line) else {
             continue;
         };
-        let (Ok(pid), Ok(ppid)) = (pid.parse::<u32>(), ppid.parse::<u32>()) else {
+        let (Ok(pid), Ok(ppid)) = (caps[1].parse::<u32>(), caps[2].parse::<u32>()) else {
             continue;
         };
+        let args = js_trim(&caps[3]);
+        let argv = args
+            .split(js_ws)
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect();
         out.push(Proc {
             pid,
             ppid,
-            argv: words.map(String::from).collect(),
+            argv,
+            comm: None,
+            state: None,
+            started_at: None,
+            cpu_ms: None,
         });
     }
     out
@@ -85,24 +186,58 @@ pub fn descendants(procs: &[Proc], root: u32, cap: usize) -> Vec<Proc> {
     out
 }
 
-/// Every process `/proc` shows, with its ppid and argv.
+/// Every process `/proc` shows: pid, ppid, argv, and off the same stat read
+/// its comm, state, CPU time and start (as unix ms when the boot time reads).
 pub fn linux_procs() -> Vec<Proc> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return vec![];
     };
+    let boot = std::fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|s| parse_boot_time(&s));
     dir.flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
         .filter_map(|pid| {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let ppid = parse_stat_ppid(&stat)?;
+            let f = parse_stat(&stat)?;
             let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             Some(Proc {
                 pid,
-                ppid,
+                ppid: f.ppid,
                 argv: parse_cmdline(&String::from_utf8_lossy(&cmd)),
+                comm: Some(f.comm),
+                state: Some(f.state),
+                started_at: boot.zip(f.start).map(|(b, s)| tick_time(b, s)),
+                cpu_ms: f
+                    .cpu
+                    .map(|c| ((c as f64) * 1000.0 / (CLOCK_TICKS as f64)) as i64),
             })
         })
         .collect()
+}
+
+/// A process's working folder off `/proc`, `None` when it cannot be read
+/// (another user's, or gone). Shared by the ports list and the scan.
+pub fn proc_cwd(pid: u32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// A process's environment off `/proc`, as `NAME=value` words; none when it
+/// cannot be read (another user's, or gone).
+pub fn proc_environ(pid: u32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .ok()
+        .map(|b| parse_cmdline(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default()
+}
+
+/// a process's comm off `/proc`, trimmed
+pub fn proc_comm(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| js_trim(&s).to_string())
 }
 
 fn ps_procs() -> Vec<Proc> {
@@ -132,6 +267,22 @@ pub fn process_tree(root: u32) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The agent a pane runs: what tmux says, and when that names nothing and
+/// the pane is not at a shell prompt, the argv under it.
+pub async fn pane_agent(pane: &PaneInfo) -> Option<&'static str> {
+    let quick = agent_in(&pane.command, &pane.title, &[]);
+    if quick.is_some() || is_shell_command(&pane.command) {
+        return quick;
+    }
+    let Some(pid) = pane.pid else {
+        return quick;
+    };
+    let tree = tokio::task::spawn_blocking(move || process_tree(pid))
+        .await
+        .unwrap_or_default();
+    agent_in(&pane.command, &pane.title, &tree)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +292,7 @@ mod tests {
             pid,
             ppid,
             argv: argv.iter().map(|s| s.to_string()).collect(),
+            ..Proc::default()
         }
     }
 
@@ -157,6 +309,49 @@ mod tests {
         );
         assert_eq!(parse_stat_ppid("garbage"), None);
         assert_eq!(parse_stat_ppid("5 (x) S notanumber"), None);
+    }
+
+    #[test]
+    fn a_stat_lines_comm_state_ppid_cpu_and_start_whatever_the_comm_holds() {
+        assert_eq!(
+            parse_stat("41 (claude) S 40 41 40 34816 41 4194304 0 0 0 0 0 0 0 0 20 0 12 0 360000 900000000 90000 18446744073709551615"),
+            Some(StatFields {
+                comm: "claude".into(),
+                state: "S".into(),
+                ppid: 40,
+                cpu: Some(0),
+                start: Some(360_000),
+            })
+        );
+        assert_eq!(
+            parse_stat("77 (my (odd) name) R 1 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 42 0 0"),
+            Some(StatFields {
+                comm: "my (odd) name".into(),
+                state: "R".into(),
+                ppid: 1,
+                cpu: Some(0),
+                start: Some(42),
+            })
+        );
+        assert_eq!(
+            parse_stat("9 (busy) R 1 9 9 0 -1 0 0 0 0 0 150 25 0 0 20 0 1 0 42 0 0")
+                .and_then(|s| s.cpu),
+            Some(175)
+        );
+        assert_eq!(parse_stat("5 (short) S 1 5").and_then(|s| s.start), None);
+        assert_eq!(parse_stat("5 (short) S 1 5").and_then(|s| s.cpu), None);
+        assert_eq!(parse_stat("garbage"), None);
+    }
+
+    #[test]
+    fn the_boot_time_and_a_start_in_ticks_as_unix_ms() {
+        let proc_stat = "cpu  1 2 3 4\nintr 99\nctxt 12\nbtime 1790000000\nprocesses 900\n";
+        assert_eq!(parse_boot_time(proc_stat), Some(1_790_000_000));
+        assert_eq!(parse_boot_time("cpu 1 2\n"), None);
+        assert_eq!(
+            tick_time(1_790_000_000, 360_000),
+            1_790_000_000_000 + 3_600_000
+        );
     }
 
     #[test]
@@ -225,5 +420,23 @@ mod tests {
         let me = std::process::id();
         let all = all_procs();
         assert!(all.iter().any(|p| p.pid == me && !p.argv.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn pane_agent_reads_command_and_skips_shells() {
+        let claude = PaneInfo {
+            command: "claude".into(),
+            title: "".into(),
+            fullscreen: true,
+            pid: None,
+        };
+        assert_eq!(pane_agent(&claude).await, Some("claude"));
+        let shell = PaneInfo {
+            command: "zsh".into(),
+            title: "claude".into(),
+            fullscreen: false,
+            pid: Some(std::process::id()),
+        };
+        assert_eq!(pane_agent(&shell).await, None);
     }
 }
