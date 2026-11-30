@@ -246,6 +246,8 @@ for side in bun rs; do
   git -C "$S/root/app" worktree add -q -f "$trees/fix" fix
   git -C "$S/root/app" worktree add -q --detach "$trees/scratch" main
   echo dirty >"$trees/fix/new.txt"
+  # The tree response includes this file's mtime in whole seconds.
+  touch -t 202511280900 "$trees/fix/new.txt"
   cat >"$trees/trees.json" <<JSON
 {"trees": [{"slug": "feat-x", "branch": "feat/x", "base": "main", "port": 7901, "madeAt": 1764300000000, "caches": false, "state": "ready", "sync": false},
   {"slug": "fix", "branch": "fix", "base": "main", "port": 7.5, "madeAt": 1764300000000.0, "state": "failed", "why": "setup exited 1", "stopped": "", "sync": true, "syncedTo": "$main_rev", "extra": 1},

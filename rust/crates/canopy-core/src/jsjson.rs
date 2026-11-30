@@ -91,10 +91,22 @@ pub fn to_js(v: &Value) -> Value {
 /// and an empty array or object on one line. A state file canopy writes
 /// whole (config.json, a spec record) goes through this.
 pub fn stringify_pretty(v: &Value) -> String {
-    fn write(v: &Value, depth: usize, out: &mut String) {
+    render(v, true)
+}
+
+/// Compact `JSON.stringify(v)`, with the same key order and numbers as the
+/// pretty form. Used when a saved record travels straight to an HTTP caller.
+pub fn stringify_compact(v: &Value) -> String {
+    render(v, false)
+}
+
+fn render(v: &Value, pretty: bool) -> String {
+    fn write(v: &Value, depth: usize, pretty: bool, out: &mut String) {
         let pad = |out: &mut String, d: usize| {
-            out.push('\n');
-            out.push_str(&"  ".repeat(d));
+            if pretty {
+                out.push('\n');
+                out.push_str(&"  ".repeat(d));
+            }
         };
         match v {
             Value::Null => out.push_str("null"),
@@ -112,7 +124,7 @@ pub fn stringify_pretty(v: &Value) -> String {
                         out.push(',');
                     }
                     pad(out, depth + 1);
-                    write(x, depth + 1, out);
+                    write(x, depth + 1, pretty, out);
                 }
                 pad(out, depth);
                 out.push(']');
@@ -135,8 +147,8 @@ pub fn stringify_pretty(v: &Value) -> String {
                     }
                     pad(out, depth + 1);
                     out.push_str(&serde_json::to_string(k).unwrap_or_default());
-                    out.push_str(": ");
-                    write(&m[k], depth + 1, out);
+                    out.push_str(if pretty { ": " } else { ":" });
+                    write(&m[k], depth + 1, pretty, out);
                 }
                 pad(out, depth);
                 out.push('}');
@@ -144,7 +156,7 @@ pub fn stringify_pretty(v: &Value) -> String {
         }
     }
     let mut out = String::new();
-    write(v, 0, &mut out);
+    write(v, 0, pretty, &mut out);
     out
 }
 
@@ -201,6 +213,14 @@ mod tests {
         assert_eq!(
             stringify_pretty(&v),
             "{\n  \"1\": 2,\n  \"2\": 0,\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {}\n  ],\n  \"d\": \"\\u0001\u{7f}\u{2028}\",\n  \"e\": 1e+21,\n  \"f\": 1.5e-7,\n  \"01\": 1\n}"
+        );
+        assert_eq!(
+            stringify_compact(
+                &parse(r#"{"b":1.0,"10":1e21,"2":[12345678901234567890]}"#)
+                    .unwrap()
+                    .unwrap()
+            ),
+            r#"{"2":[12345678901234567000],"10":1e+21,"b":1}"#
         );
         assert_eq!(stringify_pretty(&serde_json::json!([])), "[]");
         assert_eq!(

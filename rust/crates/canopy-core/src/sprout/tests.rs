@@ -1,7 +1,8 @@
 //! The cases of sprout.test.ts that cover what sprout.rs ports.
 
 use super::*;
-use serde_json::json;
+use crate::jsjson::Unheld;
+use serde_json::{json, Map};
 
 fn gh(owner: &str, name: &str) -> Option<GithubRepo> {
     Some(GithubRepo {
@@ -178,8 +179,8 @@ fn pick_refusal_holds_the_license_rules() {
 }
 
 #[test]
-fn phase_refusal_new_and_renovate_on_vercel_or_vercel_firebase_convex_and_mini_park_extend_never_deploys()
- {
+fn phase_refusal_new_and_renovate_on_vercel_or_vercel_firebase_convex_and_mini_park_extend_never_deploys(
+) {
     for host in ["vercel", "vercel+firebase"] {
         assert_eq!(phase_refusal(&picked("new", host, None)), None);
         assert_eq!(phase_refusal(&picked("renovate", host, Some("MIT"))), None);
@@ -458,4 +459,321 @@ fn is_seed_id_a_sprouts_seed_on_the_launch_root_not_the_making_folder_or_a_looka
     assert!(!is_seed_id("_incubatorx/coin"));
     assert!(!is_seed_id("src2:_incubator/coin"));
     assert!(is_seed_id("mini|_incubator/coin"));
+}
+
+#[test]
+fn sprout_ids_are_lowercase_sp_followed_by_twelve_hex_digits() {
+    for id in ["sp_0123456789ab", "sp_000000000000", "sp_ffffffffffff"] {
+        assert!(is_sprout_id(id), "{id}");
+    }
+    for id in [
+        "sp_0123456789a",   // eleven digits
+        "sp_0123456789abc", // thirteen digits
+        "sp_0123456789AB",  // uppercase is not accepted
+        "sprout_0123456789ab",
+        "sp_0123456789g",
+    ] {
+        assert!(!is_sprout_id(id), "{id}");
+    }
+}
+
+#[test]
+fn a_record_parser_keeps_unknown_fields_and_rejects_broken_nested_parts() {
+    let mut record = sprout(json!({
+        "root": "/root",
+        "futureField": {"kept": [true, 3]},
+        "questions": [{"question": "Who?", "header": "", "options": [{"label": "staff", "description": ""}], "multiSelect": false}],
+        "pick": {"kind": "new", "host": "vercel", "why": "w"},
+        "parks": [{"at": 2, "reason": "later"}],
+        "retro": {"for": "park", "state": "done", "at": 2, "flowsSeen": 1, "tries": 1, "advice": [{"key": "k", "lesson": "l"}]},
+        "flows": [{"workflow": "clarify", "flowId": "f1", "outcome": "done", "digest": {"status": "done", "startedAt": 1, "steps": [], "rewinds": ["opaque"]}}]
+    }));
+    assert_eq!(
+        parse_sprout_record(&record.to_string()),
+        Ok(Some(record.clone()))
+    );
+    assert_eq!(
+        parse_sprout_record("{\"id\":\"sp_0123456789ab\"}"),
+        Ok(None)
+    );
+    assert_eq!(
+        parse_sprout_record("{\"id\":\"sp_0123456789ab\",\"inputs\":[null]}"),
+        Ok(None)
+    );
+    assert_eq!(parse_sprout_record("{nope"), Ok(None));
+    assert_eq!(parse_sprout_record(r#"{"future":"\ud800"}"#), Err(Unheld));
+
+    record["status"] = json!("growing");
+    assert_eq!(parse_sprout_record(&record.to_string()), Ok(None));
+}
+
+fn full_parser_record() -> Value {
+    sprout(json!({
+        "status": "clarifying",
+        "repo": "https://github.com/a/b",
+        "inputs": [{
+            "n": 1,
+            "kind": "audio",
+            "name": "001-voice.webm",
+            "label": "voice.webm",
+            "type": "audio/webm",
+            "at": 1,
+            "via": "sheet",
+            "bytes": 3,
+            "summary": "",
+            "processed": true,
+            "note": "x"
+        }],
+        "clarified": true,
+        "questions": [{
+            "question": "Who counts?",
+            "header": "",
+            "options": [{"label": "staff", "description": ""}],
+            "multiSelect": false
+        }],
+        "questionsAt": 5,
+        "flows": [{"workflow": "clarify", "flowId": "abcd1234", "outcome": "done"}],
+        "spent": {"runs": 1, "workMs": 60_000},
+        "parked": "why",
+        "noteRev": "7",
+        "pick": {"kind": "new", "host": "vercel", "why": "w"},
+        "privateRepo": "eric/s",
+        "url": "https://s.vercel.app",
+        "shipAsked": {"repo": "eric/coins", "project": "coins"},
+        "parkedAt": 9,
+        "parks": [{"at": 9, "reason": "why"}],
+        "retro": {"for": "park", "state": "done", "at": 10, "flowsSeen": 1, "tries": 1, "advice": [{"key": "k", "lesson": "l"}]},
+        "work": {"kind": "extend", "from": "https://github.com/eric/clms.git", "base": "abc", "target": "web-apps/clms", "remote": "https://github.com/eric/clms.git", "branch": "new/s", "at": 1},
+        "branch": "https://github.com/eric/clms/tree/new/s",
+        "firebase": {"project": "p-1", "database": true, "app": "1:2:web:3"}
+    }))
+}
+
+#[test]
+fn parser_accepts_optional_work_ship_asked_and_firebase_records() {
+    let record = full_parser_record();
+    assert_eq!(
+        parse_sprout_record(&record.to_string()),
+        Ok(Some(record.clone()))
+    );
+
+    let mut partial_ship = record.clone();
+    partial_ship["shipAsked"] = json!({"repo": "eric/coins"});
+    assert_eq!(
+        parse_sprout_record(&partial_ship.to_string()),
+        Ok(Some(partial_ship))
+    );
+
+    let mut renovate = record;
+    renovate["work"] =
+        json!({"kind": "renovate", "from": "https://github.com/a/b", "base": "abc", "at": 1});
+    assert_eq!(
+        parse_sprout_record(&renovate.to_string()),
+        Ok(Some(renovate))
+    );
+}
+
+#[test]
+fn parser_rejects_named_malformed_optional_and_nested_parts() {
+    let base = full_parser_record();
+    let input = base["inputs"][0].clone();
+    let mut input_n = input.clone();
+    input_n["n"] = json!("1");
+    let mut input_kind = input.clone();
+    input_kind["kind"] = json!("video");
+    let mut input_via = input.clone();
+    input_via["via"] = json!("mail");
+    let mut input_processed = input.clone();
+    input_processed["processed"] = json!("yes");
+    let mut input_from = input;
+    input_from["from"] = json!("1");
+
+    let flow = base["flows"][0].clone();
+    let mut flow_no_id = flow.clone();
+    flow_no_id.as_object_mut().unwrap().remove("flowId");
+    let mut flow_bad_outcome = flow;
+    flow_bad_outcome["outcome"] = json!(3);
+
+    let question = base["questions"][0].clone();
+    let mut question_no_options = question.clone();
+    question_no_options
+        .as_object_mut()
+        .unwrap()
+        .remove("options");
+    let mut question_bad_options = question;
+    question_bad_options["options"] = json!(["staff"]);
+
+    let retro = base["retro"].clone();
+    let mut retro_bad_state = retro.clone();
+    retro_bad_state["state"] = json!("later");
+    let mut retro_bad_for = retro.clone();
+    retro_bad_for["for"] = json!("fun");
+    let mut retro_bad_advice = retro;
+    retro_bad_advice["advice"] = json!([{"key": 1}]);
+
+    let mut work_missing_branch = base["work"].clone();
+    work_missing_branch
+        .as_object_mut()
+        .unwrap()
+        .remove("branch");
+    let mut work_bad_kind = base["work"].clone();
+    work_bad_kind["kind"] = json!("fork");
+    let mut firebase_missing_project = base["firebase"].clone();
+    firebase_missing_project
+        .as_object_mut()
+        .unwrap()
+        .remove("project");
+    let mut pick_bad_host = base["pick"].clone();
+    pick_bad_host["host"] = json!("aws");
+
+    let cases = [
+        ("inputs null", json!({"inputs": [null]})),
+        ("input n string", json!({"inputs": [input_n]})),
+        ("input kind", json!({"inputs": [input_kind]})),
+        ("input via", json!({"inputs": [input_via]})),
+        ("input processed", json!({"inputs": [input_processed]})),
+        ("input from", json!({"inputs": [input_from]})),
+        ("flows string", json!({"flows": ["abcd1234"]})),
+        ("flow id missing", json!({"flows": [flow_no_id]})),
+        ("flow outcome number", json!({"flows": [flow_bad_outcome]})),
+        ("spent null", json!({"spent": null})),
+        ("spent work missing", json!({"spent": {"runs": 1}})),
+        ("prepared string", json!({"prepared": "true"})),
+        ("clarified number", json!({"clarified": 1})),
+        ("reclarify null", json!({"reclarify": null})),
+        ("updatedAt string", json!({"updatedAt": "now"})),
+        ("questions object", json!({"questions": {}})),
+        (
+            "question options missing",
+            json!({"questions": [question_no_options]}),
+        ),
+        (
+            "question options string",
+            json!({"questions": [question_bad_options]}),
+        ),
+        ("questionsAt string", json!({"questionsAt": "5"})),
+        ("parked number", json!({"parked": 1})),
+        ("noteRev number", json!({"noteRev": 7})),
+        ("repo boolean", json!({"repo": false})),
+        ("retro state", json!({"retro": retro_bad_state})),
+        ("retro for", json!({"retro": retro_bad_for})),
+        ("retro advice", json!({"retro": retro_bad_advice})),
+        ("parks at", json!({"parks": [{"at": "x", "reason": "why"}]})),
+        ("parkedAt string", json!({"parkedAt": "x"})),
+        ("shipAsked string", json!({"shipAsked": "eric/coins"})),
+        ("shipAsked repo number", json!({"shipAsked": {"repo": 1}})),
+        ("pick host", json!({"pick": pick_bad_host})),
+        ("url number", json!({"url": 7})),
+        ("work branch missing", json!({"work": work_missing_branch})),
+        ("work kind", json!({"work": work_bad_kind})),
+        ("branch number", json!({"branch": 3})),
+        (
+            "firebase project missing",
+            json!({"firebase": firebase_missing_project}),
+        ),
+    ];
+
+    for (name, patch) in cases {
+        let mut bad = base.clone();
+        for (key, value) in patch.as_object().expect("object patch") {
+            bad[key] = value.clone();
+        }
+        assert_eq!(parse_sprout_record(&bad.to_string()), Ok(None), "{name}");
+    }
+}
+
+#[test]
+fn inputs_index_matches_the_sprout_size_and_summary_rules() {
+    let entries = vec![
+        json!({"n": 1, "kind": "text", "name": "001-text.md", "label": "001-text.md", "type": "text/plain", "at": 1, "via": "sheet", "bytes": 2048, "summary": "a change counter", "processed": true}),
+        json!({"n": 2, "kind": "url", "name": "002-link.url", "label": "  \n  ", "type": "text/plain", "at": 1, "via": "coordinator", "bytes": 10 * 1024 * 1024, "summary": "", "note": "not transcribed: no speech model", "processed": false}),
+    ];
+    let index = inputs_index(&entries).unwrap();
+    assert!(index.contains("- [1] text 001-text.md: a change counter"));
+    assert!(index.contains("- [2] url 002-link.url: not transcribed: no speech model"));
+    assert!(index.contains("10.0 MB, from a coordinator's card"));
+    assert!(!index.contains(", ,"), "{index}");
+
+    let mut split = "a".repeat(199);
+    split.push('😀');
+    let mut bad = entries[0].clone();
+    bad["summary"] = json!(split);
+    assert_eq!(inputs_index(&[bad]), Err(Unheld));
+
+    let mut invalid_date = entries[0].clone();
+    invalid_date["at"] = json!(9_000_000_000_000_000i64);
+    assert!(inputs_index(&[invalid_date])
+        .unwrap()
+        .contains("NaN-NaN-NaN NaN:NaN"));
+
+    let mut unrepresentable_date = entries[0].clone();
+    unrepresentable_date["at"] = json!(8_000_000_000_000_000i64);
+    assert_eq!(inputs_index(&[unrepresentable_date]), Err(Unheld));
+}
+
+#[test]
+fn list_records_is_private_to_a_root_and_keeps_every_other_field() {
+    let config = tempfile::tempdir().unwrap();
+    let incubator = config.path().join("incubator");
+    std::fs::create_dir_all(&incubator).unwrap();
+    let write_record = |id: &str, root: Option<&str>, extra: Value| {
+        let folder = incubator.join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut value = sprout(extra);
+        value["id"] = json!(id);
+        if let Some(root) = root {
+            value["root"] = json!(root);
+        }
+        std::fs::write(folder.join("sprout.json"), value.to_string()).unwrap();
+    };
+    let middle = "sp_00000000000b";
+    let middle_folder = incubator.join(middle);
+    std::fs::create_dir_all(&middle_folder).unwrap();
+    let mut middle_value = sprout(json!({"future": {"v": 1}}));
+    middle_value["id"] = json!(middle);
+    let source = middle_value.as_object().unwrap().clone();
+    let mut ordered = Map::new();
+    ordered.insert("before".into(), json!(1));
+    for (key, value) in source {
+        ordered.insert(key.clone(), value);
+        if key == "slug" {
+            ordered.insert("root".into(), json!("/root"));
+        }
+    }
+    ordered.insert("after".into(), json!(2));
+    let expected_keys: Vec<String> = ordered
+        .keys()
+        .filter(|key| key.as_str() != "root")
+        .cloned()
+        .collect();
+    std::fs::write(
+        middle_folder.join("sprout.json"),
+        Value::Object(ordered).to_string(),
+    )
+    .unwrap();
+    write_record("sp_00000000000a", Some("/other"), json!({}));
+    write_record("sp_00000000000c", None, json!({}));
+    let broken = incubator.join("sp_00000000000d");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("sprout.json"), "{nope").unwrap();
+
+    let listed = list_records(config.path().to_str().unwrap(), "/root").unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|record| record["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["sp_00000000000b"]
+    );
+    assert_eq!(listed[0]["future"], json!({"v": 1}));
+    assert!(listed[0].get("root").is_none());
+    assert_eq!(
+        listed[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_keys
+    );
 }

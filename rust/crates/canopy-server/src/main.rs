@@ -32,6 +32,7 @@ mod groups;
 mod harnesses;
 mod health;
 mod healthstore;
+mod incubator;
 mod landing;
 mod notes;
 mod people;
@@ -133,7 +134,12 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::from(2);
     }
-    let root = resolve(&args.root);
+    // Bun stamps the launch root's real path on records, even when the
+    // server was launched through a symlink.
+    let root = tokio::fs::canonicalize(&args.root)
+        .await
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| resolve(&args.root));
     let config_dir = canopy_core::store::config_dir();
     let people = Arc::new(people::People::new(&config_dir));
     let login = harnesses::LoginHarnesses::new(harnesses::user_shell());

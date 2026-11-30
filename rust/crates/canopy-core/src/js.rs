@@ -90,6 +90,10 @@ pub fn to_fixed(x: f64, digits: usize) -> String {
     if !x.is_finite() {
         return js_number(x);
     }
+    // Number.prototype.toFixed uses ordinary number formatting at 10^21.
+    if x.abs() >= 1e21 {
+        return number_string(x);
+    }
     // -0 is not below zero there, so it prints unsigned
     let x = if x == 0.0 { 0.0 } else { x };
     let wide = format!("{:.*}", digits + 40, x.abs());
@@ -440,6 +444,8 @@ mod tests {
 
     #[test]
     fn to_fixed_rounds_a_tie_away_from_zero() {
+        assert_eq!(to_fixed(1e21, 1), "1e+21");
+        assert_eq!(to_fixed(-1e22, 1), "-1e+22");
         assert_eq!(to_fixed(1.0 / 3.0, 2), "0.33");
         assert_eq!(to_fixed(0.125, 2), "0.13");
         assert_eq!(to_fixed(0.625, 2), "0.63");

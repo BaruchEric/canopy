@@ -47,6 +47,13 @@ pub async fn not_ported(method: Method, uri: Uri) -> Response {
     (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
 }
 
+/// The first value of a query parameter, decoded as `URLSearchParams` does.
+pub(crate) fn param(uri: &Uri, key: &str) -> Option<String> {
+    form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.into_owned())
+}
+
 /// Why `object_body` refused a body.
 pub(crate) enum BodyRefusal {
     /// bad JSON, null or an array: the Bun server's 400 "malformed body"

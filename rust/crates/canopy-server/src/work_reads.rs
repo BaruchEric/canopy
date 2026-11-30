@@ -1,17 +1,7 @@
-//! First-load reads for the incubator, kept trees and work ledger. Their
+//! First-load reads for kept trees and work ledger. Their
 //! keepers adopt records under the flows lock and can change them as work
 //! runs. These fallback reads serve only states they can reconstruct.
 //!
-//! - `/api/incubator/advice` reads `incubator/improvements.json` as both
-//!   kinds of Bun server do (`offered` in core/retro.ts), always.
-//! - `/api/incubator` is `[]` while no sprout record is on disk. With one,
-//!   the keeper's restore requeues and pumps stages, so it is 501.
-//! - `/api/incubator/stages` says "stages off" (or "unisolated" with
-//!   `CANOPY_INCUBATOR_UNISOLATED=1`) with nothing waiting, while no stage
-//!   runner is set (`CANOPY_STAGE_SOCKET`), no sprout record is on disk and
-//!   no flows lock is held by another canopy (this server takes its own at
-//!   its start, as a Bun server in its place would). Otherwise its
-//!   fields are the runner's hello and the keeper's live queue: 501.
 //! - `/api/work` and the routes under it are the work ledger's
 //!   (`work.rs`) while it keeps the records. Otherwise `GET /api/work` is
 //!   the ledger under `work/` while no flow on a branch, trigger event or
@@ -29,8 +19,7 @@
 //! - `/api/health` is `selfcheck.rs`'s, which answers it while each of its
 //!   checks says what the Bun server's would and 501 otherwise.
 //!
-//! Every other method on these paths, and `/api/incubator/one`, answer
-//! 501. The landing queue is `landing.rs`'s.
+//! Other methods on the read-only paths answer 501. The landing queue is `landing.rs`'s.
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -43,7 +32,6 @@ use canopy_core::exec::git;
 use canopy_core::git::parse_worktree_list;
 use canopy_core::jsjson::{self, Unheld};
 use canopy_core::pathx::{basename, join, resolve};
-use canopy_core::retro::{offered, parse_improvements};
 use canopy_core::types::Repo;
 use canopy_core::work::{WORK_STATES, WorkFacts, state_of};
 use canopy_core::workstore::{read_work_items, work_dir};
@@ -57,7 +45,7 @@ use crate::app::AppState;
 use crate::routes::not_ported;
 use crate::tree::repo_key;
 
-use crate::routes::read;
+use crate::routes::{param, read};
 
 /// An answer, or None where it would not be the Bun server's (501).
 type Answer = Option<Value>;
@@ -84,28 +72,6 @@ use crate::routes::has_json;
 /// the Bun server's.
 fn lock_elsewhere(config_dir: &str) -> bool {
     canopy_core::flowslock::held_elsewhere(config_dir)
-}
-
-/// `isSproutId`: `sp_` and twelve lowercase hex digits.
-fn is_sprout_id(name: &str) -> bool {
-    name.len() == 15
-        && name.starts_with("sp_")
-        && name[3..]
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Whether `incubator/` holds a sprout's record. Any one counts, whatever
-/// root it was written for or however it reads, which can only make the
-/// route say 501 where the Bun server would have listed nothing.
-fn sprout_records(config_dir: &str) -> bool {
-    let store = join(config_dir, "incubator");
-    std::fs::read_dir(&store).is_ok_and(|d| {
-        d.flatten().any(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            is_sprout_id(&name) && Path::new(&join(&join(&store, &name), "sprout.json")).is_file()
-        })
-    })
 }
 
 /// Whether `triggers/events.json` keeps an event queued, which the trigger
@@ -185,55 +151,6 @@ fn landing_records(config_dir: &str) -> bool {
         .any(|sub| has_json(&join(&join(config_dir, "landing"), sub)))
 }
 
-/* ---------- the incubator ---------- */
-
-async fn incubator(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let dir = s.config_dir.clone();
-    let a = blocking(move || (!sprout_records(&dir)).then(|| json!([]))).await;
-    answer(a, method, uri).await
-}
-
-/// `{ ...stagesNow(), notKeeping }` on a keeper with no stage runner and no
-/// sprouts: nothing waits, no fence or login to speak of.
-fn stages_answer(config_dir: &str, socket: Option<String>, unisolated: bool) -> Answer {
-    if socket.is_some_and(|v| !v.is_empty())
-        || sprout_records(config_dir)
-        || lock_elsewhere(config_dir)
-    {
-        return None;
-    }
-    let mode = if unisolated { "unisolated" } else { "off" };
-    Some(
-        json!({ "isolated": false, "mode": mode, "waiting": null, "unfenced": null, "login": null, "notKeeping": null }),
-    )
-}
-
-async fn stages(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let dir = s.config_dir.clone();
-    let socket = std::env::var("CANOPY_STAGE_SOCKET").ok();
-    let unisolated = std::env::var("CANOPY_INCUBATOR_UNISOLATED").as_deref() == Ok("1");
-    let a = blocking(move || stages_answer(&dir, socket, unisolated)).await;
-    answer(a, method, uri).await
-}
-
-/// The improvements list's offers; a file that will not read is empty.
-fn advice_answer(config_dir: &str) -> Answer {
-    let Ok(text) = jsjson::read_text(&join(config_dir, "incubator/improvements.json")) else {
-        return Some(json!([]));
-    };
-    match parse_improvements(&text) {
-        Err(Unheld) => None,
-        Ok(None) => Some(json!([])),
-        Ok(Some(entries)) => Some(Value::Array(offered(&entries))),
-    }
-}
-
-async fn advice(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let dir = s.config_dir.clone();
-    let a = blocking(move || advice_answer(&dir)).await;
-    answer(a, method, uri).await
-}
-
 /* ---------- the PR watch ---------- */
 
 /// Whether a landing record opens a PR once it settles, which the PR watch
@@ -309,13 +226,6 @@ fn work_answer(config_dir: &str, repo: Option<String>, state: Option<String>) ->
     });
     let items: Vec<Value> = items.iter().map(jsjson::to_js).collect();
     Some(json!({ "items": items, "archived": 0 }))
-}
-
-/// The first value of a query parameter, decoded as `URLSearchParams` does.
-fn param(uri: &Uri, key: &str) -> Option<String> {
-    form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
 }
 
 pub(crate) async fn work(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
@@ -479,9 +389,6 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/incubator", read(incubator))
-        .route("/api/incubator/stages", read(stages))
-        .route("/api/incubator/advice", read(advice))
         .route("/api/work", axum::routing::any(crate::work::route))
         .route("/api/work/{*rest}", axum::routing::any(crate::work::route))
         .route("/api/trees", read(trees))
@@ -501,34 +408,6 @@ mod tests {
         let path = join(base, rel);
         std::fs::create_dir_all(canopy_core::pathx::dirname(&path)).unwrap();
         std::fs::write(path, text).unwrap();
-    }
-
-    #[test]
-    fn the_stages_say_off_until_a_runner_a_sprout_or_a_lock_makes_them_live() {
-        let (_t, c) = dir();
-        let off = stages_answer(&c, None, false).unwrap();
-        assert_eq!(
-            off.to_string(),
-            r#"{"isolated":false,"mode":"off","waiting":null,"unfenced":null,"login":null,"notKeeping":null}"#
-        );
-        assert_eq!(
-            stages_answer(&c, Some(String::new()), true).unwrap()["mode"],
-            "unisolated"
-        );
-        assert_eq!(
-            stages_answer(&c, Some("/run/stage.sock".into()), false),
-            None
-        );
-        put(&c, "flows/owner.lock", r#"{"pid":1,"token":"t"}"#);
-        assert_eq!(stages_answer(&c, None, false), None);
-        let (_u, c) = dir();
-        put(&c, "incubator/sp_0123456789ab/sprout.json", "{}");
-        assert_eq!(stages_answer(&c, None, false), None);
-        // a folder that is no sprout's is not a record
-        let (_v, c) = dir();
-        put(&c, "incubator/sp_nothex/sprout.json", "{}");
-        put(&c, "incubator/improvements.json", "{}");
-        assert!(stages_answer(&c, None, false).is_some());
     }
 
     #[test]
@@ -602,23 +481,6 @@ mod tests {
         std::fs::remove_file(join(&c, "landing/runs/r.json")).unwrap();
         put(&c, "flows/owner.lock", "{}");
         assert_eq!(work_answer(&c, None, None), None);
-    }
-
-    #[test]
-    fn advice_is_the_improvements_lists_offers_and_a_broken_file_is_none() {
-        let (_t, c) = dir();
-        assert_eq!(advice_answer(&c), Some(json!([])));
-        put(&c, "incubator/improvements.json", "{");
-        assert_eq!(advice_answer(&c), Some(json!([])));
-        put(
-            &c,
-            "incubator/improvements.json",
-            r#"{"entries":{"k":{"key":"k","lesson":"a  lesson","from":[{"id":"sp_1","title":"One","at":4}]}}}"#,
-        );
-        assert_eq!(
-            advice_answer(&c).unwrap().to_string(),
-            r#"[{"key":"k","lesson":"a lesson","count":1,"titles":["One"],"lastAt":4}]"#
-        );
     }
 
     async fn sh(dir: &str, args: &[&str]) -> String {
@@ -761,11 +623,5 @@ mod tests {
         sh(&app, &["worktree", "add", "-q", &tree, "feat"]).await;
         record(json!({}));
         assert_eq!(call(&addr, "GET", "/api/trees").await.0, 501);
-    }
-
-    #[test]
-    fn a_sprout_id_is_sp_and_twelve_lowercase_hex_digits() {
-        assert!(is_sprout_id("sp_0123456789ab"));
-        assert!(!is_sprout_id("sp_0123456789AB"));
     }
 }

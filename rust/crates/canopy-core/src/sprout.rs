@@ -4,8 +4,8 @@
 //! step, whether a project has ended, and scout's pick with its limits;
 //! and `isSeedId`, which the flow engine reads.
 //! A sprout and its review are the JSON a backend sends, read as the
-//! TypeScript reads them. The rest of sprout.ts (intake, records, the
-//! stages' rules) is not ported yet.
+//! TypeScript reads them. The rest of sprout.ts (intake and the stages'
+//! rules) is not ported yet.
 
 use crate::clips::js_slice;
 use crate::js::{ascii_ci as ci, field, list_at, num_at, str_at, template, truthy, truthy_at};
@@ -595,6 +595,10 @@ pub fn text_without_secrets(text: &str) -> String {
         .replace_all(text, |c: &regex::Captures| url_without_secret(&c[0]))
         .into_owned()
 }
+
+mod records;
+
+pub use records::{inputs_index, is_sprout_id, list_records, parse_sprout_record};
 
 #[cfg(test)]
 mod tests;

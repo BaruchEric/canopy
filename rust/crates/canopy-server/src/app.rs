@@ -74,6 +74,8 @@ pub struct AppState {
     pub triggers: Arc<Triggers>,
     /// the flows lock, while this server holds it (`keep_flows`)
     pub flows_lock: std::sync::Mutex<Option<canopy_core::flowslock::Held>>,
+    /// The incubator serves disk records read-only until it owns restoration.
+    pub incubator: RwLock<crate::incubator::Keeping>,
     /// the health hub and the capacity readings, set by `main` once the
     /// gate is built (`selfcheck.rs`, `capacity.rs`); unset, their routes
     /// answer 501. `shells` is the shell routes' own, for health's tmux check.
@@ -283,6 +285,7 @@ impl AppState {
             notes,
             triggers,
             flows_lock: std::sync::Mutex::new(None),
+            incubator: RwLock::new(crate::incubator::Keeping::Starting),
             health: std::sync::OnceLock::new(),
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
@@ -308,7 +311,7 @@ impl AppState {
         let dir = flows_dir(&self.config_dir);
         let at = dir.clone();
         let got = tokio::task::spawn_blocking(move || lock_flows(&at, booted_at())).await;
-        match got {
+        let holder = match got {
             Ok(Ok(FlowsLock::Owner(held))) => {
                 *self
                     .flows_lock
@@ -350,6 +353,15 @@ impl AppState {
                 }
                 let repos = self.result.read().await.repos.clone();
                 self.flows.keep(repos).await;
+                // Bun restores this root's projects after the flows. Until the
+                // stage keeper is ported we can serve an empty owner exactly.
+                let (dir, root) = (self.config_dir.clone(), self.root.clone());
+                let empty = tokio::task::spawn_blocking(move || {
+                    canopy_core::sprout::list_records(&dir, &root).is_ok_and(|r| r.is_empty())
+                })
+                .await
+                .unwrap_or(false);
+                *self.incubator.write().await = crate::incubator::Keeping::Owner { empty };
                 if landing {
                     self.flows.settled().await;
                     self.landing.adopt().await;
@@ -363,7 +375,7 @@ impl AppState {
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
-                true
+                return true;
             }
             Ok(Ok(FlowsLock::NotOwner { holder })) => {
                 if holder != 0 {
@@ -371,17 +383,22 @@ impl AppState {
                         "flows: canopy pid {holder} keeps the records in {dir}; flows started here are not kept across a restart"
                     );
                 }
-                false
+                holder
             }
             Ok(Err(e)) => {
                 eprintln!("flows: could not lock {dir}: {e}");
-                false
+                0
             }
             Err(e) => {
                 eprintln!("flows: could not lock {dir}: {e}");
-                false
+                0
             }
+        };
+        let mut keeping = self.incubator.write().await;
+        if *keeping == crate::incubator::Keeping::Starting {
+            *keeping = crate::incubator::Keeping::ReadOnly { holder };
         }
+        false
     }
 
     /// What a stop does to the records: the flows, the landing queue, the
@@ -629,6 +646,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(first_load())
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
+        .merge(crate::incubator::routes())
         .merge(crate::groups::routes())
         .merge(crate::landing::routes())
         .merge(crate::notes::routes())
@@ -988,6 +1006,57 @@ mod tests {
             auth.starts_with("HTTP/1.1 200") && auth.contains(r#""mode":"enforce""#),
             "{auth}"
         );
+    }
+
+    #[tokio::test]
+    async fn incubator_stays_read_only_until_a_successful_lock_takeover() {
+        let s = serve(CallersMode::Log, &[]).await;
+        let flows = std::path::Path::new(&s.state.config_dir).join("flows");
+        // A file in the directory's place makes taking the lock fail without a holder.
+        std::fs::write(&flows, "occupied").unwrap();
+        let post = || send(&s.addr, "POST", "/api/incubator", "{}");
+        assert!(
+            body(&post().await)["error"]
+                .as_str()
+                .unwrap()
+                .contains("taking its projects back")
+        );
+        assert!(!s.state.keep_flows().await);
+        std::fs::remove_file(&flows).unwrap();
+        let refused = post().await;
+        assert!(refused.starts_with("HTTP/1.1 503"));
+        assert_eq!(
+            body(&refused)["error"],
+            "this canopy is not keeping the incubator right now: it could not lock the flows folder"
+        );
+
+        let path = std::path::Path::new(&s.state.config_dir).join("incubator/sp_000000000001");
+        std::fs::create_dir_all(&path).unwrap();
+        let record = path.join("sprout.json");
+        std::fs::write(&record, r#"{"id":"sp_000000000001","title":"\ud800"}"#).unwrap();
+        // An unrepresentable record blocks a reader's list, but a malformed
+        // id is always absent and inspecting it doesn't require the list.
+        assert!(
+            get(&s.addr, "/api/incubator", 4096)
+                .await
+                .starts_with("HTTP/1.1 501")
+        );
+        assert!(
+            get(&s.addr, "/api/incubator/one?id=nope", 4096)
+                .await
+                .starts_with("HTTP/1.1 404")
+        );
+        std::fs::write(&record, "{}").unwrap();
+        assert_eq!(body(&get(&s.addr, "/api/incubator", 4096).await), json!([]));
+        // This broken record belongs to no launch root. Once the lock is
+        // ours the empty in-memory list survives later changes on disk.
+        assert!(s.state.keep_flows().await);
+        assert_eq!(body(&get(&s.addr, "/api/incubator", 4096).await), json!([]));
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "{}");
+        std::fs::write(&record, r#"{"id":"sp_000000000001","title":"\ud800"}"#).unwrap();
+        assert_eq!(body(&get(&s.addr, "/api/incubator", 4096).await), json!([]));
+        assert!(post().await.starts_with("HTTP/1.1 501"));
+        s.state.stop().await;
     }
 
     #[tokio::test]
