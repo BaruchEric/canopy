@@ -5,6 +5,8 @@
 pub mod acpfold;
 pub mod actions;
 pub mod agent;
+pub mod agentscan;
+pub mod agentstatus;
 pub mod antigravity;
 pub mod archify;
 pub mod backendid;
@@ -91,6 +93,7 @@ pub mod screenlayouts;
 pub mod secretwire;
 pub mod seed;
 pub mod seedgit;
+pub mod sessionrules;
 pub mod shellname;
 pub mod shellwords;
 pub mod sidequestion;
