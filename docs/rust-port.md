@@ -176,7 +176,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `flowstore.ts` | 250 | ported | core `flowstore.rs`, `flowslock.rs` | records checked byte for byte against `testdata/flows`; the lock (`lockFlows`, `FlowsLock`, `releaseLock`, `bootedAt`) in `flowslock.rs`, with `held_here` and `held_elsewhere` |
 | `forge.ts` | 224 | not started |  |  |
 | `forgejoissues.ts` | 85 | partial | server `triggers.rs` | `openedComment`, `fixedComment` and `landedComment`, private to the trigger hub; the calls to Forgejo are not ported |
-| `forkcut.ts` | 164 | not started |  | `POST /api/runs/fork` answers 501 |
+| `forkcut.ts` | 164 | ported | core `forkcut.rs` | transcript cuts, duplicate-step matching, Claude transcript discovery and private cut placement; the HTTP fork route remains outside this port |
 | `fr.ts` | 126 | ported | core `fr.rs` |  |
 | `gatename.ts` | 4 | not started |  |  |
 | `gates.ts` | 132 | ported | core `gates.rs` | a file that is not JSON is flagged, since JavaScriptCore's words are not copied |
