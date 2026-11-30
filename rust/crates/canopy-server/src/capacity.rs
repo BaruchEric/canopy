@@ -1201,10 +1201,17 @@ impl CapacityHub {
 /// Why the readings or the held list would not be the Bun server's here,
 /// or None: a record that could bring back a held start, or the ledger's
 /// estimate asked for with rows this port does not read.
-pub fn unknown_why(config_dir: &str, raw: &Value, landing_keeps: bool) -> Option<&'static str> {
+pub fn unknown_why(
+    config_dir: &str,
+    raw: &Value,
+    landing_keeps: bool,
+    prs_keeps: bool,
+    prs_unsure: bool,
+) -> Option<&'static str> {
     let has = |sub: &str| crate::routes::has_json(&join(config_dir, sub));
     let landing = has("landing/runs") || has("landing/queue") || has("landing/groups");
-    if has("prs") || (landing && !landing_keeps) {
+    let prs = has("prs");
+    if prs_unsure || (prs && !prs_keeps) || (landing && !landing_keeps) {
         return Some("the starts the work hubs hold are not in the Rust port yet");
     }
     let figure = canopy_core::capacity::normalize_capacity(raw.get("capacity"))
@@ -1236,7 +1243,13 @@ async fn capacity_route(
         Ok(c) => c.raw,
         Err(e) => return answer(500, json!({ "error": e })),
     };
-    if let Some(why) = unknown_why(&s.config_dir, &raw, s.landing.keeping()) {
+    if let Some(why) = unknown_why(
+        &s.config_dir,
+        &raw,
+        s.landing.keeping(),
+        s.prs.keeps(),
+        s.prs.unsure(),
+    ) {
         let words = format!("{method} {} is not in the Rust port yet: {why}", uri.path());
         return answer(501, json!({ "error": words }));
     }

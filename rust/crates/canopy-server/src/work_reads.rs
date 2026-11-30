@@ -267,11 +267,6 @@ pub(crate) fn pr_watch_idle(config_dir: &str, landing_kept: bool) -> bool {
     pr_sources_idle(config_dir, landing_kept) && !has_json(&join(config_dir, "prs"))
 }
 
-/// A branch run or its keeper may update or drop even a closed watch.
-pub(crate) fn archived_prs_idle(config_dir: &str) -> bool {
-    quiet(config_dir) && !landing_records(config_dir)
-}
-
 /* ---------- the work ledger ---------- */
 
 /// `GET /api/work?repo=&state=`'s list, where every item's facts are empty.

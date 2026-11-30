@@ -721,8 +721,8 @@ async fn the_keeper_lists_finished_watches_once_and_leaves_their_files_alone() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(get(&s, "/api/prs").await, watches);
     assert_eq!(
-        post(&s, "/api/prs/close", json!({"run":"run-1"})).await.0,
-        501
+        post(&s, "/api/prs/close", json!({"run":"run-1"})).await,
+        (200, json!({"ok":true}))
     );
     assert_eq!(
         post(&s, "/api/prs/set", json!({"run":"missing"})).await,
@@ -731,7 +731,7 @@ async fn the_keeper_lists_finished_watches_once_and_leaves_their_files_alone() {
 }
 
 #[tokio::test]
-async fn a_watch_that_needs_polling_keeps_the_whole_list_unavailable() {
+async fn the_keeper_adopts_live_and_swept_watches_and_lists_them_newest_first() {
     let s = serve_with_prs(&[
         (
             "old.json",
@@ -743,12 +743,18 @@ async fn a_watch_that_needs_polling_keeps_the_whole_list_unavailable() {
         ),
     ])
     .await;
-    assert_eq!(call(&s.addr, "GET", "/api/prs", "").await.0, 501);
+    let (status, watches) = call(&s.addr, "GET", "/api/prs", "").await;
+    assert_eq!(status, 200);
     assert_eq!(
-        post(&s, "/api/prs/rebase", json!({"run":"missing"}))
-            .await
-            .0,
-        501
+        watches,
+        json!([
+            {"id":"live","number":3,"openedAt":10,"state":{"status":"closed"},"swept":0},
+            {"id":"old","number":2,"openedAt":5,"state":{"status":"merged"}}
+        ])
+    );
+    assert_eq!(
+        post(&s, "/api/prs/rebase", json!({"run":"missing"})).await,
+        (404, json!({"error":"no PR by that id"}))
     );
     assert_eq!(
         post(&s, "/api/prs/open", json!({"run":"x","draft":null}))
@@ -756,6 +762,93 @@ async fn a_watch_that_needs_polling_keeps_the_whole_list_unavailable() {
             .0,
         400
     );
+}
+
+#[tokio::test]
+async fn run_export_names_pr_state_and_prune_holds_open_pr_runs_alone() {
+    let s = serve_with_prs(&[
+        (
+            "aaaaaaaa.json",
+            r#"{"id":"aaaaaaaa","runId":"aaaaaaaa","number":7,"openedAt":20,"state":{"status":"open"},"fixing":{"run":"cccccccc","key":"check:test"}}"#,
+        ),
+        (
+            "bbbbbbbb.json",
+            r#"{"id":"bbbbbbbb","runId":"bbbbbbbb","number":8,"openedAt":10,"state":{"status":"merged"}}"#,
+        ),
+    ])
+    .await;
+    // Seed three expired transcripts: open PR origin, its fix run, and a merged PR origin.
+    let old_end: i64 = 1_000;
+    let runs_dir = canopy_core::pathx::join(&s.config, "runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+    let mut index_lines = String::new();
+    for (id, origin) in [
+        ("aaaaaaaa", "aaaaaaaa"),
+        ("cccccccc", "aaaaaaaa"),
+        ("bbbbbbbb", "bbbbbbbb"),
+    ] {
+        let dir = canopy_core::pathx::join(&runs_dir, id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = json!({
+            "id": id,
+            "repoId": "proj",
+            "action": "ask",
+            "verb": "ask",
+            "progress": "done",
+            "expectsChange": false,
+            "chat": false,
+            "harness": "claude",
+            "note": "fix",
+            "status": "done",
+            "startedAt": old_end - 100,
+            "endedAt": old_end,
+            "steps": [],
+            "prompt": null,
+            "branch": {
+                "name": format!("run/{id}"),
+                "target": "main",
+                "base": "abc",
+                "dir": "/tmp/none",
+                "state": "ready",
+                "origin": origin,
+            }
+        });
+        std::fs::write(canopy_core::pathx::join(&dir, "run.json"), run.to_string()).unwrap();
+        let row = json!({
+            "id": id,
+            "repo": "proj",
+            "action": "ask",
+            "harness": "claude",
+            "status": "done",
+            "note": "fix",
+            "started": old_end - 100,
+            "ended": old_end,
+        });
+        index_lines.push_str(&row.to_string());
+        index_lines.push('\n');
+    }
+    std::fs::write(canopy_core::pathx::join(&runs_dir, "index.jsonl"), index_lines).unwrap();
+
+    // Export names the PR and its state.
+    let mut stream = tokio::net::TcpStream::connect(&s.addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let req = format!(
+        "GET /api/runs/aaaaaaaa/export HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        s.addr
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(reply.contains("PR #7 open"), "{reply}");
+
+    // Prune drops the expired merged PR's run and keeps the open PR's origin and fix run.
+    let (status, pruned) = post(&s, "/api/runs/prune", json!({})).await;
+    assert_eq!(status, 200, "{pruned}");
+    assert_eq!(pruned, json!({ "removed": ["bbbbbbbb"], "kept": 2 }));
+    assert!(std::path::Path::new(&canopy_core::pathx::join(&runs_dir, "aaaaaaaa")).exists());
+    assert!(std::path::Path::new(&canopy_core::pathx::join(&runs_dir, "cccccccc")).exists());
+    assert!(!std::path::Path::new(&canopy_core::pathx::join(&runs_dir, "bbbbbbbb")).exists());
 }
 
 /* ---------- capacity-heard.test.ts: a run's reading reaches capacity ---------- */

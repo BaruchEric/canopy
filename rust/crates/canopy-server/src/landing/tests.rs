@@ -3422,7 +3422,6 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         ),
         ("flows/g.json", "{"),
         ("landing/groups/g.json", "{}"),
-        ("prs/p.json", "{}"),
         ("push/subscriptions.json", r#"[{"endpoint":"x"}]"#),
         ("landing/notices.json", "["),
     ] {

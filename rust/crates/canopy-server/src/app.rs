@@ -83,8 +83,8 @@ pub struct AppState {
     /// the landing queue (`landing.rs`), which keeps its records where
     /// `not_kept_why` finds nothing in the way
     pub landing: Arc<crate::landing::LandingHub>,
-    /// The PR watch's records and serialized opens.
-    pub prs: crate::prs::Prs,
+    /// The PR watch (`prs.rs`), keeping its records once the flows lock is held.
+    pub prs: Arc<crate::prs::PrHub>,
     /// the runner and its transcripts (`runs.rs`)
     pub runs: Arc<crate::runs::Runs>,
     /// the flows hub (`flows.rs`), on the runner, keeping its records while
@@ -210,6 +210,7 @@ impl AppState {
             s.gates.evaluator,
             me.clone(),
         );
+        let prs = crate::prs::new_hub(&s.config_dir, s.gates.evaluator, me.clone());
         let branches = crate::branches::Branches::new(me.clone(), &s.config_dir, events.clone());
         let backend = canopy_core::backends::self_name(
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
@@ -278,7 +279,7 @@ impl AppState {
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
             landing,
-            prs: crate::prs::Prs::default(),
+            prs,
             runs,
             flows,
             trigger_outside,
@@ -312,17 +313,25 @@ impl AppState {
                 let landing = crate::landing::keeps_records(&self.config_dir);
                 if landing {
                     self.landing.adopt_records().await;
+                    // A restored branch flow may settle and open a PR during adoption.
+                    self.prs.adopt_records().await;
+                } else if crate::routes::has_json(&canopy_core::pathx::join(&self.config_dir, "prs"))
+                    || crate::routes::has_json(&canopy_core::pathx::join(
+                        &self.config_dir,
+                        "landing/runs",
+                    ))
+                {
+                    self.prs.mark_unsure("landing records were not kept");
                 }
-                // A restored branch flow may settle and open a PR during adoption.
-                crate::prs::adopt(self).await;
                 let repos = self.result.read().await.repos.clone();
                 self.flows.keep(repos).await;
                 if landing {
                     self.flows.settled().await;
                     self.landing.adopt().await;
                     self.landing.start();
+                    self.prs.finish_adopt();
+                    self.prs.start();
                 }
-                crate::prs::publish_adopted(self).await;
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
@@ -353,10 +362,13 @@ impl AppState {
     /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
         self.flows.detach().await;
+        self.prs.stop();
         {
             let _turn = self.landing.pr_open.write().await;
             self.landing.detach();
+            self.prs.detach();
         }
+        self.prs.idle().await;
         self.triggers.detach();
         self.triggers.idle().await;
         self.branches.work.detach().await;

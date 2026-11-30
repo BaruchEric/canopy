@@ -290,48 +290,76 @@ pub fn status_hook(
 }
 
 /// Whether the export's line on where a branch went is this port's to
-/// give: the landing hub keeps the records (or there are none) and still
-/// answers, and no PR record is on disk, whose watch this port does not
-/// run. A flow on a branch hands its branch to the landing hub here.
+/// give: the landing hub and PR hub keep their records (or there are none)
+/// and still answer. A flow on a branch hands its branch to the landing hub here.
 fn export_known(s: &AppState) -> bool {
     let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(&s.config_dir, sub));
     let landing =
         has("landing") || has("landing/runs") || has("landing/queue") || has("landing/groups");
-    !has("prs") && !s.landing.unsure() && (s.landing.keeping() || !landing)
+    let prs = has("prs");
+    !s.prs.unsure()
+        && (s.prs.keeps() || !prs)
+        && !s.landing.unsure()
+        && (s.landing.keeping() || !landing)
 }
 
-/// `where` in the export: a branch landed or sent back, from the queue.
+/// `where` in the export: a branch landed or sent back, from the queue,
+/// else its PR watch.
 fn export_place(s: &AppState, run: &Run) -> Option<String> {
     let origin = run
         .branch
         .as_ref()
         .map_or_else(|| run.id.clone(), |b| b.origin.clone());
     let info = s.landing.info();
-    let entry = canopy_core::js::list_at(&info, "entries")
+    if let Some(entry) = canopy_core::js::list_at(&info, "entries")
         .iter()
         .find(|e| canopy_core::js::field(e, "id") == origin)
-        .cloned()?;
-    if canopy_core::js::str_at(&entry, "state") == Some("landed") {
+    {
+        if canopy_core::js::str_at(entry, "state") == Some("landed") {
+            return Some(format!(
+                "landed on {}",
+                canopy_core::js::field(entry, "target")
+            ));
+        }
+        if canopy_core::landing::sent_back(entry) {
+            return Some(format!(
+                "sent back: {}",
+                canopy_core::js::str_at(entry, "reason").unwrap_or("")
+            ));
+        }
+    }
+    if let Some(pr) = s
+        .prs
+        .info()
+        .into_iter()
+        .find(|w| canopy_core::js::field(w, "id") == origin)
+    {
+        let status = pr
+            .get("state")
+            .and_then(|st| canopy_core::js::str_at(st, "status"))
+            .unwrap_or("unknown");
         return Some(format!(
-            "landed on {}",
-            canopy_core::js::field(&entry, "target")
+            "PR #{} {status}",
+            canopy_core::js::field(&pr, "number")
         ));
     }
-    canopy_core::landing::sent_back(&entry).then(|| {
-        format!(
-            "sent back: {}",
-            canopy_core::js::str_at(&entry, "reason").unwrap_or("")
-        )
-    })
+    None
 }
 
-/// Whether a record some hub of the Bun server's keeps is on disk: a
-/// landing run, queue or group, or a PR watch. While none is, the Bun
-/// server holds no run that this one does not; the flows are this
-/// server's own (flows.rs), and a prune holds their steps' runs.
-fn hubs_quiet(config_dir: &str) -> bool {
-    let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(config_dir, sub));
-    !has("landing") && !has("landing/runs") && !has("landing/groups") && !has("prs")
+/// Whether `POST /api/runs/prune` knows every run held by the hubs:
+/// flows, landing and PR watches are kept here (or absent on disk), and no
+/// unported group record sits on disk.
+fn prune_known(s: &AppState) -> bool {
+    let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(&s.config_dir, sub));
+    if has("landing/groups") {
+        return false;
+    }
+    let landing = has("landing") || has("landing/runs") || has("landing/queue");
+    let prs = has("prs");
+    !s.landing.unsure()
+        && (s.landing.keeping() || !landing)
+        && !s.prs.unsure()
+        && (s.prs.keeps() || !prs)
 }
 
 fn query(uri: &Uri, key: &str) -> Option<String> {
@@ -491,7 +519,7 @@ async fn one(
 
 /// `POST /api/runs/prune`.
 async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if !hubs_quiet(&s.config_dir) {
+    if !prune_known(&s) {
         return not_ported(method, uri).await;
     }
     let raw = match crate::routes::config(&s).await {
@@ -515,6 +543,17 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
             held.insert(r.id.clone());
         }
     }
+    let landing_info = s.landing.info();
+    for r in canopy_core::js::list_at(&landing_info, "runs") {
+        let id = canopy_core::js::field(r, "id");
+        if !id.is_empty() {
+            held.insert(id);
+        }
+        let run_id = canopy_core::js::field(r, "runId");
+        if !run_id.is_empty() {
+            held.insert(run_id);
+        }
+    }
     // an active flow's steps' runs, as sweepFacts holds them
     s.flows.settled().await;
     for f in s.flows.flows.list() {
@@ -532,11 +571,26 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
             }
         }
     }
+    let prs = s.prs.info();
+    for w in &prs {
+        if let Some(fix_run) = w.get("fixing").and_then(|f| canopy_core::js::str_at(f, "run")) {
+            held.insert(fix_run.to_string());
+        }
+    }
     for r in &all {
         if held.contains(&r.id)
             && let Some(b) = &r.branch
         {
             held.insert(b.origin.clone());
+        }
+    }
+    for w in &prs {
+        let status = w.get("state").and_then(|st| canopy_core::js::str_at(st, "status"));
+        if status.is_none() || status == Some("open") {
+            let id = canopy_core::js::field(w, "id");
+            if !id.is_empty() {
+                held.insert(id);
+            }
         }
     }
     let dir = s.runs.dir.clone();

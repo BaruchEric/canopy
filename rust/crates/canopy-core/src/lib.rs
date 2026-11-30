@@ -64,6 +64,7 @@ pub mod peers;
 pub mod people;
 pub mod pr;
 pub mod procs;
+pub mod prscenarios;
 pub mod ranger;
 pub mod redact;
 pub mod remote;

@@ -1213,7 +1213,7 @@ impl LandingHub {
     /// `sortRun()`: a branch run's worktree sorted against its target, with
     /// the rules and gates its main checkout holds now. Command scenarios
     /// count as gates.
-    async fn sort_run(&self, rec: &Value, now: f64) -> Result<Value, String> {
+    pub async fn sort_run(&self, rec: &Value, now: f64) -> Result<Value, String> {
         let repo_path = field(rec, "repoPath");
         let rules = read_rules(&repo_path).await;
         if matches!(rules, Rules::Error { not_json: true, .. }) {
@@ -2952,7 +2952,7 @@ impl ScenarioRunner for RunScenario {
 }
 
 /// The judge of a backend with a gateway key, which the port cannot call.
-struct JevNotPorted;
+pub(crate) struct JevNotPorted;
 
 impl ScenarioJudge for JevNotPorted {
     fn judge<'a>(&'a self, _state: &'a str) -> Fut<'a, Result<Value, JudgeError>> {
@@ -3025,11 +3025,17 @@ impl LandingDeps for ServerDeps {
             let s = self
                 .state()
                 .ok_or_else(|| "server is stopping".to_owned())?;
-            crate::prs::open(&s, id, false)
+            crate::prs::open_pr(&s, id, false)
                 .await
                 .map(|_| ())
                 .map_err(|(_, why)| why)
         })
+    }
+
+    fn dropped(&self, id: &str) {
+        if let Some(s) = self.state() {
+            s.prs.forget_branch(id);
+        }
     }
 
     fn pr_held(&self, id: &str) -> bool {
@@ -3156,8 +3162,19 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
     if has_json(&join(config_dir, "landing/groups")) {
         return Some("best-of-N groups land and drop their members");
     }
-    if has_json(&join(config_dir, "prs")) {
-        return Some("the PR watch marks and forgets branches");
+    let prs = join(config_dir, "prs");
+    if let Ok(rd) = std::fs::read_dir(&prs) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".json") {
+                continue;
+            }
+            if let Ok(Err(Unheld)) =
+                jsjson::read_text(&join(&prs, &name)).map(|t| jsjson::parse(&t))
+            {
+                return Some("a PR watch holds what serde cannot read");
+            }
+        }
     }
     if push_subscribed(config_dir) {
         return Some("the push hub tells subscribed browsers of what comes back");

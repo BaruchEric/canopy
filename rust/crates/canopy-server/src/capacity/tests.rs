@@ -1186,30 +1186,38 @@ fn the_routes_answer_only_while_no_record_brings_a_held_start_back_and_no_ledger
 {
     let dir = tempfile::tempdir().expect("a folder");
     let d = dir.path().to_string_lossy().into_owned();
-    assert_eq!(unknown_why(&d, &json!({}), false), None);
+    assert_eq!(unknown_why(&d, &json!({}), false, false, false), None);
     std::fs::create_dir_all(dir.path().join("costs")).expect("a folder");
     std::fs::write(dir.path().join("costs/2026-11.jsonl"), "{}\n").expect("a write");
-    assert_eq!(unknown_why(&d, &json!({}), false), None);
+    assert_eq!(unknown_why(&d, &json!({}), false, false, false), None);
     assert_eq!(
         unknown_why(
             &d,
             &json!({ "capacity": { "observedFiveHourUsd": 40 } }),
-            false
+            false,
+            false,
+            false,
         ),
         Some("the cost ledger's rows are not in the Rust port yet")
     );
     // a landing record is known while the landing hub here keeps it
     std::fs::create_dir_all(dir.path().join("landing/runs")).expect("a folder");
     std::fs::write(dir.path().join("landing/runs/r.json"), "{}").expect("a write");
-    assert_eq!(unknown_why(&d, &json!({}), true), None);
+    assert_eq!(unknown_why(&d, &json!({}), true, false, false), None);
     assert_eq!(
-        unknown_why(&d, &json!({}), false),
+        unknown_why(&d, &json!({}), false, false, false),
         Some("the starts the work hubs hold are not in the Rust port yet")
     );
+    // a PR watch is known while the PR hub here keeps it and is not unsure
     std::fs::create_dir_all(dir.path().join("prs")).expect("a folder");
     std::fs::write(dir.path().join("prs/x.json"), "{}").expect("a write");
+    assert_eq!(unknown_why(&d, &json!({}), true, true, false), None);
     assert_eq!(
-        unknown_why(&d, &json!({}), true),
+        unknown_why(&d, &json!({}), true, false, false),
+        Some("the starts the work hubs hold are not in the Rust port yet")
+    );
+    assert_eq!(
+        unknown_why(&d, &json!({}), true, true, true),
         Some("the starts the work hubs hold are not in the Rust port yet")
     );
 }

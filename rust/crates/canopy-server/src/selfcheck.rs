@@ -14,7 +14,7 @@
 //!   (off, or down for want of tmux), as the hub's start leaves it.
 //! - `canopy:gone` is ok at the start and, after each rescan, down while a
 //!   card is left for a local checkout that is gone.
-//! - `canopy:prs` is ok, as before the PR loop reads anything.
+//! - `canopy:prs` is ok at start and updated after each PR poll tick.
 //! - `canopy:push` is off while no browser has turned push on.
 //! - `canopy:library-sync` is off while `librarySync` is.
 //! - `canopy:callers` reads the gate's mode and refusals every 30 seconds.
@@ -47,8 +47,8 @@
 //! repo with a remote or a seed (the fetch and pull request pass would work
 //! on it) or peer sync on, a source on another host or forge, anything
 //! held in the worktrees (`GET /api/worktrees`'s own condition),
-//! `keepShells` where tmux runs (the keep pass snapshots shells), a record
-//! that would bring back or open a PR watch (`pr_watch_idle`), a local source that
+//! `keepShells` where tmux runs (the keep pass snapshots shells), a PR watch
+//! when this server does not keep it (`!prs.keeps()` or `prs.unsure()`), a local source that
 //! does not scan, or a repo check on a task (the task hub is not ported).
 //! `/api/repos/health` answers 501 for a repo with a remote, whose checks
 //! turn on whether GitHub says it is the user's.
@@ -83,7 +83,7 @@ use crate::routes::not_ported;
 use crate::settings_reads::{Answer, worktrees_answer};
 
 const GONE_CHECK: &str = "canopy:gone";
-const PRS_CHECK: &str = "canopy:prs";
+pub(crate) const PRS_CHECK: &str = "canopy:prs";
 const PUSH_CHECK: &str = "canopy:push";
 const LIBRARY_SYNC_CHECK: &str = "canopy:library-sync";
 const CALLERS_CHECK: &str = "canopy:callers";
@@ -266,7 +266,10 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the remote repos refresh is not in the Rust port yet"
     } else if flag(&raw, "keepShells", false) && s.gates.tmux {
         "the keep pass is not in the Rust port yet"
-    } else if s.landing.unsure() || !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()) {
+    } else if s.landing.unsure()
+        || s.prs.unsure()
+        || (!s.prs.keeps() && !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()))
+    {
         "the PR watch is not in the Rust port yet"
     } else if sources
         .iter()

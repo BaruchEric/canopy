@@ -308,7 +308,7 @@ impl Branches {
         self.stalls.get().is_some_and(|v| v.starting(id))
     }
 
-    fn stall_latest(&self, id: &str) -> String {
+    pub(crate) fn stall_latest(&self, id: &str) -> String {
         self.stalls
             .get()
             .map_or_else(|| id.to_string(), |v| v.latest(id))
@@ -341,6 +341,7 @@ async fn hear_one(me: &Me, c: Change) {
             }
             s.landing.on_run(&run).await;
             s.branches.collisions.on_run(&run).await;
+            s.prs.on_run(&run);
             s.triggers.on_run(&run);
             s.branches.work.on_run(&run);
             if let Some(h) = s.health.get() {
@@ -1126,6 +1127,7 @@ fn work_facts(s: &AppState, item: &Value) -> WorkFacts {
         || flows.is_some_and(|f| f.works_on(&field(item, "id")));
     let info = s.landing.info();
     let entries = canopy_core::js::list_at(&info, "entries");
+    let prs = s.prs.info();
     let branches = canopy_core::js::list_at(item, "branches")
         .iter()
         .filter_map(Value::as_str)
@@ -1135,10 +1137,15 @@ fn work_facts(s: &AppState, item: &Value) -> WorkFacts {
                 .iter()
                 .find(|e| field(e, "id") == id)
                 .map(|e| field(e, "state"));
+            let pr = prs
+                .iter()
+                .find(|w| field(w, "id") == id)
+                .and_then(|w| w.get("state").and_then(|st| str_at(st, "status")))
+                .map(String::from);
             Some(BranchFact {
                 state: field(&rec, "state"),
                 land,
-                pr: None,
+                pr,
             })
         })
         .collect();
@@ -1146,12 +1153,13 @@ fn work_facts(s: &AppState, item: &Value) -> WorkFacts {
 }
 
 /// `heldStarts()`: the starts the pumps hold for capacity, oldest first:
-/// the trigger engine's events, the flows' parked steps and the landing
-/// queue's fixes. The coordinator's cards and the PR watch's fixes are not
-/// in the port (`capacity::unknown_why` says when one could be held).
+/// the trigger engine's events, the flows' parked steps, the PR watch's
+/// fixes and the landing queue's fixes. The coordinator's cards are not in
+/// the port.
 pub fn held_starts(s: &AppState) -> Vec<Value> {
     let mut all = s.triggers.held_starts();
     all.extend(s.flows.flows.held_starts());
+    all.extend(s.prs.held_starts());
     all.extend(s.landing.held_starts());
     let since = |v: &Value| v.get("since").and_then(Value::as_f64).unwrap_or(0.0);
     all.sort_by(|a, b| canopy_core::js::sort_order(since(a) - since(b)));
@@ -1169,6 +1177,7 @@ pub fn wake_for_capacity(s: &AppState) {
     };
     s.flows.flows.resume_capacity_parks(go);
     s.triggers.wake(&|| go("claude", "low"));
+    s.prs.wake();
     s.landing.wake(&|| go("claude", "normal"));
 }
 
@@ -1208,6 +1217,7 @@ pub fn wire_capacity(s: &Arc<AppState>, deps: &mut crate::capacity::CapacityDeps
                         .resume(key, canopy_core::flow::FlowChoice::Continue)
                         .map(|_| ())
                 }
+                "pr" => s.prs.release(key).await,
                 "fix" => s
                     .landing
                     .fix(key, crate::landing::FixHow::default())

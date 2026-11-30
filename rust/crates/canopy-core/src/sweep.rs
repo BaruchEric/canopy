@@ -16,6 +16,9 @@ const DAY: i64 = 24 * HOUR;
 /// `RUNS_KEEP`: how long a transcript is kept by default, in ms.
 pub const RUNS_KEEP: i64 = 30 * DAY;
 
+/// `SWEEP_COMMENT_PREFIX`: the lead of a sweep close comment on a PR.
+pub const SWEEP_COMMENT_PREFIX: &str = "Closed by canopy's sweep after";
+
 /// `mayClose()`: closable, and not one only a tick in the sheet closes.
 pub fn may_close(item: &Value) -> bool {
     truthy_at(item, "closable") && !truthy_at(item, "handOnly")

@@ -3102,7 +3102,7 @@ fn param(query: &str, key: &str) -> Option<String> {
 }
 
 /// `encodeURIComponent()`
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
