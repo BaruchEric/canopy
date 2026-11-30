@@ -32,8 +32,10 @@
 //! - `GET /api/terms/text`, `/screen`, `/watched`, `/agent` and `POST
 //!   /api/terms/label`, `/place`, `/keys`: thin over tmux, as the Bun
 //!   server's.
-//! - Every other `/api/terms/*` route (restore, paste, say, transcript,
-//!   move, a kept record's DELETE) answers 501 through the fallback.
+//! - `GET /api/terms/transcript` returns the newest local transcript, using
+//!   the pane's harness or the requested fallback.
+//! - Every other `/api/terms/*` route (restore, paste, say, moves, a kept
+//!   record's DELETE) answers 501 through the fallback.
 //!
 //! Health's tmux check reads the tmux server and the shells held here
 //! through `tmux_base` and `held` (`AppState::shells`).
@@ -55,10 +57,12 @@ use axum::routing::{any, get, post};
 use canopy_auth::{AuthPeople, CallerBook, MintOpts, rights::CallerKind};
 use canopy_core::backends::{config_self, self_name};
 use canopy_core::exec::{ExecOptions, ExecResult, exec};
+use canopy_core::harness::is_harness;
 use canopy_core::host::parse_locator;
 use canopy_core::keep::{
     KEEP_DAYS, agent_in, clean_label, expired_shells, forget_kept, list_kept, lost_shells,
 };
+use canopy_core::sessions::newest_transcript;
 use canopy_core::shellname::is_shell_command;
 use canopy_core::store::flag;
 use canopy_core::term::{
@@ -736,6 +740,51 @@ async fn agent(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Response {
     Json(json!({ "agent": agent })).into_response()
 }
 
+/// `GET /api/terms/transcript`: the newest transcript for the agent in a
+/// shell, for handing it off to another harness. A pane's own harness wins;
+/// when tmux cannot name one, the requested harness is the fallback.
+async fn transcript(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Response {
+    t.ensure_loaded().await;
+    let qs = query(&uri);
+    let term = q(&qs, "term").unwrap_or("");
+    let path = {
+        let live = lock(&t.live);
+        let Some(l) = live.get(term) else {
+            return refuse(404, "no such shell");
+        };
+        if l.info.task.is_some() {
+            return refuse(400, "that is a task, not a shell");
+        }
+        if l.ending() {
+            return refuse(404, "no such shell");
+        }
+        l.info.path.clone()
+    };
+    if parse_locator(&path).host.is_some() {
+        return refuse(404, "that shell runs on another machine");
+    }
+    let running = if let Some(base) = &t.tmux {
+        match t.pane_info(base, term).await {
+            Some(pane) => pane_agent(&pane).await,
+            None => None,
+        }
+    } else {
+        None
+    };
+    let harness = running.map(str::to_string).or_else(|| {
+        q(&qs, "harness")
+            .filter(|h| is_harness(h))
+            .map(str::to_string)
+    });
+    let Some(harness) = harness else {
+        return refuse(404, "no agent runs in that shell");
+    };
+    let Some(file) = newest_transcript(&harness, &path, &t.env).await else {
+        return refuse(404, &format!("no {harness} transcript in {path}"));
+    };
+    Json(json!({ "harness": harness, "path": file })).into_response()
+}
+
 fn body_object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
     match serde_json::from_slice::<Value>(body).ok()? {
         Value::Object(m) => Some(m),
@@ -1167,6 +1216,10 @@ pub fn routes_with(t: Arc<Terms>) -> Router<Arc<AppState>> {
         .route("/api/terms/screen", get(screen).fallback(not_ported))
         .route("/api/terms/watched", get(watched).fallback(not_ported))
         .route("/api/terms/agent", get(agent).fallback(not_ported))
+        .route(
+            "/api/terms/transcript",
+            get(transcript).fallback(not_ported),
+        )
         .route("/api/terms/label", post(label).fallback(not_ported))
         .route("/api/terms/place", post(place).fallback(not_ported))
         .route("/api/terms/keys", post(keys).fallback(not_ported))
@@ -1188,7 +1241,9 @@ mod tests {
     use canopy_auth::{CallerGate, CallersMode, OriginPolicy};
     use canopy_core::store::CanopyConfig;
     use canopy_core::tmux::LIST_FORMAT;
-    use std::time::Duration;
+    use std::fs::File;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
     use tokio_tungstenite::tungstenite::Message as Ws;
@@ -2012,6 +2067,243 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
+        c.closed().await;
+    }
+
+    #[tokio::test]
+    async fn transcript_uses_the_pane_or_the_requested_harness_and_refuses_tasks_endings_and_remote()
+     {
+        let Some(tmux) = Tmux::new() else { return };
+        let root = Root::new();
+        let repo = root.path("root/app");
+        let home = tmux
+            .env
+            .iter()
+            .find(|(key, _)| key == "HOME")
+            .map(|(_, value)| value.clone())
+            .unwrap();
+
+        // Scratch Claude and Codex records are the only files this route may
+        // see. The pane stand-in below is a symlink to sleep, so ps or /proc
+        // reports its harness name without starting a real agent.
+        let claude_dir_path = canopy_core::pathx::join(
+            &canopy_core::pathx::join(&home, ".claude/projects"),
+            &canopy_core::sessions::project_folder(&repo),
+        );
+        let claude_dir = Path::new(&claude_dir_path);
+        std::fs::create_dir_all(claude_dir).unwrap();
+        let claude_old = claude_dir.join("0f5e2c1a-1111-4222-8333-444455556666.jsonl");
+        let claude_new = claude_dir.join("9a8b7c6d-aaaa-4bbb-8ccc-ddddeeeeffff.jsonl");
+        std::fs::write(
+            &claude_old,
+            r#"{"type":"user","message":{"content":"old"}}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &claude_new,
+            r#"{"type":"user","message":{"content":"new"}}
+"#,
+        )
+        .unwrap();
+        File::open(&claude_old)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        File::open(&claude_new)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(2))
+            .unwrap();
+
+        let now = jiff::Timestamp::now().as_millisecond();
+        let date = jiff::Timestamp::from_millisecond(now)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
+        let codex_dir_path = canopy_core::pathx::join(
+            &canopy_core::pathx::join(&home, ".codex/sessions"),
+            &format!("{:04}/{:02}/{:02}", date.year(), date.month(), date.day()),
+        );
+        let codex_dir = Path::new(&codex_dir_path);
+        std::fs::create_dir_all(codex_dir).unwrap();
+        let codex = codex_dir.join("rollout-2026-01-01T00-00-00-9a8b7c6d.jsonl");
+        std::fs::write(
+            &codex,
+            serde_json::json!({
+                "type": "session_meta",
+                "payload": {
+                    "id": "12345678-0000-4000-8000-000000000000",
+                    "cwd": repo,
+                    "source": "cli"
+                }
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+
+        let sleep = crate::harnesses::find_binary("sleep").unwrap_or_else(|| "/bin/sleep".into());
+        let fake = tmux.dir.path().join("codex");
+        std::os::unix::fs::symlink(&sleep, &fake).unwrap();
+        let s = serve(&root, Some(&tmux));
+        let c = connect(&s.addr, &[("term", ID)]).await;
+        c.send("printf 'transcript-ready\\n'\n");
+        until_text(&c, "transcript-ready").await;
+
+        let (status, body) = http(
+            &s.addr,
+            "GET",
+            &format!("/api/terms/transcript?term={ID}&harness=claude"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "harness": "claude",
+                "path": claude_new.to_string_lossy()
+            })
+            .to_string()
+        );
+
+        // Once the stand-in is the pane's agent, it wins over a requested
+        // fallback harness and the Codex rollout is returned.
+        c.send(&format!("{} 60\n", fake.display()));
+        let mut agent = String::new();
+        for _ in 0..100 {
+            agent = http(&s.addr, "GET", &format!("/api/terms/agent?term={ID}"), "")
+                .await
+                .1;
+            if agent == r#"{"agent":"codex"}"# {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(agent, r#"{"agent":"codex"}"#);
+        let (status, body) = http(
+            &s.addr,
+            "GET",
+            &format!("/api/terms/transcript?term={ID}&harness=claude"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "harness": "codex",
+                "path": codex.to_string_lossy()
+            })
+            .to_string()
+        );
+        c.send("\u{3}");
+
+        // An ending shell is refused before any pane or filesystem work.
+        let ending = lock(&s.terms.live).get(ID).unwrap().ending.clone();
+        ending.store(true, Ordering::SeqCst);
+        assert_eq!(
+            http(
+                &s.addr,
+                "GET",
+                &format!("/api/terms/transcript?term={ID}&harness=claude"),
+                "",
+            )
+            .await,
+            (404, r#"{"error":"no such shell"}"#.into())
+        );
+        ending.store(false, Ordering::SeqCst);
+
+        // A remote locator is refused even when the caller names a valid
+        // fallback harness.
+        let remote_id = "abcdefabcdefabcdefabcdefabcdefab";
+        lock(&s.terms.live).insert(
+            remote_id.into(),
+            Live::new(TermInfo {
+                id: remote_id.into(),
+                repo_id: "remote".into(),
+                path: "ssh://other/srv/dev/app".into(),
+                place: "strip".into(),
+                attached: false,
+                viewers: vec![],
+                started_at: 0,
+                handle: None,
+                task: None,
+                label: None,
+                who: None,
+            }),
+        );
+        assert_eq!(
+            http(
+                &s.addr,
+                "GET",
+                &format!("/api/terms/transcript?term={remote_id}&harness=claude"),
+                "",
+            )
+            .await,
+            (
+                404,
+                r#"{"error":"that shell runs on another machine"}"#.into()
+            )
+        );
+        lock(&s.terms.live).remove(remote_id);
+
+        // Reconcile a real task tag, the same metadata the Bun task hub
+        // checks before treating a tmux session as a shell.
+        let task_id = "fedcbafedcbafedcbafedcbafedcbafe";
+        let task_name = canopy_core::tmux::session_name(task_id);
+        let made = tmux.run(&[
+            "new-session",
+            "-d",
+            "-s",
+            &task_name,
+            "-c",
+            &repo,
+            "sleep 600",
+            ";",
+            "set-option",
+            "-t",
+            &task_name,
+            "@canopy_repo",
+            "app",
+            ";",
+            "set-option",
+            "-t",
+            &task_name,
+            "@canopy_path",
+            &repo,
+            ";",
+            "set-option",
+            "-t",
+            &task_name,
+            "@canopy_task",
+            "dev",
+        ]);
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        s.terms.reconcile().await.unwrap();
+        assert_eq!(
+            http(
+                &s.addr,
+                "GET",
+                &format!("/api/terms/transcript?term={task_id}&harness=claude"),
+                "",
+            )
+            .await,
+            (400, r#"{"error":"that is a task, not a shell"}"#.into())
+        );
+
+        let _ = tmux.run(&["kill-session", "-t", &task_name]);
+        let _ = http(
+            &s.addr,
+            "DELETE",
+            &format!("/api/terms?term={ID}&force=1"),
+            "",
+        )
+        .await;
         c.closed().await;
     }
 
