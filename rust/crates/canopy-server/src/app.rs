@@ -67,6 +67,7 @@ pub struct AppState {
     pub gates: Gates,
     /// the pages' event streams and the browsers they say they are
     pub presence: Presence,
+    pub history: crate::settings_reads::HistoryCache,
     /// quick notes, whose reminders the trigger tick delivers
     pub notes: Arc<Notes>,
     /// the trigger engine (`triggers.rs`), which keeps its events while
@@ -300,6 +301,7 @@ impl AppState {
             gateway: default_gateway(),
             gates: s.gates,
             presence: Presence::default(),
+            history: Default::default(),
             notes,
             triggers,
             flows_lock: std::sync::Mutex::new(None),

@@ -119,7 +119,21 @@ pub async fn history_answer(
     now: f64,
     days: u32,
 ) -> Answer {
-    match locate_history(history_bin(raw), &which, home) {
+    let configured = history_bin(raw).map(str::to_owned);
+    let base = home.to_owned();
+    let located =
+        tokio::task::spawn_blocking(move || locate_history(configured.as_deref(), &which, &base))
+            .await;
+    let located = match located {
+        Ok(result) => result,
+        Err(error) => {
+            return Answer::Body(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": error.to_string() }),
+            );
+        }
+    };
+    match located {
         Ok(bin) => {
             let value = match history_overview(&bin, repos, now, days).await {
                 Ok(value) => value,
@@ -138,6 +152,56 @@ pub async fn history_answer(
     }
 }
 
+/// The overview spans 30 or 90 days. Each window has its own five-minute
+/// cache and shares one in-flight report, including concurrent refreshes.
+#[derive(Default)]
+pub struct HistoryCache {
+    windows: [std::sync::Mutex<HistoryWindow>; 2],
+}
+
+#[derive(Default)]
+struct HistoryWindow {
+    entry: Option<(i64, std::time::Instant, Answer)>,
+    loading: Option<Arc<tokio::sync::OnceCell<Answer>>>,
+}
+
+impl HistoryCache {
+    async fn load(
+        &self,
+        days: u32,
+        scanned_at: i64,
+        refresh: bool,
+        report: impl Future<Output = Answer>,
+    ) -> Answer {
+        let window = &self.windows[usize::from(days == 90)];
+        let flight = {
+            let mut window = window.lock().unwrap_or_else(|e| e.into_inner());
+            if !refresh
+                && let Some((scan, at, value)) = &window.entry
+                && *scan == scanned_at
+                && at.elapsed() < std::time::Duration::from_secs(300)
+            {
+                return value.clone();
+            }
+            window.loading.get_or_insert_with(Default::default).clone()
+        };
+        // The initializer owns publication, so a waiter that saw a newer
+        // scan cannot re-label an earlier report as having used that scan.
+        flight
+            .get_or_init(|| async {
+                let value = report.await;
+                let mut state = window.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(value, Answer::Body(StatusCode::OK, _)) {
+                    state.entry = Some((scanned_at, std::time::Instant::now(), value.clone()));
+                }
+                state.loading = None;
+                value
+            })
+            .await
+            .clone()
+    }
+}
+
 fn overview_days(query: Option<&str>) -> u32 {
     form_urlencoded::parse(query.unwrap_or("").as_bytes())
         .find(|(key, _)| key == "window")
@@ -150,20 +214,28 @@ fn overview_days(query: Option<&str>) -> u32 {
 }
 
 async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let raw = match config(&s).await {
-        Ok(raw) => raw,
-        Err(e) => return e.into_response(),
-    };
-    let repos = s.result.read().await.repos.clone();
-    let a = history_answer(
-        &raw,
-        &home(),
-        crate::harnesses::which,
-        &repos,
-        now_ms() as f64,
-        overview_days(uri.query()),
-    )
-    .await;
+    let days = overview_days(uri.query());
+    let refresh = crate::routes::param(&uri, "refresh").as_deref() == Some("1");
+    let scanned_at = s.result.read().await.scanned_at;
+    let a = s
+        .history
+        .load(days, scanned_at, refresh, async {
+            let raw = match config(&s).await {
+                Ok(raw) => raw,
+                Err((status, Json(body))) => return Answer::Body(status, body),
+            };
+            let repos = s.result.read().await.repos.clone();
+            history_answer(
+                &raw,
+                &home(),
+                crate::harnesses::which,
+                &repos,
+                now_ms() as f64,
+                days,
+            )
+            .await
+        })
+        .await;
     reply(a, method, uri).await
 }
 
@@ -551,6 +623,30 @@ pub fn routes() -> Router<Arc<AppState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn archive_reports_share_in_flight_reads_and_respect_refresh_scans_and_windows() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let cache = HistoryCache::default();
+        let reports = AtomicU32::new(0);
+        let load = |days, scan, force| {
+            cache.load(days, scan, force, async {
+                let sequence = reports.fetch_add(1, Ordering::SeqCst) + 1;
+                tokio::task::yield_now().await;
+                Answer::Body(StatusCode::OK, json!(sequence))
+            })
+        };
+        let first = load(30, 100, false).await;
+        assert_eq!(first, load(30, 100, false).await);
+        let (fresh, concurrent) = tokio::join!(load(30, 100, true), load(30, 100, true));
+        assert_ne!(first, fresh);
+        assert_eq!(fresh, concurrent);
+        assert_eq!(fresh, load(30, 100, false).await);
+        assert_ne!(fresh, load(30, 101, false).await);
+        assert_ne!(fresh, load(90, 101, false).await);
+        assert_eq!(reports.load(Ordering::SeqCst), 4);
+    }
+
     use std::os::unix::fs::PermissionsExt;
 
     fn body(a: Answer) -> Value {
