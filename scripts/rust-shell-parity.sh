@@ -46,6 +46,13 @@ stop() {
 trap stop EXIT
 
 mkdir -p "$S/root" "$S/home" "$S/seed/shells" "$S/bin"
+ln -s "$tmux" "$S/bin/tmux"
+# A login shell on macOS rebuilds PATH. Keep the fixture agent first and
+# give the driver a prompt that survives tmux trimming trailing spaces.
+cat >"$S/home/.bash_profile" <<'PROFILE'
+export PATH="$HOME/../bin:/usr/bin:/bin"
+PS1='CANOPY-PARITY> '
+PROFILE
 for r in app web; do
   git init -q -b main "$S/root/$r"
   git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
@@ -120,11 +127,11 @@ TASK=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 REMOTE=dddddddddddddddddddddddddddddddd
 for side in bun rs; do
   sock="$S/config-$side/tmux.sock"
-  "$tmux" -S "$sock" -f "$here/lib/tmux.conf" new-session -d -s "canopy-$TASK" -c "$S/root/app" 'sleep 600'
+  env -i "${common[@]}" "$tmux" -S "$sock" -f "$here/lib/tmux.conf" new-session -d -s "canopy-$TASK" -c "$S/root/app" 'sleep 600'
   "$tmux" -S "$sock" -f "$here/lib/tmux.conf" set-option -t "canopy-$TASK" @canopy_repo app
   "$tmux" -S "$sock" -f "$here/lib/tmux.conf" set-option -t "canopy-$TASK" @canopy_path "$S/root/app"
   "$tmux" -S "$sock" -f "$here/lib/tmux.conf" set-option -t "canopy-$TASK" @canopy_task dev
-  "$tmux" -S "$sock" -f "$here/lib/tmux.conf" new-session -d -s "canopy-$REMOTE" 'sleep 600'
+  env -i "${common[@]}" "$tmux" -S "$sock" -f "$here/lib/tmux.conf" new-session -d -s "canopy-$REMOTE" 'sleep 600'
   "$tmux" -S "$sock" -f "$here/lib/tmux.conf" set-option -t "canopy-$REMOTE" @canopy_repo app
   "$tmux" -S "$sock" -f "$here/lib/tmux.conf" set-option -t "canopy-$REMOTE" @canopy_path ssh://other/srv/dev/app
 done
@@ -184,7 +191,7 @@ function open(q: Record<string, string>) {
 const shell = open({ id: "app", term: ID, place: "panel", cols: "100", rows: "30", client: "0123456789abcdef", label: " parity ", ticket: await ticket() });
 // typed once the prompt is up: a line sent while the shell starts is echoed
 // early, and the Bun server counts no keystroke before the shell is held
-await until(() => shell.text().includes("$ "), "the prompt");
+await until(() => shell.text().includes("CANOPY-PARITY>"), "the prompt");
 shell.ws.send(new TextEncoder().encode("printf 'parity-%s\\n' ok\n"));
 await until(() => shell.text().includes("parity-ok"), "the shell's line");
 await Bun.sleep(500);
