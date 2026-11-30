@@ -467,6 +467,16 @@ async fn a_limited_mark_with_the_clis_exact_reset_holds_until_that_reset_not_the
 #[tokio::test]
 async fn the_held_starts_come_from_their_owners_a_held_list_change_alone_sends_the_event_and_never_wakes_the_pumps()
  {
+    async fn next_capacity(rx: &mut broadcast::Receiver<String>) -> Value {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a capacity event before the timeout")
+            .expect("the capacity channel is open");
+        let event: Value = serde_json::from_str(&frame).expect("a JSON event");
+        assert_eq!(event["type"], "capacity");
+        event["capacity"].clone()
+    }
+
     let dir = tempfile::tempdir().expect("a folder");
     let held = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let woke = Arc::new(AtomicUsize::new(0));
@@ -484,23 +494,18 @@ async fn the_held_starts_come_from_their_owners_a_held_list_change_alone_sends_t
         },
     );
     x.h.start().await.expect("a start");
-    sleep(20).await;
+    next_capacity(&mut x.rx).await;
     let woke_at_start = woke.load(Ordering::SeqCst);
-    frames(&mut x.rx);
     *held.lock().unwrap_or_else(|e| e.into_inner()) = vec![js(
         json!({ "id": "trigger:e1", "what": "fix the crash", "repoId": "a", "priority": "low", "why": "waiting for capacity: the 5-hour window is spent (resets 15:00)", "since": now0() }),
     )];
     x.h.touch();
-    sleep(20).await;
-    let got = frames(&mut x.rx);
-    assert_eq!(got.len(), 1);
-    assert_eq!(
-        got.last().map(|i| i["held"][0]["id"].clone()),
-        Some(json!("trigger:e1"))
-    );
+    let changed = next_capacity(&mut x.rx).await;
+    assert_eq!(changed["held"][0]["id"], "trigger:e1");
+    assert!(frames(&mut x.rx).is_empty());
     assert_eq!(woke.load(Ordering::SeqCst), woke_at_start);
     x.h.on_run(&limited_run(json!({})));
-    sleep(20).await;
+    next_capacity(&mut x.rx).await;
     assert_eq!(woke.load(Ordering::SeqCst), woke_at_start + 1);
 }
 
