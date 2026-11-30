@@ -148,7 +148,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `coordinator.ts` | 1104 | partial | core `coordinator.rs` | `cardCarries`, `cardCounts`, `isProjectCard`, `NO_LOADOUT`, `isGoalAnchor` |
 | `cors.ts` | 33 | ported | auth `cors.rs` |  |
 | `costledger.ts` | 172 | not started |  |  |
-| `costs.ts` | 238 | partial | core `costs.rs` | `SERVICE_NAME` only. Reading the optional group id from cost ledger rows belongs to the pending `parseCostLine` port |
+| `costs.ts` | 238 | ported | core `costs.rs` | price parsing, model and wildcard lookup, estimates, cumulative run deltas, group-aware ledger row parsing, and six-hour sane time bounds; server ingestion and costsheet reporting remain separate |
 | `costsheet.ts` | 273 | partial | core `costsheet.rs` | no detail, runs, `sessionLines` or `windowStart` |
 | `cron.ts` | 246 | partial | core `cron.rs` | `parseCron`, `expandCron`, `isCron`, `CRON_MAX`, `parseWhen` (an ISO date read as Bun's Date reads it, a clock change by its compatible rule), `leadingWhen`, and `nextFire` with the clock-change rules; not `lastClock` |
 | `deploy.ts` | 190 | not started |  |  |
