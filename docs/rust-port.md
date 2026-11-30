@@ -149,7 +149,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `compose.ts` | 92 | not started |  |  |
 | `coordinator.ts` | 1104 | partial | core `coordinator.rs` | `cardCarries`, `cardCounts`, `isProjectCard`, `NO_LOADOUT`, `isGoalAnchor` |
 | `cors.ts` | 33 | ported | auth `cors.rs` |  |
-| `costledger.ts` | 172 | not started |  |  |
+| `costledger.ts` | 172 | ported | core `costledger.rs` | monthly JSONL journal, price loading/enrichment, session totals and ordered RunCosts tracking; server ingestion remains TypeScript |
 | `costs.ts` | 238 | ported | core `costs.rs` | price parsing, model and wildcard lookup, estimates, cumulative run deltas, group-aware ledger row parsing, and six-hour sane time bounds; server ingestion and costsheet reporting remain separate |
 | `costsheet.ts` | 273 | partial | core `costsheet.rs` | no detail, runs, `sessionLines` or `windowStart` |
 | `cron.ts` | 246 | partial | core `cron.rs` | `parseCron`, `expandCron`, `isCron`, `CRON_MAX`, `parseWhen` (an ISO date read as Bun's Date reads it, a clock change by its compatible rule), `leadingWhen`, and `nextFire` with the clock-change rules; not `lastClock` |
