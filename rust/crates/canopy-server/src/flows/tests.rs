@@ -741,3 +741,64 @@ async fn a_trigger_events_resume_picks_its_stopped_branch_flow_up() {
     .await;
     s.state.stop().await;
 }
+
+#[tokio::test]
+async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(scratch.path()).unwrap();
+    let root = base.join("root").to_str().unwrap().to_owned();
+    let cfg = base.join("config").to_str().unwrap().to_owned();
+    let record = format!("{cfg}/incubator/sp_0123456789ab");
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::create_dir_all(format!("{cfg}/workflows")).unwrap();
+    std::fs::write(
+        format!("{cfg}/workflows/pick.md"),
+        "---\nblurb: check a pick\n---\n\n## Research\ncheck: @pick-check\n",
+    )
+    .unwrap();
+    for name in ["_incubator/owned", "other"] {
+        let path = format!("{root}/{name}");
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]).await;
+        git(&path, &["commit", "-qm", "initial", "--allow-empty"]).await;
+    }
+    std::fs::write(
+        format!("{record}/sprout.json"),
+        json!({
+            "id":"sp_0123456789ab","slug":"owned","title":"Owned","status":"stopped",
+            "repoId":"_incubator/owned","seedPath":format!("{root}/_incubator/owned"),"root":root,
+            "prepared":true,"clarified":false,"reclarify":false,"flows":[],"inputs":[],
+            "spent":{"runs":0,"workMs":0},"createdAt":1,"updatedAt":1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let s = serve_on(&root, &cfg, Play::Ends).await;
+    let (code, body) = call(
+        &s.addr,
+        "POST",
+        "/api/repos/flow?id=_incubator%2Fowned",
+        r#"{"workflow":"pick"}"#,
+    )
+    .await;
+    assert_eq!(code, 501, "{body}");
+    assert!(body["error"].as_str().unwrap().contains(PICK_KEEPER));
+    let (code, body) = call(
+        &s.addr,
+        "POST",
+        "/api/repos/flow?id=other",
+        r#"{"workflow":"pick"}"#,
+    )
+    .await;
+    assert_eq!(code, 201, "{body}");
+    let id = body["id"].as_str().unwrap();
+    until("missing pick reported by the check", async || {
+        s.state.flows.flows.get(id).is_some_and(|f| {
+            f["steps"][0]["check"]["exit"] == 1
+                && f["steps"][0]["check"]["output"]
+                    == ".canopy/pick.json is missing: research ends by writing it"
+        })
+    })
+    .await;
+    s.state.flows.detach().await;
+}

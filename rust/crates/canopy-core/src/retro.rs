@@ -1,15 +1,18 @@
 //! The incubator retros' improvements list (`src/core/retro.ts`):
-//! `incubator/improvements.json` read back (`parseImprovements`), the keys
-//! on offer (`offered`) and a workflow named in advice (`adviceWorkflow`),
-//! which is what `GET /api/incubator/advice` answers. Folding a retro's
-//! advice in, deciding a key, the markdown and the retro itself stay in
-//! the TypeScript.
+//! `incubator/improvements.json` read back (`parseImprovements`), untrusted
+//! retro advice (`parseAdvice`), the keys on offer (`offered`) and a workflow
+//! named in advice (`adviceWorkflow`), which is what
+//! `GET /api/incubator/advice` answers. Folding a retro's advice in, deciding
+//! a key, the markdown and the retro itself stay in the TypeScript.
 
 use crate::js::num as js_num;
 use crate::jsjson::{self, Unheld};
-use crate::pathx::{js_squash_ws, js_trim};
+use crate::pathx::{js_len, js_squash_ws, js_trim};
 use serde_json::{Map, Value, json};
 
+pub const ADVICE_MAX: usize = 6;
+pub const ADVICE_FILE_MAX: usize = 64 * 1024;
+const KEY_MAX: usize = 60;
 const LESSON_MAX: usize = 300;
 pub const EDIT_MAX: usize = 4000;
 /// how many more sprouts bring a dismissed or accepted key back
@@ -84,6 +87,98 @@ pub struct AdviceEntry {
     pub edit: Option<String>,
     pub from: Vec<AdviceFrom>,
     pub decided: Option<Decided>,
+}
+
+/// One piece of a retro's advice (`Advice`), read from `.canopy/advice.json`
+/// as untrusted and never applied directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advice {
+    pub key: String,
+    pub lesson: String,
+    pub file: Option<String>,
+    pub edit: Option<String>,
+}
+
+/// `parseAdvice()`: `.canopy/advice.json`, read as untrusted. It accepts a
+/// list or `{advice}`, validates every entry, drops extra fields and repeated
+/// keys, and keeps the values the TypeScript parser keeps.
+pub fn parse_advice(text: &str) -> Result<Vec<Advice>, String> {
+    if js_len(text) > ADVICE_FILE_MAX {
+        return Err(format!("advice.json is over {} KB", ADVICE_FILE_MAX / 1024));
+    }
+    let raw: Value =
+        serde_json::from_str(text).map_err(|_| "advice.json is not JSON".to_string())?;
+    let list = match &raw {
+        Value::Array(list) => list,
+        Value::Object(o) => o
+            .get("advice")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "advice.json must be a list of advice".to_string())?,
+        _ => return Err("advice.json must be a list of advice".into()),
+    };
+    if list.len() > ADVICE_MAX {
+        return Err(format!(
+            "advice.json holds {}; at most {}",
+            list.len(),
+            ADVICE_MAX
+        ));
+    }
+
+    let mut out = Vec::new();
+    for (index, value) in list.iter().enumerate() {
+        let at = format!("advice {}", index + 1);
+        let Some(o) = value.as_object() else {
+            return Err(format!("{at} is not an object"));
+        };
+        let Some(key) = o.get("key").and_then(Value::as_str) else {
+            return Err(format!(
+                "{at}: key must be a slug of lowercase words and dashes, at most {KEY_MAX}"
+            ));
+        };
+        if !is_key(key) || js_len(key) > KEY_MAX {
+            return Err(format!(
+                "{at}: key must be a slug of lowercase words and dashes, at most {KEY_MAX}"
+            ));
+        }
+        let Some(lesson) = o.get("lesson").and_then(Value::as_str) else {
+            return Err(format!("{at}: lesson must say the lesson in a sentence"));
+        };
+        if js_trim(lesson).is_empty() {
+            return Err(format!("{at}: lesson must say the lesson in a sentence"));
+        }
+
+        let edit = match o.get("edit") {
+            None => None,
+            Some(Value::String(edit)) => {
+                if js_len(edit) > EDIT_MAX {
+                    return Err(format!("{at}: edit is over {EDIT_MAX} characters"));
+                }
+                (!js_trim(edit).is_empty()).then(|| edit.clone())
+            }
+            Some(_) => return Err(format!("{at}: edit must be text")),
+        };
+        let file = match o.get("file") {
+            None => None,
+            Some(Value::String(file)) => Some(advice_workflow(file).ok_or_else(|| {
+                format!("{at}: file must name a workflow, as scout or lib/workflows/scout.md")
+            })?),
+            Some(_) => {
+                return Err(format!(
+                    "{at}: file must name a workflow, as scout or lib/workflows/scout.md"
+                ));
+            }
+        };
+        if out.iter().any(|item: &Advice| item.key == key) {
+            continue;
+        }
+        out.push(Advice {
+            key: key.to_string(),
+            lesson: crate::sprout::one_line(lesson, LESSON_MAX),
+            file,
+            edit,
+        });
+    }
+    Ok(out)
 }
 
 /// `parseImprovements()`: each entry checked and a broken one dropped;
@@ -240,6 +335,115 @@ mod tests {
         // past WORKFLOW_RE's 41 characters
         assert_eq!(advice_workflow(&"a".repeat(42)), None);
         assert_eq!(advice_workflow(" scout.md\n").as_deref(), Some("scout"));
+    }
+
+    #[test]
+    fn parse_advice_accepts_a_list_or_advice_and_keeps_valid_values() {
+        let one = json!({
+            "key": "scout-reads-npm",
+            "lesson": "Scout should read release dates from npm."
+        });
+        assert_eq!(
+            parse_advice(&json!([one.clone()]).to_string()).unwrap(),
+            vec![Advice {
+                key: "scout-reads-npm".into(),
+                lesson: "Scout should read release dates from npm.".into(),
+                file: None,
+                edit: None,
+            }]
+        );
+        assert_eq!(
+            parse_advice(&json!({"advice": [one]}).to_string())
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(parse_advice("[]").unwrap().is_empty());
+    }
+
+    #[test]
+    fn parse_advice_refuses_bad_lists_and_entries_with_ts_errors() {
+        assert_eq!(parse_advice("nope"), Err("advice.json is not JSON".into()));
+        assert_eq!(
+            parse_advice("{}"),
+            Err("advice.json must be a list of advice".into())
+        );
+        let too_many: Vec<Value> = (0..=ADVICE_MAX)
+            .map(|i| json!({"key": format!("k-{i}"), "lesson": "l"}))
+            .collect();
+        assert_eq!(
+            parse_advice(&Value::Array(too_many).to_string()),
+            Err(format!(
+                "advice.json holds {}; at most {}",
+                ADVICE_MAX + 1,
+                ADVICE_MAX
+            ))
+        );
+        for (value, error) in [
+            (
+                json!({"key": "Has Spaces", "lesson": "l"}),
+                "advice 1: key must be a slug of lowercase words and dashes, at most 60",
+            ),
+            (
+                json!({"key": "k".repeat(61), "lesson": "l"}),
+                "advice 1: key must be a slug of lowercase words and dashes, at most 60",
+            ),
+            (
+                json!({"key": "k", "lesson": "  "}),
+                "advice 1: lesson must say the lesson in a sentence",
+            ),
+            (
+                json!({"key": "k", "lesson": "l", "edit": "e".repeat(EDIT_MAX + 1)}),
+                "advice 1: edit is over 4000 characters",
+            ),
+            (
+                json!({"key": "k", "lesson": "l", "file": "../../.env"}),
+                "advice 1: file must name a workflow, as scout or lib/workflows/scout.md",
+            ),
+            (
+                json!({"key": "k", "lesson": "l", "edit": 5}),
+                "advice 1: edit must be text",
+            ),
+        ] {
+            assert_eq!(parse_advice(&json!([value]).to_string()), Err(error.into()));
+        }
+    }
+
+    #[test]
+    fn parse_advice_normalizes_lessons_workflow_paths_and_drops_extras_and_repeats() {
+        let parsed = parse_advice(
+            &json!([
+                {"key": "a", "lesson": format!("first line\nsecond {}", "w".repeat(400)), "file": "lib/workflows/scout.md", "edit": "- old\n+ new", "extra": "dropped"},
+                {"key": "a", "lesson": "a repeat"},
+                {"key": "b", "lesson": "b", "file": "build-new.md"},
+                {"key": "c", "lesson": "c", "file": "clarify"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                Advice {
+                    key: "a".into(),
+                    lesson: format!("first line second {}", "w".repeat(282)),
+                    file: Some("scout".into()),
+                    edit: Some("- old\n+ new".into()),
+                },
+                Advice {
+                    key: "b".into(),
+                    lesson: "b".into(),
+                    file: Some("build-new".into()),
+                    edit: None,
+                },
+                Advice {
+                    key: "c".into(),
+                    lesson: "c".into(),
+                    file: Some("clarify".into()),
+                    edit: None,
+                },
+            ]
+        );
     }
 
     #[test]

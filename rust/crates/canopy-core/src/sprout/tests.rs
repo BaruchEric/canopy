@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::jsjson::Unheld;
+use crate::runtypes::{RunQuestion, RunQuestionOption};
 use serde_json::{json, Map};
 
 fn gh(owner: &str, name: &str) -> Option<GithubRepo> {
@@ -709,6 +710,59 @@ fn inputs_index_matches_the_sprout_size_and_summary_rules() {
     let mut unrepresentable_date = entries[0].clone();
     unrepresentable_date["at"] = json!(8_000_000_000_000_000i64);
     assert_eq!(inputs_index(&[unrepresentable_date]), Err(Unheld));
+}
+
+#[test]
+fn parse_questions_accepts_a_list_or_questions_and_keeps_four_unique_questions() {
+    let five: Vec<Value> = (0..5)
+        .map(|i| json!({"question": format!("q{i}?"), "options": ["a", {"label": "b", "description": "bee"}]}))
+        .collect();
+    let questions = parse_questions(&Value::Array(five).to_string()).unwrap();
+    assert_eq!(questions.len(), 4);
+    assert_eq!(
+        questions[0],
+        RunQuestion {
+            question: "q0?".into(),
+            header: String::new(),
+            options: vec![
+                RunQuestionOption {
+                    label: "a".into(),
+                    description: String::new(),
+                },
+                RunQuestionOption {
+                    label: "b".into(),
+                    description: "bee".into(),
+                },
+            ],
+            multi_select: false,
+        }
+    );
+    let wrapped = parse_questions(
+        &json!({"questions": [{"question": "who?", "header": "audience and more", "multiSelect": true}]}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(wrapped[0].header, "audience and");
+    assert!(wrapped[0].multi_select);
+}
+
+#[test]
+fn parse_questions_drops_duplicate_questions_and_rejects_bad_input() {
+    assert_eq!(parse_questions("[]").unwrap(), Vec::<RunQuestion>::new());
+    let duplicate =
+        parse_questions(&json!([{"question": "x?"}, {"question": "x?"}]).to_string()).unwrap();
+    assert_eq!(duplicate.len(), 1);
+    assert_eq!(
+        parse_questions("{").unwrap_err(),
+        "questions.json is not JSON"
+    );
+    assert_eq!(
+        parse_questions(r#"{"a":1}"#).unwrap_err(),
+        "questions.json must be a list of questions"
+    );
+    assert_eq!(
+        parse_questions(r#"[{"options":["a"]}]"#).unwrap_err(),
+        "every question needs its question text"
+    );
 }
 
 #[test]

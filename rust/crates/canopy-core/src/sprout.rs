@@ -5,11 +5,13 @@
 //! and `isSeedId`, which the flow engine reads.
 //! A sprout and its review are the JSON a backend sends, read as the
 //! TypeScript reads them. The rest of sprout.ts (intake and the stages'
-//! rules) is not ported yet.
+//! rules) is not ported yet. Clarify's untrusted question file is parsed
+//! here too.
 
 use crate::clips::js_slice;
 use crate::js::{ascii_ci as ci, field, list_at, num_at, str_at, template, truthy, truthy_at};
 use crate::pathx::{JS_S, js_squash_ws, js_trim};
+use crate::runtypes::{RunQuestion, RunQuestionOption};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -25,10 +27,94 @@ pub const STAGE_WORKFLOWS: &[&str] = &[
     "retro",
 ];
 
+/// Clarify asks at most this many questions at once.
+pub const QUESTIONS_MAX: usize = 4;
+
 /// `oneLine(s, max)`: every run of whitespace one space, trimmed, cut to
 /// `max` UTF-16 units.
 pub fn one_line(s: &str, max: usize) -> String {
     js_slice(js_trim(&js_squash_ws(s)), max)
+}
+
+/// `parseQuestions()`: clarify's `.canopy/questions.json`, read as
+/// untrusted. It accepts a list or `{questions}`, keeps at most four unique
+/// questions, and normalizes each question and option as the TypeScript
+/// parser does.
+pub fn parse_questions(text: &str) -> Result<Vec<RunQuestion>, String> {
+    let raw: Value =
+        serde_json::from_str(text).map_err(|_| "questions.json is not JSON".to_string())?;
+    let list = match &raw {
+        Value::Array(list) => list,
+        Value::Object(o) => o
+            .get("questions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "questions.json must be a list of questions".to_string())?,
+        _ => return Err("questions.json must be a list of questions".into()),
+    };
+    let mut out = Vec::new();
+    for q in list {
+        let Some(q) = q.as_object() else {
+            return Err("every question needs its question text".into());
+        };
+        let Some(text) = q.get("question").and_then(Value::as_str) else {
+            return Err("every question needs its question text".into());
+        };
+        if js_trim(text).is_empty() {
+            return Err("every question needs its question text".into());
+        }
+        let question = one_line(text, 300);
+        if out
+            .iter()
+            .any(|item: &RunQuestion| item.question == question)
+        {
+            continue;
+        }
+
+        let mut options = Vec::new();
+        if let Some(given) = q.get("options").and_then(Value::as_array) {
+            for option in given.iter().take(6) {
+                let (label, description) = match option {
+                    Value::String(label) => (one_line(label, 60), String::new()),
+                    Value::Object(option) => {
+                        let label = option
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map_or_else(String::new, |label| one_line(label, 60));
+                        let description = option
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map_or_else(String::new, |description| one_line(description, 200));
+                        (label, description)
+                    }
+                    _ => (String::new(), String::new()),
+                };
+                if label.is_empty()
+                    || options
+                        .iter()
+                        .any(|item: &RunQuestionOption| item.label == label)
+                {
+                    continue;
+                }
+                options.push(RunQuestionOption { label, description });
+            }
+        }
+        let header = q
+            .get("header")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, |header| {
+                js_trim(&crate::js::slice_units(js_trim(header), 0, Some(12))).to_string()
+            });
+        out.push(RunQuestion {
+            question,
+            header,
+            options,
+            multi_select: q.get("multiSelect").and_then(Value::as_bool) == Some(true),
+        });
+        if out.len() == QUESTIONS_MAX {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// `[^…\s]` with JavaScript's `\s`: none of `chars` and no whitespace.

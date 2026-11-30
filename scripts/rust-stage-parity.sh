@@ -5,7 +5,8 @@
 #      unisolated and off modes against the real TS startStageRunner.
 #   2. Seed git through seedGitThrough (/api/tree on _incubator/coin), seed
 #      refusals (branch, canopyTools, loadout), a stage run on stand-in claude,
-#      a stage workflow with a shell check running inside startStageRunner, and
+#      a stage workflow with a shell check inside startStageRunner and three
+#      built-in checks over the seed files, and
 #      the 503 refusal when stages are off.
 #
 # Uses only scratch config dirs, scratch HOME, free ports, and stand-in claude
@@ -451,7 +452,25 @@ blurb: stage runner flow check
 check: test "$STAGE_PARITY_MARKER" = runner && printf '%s\\n' stage-check-ok
 
 Do the stage work.
+
+## Clarify
+after: Work
+check: @questions
+
+## Research
+after: Clarify
+check: @pick-check
+
+## Retro
+after: Research
+check: @advice
 MD
+  printf '# Intent\n' >"$seed/.canopy/intent.md"
+  printf '[{"question":"Who will use it?"}]\n' >"$seed/.canopy/questions.json"
+  printf '# Research\n' >"$seed/.canopy/research.md"
+  printf '{"kind":"new","host":"vercel","why":"nothing close"}\n' >"$seed/.canopy/pick.json"
+  printf '# Retro\n' >"$seed/.canopy/retro.md"
+  printf '[{"key":"quick-check","lesson":"Run the checks first"}]\n' >"$seed/.canopy/advice.json"
   git -C "$seed" add .
   git -C "$seed" commit -q -m "seed init"
 done
@@ -634,8 +653,10 @@ else
     "$bun" -e '
       const f = JSON.parse(process.argv[1]).find((x) => x.id === process.argv[2]);
       const checked = f?.steps?.some((s) => s.status === "passed" && s.check?.exit === 0 && String(s.check?.output ?? "").includes("stage-check-ok"));
-      if (!f || f.status !== "done" || !checked) {
-        console.error("stage workflow did not finish with a successful shell check");
+      const builtins = [["Clarify", "1 questions"], ["Research", "pick ok: new on vercel"], ["Retro", "1 piece of advice"]];
+      if (!checked || f.status !== "done" || !builtins.every(([name, output]) =>
+        f.steps.some((s) => s.name === name && s.status === "passed" && s.check?.exit === 0 && s.check.output === output))) {
+        console.error("stage workflow checks did not pass", f?.steps);
         process.exit(1);
       }
     ' "$body" "$id"

@@ -52,7 +52,7 @@
 //!   the repo's committed modes, after the Bun server's refusals. A step
 //!   runs on the harness its route names: Claude Code, codex or
 //!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
-//!   canopy-server does not have: an incubator built-in check, a verdict or judge gate with a gateway key
+//!   canopy-server does not have: a keeper-owned seed's pick check, a verdict or judge gate with a gateway key
 //!   set, or a modes file that is not JSON (JavaScriptCore's words are not
 //!   copied).
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
@@ -105,6 +105,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use canopy_core::actions::ActionSpec;
+use canopy_core::builtincheck::{builtin_check, is_builtin_check};
 use canopy_core::check::{gate_tools, gates_check, run_check};
 use canopy_core::flow::{
     BoxFuture, BranchStart as FlowBranch, CheckResult, Flow, FlowChoice, FlowHooks, FlowWords,
@@ -286,7 +287,6 @@ pub struct FlowsSetup {
     pub root: String,
     pub config_dir: String,
     pub runner: Runner,
-    pub stages: Arc<crate::stages::StageRuntime>,
     pub events: broadcast::Sender<String>,
     pub triggers: Arc<Triggers>,
     pub landing: Arc<crate::landing::LandingHub>,
@@ -324,16 +324,22 @@ fn send(events: &broadcast::Sender<String>, frame: Value) {
 }
 
 /// `checkEnv()` with the step's own limit: a step's check line in its repo.
-/// A seed's check routes through `StageRuntime::run_seed_check` so it runs in
+/// A seed's shell check routes through `StageRuntime::run_seed_check` so it runs in
 /// the stages container (or unisolated / away) and holds the seed busy.
 async fn step_check(
-    root: String,
-    stages: Arc<crate::stages::StageRuntime>,
+    state: Option<Arc<AppState>>,
     repo: Repo,
     line: String,
     signal: canopy_core::exec::AbortSignal,
     timeout: Option<u64>,
 ) -> CheckResult {
+    let Some(state) = state else {
+        return CheckResult {
+            exit: 1,
+            output: "server stopped".into(),
+            away: false,
+        };
+    };
     let mut command = line;
     if command == GATES_CHECK {
         match gates_check(&repo.path).await {
@@ -341,17 +347,18 @@ async fn step_check(
             Err(r) => return r,
         }
     }
-    // @name is a built-in canopy runs itself, never a shell line; the
-    // incubator's own are refused at the start
-    if command.starts_with('@') {
-        return CheckResult {
-            exit: 2,
-            output: format!("no built-in check {command}"),
-            away: false,
-        };
+    if is_builtin_check(&command) {
+        return builtin_check(&command, repo.path.as_ref(), |_| async {
+            if state.incubator.read().await.needs_pick_keeper(&repo.path) {
+                return Err(PICK_KEEPER.into());
+            }
+            Ok(None)
+        })
+        .await;
     }
-    if canopy_core::scan::is_seed_path(&root, &repo.path) {
-        return stages
+    if canopy_core::scan::is_seed_path(&state.root, &repo.path) {
+        return state
+            .stages
             .run_seed_check(&repo.path, &command, signal, timeout)
             .await;
     }
@@ -408,12 +415,10 @@ impl FlowsHub {
                 send(&ev4, json!({ "type": "fleet-gone", "id": id }));
             }),
             check: Box::new({
-                let root_chk = s.root.clone();
-                let stages_chk = s.stages.clone();
+                let me = s.me.clone();
                 move |repo, line, signal, timeout| {
                     Box::pin(step_check(
-                        root_chk.clone(),
-                        stages_chk.clone(),
+                        me.get().and_then(Weak::upgrade),
                         repo.clone(),
                         line.to_string(),
                         signal,
@@ -791,16 +796,16 @@ pub fn harness_refusal(s: &AppState, raw: &Value, harness: &str, path: &str) -> 
     Some(format!("{harness} is not installed on {me}"))
 }
 
+const PICK_KEEPER: &str = "the incubator keeper's deployment and source checks";
+
 /// Why a workflow cannot start here when the Bun server would start it, or
 /// None: the parts the module header names.
-fn missing_part(s: &AppState, wf: &Value) -> Option<String> {
-    let incubator = ["@pick-check", "@questions", "@advice"];
-    if steps(wf).iter().any(|st| {
-        st.get("check")
-            .and_then(Value::as_str)
-            .is_some_and(|c| incubator.contains(&c))
-    }) {
-        return Some("the incubator's built-in checks".into());
+async fn missing_part(s: &AppState, wf: &Value, paths: &[String]) -> Option<String> {
+    if steps(wf).iter().any(|st| st["check"] == "@pick-check") {
+        let keeping = s.incubator.read().await;
+        if paths.iter().any(|p| keeping.needs_pick_keeper(p)) {
+            return Some(PICK_KEEPER.into());
+        }
     }
     let gated = steps(wf).iter().any(|st| {
         matches!(
@@ -1142,7 +1147,7 @@ async fn fleet_route(
         })
         .map(|r| r.path.clone())
         .collect();
-    if let Some(why) = missing_part(&s, &wf) {
+    if let Some(why) = missing_part(&s, &wf, &runnable).await {
         return part_refusal(&why);
     }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, &runnable) {
@@ -1305,7 +1310,7 @@ async fn start_route(
     if let Some(r) = step_profile_refusal(&raw, &wf) {
         return refuse(400, r);
     }
-    if let Some(why) = missing_part(&s, &wf) {
+    if let Some(why) = missing_part(&s, &wf, std::slice::from_ref(&repo.path)).await {
         return part_refusal(&why);
     }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, std::slice::from_ref(&repo.path)) {

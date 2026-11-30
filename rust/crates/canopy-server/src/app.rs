@@ -268,7 +268,6 @@ impl AppState {
             root: s.root.clone(),
             config_dir: s.config_dir.clone(),
             runner: runs.runner.clone(),
-            stages: stages.clone(),
             events: events.clone(),
             triggers: triggers.clone(),
             landing: landing.clone(),
@@ -376,12 +375,16 @@ impl AppState {
                 // Bun restores this root's projects after the flows. Until the
                 // stage keeper is ported we can serve an empty owner exactly.
                 let (dir, root) = (self.config_dir.clone(), self.root.clone());
-                let empty = tokio::task::spawn_blocking(move || {
-                    canopy_core::sprout::list_records(&dir, &root).is_ok_and(|r| r.is_empty())
+                let seeds = tokio::task::spawn_blocking(move || {
+                    let records = canopy_core::sprout::list_records(&dir, &root).ok()?;
+                    records
+                        .iter()
+                        .map(|r| r["seedPath"].as_str().map(String::from))
+                        .collect::<Option<Arc<[_]>>>()
                 })
                 .await
-                .unwrap_or(false);
-                *self.incubator.write().await = crate::incubator::Keeping::Owner { empty };
+                .unwrap_or(None);
+                *self.incubator.write().await = crate::incubator::Keeping::Owner { seeds };
                 if landing {
                     self.flows.settled().await;
                     self.landing.adopt().await;
