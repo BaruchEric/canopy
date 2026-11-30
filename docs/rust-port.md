@@ -267,7 +267,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `secretwire.ts` | 300 | partial | core `secretwire.rs` | the proposal, pending and passphrase limits, `proposedWords`, `skippedWords` |
 | `seed.ts` | 380 | partial | core `seed.rs` | `readSeed`, including the 256 KiB limit and plain-file checks |
 | `seedgit.ts` | 237 | ported | core `seedgit.rs` | the stage runner's side of the hook waits on src/stage |
-| `seedmirror.ts` | 173 | partial | core `seedmirror.rs` | `MIRRORS_DIR`, `mirrorSlug`, `mirrorPath`, `mirrorRefusal`; not the bundles or `SeedMirrors` |
+| `seedmirror.ts` | 173 | ported | core `seedmirror.rs` | every export; bundle HEAD parsing and bundling through the seed-git seam, held/empty/refusal handling, per-seed serialized mirror sync, detached HEADs, ref pruning and temporary-bundle cleanup; checked with scratch git repositories |
 | `seedsource.ts` | 282 | not started |  |  |
 | `sessionrules.ts` | 62 | not started |  |  |
 | `sessions.ts` | 390 | partial | core `sessions.rs` | `isSessionId`, `projectFolder` and newest Claude/Codex transcript lookup |
