@@ -22,6 +22,7 @@ pub mod codexrpc;
 pub mod codexrun;
 pub mod codextrust;
 pub mod coordinator;
+pub mod costledger;
 pub mod costs;
 pub mod costsheet;
 pub mod cron;
