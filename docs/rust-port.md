@@ -151,7 +151,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `cors.ts` | 33 | ported | auth `cors.rs` |  |
 | `costledger.ts` | 172 | not started |  |  |
 | `costs.ts` | 238 | ported | core `costs.rs` | price parsing, model and wildcard lookup, estimates, cumulative run deltas, group-aware ledger row parsing, and six-hour sane time bounds; server ingestion and costsheet reporting remain separate |
-| `costsheet.ts` | 273 | partial | core `costsheet.rs` | no detail, runs, `sessionLines` or `windowStart` |
+| `costsheet.ts` | 273 | ported | core `costsheet.rs` | cost lines by service, repo and run, archive `sessionLines`, `windowStart`; the four-argument sheet API still derefs to the legacy totals shape so the current CLI output stays unchanged |
 | `cron.ts` | 246 | partial | core `cron.rs` | `parseCron`, `expandCron`, `isCron`, `CRON_MAX`, `parseWhen` (an ISO date read as Bun's Date reads it, a clock change by its compatible rule), `leadingWhen`, and `nextFire` with the clock-change rules; not `lastClock` |
 | `deploy.ts` | 190 | not started |  |  |
 | `diagnosis.ts` | 312 | partial | core `diagnosis.rs` | the folder and page names, the languages, `diagnosisLine`, `changesLine`, `othersLine`, `languageWord`, `diagnosisFailure` |
