@@ -238,7 +238,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `providers.ts` | 212 | not started |  |  |
 | `prscenarios.ts` | 57 | ported | core `prscenarios.rs` | `PASS_FAILED`, `scenarioHold`, `holdPass`, `settlePass`, `failPass` |
 | `push.ts` | 351 | not started |  |  |
-| `ranger.ts` | 365 | partial | core `ranger.rs` | `normalizeRanger`, `rangerHandle`, `parseWake`, the defaults, `TELEGRAM_PLUGIN`; not `patchRanger`, `readWake`, the argv, the brief or `wakeLine` |
+| `ranger.ts` | 365 | ported | core `ranger.rs` | settings normalization and patching, sanitized argv, hello and brief construction, freshness/quiet/trust rules, wake input/read-back/rendering and cron timing; live server start/delivery remains in the server row |
 | `redact.ts` | 121 | ported | core `redact.rs` |  |
 | `remember.ts` | 265 | ported | core `remember.rs` | rule matching, scopes, on-disk path containment and `remembered.json` persistence; runner and session integration remains pending |
 | `remote.ts` | 75 | ported | core `remote.rs` |  |
