@@ -98,6 +98,7 @@ pub mod stagewire;
 pub mod stalecopy;
 pub mod stall;
 pub mod store;
+pub mod suggest;
 pub mod sweep;
 pub mod sweepstore;
 pub mod tasks;
