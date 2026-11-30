@@ -20,9 +20,6 @@
 //! runner's hooks here go to a task of the server's, which the read loop
 //! waits on after each line when `ClaudeOptions::drained` is set (a
 //! collision's note, for one, lands before what the next line adds).
-//!
-//! Left out: `noteCliCommands` (the init's slash commands for the page's
-//! mention menu, which mentions.ts keeps and this port does not have yet).
 
 use crate::agent::normalize_agent;
 use crate::claudefold::{
@@ -826,17 +823,26 @@ impl Shared {
         };
         let chat = ctx.chat();
         let kind = str_at(m, "type");
-        if kind == "system" && str_at(m, "subtype") == "init" && !st.init_checked {
-            st.init_checked = true;
-            let down = servers_down(m, ctx.spec.servers.as_deref().unwrap_or(&[]));
-            if !down.is_empty() {
-                if let Some(k) = &st.kill {
-                    k();
+        if kind == "system" && str_at(m, "subtype") == "init" {
+            if let Some(cmds) = m.get("slash_commands").and_then(Value::as_array) {
+                let names: Vec<String> = cmds
+                    .iter()
+                    .filter_map(|c| c.as_str().map(String::from))
+                    .collect();
+                crate::mentions::note_cli_commands("claude", &names);
+            }
+            if !st.init_checked {
+                st.init_checked = true;
+                let down = servers_down(m, ctx.spec.servers.as_deref().unwrap_or(&[]));
+                if !down.is_empty() {
+                    if let Some(k) = &st.kill {
+                        k();
+                    }
+                    return Err(format!(
+                        "a loadout server did not start here: {}",
+                        down.join(", ")
+                    ));
                 }
-                return Err(format!(
-                    "a loadout server did not start here: {}",
-                    down.join(", ")
-                ));
             }
         }
         let session = str_at(m, "session_id");

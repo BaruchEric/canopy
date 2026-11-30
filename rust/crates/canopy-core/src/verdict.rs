@@ -1,18 +1,82 @@
-//! The verdict and judge gates (`src/core/verdict.ts`, in part): what a
-//! flow step's closing summary is asked, and what the answers mean.
-//! Ported: `THRESHOLDS`, `decide` and `verdictState` for the verdict gate,
-//! `JUDGE_THRESHOLDS`, `decideJudge` and `judgeState` with the evidence clip
-//! for the judge gate, and `SCENARIO_THRESHOLDS`, `scenarioState` and
-//! `decideScenario` for a judge scenario the landing queue holds. Not yet:
-//! the question sets the gateway is sent.
+//! The verdict and judge gates (`src/core/verdict.ts`): what a flow step's
+//! closing summary is asked, and what the answers mean. Pure and browser-safe;
+//! `jev.rs` is the evaluator.
 //!
-//! Answers, verdicts and judgments are JSON in the TypeScript's key order,
-//! since a flow keeps them on its steps and writes them to its record.
-//! Lengths and cuts are UTF-16 code units, as the strings are sliced there.
+//! Answers, verdicts, judgments and question sets are JSON in the TypeScript's
+//! key order, since a flow keeps them on its steps and writes them to its
+//! record. Lengths and cuts are UTF-16 code units, as the strings are sliced
+//! there.
 
 use crate::js::slice_units;
 use crate::pathx::{js_len, js_trim};
 use serde_json::{Value, json};
+
+/// `VERDICT_QUESTIONS`: the questions the verdict gate asks the evaluator.
+pub fn verdict_questions() -> Value {
+    json!({
+        "outcome": {
+            "type": "choice",
+            "instructions": "Did the step finish its task?",
+            "criteria": {
+                "done": "The task is complete and the summary reports what was done",
+                "partial": "Some of the task was done and the rest was left, deferred, or explained away",
+                "blocked": "Nothing or almost nothing was done because of an error, a conflict, or a missing decision",
+            },
+        },
+        "needsYou": {
+            "type": "boolean",
+            "instructions": "Does the summary ask the user to decide, confirm, or check something before going on?",
+        },
+        "offScope": {
+            "type": "boolean",
+            "instructions": "Did the step touch anything outside the repository, or do something beyond what the task asked?",
+        },
+    })
+}
+
+/// `JUDGE_QUESTIONS`: what a judge gate asks: whether the work is right, not
+/// whether the step finished. A deploy touches the world outside the repo by
+/// design, which the verdict's off-scope question would park.
+pub fn judge_questions() -> Value {
+    json!({
+        "fit": {
+            "type": "choice",
+            "instructions": "Does the work meet the intent and the task it was judged against?",
+            "criteria": {
+                "meets": "The work does what the intent and the task ask, and nothing important is missing",
+                "partly": "Some of what was asked is there, and some is missing, wrong, or only planned",
+                "misses": "The work does not do what was asked, or the idea itself does not hold up",
+            },
+        },
+        "evidence": {
+            "type": "boolean",
+            "instructions": "Is what was read (the summary, the check output and the files) enough to trust that answer?",
+        },
+        "rules": {
+            "type": "boolean",
+            "instructions": "Does anything break the rules: a host not on the allowed list, a license that forbids this use, spending money, a public repository, or a change to a domain or DNS?",
+        },
+    })
+}
+
+/// `SCENARIO_QUESTIONS`: what a holdout scenario judge asks.
+pub fn scenario_questions() -> Value {
+    json!({
+        "satisfied": {
+            "type": "choice",
+            "instructions": "Does what was observed satisfy the story as a user would read it?",
+            "criteria": {
+                "yes": "What was observed does what the story asks, as a user would read it",
+                "partly": "Some of the story is satisfied and some is missing, wrong, or unclear",
+                "no": "What was observed does not do what the story asks, or nothing useful was observed",
+            },
+        },
+        "evidence": {
+            "type": "boolean",
+            "instructions": "Is the output and the files enough to say?",
+        },
+    })
+}
 
 /// `THRESHOLDS`: done needs at least this much probability; needs-you and
 /// off-scope park at this much.
@@ -624,5 +688,148 @@ mod scenario_tests {
             scenario_state("s", None, &[]),
             "Story, as a user would read it:\ns\n\nObserved output: (no command ran)"
         );
+    }
+
+    #[test]
+    fn confidence_and_evidence_must_both_reach_their_thresholds() {
+        let ok = decide_scenario(&json!({
+            "satisfied": { "choice": "yes", "probabilities": { "yes": 0.9, "partly": 0.07, "no": 0.03 } },
+            "evidence": { "probability": 0.8 }
+        }));
+        assert_eq!(ok, ScenarioJudgment { p: 0.9, ok: true, reason: None });
+
+        let at = decide_scenario(&json!({
+            "satisfied": { "choice": "yes", "probabilities": { "yes": 0.7 } },
+            "evidence": { "probability": 0.35 }
+        }));
+        assert_eq!(at, ScenarioJudgment { p: 0.7, ok: true, reason: None });
+
+        let under_p = decide_scenario(&json!({
+            "satisfied": { "choice": "yes", "probabilities": { "yes": 0.69 } },
+            "evidence": { "probability": 0.8 }
+        }));
+        assert!(!under_p.ok);
+        assert_eq!(under_p.p, 0.69);
+
+        let under_ev = decide_scenario(&json!({
+            "satisfied": { "choice": "yes", "probabilities": { "yes": 0.9, "partly": 0.07, "no": 0.03 } },
+            "evidence": { "probability": 0.34 }
+        }));
+        assert_eq!(
+            under_ev,
+            ScenarioJudgment {
+                p: 0.9,
+                ok: false,
+                reason: Some("the judge says there is not enough to go on".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn score_is_p_yes_including_partly_no_and_missing_probabilities() {
+        for choice in ["partly", "no"] {
+            let with_p = decide_scenario(&json!({
+                "satisfied": { "choice": choice, "probabilities": { "yes": 0.3 } },
+                "evidence": { "probability": 0.8 }
+            }));
+            assert!(!with_p.ok);
+            assert_eq!(with_p.p, 0.3);
+
+            let without_p = decide_scenario(&json!({
+                "satisfied": { "choice": choice },
+                "evidence": { "probability": 0.8 }
+            }));
+            assert!(!without_p.ok);
+            assert_eq!(without_p.p, 0.0);
+        }
+        let no_choice = decide_scenario(&json!({
+            "satisfied": { "choice": "no" },
+            "evidence": { "probability": 0.8 }
+        }));
+        assert_eq!(
+            no_choice.reason.as_deref(),
+            Some("the judge says what was observed does not satisfy the story")
+        );
+
+        let yes_missing = decide_scenario(&json!({
+            "satisfied": { "choice": "yes" },
+            "evidence": { "probability": 0.8 }
+        }));
+        assert_eq!(yes_missing, ScenarioJudgment { p: 1.0, ok: true, reason: None });
+    }
+
+    #[test]
+    fn scenario_state_fences_observations_and_tracks_left_out_files() {
+        let state = scenario_state(
+            " refund story\n",
+            Some("refund 42 granted\n"),
+            &[
+                EvidenceFile {
+                    path: "a.ts".into(),
+                    text: Some("x".repeat(EVIDENCE_EACH + 100)),
+                },
+                EvidenceFile {
+                    path: "gone.ts".into(),
+                    text: None,
+                },
+            ],
+        );
+        assert!(state.starts_with(
+            "Story, as a user would read it:\nrefund story\n\nObserved output:\n<<<\nrefund 42 granted\n>>>\n\nFile a.ts:"
+        ));
+        assert!(state.contains("[clipped: 100 characters]"));
+        assert!(state.contains("File gone.ts: (missing)"));
+        assert!(scenario_state("s", Some(" "), &[]).contains("<<<\n(empty)\n>>>"));
+        let five: Vec<EvidenceFile> = (0..5)
+            .map(|i| EvidenceFile {
+                path: format!("{i}.ts"),
+                text: Some("x".repeat(EVIDENCE_EACH)),
+            })
+            .collect();
+        assert!(
+            scenario_state("s", None, &five).contains("(1 more file left out for room)")
+        );
+    }
+
+    #[test]
+    fn question_sets_preserve_exact_keys_and_criteria() {
+        let vq = verdict_questions();
+        let v_keys: Vec<&str> = vq.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(v_keys, vec!["outcome", "needsYou", "offScope"]);
+        assert_eq!(vq["outcome"]["type"], "choice");
+        let o_keys: Vec<&str> = vq["outcome"]["criteria"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(o_keys, vec!["done", "partial", "blocked"]);
+        assert_eq!(vq["needsYou"]["type"], "boolean");
+        assert_eq!(vq["offScope"]["type"], "boolean");
+
+        let jq = judge_questions();
+        let j_keys: Vec<&str> = jq.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(j_keys, vec!["fit", "evidence", "rules"]);
+        let f_keys: Vec<&str> = jq["fit"]["criteria"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(f_keys, vec!["meets", "partly", "misses"]);
+        assert_eq!(jq["evidence"]["type"], "boolean");
+        assert_eq!(jq["rules"]["type"], "boolean");
+
+        let sq = scenario_questions();
+        let s_keys: Vec<&str> = sq.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(s_keys, vec!["satisfied", "evidence"]);
+        let sat_keys: Vec<&str> = sq["satisfied"]["criteria"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(sat_keys, vec!["yes", "partly", "no"]);
+        assert_eq!(sq["evidence"]["type"], "boolean");
     }
 }

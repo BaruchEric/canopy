@@ -2211,3 +2211,20 @@ fn a_routes_extra_flags_never_replace_the_runs_own_settings_file_the_runs_comes_
     assert_eq!(argv[last + 1], "/c/run-tools/r1.settings.json");
     assert!(last > at(&argv, "/x/route.json"));
 }
+
+#[tokio::test]
+async fn init_slash_commands_feed_note_cli_commands() {
+    let d = drive("chat", "hi", Opts::default());
+    d.until(|r| r.status == RunStatus::Idle, "the chat's first answer")
+        .await;
+    let names: Vec<String> = crate::mentions::builtin_mentions()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(
+        names,
+        vec!["compact", "clear", "init", "code-review", "simplify"]
+    );
+    d.end_chat();
+    d.until(done, "the end").await;
+}
