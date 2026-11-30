@@ -1,6 +1,6 @@
 //! The archive behind the rings (`src/core/history.ts`): where the
-//! claude-history CLI is (`locateHistory`) and the overview built from its
-//! JSON reports. Session reads remain outside this slice.
+//! claude-history CLI is (`locateHistory`), the overview built from its JSON
+//! reports, and the session reads that sit behind a repo's history view.
 
 use crate::exec::{ExecOptions, exec, first_line};
 use crate::js::{iso_string, num};
@@ -202,6 +202,161 @@ async fn report<T: DeserializeOwned>(bin: &str, args: &[String]) -> Result<T, Hi
             },
         )
     })
+}
+
+/// `claude-history sessions --json`: the archive's rows pass through without
+/// reshaping, just as the TypeScript's typed JSON cast does.
+pub async fn history_sessions(
+    bin: &str,
+    project: &str,
+    window: &str,
+    limit: usize,
+) -> Result<Value, HistoryError> {
+    let mut args = vec![
+        "sessions".into(),
+        project.into(),
+        "--limit".into(),
+        limit.to_string(),
+    ];
+    if window != "all" {
+        args.extend(["--since".into(), window.into()]);
+    }
+    report(bin, &args).await
+}
+
+fn is_session_id(id: &str) -> bool {
+    let units = id.encode_utf16().count();
+    (6..=80).contains(&units)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `claude-history show --json`, held to the project the caller selected.
+pub async fn history_session(
+    bin: &str,
+    project: &str,
+    session_id: &str,
+) -> Result<Value, HistoryError> {
+    if !is_session_id(session_id) {
+        return Err(history_error(400, "malformed session id"));
+    }
+    let args = vec!["show".into(), session_id.into()];
+    let detail: Value = report(bin, &args).await?;
+    let belongs = detail
+        .get("session")
+        .and_then(Value::as_object)
+        .and_then(|session| session.get("project_id"))
+        .and_then(Value::as_str);
+    if belongs != Some(project) {
+        return Err(history_error(
+            404,
+            "that session belongs to another project",
+        ));
+    }
+    Ok(detail)
+}
+
+/// `claude-history search --json`: search hits pass through in archive order.
+pub async fn history_search(
+    bin: &str,
+    project: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Value, HistoryError> {
+    let args = vec![
+        "search".into(),
+        query.into(),
+        "--project".into(),
+        project.into(),
+        "--limit".into(),
+        limit.to_string(),
+    ];
+    report(bin, &args).await
+}
+
+fn encode_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Open a note through an explicit opener. The production wrapper below uses
+/// macOS's `open`; the injected form keeps tests off the real desktop.
+async fn open_history_note_with(
+    bin: &str,
+    project: &str,
+    session_id: &str,
+    opener: &str,
+) -> Result<(), HistoryError> {
+    let detail = history_session(bin, project, session_id).await?;
+    let note = detail
+        .get("session")
+        .and_then(Value::as_object)
+        .and_then(|session| session.get("note_path"))
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty());
+    let Some(note) = note.filter(|path| std::path::Path::new(path).exists()) else {
+        return Err(history_error(
+            404,
+            "no note for this session yet; run claude-history sync",
+        ));
+    };
+
+    let obsidian = format!("obsidian://open?path={}", encode_component(note));
+    let via_obsidian = exec(
+        &[opener.to_string(), obsidian],
+        &ExecOptions {
+            timeout_ms: Some(15_000),
+            ..Default::default()
+        },
+    )
+    .await;
+    if via_obsidian.code == 0 {
+        return Ok(());
+    }
+
+    let plain = exec(
+        &[opener.to_string(), note.to_string()],
+        &ExecOptions {
+            timeout_ms: Some(15_000),
+            ..Default::default()
+        },
+    )
+    .await;
+    if plain.code != 0 {
+        let message = crate::pathx::js_trim(&plain.stderr);
+        return Err(history_error(
+            500,
+            if message.is_empty() {
+                "could not open the note".to_string()
+            } else {
+                message.to_string()
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// Open the session's vault note through Obsidian, falling back to the
+/// system's markdown opener.
+pub async fn open_history_note(
+    bin: &str,
+    project: &str,
+    session_id: &str,
+) -> Result<(), HistoryError> {
+    open_history_note_with(bin, project, session_id, "open").await
 }
 
 async fn real(path: &str) -> String {
@@ -482,5 +637,172 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.status, 404);
         assert_eq!(error.message, "no project matches");
+    }
+
+    #[tokio::test]
+    async fn session_adapters_keep_arguments_and_json_shapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = dir.path().join("args");
+        let detail = json!({
+            "session": {
+                "id": "session-1",
+                "project_id": "p1",
+                "note_path": null
+            },
+            "turns": [{ "idx": 0, "prompt": "hello" }],
+            "tools": [],
+            "subagents": [],
+            "commits": []
+        });
+        let sessions = json!([{ "id": "session-1", "host": "mac" }]).to_string();
+        let hits = json!([{
+            "session_id": "session-1",
+            "turn_idx": 2,
+            "role": "user",
+            "snippet": "[hello]",
+            "project_id": "p1"
+        }])
+        .to_string();
+        let bin = executable(
+            &dir.path().join("claude-history"),
+            &format!(
+                "#!/bin/sh\nprintf '<%s>\\n' \"$@\" >> '{}'\ncase \"$1\" in\n  sessions) printf '%s\\n' '{}' ;;\n  show) printf '%s\\n' '{}' ;;\n  search) printf '%s\\n' '{}' ;;\nesac\n",
+                args.display(),
+                sessions,
+                detail,
+                hits
+            ),
+        );
+
+        let sessions = history_sessions(&bin, "p 1", "90d", 12).await.unwrap();
+        assert_eq!(sessions, json!([{ "id": "session-1", "host": "mac" }]));
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "<sessions>\n<p 1>\n<--limit>\n<12>\n<--since>\n<90d>\n<--json>\n"
+        );
+
+        std::fs::write(&args, "").unwrap();
+        let all = history_sessions(&bin, "p1", "all", 60).await.unwrap();
+        assert_eq!(all, json!([{ "id": "session-1", "host": "mac" }]));
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "<sessions>\n<p1>\n<--limit>\n<60>\n<--json>\n"
+        );
+
+        std::fs::write(&args, "").unwrap();
+        let shown = history_session(&bin, "p1", "session-1").await.unwrap();
+        assert_eq!(shown, detail);
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "<show>\n<session-1>\n<--json>\n"
+        );
+
+        std::fs::write(&args, "").unwrap();
+        let hits = history_search(&bin, "p1", "hello world", 7).await.unwrap();
+        assert_eq!(
+            hits,
+            json!([{
+                "session_id": "session-1",
+                "turn_idx": 2,
+                "role": "user",
+                "snippet": "[hello]",
+                "project_id": "p1"
+            }])
+        );
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "<search>\n<hello world>\n<--project>\n<p1>\n<--limit>\n<7>\n<--json>\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_detail_validates_id_and_project_before_returning() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = dir.path().join("args");
+        let bin = executable(
+            &dir.path().join("claude-history"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nprintf '%s\\n' '{}'\n",
+                args.display(),
+                json!({ "session": { "project_id": "other" } })
+            ),
+        );
+
+        let malformed = history_session(&bin, "p1", "bad/id").await.unwrap_err();
+        assert_eq!(malformed.status, 400);
+        assert_eq!(malformed.message, "malformed session id");
+        assert!(!args.exists());
+
+        let wrong_project = history_session(&bin, "p1", "session-1").await.unwrap_err();
+        assert_eq!(wrong_project.status, 404);
+        assert_eq!(
+            wrong_project.message,
+            "that session belongs to another project"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_report_keeps_fts_and_plain_output_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let fts = executable(
+            &dir.path().join("fts"),
+            "#!/bin/sh\nprintf '%s\\n' 'fts5: syntax error' >&2\nexit 1\n",
+        );
+        let error = history_search(&fts, "p1", "[", 40).await.unwrap_err();
+        assert_eq!(error.status, 400);
+        assert_eq!(error.message, "fts5: syntax error");
+
+        let plain = executable(
+            &dir.path().join("plain"),
+            "#!/bin/sh\nprintf '%s\\n' 'no session starts with that id'\n",
+        );
+        let error = history_session(&plain, "p1", "session-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, 404);
+        assert_eq!(error.message, "no session starts with that id");
+    }
+
+    #[tokio::test]
+    async fn open_note_tries_obsidian_then_plain_and_reports_open_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("session note.md");
+        std::fs::write(&note, "note").unwrap();
+        let detail = json!({
+            "session": { "project_id": "p1", "note_path": note },
+            "turns": [],
+            "tools": [],
+            "subagents": [],
+            "commits": []
+        });
+        let bin = executable(
+            &dir.path().join("claude-history"),
+            &format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", detail),
+        );
+        let opened = dir.path().join("opened");
+        let opener = executable(
+            &dir.path().join("open"),
+            &format!(
+                "#!/bin/sh\nprintf '<%s>\\n' \"$1\" >> '{}'\ncase \"$1\" in\n  obsidian://*) printf '%s\\n' 'obsidian unavailable' >&2; exit 1 ;;\nesac\n",
+                opened.display()
+            ),
+        );
+
+        open_history_note_with(&bin, "p1", "session-1", &opener)
+            .await
+            .unwrap();
+        let opened_text = std::fs::read_to_string(&opened).unwrap();
+        assert!(opened_text.starts_with("<obsidian://open?path=%2F"));
+        assert!(opened_text.ends_with(&format!("<{}>\n", note.display())));
+
+        let failing = executable(
+            &dir.path().join("open-failing"),
+            "#!/bin/sh\nprintf '%s\\n' 'could not open the note' >&2\nexit 1\n",
+        );
+        let error = open_history_note_with(&bin, "p1", "session-1", &failing)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, 500);
+        assert_eq!(error.message, "could not open the note");
     }
 }
