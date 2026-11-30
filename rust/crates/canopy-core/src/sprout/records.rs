@@ -6,8 +6,16 @@
 use super::{HOSTS, PICK_KINDS};
 use crate::jsjson::{self, Unheld};
 use crate::pathx::{join, js_cmp, js_squash_ws, js_trim};
-use jiff::{tz::TimeZone, Timestamp};
+use jiff::{Timestamp, tz::TimeZone};
 use serde_json::{Map, Value};
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::SystemTime;
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 
 const SPROUT_STATUSES: &[&str] = &[
     "queued",
@@ -36,6 +44,87 @@ const INPUT_KINDS: &[&str] = &[
 const INPUT_VIA: &[&str] = &["sheet", "cli", "answer", "coordinator"];
 const INPUTS_HEAD: &str = "# Inputs\n\nEvery input given for this project, in order. The raw files stay on the canopy backend; this index and its one-line summaries are what is kept here.\n";
 const NO_SUMMARY: &str = "not summarized yet";
+pub const DISMISSED_DIR: &str = ".dismissed";
+
+static TEMP_FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_temp(name: &str, dir: &str) -> String {
+    let n = TEMP_FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    join(
+        dir,
+        &format!(".{name}.{}.{}.tmp", std::process::id(), n + 1),
+    )
+}
+
+fn bun_io(e: std::io::Error, syscall: &str, path: &str) -> String {
+    crate::fserr::bun_message(&e, syscall, path)
+}
+
+fn mkdir_private(path: &str) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(|e| bun_io(e, "mkdir", path))
+}
+
+fn write_private(path: &str, data: &[u8], exclusive: bool) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).mode(0o600);
+    if exclusive {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
+    let mut file = options.open(path).map_err(|e| bun_io(e, "open", path))?;
+    file.write_all(data).map_err(|e| bun_io(e, "write", path))
+}
+
+fn write_atomic(path: &str, data: &[u8], temp_name: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let parent = std::path::Path::new(path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    mkdir_private(parent)?;
+    let temp = next_temp(temp_name, parent);
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|e| bun_io(e, "open", &temp))?;
+        file.write_all(data)
+            .map_err(|e| bun_io(e, "write", &temp))?;
+        std::fs::rename(&temp, path).map_err(|e| crate::fserr::bun_rename_message(&e, &temp, path))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn valid_input_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn invalid_sprout(id: &str) -> String {
+    format!("not a sprout id: {id}")
+}
+
+fn invalid_input(name: &str) -> String {
+    format!("not an input name: {name}")
+}
 
 /// `isSproutId`: the folder name used for one incubator record.
 pub fn is_sprout_id(id: &str) -> bool {
@@ -441,39 +530,317 @@ pub fn inputs_index(entries: &[Value]) -> Result<String, Unheld> {
 /// launch root, in directory-name order. The storage-only `root` field is
 /// removed from each returned object; every other field is kept verbatim.
 pub fn list_records(config_dir: &str, root: &str) -> Result<Vec<Value>, Unheld> {
-    let dir = join(config_dir, "incubator");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(vec![]);
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| is_sprout_id(name))
-        .collect();
-    names.sort_by(|a, b| js_cmp(a, b));
-
-    let mut out = Vec::new();
-    for name in names {
-        let file = join(&join(&dir, &name), "sprout.json");
-        let Ok(text) = jsjson::read_text(&file) else {
-            eprintln!("incubator: skipped {name}/sprout.json, which is missing or unreadable");
-            continue;
-        };
-        let Some(mut record) = parse_sprout_record(&text)? else {
-            eprintln!("incubator: skipped {name}/sprout.json, which is missing or unreadable");
-            continue;
-        };
-        if record.get("id").and_then(Value::as_str) != Some(name.as_str()) {
-            eprintln!("incubator: skipped {name}/sprout.json, which is missing or unreadable");
-            continue;
-        }
-        if record.get("root").and_then(Value::as_str) != Some(root) {
-            continue;
-        }
-        if let Some(o) = record.as_object_mut() {
-            o.shift_remove("root");
-        }
-        out.push(record);
-    }
-    Ok(out)
+    SproutFiles::new(root, &join(config_dir, "incubator")).list()
 }
+
+fn record_text(record: &Value, root: &str) -> String {
+    let mut file = record.as_object().cloned().unwrap_or_default();
+    file.insert("root".into(), Value::String(root.into()));
+    format!("{}\n", jsjson::stringify_pretty(&Value::Object(file)))
+}
+
+fn write_record(dir: &str, id: &str, text: &str) -> Result<(), String> {
+    if !is_sprout_id(id) {
+        return Err(invalid_sprout(id));
+    }
+    let home = join(dir, id);
+    mkdir_private(&home)?;
+    let path = join(&home, "sprout.json");
+    write_atomic(&path, text.as_bytes(), "sprout")
+}
+
+struct PendingSave {
+    text: String,
+    done: oneshot::Sender<Result<(), String>>,
+}
+
+#[derive(Default)]
+struct SaveQueue {
+    pending: HashMap<String, VecDeque<PendingSave>>,
+    writing: std::collections::HashSet<String>,
+}
+
+/// The result of one `SproutFiles::save`. The write is queued when `save` is
+/// called, rather than when this future is first polled, like the TypeScript
+/// method's Promise chain.
+pub struct Save {
+    rx: oneshot::Receiver<Result<(), String>>,
+}
+
+impl Future for Save {
+    type Output = Result<(), String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        Pin::new(&mut this.rx)
+            .poll(cx)
+            .map(|result| result.unwrap_or_else(|_| Err("sprout save worker stopped".into())))
+    }
+}
+
+/// The incubator's files under `<config>/incubator`: one folder per sprout,
+/// with the raw inputs kept out of the seed. Records and answer files are
+/// written with the same JSON formatting, modes and trailing newline as the
+/// TypeScript store.
+#[derive(Clone)]
+pub struct SproutFiles {
+    root: String,
+    dir: String,
+    queue: Arc<Mutex<SaveQueue>>,
+    runtime: Option<Handle>,
+}
+
+impl SproutFiles {
+    /// `root` is the launch root all records in this store are written for;
+    /// `dir` is normally `config_dir/incubator`.
+    pub fn new(root: &str, dir: &str) -> Self {
+        Self {
+            root: root.into(),
+            dir: dir.into(),
+            queue: Arc::default(),
+            runtime: Handle::try_current().ok(),
+        }
+    }
+
+    fn home(&self, id: &str) -> Result<String, String> {
+        if !is_sprout_id(id) {
+            return Err(invalid_sprout(id));
+        }
+        Ok(join(&self.dir, id))
+    }
+
+    /// The records directory's path for a sprout's raw inputs.
+    pub fn inputs_dir(&self, id: &str) -> Result<String, String> {
+        Ok(join(&self.home(id)?, "inputs"))
+    }
+
+    fn input(&self, id: &str, name: &str) -> Result<String, String> {
+        if !valid_input_name(name) {
+            return Err(invalid_input(name));
+        }
+        Ok(join(&self.inputs_dir(id)?, name))
+    }
+
+    /// This root's records, in directory-name order. Foreign and rootless
+    /// records stay on disk, and the storage-only `root` field is removed
+    /// from records returned to the incubator.
+    pub fn list(&self) -> Result<Vec<Value>, Unheld> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Ok(vec![]);
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| is_sprout_id(name))
+            .collect();
+        names.sort_by(|a, b| js_cmp(a, b));
+
+        let mut out = Vec::new();
+        for name in names {
+            let file = join(&join(&self.dir, &name), "sprout.json");
+            let Ok(text) = jsjson::read_text(&file) else {
+                eprintln!("incubator: skipped {name}/sprout.json, which is missing or unreadable");
+                continue;
+            };
+            let Some(mut record) = parse_sprout_record(&text)? else {
+                eprintln!("incubator: skipped {name}/sprout.json, which is missing or unreadable");
+                continue;
+            };
+            if record.get("id").and_then(Value::as_str) != Some(name.as_str()) {
+                eprintln!("incubator: skipped {name}/sprout.json, which is missing or unreadable");
+                continue;
+            }
+            if record.get("root").and_then(Value::as_str) != Some(self.root.as_str()) {
+                continue;
+            }
+            if let Some(o) = record.as_object_mut() {
+                o.shift_remove("root");
+            }
+            out.push(record);
+        }
+        Ok(out)
+    }
+
+    /// Queue one complete record write. Saves for one id run in call order;
+    /// a failed save does not prevent the next queued save from landing.
+    pub fn save(&self, record: &Value) -> Save {
+        let id = record
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("undefined")
+            .to_string();
+        let text = record_text(record, &self.root);
+        let (done, rx) = oneshot::channel();
+        let start = {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            queue
+                .pending
+                .entry(id.clone())
+                .or_default()
+                .push_back(PendingSave { text, done });
+            queue.writing.insert(id.clone())
+        };
+        if start {
+            self.start_drain(id);
+        }
+        Save { rx }
+    }
+
+    fn take_next(&self, id: &str) -> Option<PendingSave> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let next = queue.pending.get_mut(id).and_then(VecDeque::pop_front);
+        if queue.pending.get(id).is_some_and(VecDeque::is_empty) {
+            queue.pending.remove(id);
+        }
+        if next.is_none() {
+            queue.writing.remove(id);
+        }
+        next
+    }
+
+    fn start_drain(&self, id: String) {
+        if let Some(runtime) = &self.runtime {
+            let me = self.clone();
+            runtime.spawn(async move {
+                while let Some(job) = me.take_next(&id) {
+                    let dir = me.dir.clone();
+                    let job_id = id.clone();
+                    let result =
+                        tokio::task::spawn_blocking(move || write_record(&dir, &job_id, &job.text))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                    let _ = job.done.send(result);
+                }
+            });
+        } else {
+            while let Some(job) = self.take_next(&id) {
+                let result = write_record(&self.dir, &id, &job.text);
+                let _ = job.done.send(result);
+            }
+        }
+    }
+
+    /// Waits until every save queued so far has completed.
+    pub async fn idle(&self) {
+        loop {
+            let idle = {
+                let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                queue.writing.is_empty() && queue.pending.is_empty()
+            };
+            if idle {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Write one raw input, never replacing an input already present.
+    pub fn write_input(&self, id: &str, name: &str, data: &[u8]) -> Result<(), String> {
+        let file = self.input(id, name)?;
+        let parent = self.inputs_dir(id)?;
+        mkdir_private(&parent)?;
+        write_private(&file, data, true)
+    }
+
+    /// Remove one raw input; removing a missing input is harmless.
+    pub fn remove_input(&self, id: &str, name: &str) -> Result<(), String> {
+        let file = self.input(id, name)?;
+        match std::fs::remove_file(&file) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(bun_io(e, "rm", &file)),
+        }
+    }
+
+    /// Read raw input bytes without decoding them as text.
+    pub fn read_input(&self, id: &str, name: &str) -> Result<Vec<u8>, String> {
+        let file = self.input(id, name)?;
+        std::fs::read(&file).map_err(|e| bun_io(e, "open", &file))
+    }
+
+    /// The markdown input index sits beside `sprout.json`.
+    pub fn write_index(&self, id: &str, text: &str) -> Result<(), String> {
+        let home = self.home(id)?;
+        mkdir_private(&home)?;
+        write_private(&join(&home, "inputs.md"), text.as_bytes(), false)
+    }
+
+    fn is_run_answer(value: &Value) -> bool {
+        let Some(record) = value.as_object() else {
+            return false;
+        };
+        let Some(items) = record.get("items").and_then(Value::as_array) else {
+            return false;
+        };
+        record.get("where").is_some_and(Value::is_string)
+            && record.get("at").is_some_and(Value::is_number)
+            && items.iter().all(|item| {
+                let Some(item) = item.as_object() else {
+                    return false;
+                };
+                item.get("question").is_some_and(Value::is_string)
+                    && item.get("offered").is_some_and(|v| {
+                        v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+                    })
+                    && item.get("picked").is_some_and(|v| {
+                        v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+                    })
+                    && item.get("text").is_some_and(Value::is_string)
+                    && item.get("answered").is_some_and(Value::is_boolean)
+            })
+    }
+
+    /// Read valid run-answer records beside the sprout record. A missing,
+    /// unreadable or non-array file is the empty list; an entry with a bad
+    /// shape is dropped while all other fields remain untouched.
+    pub fn read_run_answers(&self, id: &str) -> Result<Vec<Value>, Unheld> {
+        let home = self.home(id).map_err(|_| Unheld)?;
+        let file = join(&home, "run-answers.json");
+        let Ok(text) = jsjson::read_text(&file) else {
+            return Ok(vec![]);
+        };
+        let Some(raw) = jsjson::parse(&text)? else {
+            return Ok(vec![]);
+        };
+        Ok(raw
+            .as_array()
+            .map(|records| {
+                records
+                    .iter()
+                    .filter(|record| Self::is_run_answer(record))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Replace all saved run answers through a same-directory rename.
+    pub fn write_run_answers(&self, id: &str, records: &[Value]) -> Result<(), String> {
+        let home = self.home(id)?;
+        let path = join(&home, "run-answers.json");
+        let text = format!(
+            "{}\n",
+            jsjson::stringify_pretty(&Value::Array(records.to_vec()))
+        );
+        write_atomic(&path, text.as_bytes(), "run-answers")
+    }
+
+    /// Move a dismissed sprout under `.dismissed` and refresh its directory
+    /// mtime so retention starts at dismissal, not the last record change.
+    pub fn dismiss(&self, id: &str) -> Result<(), String> {
+        let away = join(&self.dir, DISMISSED_DIR);
+        mkdir_private(&away)?;
+        let from = self.home(id)?;
+        let to = join(&away, id);
+        std::fs::rename(&from, &to)
+            .map_err(|e| crate::fserr::bun_rename_message(&e, &from, &to))?;
+        if let Ok(file) = std::fs::File::open(&to) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "records_tests.rs"]
+mod records_tests;

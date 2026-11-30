@@ -9,7 +9,7 @@ use axum::{Json, Router, routing::any};
 use canopy_core::jsjson::{self, Unheld};
 use canopy_core::pathx::join;
 use canopy_core::retro::{offered, parse_improvements};
-use canopy_core::sprout::{inputs_index, is_sprout_id, list_records};
+use canopy_core::sprout::{SproutFiles, inputs_index, is_sprout_id};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -86,7 +86,8 @@ fn projects(
             }
         });
     }
-    let mut records = list_records(dir, root).ok()?;
+    let store = SproutFiles::new(root, &join(dir, "incubator"));
+    let mut records = store.list().ok()?;
     if let Some(id) = id {
         let Some(s) = records.into_iter().find(|s| s["id"] == id) else {
             return Some(missing());

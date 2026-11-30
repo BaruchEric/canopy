@@ -695,7 +695,10 @@ pub fn text_without_secrets(text: &str) -> String {
 
 mod records;
 
-pub use records::{inputs_index, is_sprout_id, list_records, parse_sprout_record};
+pub use records::{
+    DISMISSED_DIR, Save as SproutSave, SproutFiles, inputs_index, is_sprout_id, list_records,
+    parse_sprout_record,
+};
 
 #[cfg(test)]
 mod tests;

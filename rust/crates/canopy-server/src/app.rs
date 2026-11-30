@@ -376,7 +376,11 @@ impl AppState {
                 // stage keeper is ported we can serve an empty owner exactly.
                 let (dir, root) = (self.config_dir.clone(), self.root.clone());
                 let seeds = tokio::task::spawn_blocking(move || {
-                    let records = canopy_core::sprout::list_records(&dir, &root).ok()?;
+                    let store = canopy_core::sprout::SproutFiles::new(
+                        &root,
+                        &canopy_core::pathx::join(&dir, "incubator"),
+                    );
+                    let records = store.list().ok()?;
                     records
                         .iter()
                         .map(|r| r["seedPath"].as_str().map(String::from))
