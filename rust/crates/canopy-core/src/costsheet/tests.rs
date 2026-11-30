@@ -513,6 +513,14 @@ fn window_start_is_local_midnight_for_the_requested_number_of_days() {
         .parse::<jiff::Timestamp>()
         .unwrap()
         .as_millisecond() as f64;
+    assert!(window_start_in(1, f64::NAN, &utc).is_nan());
+    assert!(window_start_in(usize::MAX, now, &utc).is_nan());
+    let ancient = "0026-10-20T10:00:00Z".parse::<jiff::Timestamp>().unwrap();
+    let mapped = "1926-10-20T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+    assert_eq!(
+        window_start_in(1, ancient.as_millisecond() as f64, &utc),
+        mapped.as_millisecond() as f64
+    );
     let start = window_start_in(7, now, &utc);
     let expected = "2026-10-14T00:00:00Z"
         .parse::<jiff::Timestamp>()

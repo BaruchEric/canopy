@@ -415,18 +415,24 @@ pub fn window_start(days: usize, now_ms: f64) -> f64 {
 
 /// Deterministic form for tests and callers with a named local zone.
 pub fn window_start_in(days: usize, now_ms: f64, tz: &TimeZone) -> f64 {
+    if !now_ms.is_finite() {
+        return f64::NAN;
+    }
     let Ok(now) = Timestamp::from_millisecond(now_ms.trunc() as i64) else {
         return f64::NAN;
     };
     let Ok(days) = i64::try_from(days) else {
         return f64::NAN;
     };
-    let date = now
-        .to_zoned_datetime(tz.clone())
-        .date()
-        .checked_add(Span::new().days(1 - days));
-    date.ok()
-        .and_then(|date| date.at(0, 0, 0, 0).to_zoned_datetime(tz.clone()).ok())
+    let local = now.to_zoned_datetime(tz.clone());
+    // The multi-argument JS Date constructor maps years 0..99 to 1900..1999.
+    let year = match local.year() {
+        year @ 0..=99 => year + 1900,
+        year => year,
+    };
+    Date::new(year, local.month(), 1)
+        .and_then(|first| first.checked_add(Span::new().try_days(i64::from(local.day()) - days)?))
+        .and_then(|date| date.at(0, 0, 0, 0).to_zoned_datetime(tz.clone()))
         .map_or(f64::NAN, |z| z.timestamp().as_millisecond() as f64)
 }
 

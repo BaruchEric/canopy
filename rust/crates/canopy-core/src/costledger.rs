@@ -21,7 +21,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
-static MONTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}\.jsonl$").unwrap());
+static MONTH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}\.jsonl$").unwrap());
 
 /// The local cost journal directory.
 pub fn costs_dir() -> String {
@@ -156,14 +157,21 @@ pub fn since_days(days: usize, now: f64) -> f64 {
 
 /// `since_days` in an explicit timezone for deterministic tests.
 pub fn since_days_in(days: usize, now: f64, tz: &TimeZone) -> f64 {
-    let Some(today) = local_date(now, tz).map(|date| date.date()) else {
+    let Some(today) = local_date(now, tz) else {
         return f64::NAN;
     };
-    let Ok(day) = today.checked_add(Span::new().days(-(days.saturating_sub(1) as i64))) else {
+    // TS calls setHours(0) first. When midnight is skipped, setDate
+    // carries that adjusted wall time (for example 01:00) to the target day.
+    let Ok(midnight) = today.date().at(0, 0, 0, 0).to_zoned_datetime(tz.clone()) else {
         return f64::NAN;
     };
-    day.at(0, 0, 0, 0)
-        .to_zoned_datetime(tz.clone())
+    let Ok(days) = i64::try_from(days) else {
+        return f64::NAN;
+    };
+    Span::new()
+        .try_days(1 - days)
+        .and_then(|offset| midnight.datetime().checked_add(offset))
+        .and_then(|local| local.to_zoned_datetime(tz.clone()))
         .map_or(f64::NAN, |date| date.timestamp().as_millisecond() as f64)
 }
 

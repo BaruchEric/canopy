@@ -148,6 +148,13 @@ async fn missing_files_and_malformed_lines_are_skipped() {
     )
     .await
     .unwrap();
+    // Only ASCII year-month names are journal files in the TS reader.
+    tokio::fs::write(
+        std::path::Path::new(&ledger).join("２０２６-１０.jsonl"),
+        serde_json::to_string(&entry(oct2)).unwrap(),
+    )
+    .await
+    .unwrap();
     assert_eq!(read_costs_at(0.0, &ledger).await.len(), 2);
 }
 
@@ -377,6 +384,16 @@ fn since_days_is_local_midnight_and_host_of_names_a_speech_server() {
     assert_eq!(
         since_days_in(7, now, &TimeZone::UTC),
         utc_ms(2026, 10, 14, 0)
+    );
+    let santiago = TimeZone::get("America/Santiago").unwrap();
+    let skipped_midnight = utc_ms(2024, 9, 8, 16);
+    assert_eq!(
+        since_days_in(2, skipped_midnight, &santiago),
+        utc_ms(2024, 9, 7, 5)
+    );
+    assert_eq!(
+        since_days_in(0, skipped_midnight, &santiago),
+        utc_ms(2024, 9, 9, 4)
     );
     assert_eq!(host_of("http://100.68.139.95:4000"), "100.68.139.95");
     assert_eq!(host_of("not a url"), "speech");
