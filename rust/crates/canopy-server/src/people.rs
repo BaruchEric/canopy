@@ -399,6 +399,20 @@ pub fn parse_places(v: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// A team folder is a whole local path or SSH locator prefix (`inScope`).
+pub fn in_folders(folders: &[String], path: &str) -> bool {
+    folders.iter().any(|folder| {
+        path == folder
+            || (folder == "/" && path.starts_with('/'))
+            || path
+                .strip_prefix(folder.as_str())
+                .is_some_and(|tail| tail.starts_with('/'))
+    })
+}
+
+pub const SCOPE_OUTSIDE: &str = "that is not in your teams' folders";
+pub const SCOPE_CLOSED: &str = "your teams' folders hold what you reach here, and this is not one of the things they reach; an owner or an admin sees it";
+
 /// What `POST /api/people/at` answers: its status and body, and whether
 /// the people list moved for every page.
 pub struct PlaceReply {
@@ -420,19 +434,27 @@ impl People {
         canopy_core::pathx::join(&self.dir, "people.json")
     }
 
+    /// The folders a named caller may reach. A removed or disabled person's
+    /// token reaches no folders. Anonymous and legacy owner calls have no
+    /// per-person scope after the caller gate has admitted them.
+    pub async fn caller_folders(self: &Arc<Self>, user: Option<&str>) -> Option<Vec<String>> {
+        let user = user?.to_owned();
+        let people = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let file = people.file();
+            match file.person_of(Some(&user)) {
+                Some(person) => file.scope_of(&person),
+                None => Some(vec![]),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Some(vec![]))
+    }
+
     /// Group and landing records span the backend. Only an active person
     /// whose teams allow the whole backend may see them.
     pub async fn can_read_groups(self: &Arc<Self>, user: Option<&str>) -> bool {
-        let Some(user) = user else { return true };
-        let people = self.clone();
-        let user = user.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let file = people.file();
-            file.person_of(Some(&user))
-                .is_some_and(|p| file.scope_of(&p).is_none())
-        })
-        .await
-        .unwrap_or(false)
+        self.caller_folders(user).await.is_none()
     }
 
     pub fn file(&self) -> PeopleFile {

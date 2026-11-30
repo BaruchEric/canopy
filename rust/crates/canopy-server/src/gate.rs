@@ -169,7 +169,7 @@ pub async fn check(
     {
         return reply(Reply::json(
             403,
-            json!({"error": "your teams' folders hold what you reach here, and this is not one of the things they reach; an owner or an admin sees it"}),
+            json!({"error": crate::people::SCOPE_CLOSED}),
         ));
     }
     if api && !library_origin_allowed(&return_leg(&areq), &keeper.policy) {

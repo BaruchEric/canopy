@@ -3,13 +3,14 @@
 //! config dir (the volume the shells container shares) and the browser types
 //! the saved path in, which Claude Code takes as an attached image.
 
+use crate::fserr::bun_message;
 use crate::js::slice_units;
 use crate::pathx::{join, js_trim};
 use crate::store::config_dir;
 use crate::types::now_ms;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::time::UNIX_EPOCH;
+use std::os::unix::fs::MetadataExt;
 
 /// The image types Claude Code reads, by the extension each is saved under.
 pub const PASTE_TYPES: &[(&str, &str)] = &[
@@ -110,31 +111,47 @@ fn save_paste_sync(dir: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir)?;
+    let fs_error = |e: io::Error, op: &str, path: &str| {
+        io::Error::new(e.kind(), bun_message(&e, op, path))
+    };
+    builder.create(dir).map_err(|e| fs_error(e, "mkdir", dir))?;
 
     let now = now_ms();
     let mut files = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in fs::read_dir(dir).map_err(|e| fs_error(e, "scandir", dir))? {
+        let entry = entry.map_err(|e| fs_error(e, "scandir", dir))?;
         let fname = entry.file_name().to_string_lossy().into_owned();
         let mtime = fs::metadata(join(dir, &fname))
             .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
+            .map(|m| {
+                m.mtime()
+                    .saturating_mul(1000)
+                    .saturating_add(m.mtime_nsec() / 1_000_000)
+            })
             .unwrap_or(now);
         files.push(PasteFile { name: fname, mtime });
     }
+    let mut cleanup_error = None;
     for expired in expired_pastes(&files, now) {
         let target = join(dir, &expired);
-        match fs::remove_file(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) if e.kind() == io::ErrorKind::IsADirectory => {
-                let _ = fs::remove_dir_all(&target);
-            }
-            Err(_) => {}
+        if let Err(e) = fs::remove_file(&target)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            // Bun's rm({ force: true }) tolerates a vanished file and refuses
+            // directories. Every expired file gets its removal attempt.
+            cleanup_error.get_or_insert_with(|| {
+                if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+                    io::Error::new(io::ErrorKind::IsADirectory, format!(
+                        "Path is a directory: rm returned EISDIR (is a directory) {target}"
+                    ))
+                } else {
+                    fs_error(e, "rm", &target)
+                }
+            });
         }
+    }
+    if let Some(error) = cleanup_error {
+        return Err(error);
     }
 
     let path = join(dir, name);
@@ -145,8 +162,8 @@ fn save_paste_sync(dir: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(&path)?;
-    file.write_all(bytes)?;
+    let mut file = opts.open(&path).map_err(|e| fs_error(e, "open", &path))?;
+    file.write_all(bytes).map_err(|e| fs_error(e, "write", &path))?;
     Ok(path)
 }
 
@@ -207,6 +224,21 @@ mod tests {
             ),
             vec!["old"]
         );
+    }
+
+    #[tokio::test]
+    async fn save_preserves_an_expired_directory_and_refuses_the_upload() {
+        let scratch = tempfile::tempdir().unwrap();
+        let config = scratch.path().to_str().unwrap();
+        let dir = scratch.path().join("pastes").join("folder");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("keep"), b"contents").unwrap();
+        let expired = SystemTime::now() - Duration::from_secs(8 * 86400);
+        File::open(&dir).unwrap().set_modified(expired).unwrap();
+        let error = save_paste_in(config, "new.png", b"image").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+        assert_eq!(fs::read(dir.join("keep")).unwrap(), b"contents");
+        assert!(!scratch.path().join("pastes/new.png").exists());
     }
 
     #[tokio::test]

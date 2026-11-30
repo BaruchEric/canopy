@@ -34,7 +34,9 @@
 //!   server's.
 //! - `GET /api/terms/transcript` returns the newest local transcript, using
 //!   the pane's harness or the requested fallback.
-//! - Every other `/api/terms/*` route (restore, paste, say, moves, a kept
+//! - `POST /api/terms/paste` saves an image where a local shell can read it,
+//!   and `POST /api/repos/clip` does the same for a local repo's design-mode
+//!   picture. Every other `/api/terms/*` route (restore, say, moves, a kept
 //!   record's DELETE) answers 501 through the fallback.
 //!
 //! Health's tmux check reads the tmux server and the shells held here
@@ -48,6 +50,7 @@
 
 use axum::Json;
 use axum::Router;
+mod images;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, State};
@@ -1212,6 +1215,7 @@ pub fn routes_with(t: Arc<Terms>) -> Router<Arc<AppState>> {
         .route("/api/term", any(term_socket))
         .route("/api/terms", get(list).delete(end).fallback(not_ported))
         .route("/api/terms/kept", get(kept).fallback(not_ported))
+        .route("/api/terms/paste", post(images::paste).fallback(not_ported))
         .route("/api/terms/text", get(text).fallback(not_ported))
         .route("/api/terms/screen", get(screen).fallback(not_ported))
         .route("/api/terms/watched", get(watched).fallback(not_ported))
@@ -1223,6 +1227,7 @@ pub fn routes_with(t: Arc<Terms>) -> Router<Arc<AppState>> {
         .route("/api/terms/label", post(label).fallback(not_ported))
         .route("/api/terms/place", post(place).fallback(not_ported))
         .route("/api/terms/keys", post(keys).fallback(not_ported))
+        .route("/api/repos/clip", post(images::clip).fallback(not_ported))
         .layer(Extension(t))
 }
 
@@ -1441,13 +1446,7 @@ mod tests {
     }
 
     /// One HTTP/1.1 request; the status and the body.
-    async fn http(addr: &str, method: &str, path: &str, body: &str) -> (u16, String) {
-        let raw = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s.write_all(raw.as_bytes()).await.unwrap();
+    async fn read_http(mut s: tokio::net::TcpStream) -> (u16, String) {
         let mut out = String::new();
         let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_string(&mut out)).await;
         let status = out.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
@@ -1456,6 +1455,16 @@ mod tests {
             .map_or("", |(_, b)| b)
             .to_string();
         (status, body)
+    }
+
+    async fn http(addr: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+        let raw = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(raw.as_bytes()).await.unwrap();
+        read_http(s).await
     }
 
     async fn terms_on(addr: &str) -> Value {
@@ -1776,12 +1785,13 @@ mod tests {
         c.closed().await;
     }
 
+    mod images;
+
     #[tokio::test]
-    async fn a_pasted_image_is_not_in_the_rust_port_yet() {
+    async fn shell_routes_that_are_not_ported_yet_still_use_the_fallback() {
         let root = Root::new();
         let s = serve(&root, None);
         for (method, path) in [
-            ("POST", "/api/terms/paste?term=x"),
             ("POST", "/api/terms/restore"),
             ("POST", "/api/terms/say"),
             ("DELETE", "/api/terms/kept?term=x"),

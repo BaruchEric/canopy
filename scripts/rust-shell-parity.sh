@@ -4,7 +4,8 @@
 # its own tmux server on <config>/tmux.sock), opens one shell on each over
 # the /api/term websocket with a ticket, as the page does, and drives both
 # through the same steps: the list, the kept records, the pane's text and
-# screen, watched and agent, transcript lookup with a scratch record and a
+# screen, watched and agent, image uploads, command and session listings,
+# transcript lookup with a scratch record and a
 # stand-in Codex process, a rename and a move, the socket leaving, the end,
 # and the refusals (a task, a remote shell, a rejoin for a shell that is
 # gone, a malformed name, an unknown repo, keys for no shell). Each answer is
@@ -57,6 +58,9 @@ for r in app web; do
   git init -q -b main "$S/root/$r"
   git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 done
+mkdir -p "$S/root/app/.claude/commands" "$S/home/.codex/skills/unit-check"
+printf '%s\n' 'Check the current branch' >"$S/root/app/.claude/commands/check-branch.md"
+printf '%s\n' '---' 'description: Run the unit tests' '---' >"$S/home/.codex/skills/unit-check/SKILL.md"
 echo '{"self": "scratch"}' >"$S/seed/config.json"
 # Scratch Claude and Codex transcripts. The server reads the same HOME on
 # both sides, so their response paths are comparable after the config-dir
@@ -68,17 +72,25 @@ printf '%s\n' '{"type":"user","message":{"content":"older transcript"}}' \
   >"$S/home/.claude/projects/$proj/0f5e2c1a-1111-4222-8333-444455556666.jsonl"
 printf '%s\n' '{"type":"user","message":{"content":"newer transcript"}}' \
   >"$S/home/.claude/projects/$proj/9a8b7c6d-aaaa-4bbb-8ccc-ddddeeeeffff.jsonl"
-python3 - "$S/home/.claude/projects/$proj/0f5e2c1a-1111-4222-8333-444455556666.jsonl" \
-  "$S/home/.claude/projects/$proj/9a8b7c6d-aaaa-4bbb-8ccc-ddddeeeeffff.jsonl" <<'PY'
-import os, sys, time
-now = time.time()
-os.utime(sys.argv[1], (now - 2, now - 2))
-os.utime(sys.argv[2], (now - 1, now - 1))
-PY
 day=$(TZ=UTC date +%Y/%m/%d)
 mkdir -p "$S/home/.codex/sessions/$day"
 printf '%s\n' "{\"type\":\"session_meta\",\"payload\":{\"id\":\"12345678-0000-4000-8000-000000000000\",\"cwd\":\"$S/root/app\",\"source\":\"cli\"}}" \
   >"$S/home/.codex/sessions/$day/rollout-scratch-12345678.jsonl"
+printf '%s\n' '{"type":"event_msg","payload":{"type":"user_message","message":"review the pending changes"}}' \
+  >>"$S/home/.codex/sessions/$day/rollout-scratch-12345678.jsonl"
+# The newest sessions are from different harnesses, within the same
+# millisecond. Keeping the ns fractions changes their merged order.
+python3 - "$S/home/.claude/projects/$proj" "$S/home/.codex/sessions/$day/rollout-scratch-12345678.jsonl" <<'PYTHON'
+import os, pathlib, sys, time
+claude = pathlib.Path(sys.argv[1])
+base = time.time_ns() // 1_000_000 * 1_000_000
+for file, offset in [
+    (claude / "0f5e2c1a-1111-4222-8333-444455556666.jsonl", -1_000_000_000),
+    (claude / "9a8b7c6d-aaaa-4bbb-8ccc-ddddeeeeffff.jsonl", 250_000),
+    (sys.argv[2], 750_000),
+]:
+    os.utime(file, ns=(base + offset, base + offset))
+PYTHON
 # A real process shape without a real agent: /bin/sleep under the name
 # codex is what paneAgent's command probe sees on both platforms.
 sleepbin=$(command -v sleep || true)
@@ -90,6 +102,24 @@ old=$((now - 30 * 86400000))
 recent=$((now - 3600000))
 echo "{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repoId\":\"app\",\"path\":\"$S/root/app\",\"place\":\"strip\",\"startedAt\":$recent,\"savedAt\":$recent,\"lines\":3,\"agent\":null,\"label\":\"kept\"}" >"$S/seed/shells/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json"
 echo "{\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"repoId\":\"web\",\"path\":\"$S/root/web\",\"place\":\"panel\",\"startedAt\":$old,\"savedAt\":$old,\"lines\":1,\"agent\":\"claude\"}" >"$S/seed/shells/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json"
+# A scratch member can read only app. Exercise the caller gate with a real
+# page token so the loopback owner used for the shell cannot mask a scope bug.
+python3 - "$S" <<'PYTHON'
+import hashlib, json, pathlib, secrets, sys, time
+scratch = pathlib.Path(sys.argv[1])
+token = secrets.token_urlsafe(32)
+now = int(time.time() * 1000)
+team, user = "t-aaaaaaaa", "p-cccccccc"
+(scratch / "member-token").write_text(token)
+(scratch / "seed" / "callers.json").write_text(json.dumps([{
+    "hash": hashlib.sha256(token.encode()).hexdigest(), "id": "member-page",
+    "label": "scope check", "kind": "page", "created": now, "used": now, "user": user
+}]))
+(scratch / "seed" / "people.json").write_text(json.dumps({
+    "teams": [{"id": team, "name": "App", "folders": [str(scratch / "root" / "app")], "created": now}],
+    "people": [{"id": user, "name": "Member", "role": "member", "teams": [team], "created": now}]
+}))
+PYTHON
 for side in bun rs; do cp -R "$S/seed" "$S/config-$side"; done
 
 free() { "$bun" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);'; }
@@ -144,15 +174,23 @@ sleep 2
 
 cat >"$S/drive.ts" <<'TS'
 // One server through the steps, each answer saved as "status N\n<body>".
-const [port, out] = process.argv.slice(2);
+import assert from "node:assert/strict";
+import { mkdir, stat, utimes } from "node:fs/promises";
+import { join } from "node:path";
+const [port, out, config] = process.argv.slice(2);
 const base = `http://127.0.0.1:${port}`;
 const ID = "0123456789abcdef0123456789abcdef";
 const GONE = "ffffffffffffffffffffffffffffffff";
 const TASK = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const REMOTE = "dddddddddddddddddddddddddddddddd";
 const save = (step: string, status: number, body: string) => Bun.write(`${out}.${step}`, `status ${status}\n${body}`);
-async function call(step: string, path: string, init?: RequestInit) {
+function checkJson(res: Response, status: number) {
+  assert.equal(res.status, status, res.url);
+  assert.equal(res.headers.get("content-type"), "application/json;charset=utf-8", res.url);
+}
+async function call(step: string, path: string, init?: RequestInit, status?: number) {
   const res = await fetch(base + path, init);
+  if (status !== undefined) checkJson(res, status);
   await save(step, res.status, await res.text());
 }
 const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -201,6 +239,61 @@ await call("text", `/api/terms/text?term=${ID}`);
 await call("screen", `/api/terms/screen?term=${ID}`);
 await call("watched", `/api/terms/watched?term=${ID}`);
 await call("agent", `/api/terms/agent?term=${ID}`);
+const mentions = await fetch(base + "/api/repos/mentions?id=app");
+checkJson(mentions, 200);
+const words = await mentions.json();
+assert.ok(words.some((w) => w.name === "check-branch" && w.harness === "claude"));
+assert.ok(words.some((w) => w.name === "unit-check" && w.harness === "codex"));
+await save("mentions", mentions.status, JSON.stringify(words));
+const resumable = await fetch(base + "/api/repos/resumable?id=app");
+checkJson(resumable, 200);
+const sessions = await resumable.json();
+assert.deepEqual(sessions.map((s) => s.prompt), ["review the pending changes", "newer transcript", "older transcript"]);
+await save("resumable", resumable.status, JSON.stringify(sessions));
+await call("resumable-empty", "/api/repos/resumable?id=web", undefined, 200);
+const paste = `/api/terms/paste?term=${ID}`;
+const clip = "/api/repos/clip?id=app";
+const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0, 0xff);
+const upload = (type: string, body = bytes): RequestInit => ({ method: "POST", headers: { "content-type": type }, body });
+async function picture(step: string, route: string, prefix: string) {
+  const res = await fetch(base + route, upload("image/png"));
+  const result = await res.json();
+  checkJson(res, 201);
+  const match = new RegExp(`^${prefix}-(\\d{13})\\.png$`).exec(result.path.split("/").pop());
+  assert.ok(match, result.path);
+  assert.equal(result.path, join(config, "pastes", match[0]));
+  assert.deepEqual(new Uint8Array(await Bun.file(result.path).arrayBuffer()), bytes);
+  assert.equal((await stat(result.path)).mode & 0o777, 0o600);
+  assert.equal(result.text, result.path); // The scratch path has only shell-safe characters.
+  await save(step, res.status, JSON.stringify({ ...result, path: result.path.replace(match[1], "<ms>"), text: result.text.replace(match[1], "<ms>") }));
+}
+await picture("shell-paste", paste, ID.slice(0, 8));
+await picture("design-clip", clip, "design");
+await call("paste-missing", `/api/terms/paste?term=${GONE}`, upload("text/plain"), 404);
+await call("paste-type", paste, upload("text/plain"), 415);
+await call("clip-type", clip, upload("text/plain"), 415);
+await call("clip-empty", clip, upload("image/gif", new Uint8Array()), 400);
+await call("clip-large", clip, upload("image/webp", new Uint8Array(20 * 1024 * 1024 + 1)), 413);
+const member = await Bun.file(join(config, "..", "member-token")).text();
+async function asMember(step: string, path: string, status: number, init?: RequestInit) {
+  const headers = new Headers(init?.headers);
+  headers.set("x-canopy-token", member);
+  const res = await fetch(base + path, { ...init, headers });
+  const body = await res.text();
+  checkJson(res, status);
+  await save(step, res.status, body);
+}
+await asMember("member-mentions", "/api/repos/mentions?id=app", 200);
+await asMember("member-resumable-outside", "/api/repos/resumable?id=web", 403);
+await asMember("member-duplicate-id", "/api/repos/mentions?id=app&id=web", 403);
+await asMember("member-clip", clip, 403, upload("image/png"));
+await asMember("member-paste", paste, 403, upload("image/png"));
+const folder = join(config, "pastes", "older-folder");
+await mkdir(folder);
+await Bun.write(join(folder, "keep"), "keep me");
+await utimes(folder, 0, 0);
+await call("clip-cleanup-directory", clip, upload("image/png"), 500);
+assert.equal(await Bun.file(join(folder, "keep")).text(), "keep me");
 await call("transcript-fallback", `/api/terms/transcript?term=${ID}&harness=claude`);
 shell.ws.send(new TextEncoder().encode("codex 60\n"));
 await waitAgent('{"agent":"codex"}');
@@ -243,26 +336,26 @@ TS
 for side in bun rs; do
   port=$bp
   [ $side = rs ] && port=$rp
-  if ! env -i HOME="$S/home" PATH="$S/bin:$(dirname "$bun"):/usr/bin:/bin" "$bun" "$S/drive.ts" "$port" "$S/raw-$side" >"$S/drive-$side.log" 2>&1; then
+  if ! env -i HOME="$S/home" PATH="$S/bin:$(dirname "$bun"):/usr/bin:/bin" "$bun" "$S/drive.ts" "$port" "$S/raw-$side" "$S/config-$side" >"$S/drive-$side.log" 2>&1; then
     echo "the $side steps failed:" >&2
     cat "$S/drive-$side.log" >&2
     exit 1
   fi
 done
 
-steps="terms kept text screen watched agent transcript-fallback agent-codex transcript-pane transcript-no-agent transcript-task transcript-remote label place terms-after terms-left terms-rejoined delete exit
+steps="member-mentions member-resumable-outside member-duplicate-id member-clip member-paste mentions resumable resumable-empty shell-paste design-clip paste-missing paste-type clip-type clip-empty clip-large clip-cleanup-directory terms kept text screen watched agent transcript-fallback agent-codex transcript-pane transcript-no-agent transcript-task transcript-remote label place terms-after terms-left terms-rejoined delete exit
   terms-ended kept-ended delete-again text-gone keys-gone label-bad bad-name bad-repo rejoin-gone start-kept"
 same=0
 differ=()
 for step in $steps; do
   for side in bun rs; do
-    python3 - "$S/raw-$side.$step" >"$S/$side.$step" <<'PY'
+    python3 - "$S/raw-$side.$step" "$step" >"$S/$side.$step" <<'PY'
 import json, sys
 status, _, raw = open(sys.argv[1]).read().replace("/config-rs", "/config-bun").partition("\n")
 def mask(v):
     if isinstance(v, dict): return {k: mask(x) for k, x in v.items()}
     if isinstance(v, list): return [mask(x) for x in v]
-    if isinstance(v, (int, float)) and not isinstance(v, bool) and 1_000_000_000_000 <= v < 10_000_000_000_000: return "<ms>"
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and sys.argv[2] != "resumable" and 1_000_000_000_000 <= v < 10_000_000_000_000: return "<ms>"
     return v
 print(status)
 try: print(json.dumps(mask(json.loads(raw)), indent=1, sort_keys=True))

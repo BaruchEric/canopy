@@ -20,8 +20,8 @@ use jiff::{Span, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::sync::{LazyLock, Mutex};
-use std::time::UNIX_EPOCH;
 use tokio::io::AsyncReadExt;
 
 /// how many conversations a repo's list offers, newest first
@@ -48,12 +48,13 @@ const CODEX_HEAD_BYTES: usize = 256 * 1024;
 const CODEX_READS: usize = 16;
 
 /// One agent conversation started at a repo on the backend (`AgentSession` in `types.ts`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSession {
     pub harness: String,
     pub id: String,
-    /// when its file was last written, unix ms
-    pub at: i64,
+    /// when its file was last written, unix ms (including the filesystem's
+    /// fractional milliseconds, as Bun's `mtimeMs` does)
+    pub at: f64,
     /// the file's size in bytes
     pub size: u64,
     pub prompt: Option<String>,
@@ -255,9 +256,16 @@ pub fn resume_line_with_providers(
     shell_line(&resume_argv(agent, &[], pf.as_deref(), session, env))
 }
 
-fn modified_key(metadata: &std::fs::Metadata) -> Option<((u64, u32), i64)> {
-    let at = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(((at.as_secs(), at.subsec_nanos()), at.as_millis() as i64))
+fn modified_key(metadata: &std::fs::Metadata) -> ((i64, i64), f64) {
+    // `mtimeMs` is computed from the two stat fields in Bun. Keep the same
+    // floating-point evaluation order; converting the total nanoseconds
+    // first rounds differently for some real files at current epoch values.
+    let seconds = metadata.mtime();
+    let nanos = metadata.mtime_nsec();
+    (
+        (seconds, nanos),
+        seconds as f64 * 1000.0 + nanos as f64 / 1_000_000.0,
+    )
 }
 
 async fn head(file: &str, bytes: usize) -> Option<String> {
@@ -292,9 +300,7 @@ pub async fn claude_sessions(
             Ok(m) if m.is_file() && m.len() > 0 => m,
             _ => continue,
         };
-        let Some((key, at_ms)) = modified_key(&metadata) else {
-            continue;
-        };
+        let (key, at_ms) = modified_key(&metadata);
         files.push((key, at_ms, metadata.len(), id.to_string()));
     }
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
@@ -470,8 +476,8 @@ pub fn codex_day_dirs_from(today: Date, days: i32) -> Vec<String> {
 
 #[derive(Debug, Clone)]
 struct CodexSeen {
-    mtime_key: (u64, u32),
-    mtime_ms: i64,
+    mtime_key: (i64, i64),
+    mtime_ms: f64,
     size: u64,
     meta: Option<CodexMeta>,
     head: Option<CodexHead>,
@@ -485,7 +491,7 @@ async fn codex_file(file: &str) -> Option<CodexSeen> {
     if !metadata.is_file() {
         return None;
     }
-    let (mtime_key, mtime_ms) = modified_key(&metadata)?;
+    let (mtime_key, mtime_ms) = modified_key(&metadata);
     let size = metadata.len();
     {
         let cache = CODEX_SEEN
@@ -636,7 +642,10 @@ pub async fn agent_sessions(path: &str, limit: usize) -> Vec<AgentSession> {
     );
     let mut all = c;
     all.extend(x);
-    all.sort_by_key(|s| std::cmp::Reverse(s.at));
+    // JavaScript's Array#sort is stable, and `at` is Bun's fractional
+    // `mtimeMs`; total_cmp gives the same descending order without dropping
+    // the sub-millisecond part to an integer.
+    all.sort_by(|a, b| b.at.total_cmp(&a.at));
     all.truncate(limit);
     all
 }
@@ -780,9 +789,19 @@ mod tests {
     }
 
     fn set_mtime_ms(path: &Path, ms: u64) {
+        set_mtime_ms_fractional(path, ms as f64);
+    }
+
+    fn set_mtime_ms_fractional(path: &Path, ms: f64) {
+        let delta = Duration::from_secs_f64(ms.abs() / 1_000.0);
+        let at = if ms.is_sign_negative() {
+            SystemTime::UNIX_EPOCH.checked_sub(delta).unwrap()
+        } else {
+            SystemTime::UNIX_EPOCH + delta
+        };
         File::open(path)
             .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
+            .set_modified(at)
             .unwrap();
     }
 
@@ -981,8 +1000,10 @@ mod tests {
         std::fs::write(&fb, user("newer one")).unwrap();
         std::fs::write(&fc, line(json!({ "type": "system" }))).unwrap();
         std::fs::write(&fn_other, user("not a session")).unwrap();
-        set_mtime_ms(&fa, 1_000_000);
-        set_mtime_ms(&fb, 2_000_000);
+        // Keep the older session before the epoch and retain the fractional
+        // milliseconds on both values, as Bun's stat().mtimeMs does.
+        set_mtime_ms_fractional(&fa, -1_000_000.25);
+        set_mtime_ms_fractional(&fb, 2_000_000.75);
 
         let list = claude_sessions(repo, 20, Some(&home_str)).await;
         let summary: Vec<(&str, &str, Option<&str>)> = list
@@ -996,7 +1017,8 @@ mod tests {
                 ("claude", A, Some("older one")),
             ]
         );
-        assert_eq!(list[0].at, 2_000_000);
+        assert_eq!(list[0].at, 2_000_000.75);
+        assert_eq!(list[1].at, -1_000_000.25);
 
         // limit takes newest
         let one = claude_sessions(repo, 1, Some(&home_str)).await;
@@ -1211,7 +1233,7 @@ mod tests {
                 ("codex", X, Some("older one"), None),
             ]
         );
-        assert_eq!(list[0].at, 3_000_000);
+        assert_eq!(list[0].at, 3_000_000.0);
         assert_eq!(list[0].summary, None);
 
         // limit takes newest, and a second read answers the same off the memo
