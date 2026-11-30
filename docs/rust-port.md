@@ -200,7 +200,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `incubator.ts` | 1865 | not started |  |  |
 | `issue.ts` | 243 | not started |  |  |
 | `jev.ts` | 114 | not started |  |  |
-| `keep.ts` | 262 | partial | core `keep.rs` | the read side (the records, `expiredShells`, `lostShells`), `agentIn`, `argvAgent` and `forgetKept`; no writes, replays or resume lines |
+| `keep.ts` | 262 | ported | core `keep.rs` | records, retention/lost lookup, agent and argv detection, history clipping/counting, compact kept/replay files, banners, replay command quoting, continue/resume lines and card session lookup; server keep/sweep wiring remains a separate integration pass |
 | `kit.ts` | 714 | not started |  |  |
 | `kitapply.ts` | 142 | not started |  |  |
 | `kitfake.ts` | 42 | not started |  |  |
