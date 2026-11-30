@@ -5,7 +5,8 @@
 //!
 //! - `GET /api/history` (`loadHistory`): `{ available: false, reason }` when
 //!   no claude-history CLI is found, the way `locateHistory` looks. With one
-//!   found, the Bun server runs its reports, which this port does not.
+//!   found, this port runs the reports and builds the overview; session reads
+//!   remain outside this slice.
 //! - `GET /api/clips` (server/clips.ts): `clips.json` read back and pruned,
 //!   `?ids=` as there. A file that will not read for a reason other than
 //!   not being there answers 501, since the Bun server's 500 carries Node's
@@ -43,7 +44,7 @@ use axum::{Json, Router};
 use canopy_core::backends::{config_self, self_name};
 use canopy_core::clips::{CLIP_FILES_BUDGET, is_clip_id, parse_clips, prune_clips};
 use canopy_core::gates::read_gates;
-use canopy_core::history::{history_bin, locate_history};
+use canopy_core::history::{RING_DAYS, history_bin, history_overview, locate_history};
 use canopy_core::pathx::{join, normalize, resolve};
 use canopy_core::ranger::{
     TELEGRAM_PLUGIN, normalize_ranger, parse_record, parse_wake, ranger_handle, ranger_term_id,
@@ -108,16 +109,28 @@ fn read_json(file: &str) -> Option<Value> {
 
 /* ---------- history ---------- */
 
-/// `GET /api/history` with no CLI to read: the reason `locateHistory`
-/// gives. `window` and `refresh` change nothing then.
-pub fn history_answer(
+/// `GET /api/history`: locate claude-history, build the requested day strip,
+/// and turn a report failure into the same available=false body as Bun.
+pub async fn history_answer(
     raw: &Value,
     home: &str,
-    which: &dyn Fn(&str) -> Option<String>,
+    which: fn(&str) -> Option<String>,
+    repos: &[Repo],
     now: f64,
+    days: u32,
 ) -> Answer {
-    match locate_history(history_bin(raw), which, home) {
-        Ok(_) => Answer::NotPorted,
+    match locate_history(history_bin(raw), &which, home) {
+        Ok(bin) => {
+            let value = match history_overview(&bin, repos, now, days).await {
+                Ok(value) => value,
+                Err(error) => json!({
+                    "available": false,
+                    "reason": error.message,
+                    "fetchedAt": canopy_core::js::num(now),
+                }),
+            };
+            Answer::Body(StatusCode::OK, value)
+        }
         Err(reason) => Answer::Body(
             StatusCode::OK,
             json!({ "available": false, "reason": reason, "fetchedAt": canopy_core::js::num(now) }),
@@ -125,14 +138,32 @@ pub fn history_answer(
     }
 }
 
+fn overview_days(query: Option<&str>) -> u32 {
+    form_urlencoded::parse(query.unwrap_or("").as_bytes())
+        .find(|(key, _)| key == "window")
+        .map_or(
+            RING_DAYS,
+            |(_, value)| {
+                if value == "90d" { 90 } else { RING_DAYS }
+            },
+        )
+}
+
 async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     let raw = match config(&s).await {
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    let a =
-        blocking(move || history_answer(&raw, &home(), &crate::harnesses::which, now_ms() as f64))
-            .await;
+    let repos = s.result.read().await.repos.clone();
+    let a = history_answer(
+        &raw,
+        &home(),
+        crate::harnesses::which,
+        &repos,
+        now_ms() as f64,
+        overview_days(uri.query()),
+    )
+    .await;
     reply(a, method, uri).await
 }
 
@@ -520,6 +551,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn body(a: Answer) -> Value {
         match a {
@@ -540,16 +572,11 @@ mod tests {
         std::fs::write(p, text).unwrap();
     }
 
-    #[test]
-    fn history_without_a_cli_says_why_and_with_one_is_not_answered_here() {
+    #[tokio::test]
+    async fn history_without_a_cli_says_why_and_an_available_cli_builds_the_overview() {
         let (_d, home) = dir();
         let none = |_: &str| -> Option<String> { None };
-        let a = body(history_answer(
-            &json!({}),
-            &home,
-            &none,
-            1_764_300_000_000.0,
-        ));
+        let a = body(history_answer(&json!({}), &home, none, &[], 1_764_300_000_000.0, 30).await);
         assert_eq!(
             serde_json::to_string(&a).unwrap(),
             format!(
@@ -559,14 +586,20 @@ mod tests {
         );
         let missing = json!({ "historyBin": "/nope/claude-history" });
         assert_eq!(
-            body(history_answer(&missing, &home, &none, 1.0))["reason"],
+            body(history_answer(&missing, &home, none, &[], 1.0, 30).await)["reason"],
             "historyBin in config points at /nope/claude-history, which does not exist"
         );
-        let found = |_: &str| -> Option<String> { Some("/usr/bin/claude-history".into()) };
-        assert_eq!(
-            history_answer(&json!({}), &home, &found, 1.0),
-            Answer::NotPorted
-        );
+        let bin = join(&home, "claude-history");
+        write(&bin, "#!/bin/sh\nprintf '%s\\n' '[]'\n");
+        let mut mode = std::fs::metadata(&bin).unwrap().permissions();
+        mode.set_mode(0o755);
+        std::fs::set_permissions(&bin, mode).unwrap();
+        let available =
+            body(history_answer(&json!({ "historyBin": bin }), &home, none, &[], 1.0, 30).await);
+        assert_eq!(available["available"], true);
+        assert_eq!(available["days"].as_array().unwrap().len(), 30);
+        assert_eq!(overview_days(Some("window=90d")), 90);
+        assert_eq!(overview_days(Some("window=30d")), 30);
     }
 
     #[test]
