@@ -673,19 +673,6 @@ async fn a_pr_open_checks_the_remote_and_dirty_worktree_before_contacting_github
     let (status, watches) = call(&s.addr, "GET", "/api/prs", "").await;
     assert_eq!((status, watches), (200, json!([])));
 
-    // The URLs are read locally. A valid GitHub remote reaches the boundary
-    // before auth or push, even though its branch is otherwise eligible.
-    sh(
-        &proj,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:scratch/pr.git",
-        ],
-    )
-    .await;
-    assert_eq!(open().await.0, 501);
     std::fs::write(format!("{}/loose", field(&run["branch"], "dir")), "edit").unwrap();
     assert_eq!(
         open().await,

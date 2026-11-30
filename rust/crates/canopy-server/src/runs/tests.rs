@@ -608,14 +608,14 @@ async fn live_memory_the_kept_list_export_and_validation() {
     assert_eq!(status, 200);
     let done = wait_for(&s, &id, |r| r["status"] == "done", "the end").await;
     assert_eq!(done["result"]["text"], format!("env:{id}").as_str());
-    // the run log settles after the process is gone
+    // A wire alone already appears as stopped. Wait for the final record before dismissing.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (_, text) = call(&s.addr, "GET", "/api/runs?kept=1", "").await;
-        if json_of(&text)
-            .as_array()
-            .is_some_and(|a| a.iter().any(|h| h["id"] == id.as_str()))
-        {
+        if json_of(&text).as_array().is_some_and(|a| {
+            a.iter()
+                .any(|h| h["id"] == id.as_str() && h["status"] == "done")
+        }) {
             break;
         }
         assert!(Instant::now() < deadline, "the run was not kept");

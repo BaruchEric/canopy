@@ -54,8 +54,7 @@
 //! is read with gh). A trigger's start asks the same before it mints a work
 //! item (`ServerStarts::unported`, without the note's issue, which a
 //! trigger's start does not read). A branch that opens a PR once ready
-//! starts as there. Once ready, a local refusal leaves a notice. A branch
-//! eligible for GitHub needs the rest of the PR watch (`prs.rs`). A fix or
+//! opens through the PR hub (`prs.rs`), leaving a notice on failure. A fix or
 //! follow-up on a branch that held canopy's tools or a loadout answers 501
 //! for those parts.
 
@@ -1346,10 +1345,8 @@ impl BranchStarts for ServerStarts {
         self.state().is_ok_and(|s| branch_starting(&s, origin))
     }
 
-    /// No PR watch runs here, so none holds a branch; a record under `prs/`
-    /// makes the routes that would differ answer 501.
-    fn prs_holds(&self, _origin: &str) -> bool {
-        false
+    fn prs_holds(&self, origin: &str) -> bool {
+        self.state().is_ok_and(|s| s.prs.holds(origin))
     }
 
     fn start_branch_fix(

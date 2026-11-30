@@ -21,6 +21,7 @@ bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fir
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
 bash scripts/rust-run-parity.sh        # runs on the stand-in claude, codex and agy through each server: answers, frames, run logs
 bash scripts/rust-landing-parity.sh    # the landing queue on scratch repos, then branch runs that land, go red and collide
+bash scripts/rust-pr-parity.sh         # open a PR through each server using scratch git and a stand-in gh
 bash scripts/rust-flow-parity.sh       # flows on the stand-in claude through each server, a restart that brings one back included
 ```
 

@@ -150,12 +150,14 @@ fn kill_group(child: &tokio::process::Child) {
 }
 
 /// what a pipe's reader read, given two seconds past the kill
-async fn drained(task: JoinHandle<String>) -> String {
-    tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default()
+async fn drained(mut task: JoinHandle<String>) -> String {
+    match tokio::time::timeout(Duration::from_secs(2), &mut task).await {
+        Ok(result) => result.unwrap_or_default(),
+        Err(_) => {
+            task.abort();
+            String::new()
+        }
+    }
 }
 
 fn last_stderr_line(text: &str) -> Option<String> {
@@ -363,8 +365,7 @@ pub fn antigravity_usage_reader(command: Option<Vec<String>>, timeout: Duration)
                 kill_group(&child);
             }
             let code = child.wait().await.ok().and_then(|s| s.code());
-            let stdout = drained(out).await;
-            let stderr = drained(errs).await;
+            let (stdout, stderr) = tokio::join!(drained(out), drained(errs));
             if auth || stderr.to_lowercase().contains("authentication required") {
                 return Err(
                     "Antigravity authentication required; run `agy acp --login` first".into(),

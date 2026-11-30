@@ -86,14 +86,6 @@ async fn serve() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
-/// a port nothing listens on
-async fn dead_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    l.local_addr().map(|a| a.port()).unwrap_or(0)
-}
-
 async fn probe(c: Value, deps: &ProbeDeps) -> ProbeResult {
     probe_for(&c, &repo(), deps)()
         .await
@@ -140,7 +132,14 @@ async fn http_a_2xx_or_3xx_passes_with_its_time_anything_else_fails_expect_narro
 
 #[tokio::test]
 async fn http_and_port_nothing_listening_is_down() {
-    let port = dead_port().await;
+    // The client owns its local port for this test, and only the server listens.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let port = client.local_addr().unwrap().port();
     let http = probe(
         json!({ "name": "a", "kind": "http", "url": format!("http://127.0.0.1:{port}/") }),
         &no_tasks(),

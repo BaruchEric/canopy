@@ -83,9 +83,8 @@ pub struct AppState {
     /// the landing queue (`landing.rs`), which keeps its records where
     /// `not_kept_why` finds nothing in the way
     pub landing: Arc<crate::landing::LandingHub>,
-    /// PR records read once under the flows lock. None inside the cell
-    /// means the keeper could not reconstruct the complete watch list.
-    pub prs: std::sync::OnceLock<Option<Vec<Value>>>,
+    /// The PR watch's records and serialized opens.
+    pub prs: crate::prs::Prs,
     /// the runner and its transcripts (`runs.rs`)
     pub runs: Arc<crate::runs::Runs>,
     /// the flows hub (`flows.rs`), on the runner, keeping its records while
@@ -279,7 +278,7 @@ impl AppState {
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
             landing,
-            prs: std::sync::OnceLock::new(),
+            prs: crate::prs::Prs::default(),
             runs,
             flows,
             trigger_outside,
@@ -314,6 +313,8 @@ impl AppState {
                 if landing {
                     self.landing.adopt_records().await;
                 }
+                // A restored branch flow may settle and open a PR during adoption.
+                crate::prs::adopt(self).await;
                 let repos = self.result.read().await.repos.clone();
                 self.flows.keep(repos).await;
                 if landing {
@@ -321,7 +322,7 @@ impl AppState {
                     self.landing.adopt().await;
                     self.landing.start();
                 }
-                crate::prs::adopt(self).await;
+                crate::prs::publish_adopted(self).await;
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
@@ -352,7 +353,10 @@ impl AppState {
     /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
         self.flows.detach().await;
-        self.landing.detach();
+        {
+            let _turn = self.landing.pr_open.write().await;
+            self.landing.detach();
+        }
         self.triggers.detach();
         self.triggers.idle().await;
         self.branches.work.detach().await;

@@ -1,22 +1,59 @@
-//! The PR watch's routes and the local checks before opening a PR
-//! (src/server/prs.ts). A ready branch on GitHub still needs the watch's
-//! create and poll loop. Stop before pushing that branch.
+//! Opening a pull request and reading the finished watches (src/server/prs.ts).
+//! Live watch reads need the poll loop.
+
+mod create;
 
 use axum::Json;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use canopy_core::exec::git;
 use canopy_core::js::field;
 use canopy_core::jsjson;
 use canopy_core::pathx::join;
-use canopy_core::remote::{is_github, parse_remote};
-use canopy_core::worktree::{dirty_files, push_remote};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::app::AppState;
 use crate::routes::{BodyRefusal, not_ported, object_body};
+
+#[derive(Default)]
+pub struct Prs {
+    /// None in the cell means a pre-existing watch needs the poll loop.
+    records: OnceLock<Option<Mutex<Vec<Value>>>>,
+}
+
+impl Prs {
+    pub fn holds(&self, id: &str) -> bool {
+        self.records
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|records| {
+                let list = records.lock().unwrap();
+                canopy_core::pr::watch_holds(list.iter().find(|w| w["id"] == id))
+            })
+    }
+}
+
+fn newest_first(list: &mut [Value]) {
+    let opened = |w: &Value| w["openedAt"].as_f64();
+    list.sort_by(|a, b| {
+        opened(b)
+            .partial_cmp(&opened(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
+fn publish(s: &AppState, list: &[Value]) {
+    let _ = s
+        .events
+        .send(json!({ "type": "prs", "prs": list }).to_string());
+    s.triggers.on_prs(list);
+    s.branches.work.recheck();
+    if let Some(capacity) = s.capacity.get() {
+        capacity.touch();
+    }
+}
 
 /// The records PrHub.adopt would keep in memory. A list containing an
 /// open or swept PR cannot be served until the poll loop is in Rust.
@@ -55,13 +92,13 @@ fn read_finished(config_dir: &str) -> Option<Vec<Value>> {
             return None;
         }
         // Sorting a malformed timestamp would need JS coercion.
-        let opened = w.get("openedAt")?.as_f64()?;
+        w.get("openedAt")?.as_f64()?;
         w.shift_remove("rebasing");
         w.shift_remove("checking");
-        watches.push((opened, jsjson::to_js(&Value::Object(w))));
+        watches.push(jsjson::to_js(&Value::Object(w)));
     }
-    watches.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Some(watches.into_iter().map(|(_, w)| w).collect())
+    newest_first(&mut watches);
+    Some(watches)
 }
 
 pub async fn adopt(s: &AppState) {
@@ -73,26 +110,28 @@ pub async fn adopt(s: &AppState) {
     .await
     .ok()
     .flatten();
-    if s.prs.set(records).is_ok()
-        && let Some(watches) = watches(s).await
-    {
-        let _ = s
-            .events
-            .send(json!({"type":"prs","prs":watches}).to_string());
-        s.triggers.on_prs(watches);
+    let _ = s.prs.records.set(records.map(Mutex::new));
+}
+
+pub async fn publish_adopted(s: &AppState) {
+    if let Some(watches) = watches(s).await {
+        publish(s, &watches);
     }
 }
 
-async fn watches(s: &AppState) -> Option<&[Value]> {
+async fn watches(s: &AppState) -> Option<Vec<Value>> {
     let dir = s.config_dir.clone();
     let kept = s.landing.keeping();
-    let archive = s.prs.get();
-    let records = match archive {
-        Some(known) => known.as_deref()?,
-        None => &[],
+    let archive = s.prs.records.get();
+    let list = match archive {
+        Some(known) => known.as_ref()?.lock().unwrap().clone(),
+        None => vec![],
     };
+    if list.iter().any(|w| canopy_core::pr::watch_holds(Some(w))) {
+        return None;
+    }
     let check_files = archive.is_none();
-    let has_records = !records.is_empty();
+    let has_records = !list.is_empty();
     let idle = tokio::task::spawn_blocking(move || {
         if check_files {
             crate::work_reads::pr_watch_idle(&dir, kept)
@@ -104,52 +143,70 @@ async fn watches(s: &AppState) -> Option<&[Value]> {
     })
     .await
     .ok()?;
-    (idle && !s.landing.unsure()).then_some(records)
+    (idle && !s.landing.unsure()).then_some(list)
 }
 
-/// The checks shared by an explicit open and an automatically settled
-/// branch. None means the next step is GitHub authentication.
-pub(crate) async fn open_refusal(s: &AppState, id: &str) -> Option<(StatusCode, String)> {
-    let Some(rec) = s.landing.record(id) else {
-        return Some((StatusCode::NOT_FOUND, "no branch run by that id".into()));
+/// Manual and automatic opens share the queue, including the duplicate
+/// check. Mark the branch before another request can push or create again.
+pub async fn open(s: &AppState, id: &str, draft: bool) -> Result<Value, (StatusCode, String)> {
+    let _turn = s.landing.pr_open.write().await;
+    if !s.landing.keeping() || s.landing.unsure() {
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "the landing records are unavailable".into(),
+        ));
+    }
+    let records = s
+        .prs
+        .records
+        .get()
+        .and_then(Option::as_ref)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_IMPLEMENTED,
+                "the PR records are unavailable".into(),
+            )
+        })?;
+    let watch = create::create(s, id, draft).await?;
+    let branch = field(&watch, "id");
+    let list = {
+        let mut list = records.lock().unwrap();
+        list.retain(|w| w["id"] != branch);
+        list.push(watch.clone());
+        newest_first(&mut list);
+        list.clone()
     };
-    let why = if rec.get("pr").is_some() {
-        format!("it opened PR #{} already", field(&rec, "pr"))
-    } else if crate::branches::run_going(s, &field(&rec, "runId")) {
-        "the run is still going; open its PR once it ends".into()
-    } else if rec["state"] != "ready" {
-        format!(
-            "only a ready run opens a PR; this one is {}",
-            field(&rec, "state")
-        )
-    } else if let Some(held) = s.landing.queue_hold(&field(&rec, "id")) {
-        format!("{held}; a run lands or opens a PR, never both")
-    } else if !dirty_files(&field(&rec, "dir"))
-        .await
-        .is_ok_and(|files| files.is_empty())
+    let path = join(&join(&s.config_dir, "prs"), &format!("{branch}.json"));
+    let text = jsjson::stringify_pretty(&watch);
+    // GitHub has already created the PR. As in Bun, log a disk error and
+    // keep its number on the branch so a retry cannot create it again.
+    match tokio::task::spawn_blocking(move || crate::landing::write_file(&path, Some(&text))).await
     {
-        "its worktree has changes not committed".into()
-    } else {
-        let repo = field(&rec, "repoPath");
-        match push_remote(&repo, &field(&rec, "target")).await {
-            None => "its repo has no remote to push to".into(),
-            Some(remote) => {
-                let url = git(&repo, &["remote", "get-url", &remote]).await;
-                if url.code == 0 && parse_remote(&url.stdout).is_some_and(|r| is_github(&r.host)) {
-                    return None;
-                }
-                format!("its remote {remote} is not on GitHub")
-            }
-        }
-    };
-    Some((StatusCode::CONFLICT, why))
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => eprintln!("prs: {err}"),
+        Err(err) => eprintln!("prs: {err}"),
+    }
+    let number = &watch["number"];
+    if let Some(work) = watch["work"].as_str() {
+        s.branches.work.link(
+            work,
+            Some(json!({ "number": number, "url": watch["url"] })),
+            None,
+        );
+        s.branches
+            .work
+            .note(work, &format!("PR #{number} opened"), "canopy");
+    }
+    s.landing.mark_pr(&branch, number.as_f64());
+    publish(s, &list);
+    Ok(watch)
 }
 
 fn error(status: StatusCode, words: &str) -> Response {
     (status, Json(json!({ "error": words }))).into_response()
 }
 
-pub async fn route(s: &AppState, req: Request) -> Response {
+pub async fn route(s: &Arc<AppState>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let uri = parts.uri;
@@ -191,13 +248,16 @@ pub async fn route(s: &AppState, req: Request) -> Response {
         }
     }
     if path == "/api/prs/open" {
-        if s.landing.keeping()
-            && !s.landing.unsure()
-            && let Some((status, why)) = open_refusal(s, run).await
-        {
-            return error(status, &why);
-        }
-        return not_ported(method, uri).await;
+        // A client disconnect must not cancel bookkeeping after a successful push or create.
+        let state = s.clone();
+        let id = run.to_owned();
+        let draft = obj.get("draft") == Some(&Value::Bool(true));
+        return match tokio::spawn(async move { open(&state, &id, draft).await }).await {
+            Ok(Ok(watch)) => (StatusCode::CREATED, Json(watch)).into_response(),
+            Ok(Err((StatusCode::NOT_IMPLEMENTED, _))) => not_ported(method, uri).await,
+            Ok(Err((status, why))) => error(status, &why),
+            Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        };
     }
 
     let Some(list) = watches(s).await else {

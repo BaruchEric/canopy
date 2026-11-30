@@ -3425,7 +3425,6 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         ("prs/p.json", "{}"),
         ("push/subscriptions.json", r#"[{"endpoint":"x"}]"#),
         ("landing/notices.json", "["),
-        ("landing/runs/p.json", r#"{"id":"p","openPr":true}"#),
     ] {
         let u = tempfile::tempdir().unwrap();
         let cu = u.path().to_str().unwrap().to_string();
@@ -3434,6 +3433,7 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         std::fs::write(p, text).unwrap();
         assert!(not_kept_why(&cu).is_some(), "{rel}");
     }
+    put("landing/runs/p.json", r#"{"id":"p","openPr":true}"#);
     // the work ledger and the governor's wake run here: a branch with a
     // work item and a fix waiting on capacity leave the queue to this server
     put("landing/runs/w.json", r#"{"id":"w","work":"w-test2345"}"#);

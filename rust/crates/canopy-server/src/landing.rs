@@ -26,9 +26,8 @@
 //! whether a run still goes (`run_going`, followed past a stall's resume),
 //! the side questions in a folder, "fix it" and a follow-up's runs on the
 //! branch, the collisions and each live run's touched set, the ledger's
-//! lines, and the capacity words. It holds no PRs, groups or tasks, so it
-//! answers for each what a Bun server holding none answers (and stops
-//! answering where a branch would open a PR, below). Its frames also reach
+//! lines, and the capacity words. The PR hub opens and holds a branch
+//! that settles ready with openPr. Landing frames also reach
 //! the trigger engine, the work ledger, the live collisions and the
 //! capacity frame, as index.ts sends them.
 //!
@@ -44,8 +43,8 @@
 //! keeps them: no
 //! flows lock, no record of a card's flow on a branch (flows.rs leaves
 //! those on disk; every other flow is canopy-server's own and hands its
-//! branch over here), no group or PR record, no branch record that opens a
-//! PR once ready, no push subscription, and a `notices.json` the Bun
+//! branch over here), no group or pre-existing PR record, no push
+//! subscription, and a `notices.json` the Bun
 //! server's start reads. A queued trigger event starts here as there.
 //! The flows lock (`flowslock.rs`) is the server's, taken in `keep_flows`
 //! for the trigger events, the flows, the work ledger and this queue alike;
@@ -57,8 +56,7 @@
 //! live collisions `remember_overlap`, `notice` and `republish`
 //! (`branches.rs`); a done flow on a branch hands its branch over
 //! (`hand_over`, flows.rs). What still waits on other parts: the PR watch
-//! calls `mark_pr`, `forget` and `queue_hold` and gives `open_pr`,
-//! `pr_held` and `dropped`; best-of-N groups call `dry_gates`, `land` and
+//! still needs `forget` after a merge and `dropped` to remove a watch; best-of-N groups call `dry_gates`, `land` and
 //! `drop_branch` with a why and give `group_bulk_eligible`.
 //!
 //! The routes, kept or not:
@@ -78,9 +76,8 @@
 //! that is not JSON (whose reason the Bun server words in
 //! JavaScriptCore's words, serde here), a judge scenario on a backend
 //! with a gateway key (Jev is not ported), which holds its entry with
-//! "scenarios could not run: the judge is not in the Rust port yet", a
-//! branch whose open passes the local checks (`open_pr`: the PR watch
-//! would push it and open the PR), or a trigger event whose start waits on a
+//! "scenarios could not run: the judge is not in the Rust port yet", or
+//! a trigger event whose start waits on a
 //! part this port does not have (`triggerwork.rs`: the Bun server's queue
 //! would hold its run).
 //!
@@ -313,6 +310,9 @@ pub struct LandingHub {
     retry_every: Duration,
     tr: Arc<dyn Transpile>,
     st: Mutex<St>,
+    /// A PR open spans remote calls. Landing and dropping a branch must see
+    /// either its completed PR mark or its failed open before they proceed.
+    pub(crate) pr_open: tokio::sync::RwLock<()>,
     writes: mpsc::UnboundedSender<Write>,
     /// tasks started off an event and not done, for `idle`
     busy: watch::Sender<usize>,
@@ -355,7 +355,7 @@ fn log(text: &str) {
 }
 
 /// Writes one record file: a temp file beside it and a rename.
-fn write_file(path: &str, text: Option<&str>) -> Result<(), String> {
+pub(crate) fn write_file(path: &str, text: Option<&str>) -> Result<(), String> {
     let Some(text) = text else {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -458,6 +458,7 @@ impl LandingHub {
                 looking: false,
                 look_again: false,
             }),
+            pr_open: Default::default(),
             writes: tx,
             busy,
             unsure: std::sync::atomic::AtomicBool::new(false),
@@ -1264,6 +1265,7 @@ impl LandingHub {
             return;
         }
         let review = self.resort(id).await;
+        let _turn = self.pr_open.read().await;
         let rec = self.st().runs.iter().find(|r| id_of(r) == id).cloned();
         if let Some(r) = &review {
             self.tell(id, &format!("branch ready, {}", review_word(r)));
@@ -1271,7 +1273,10 @@ impl LandingHub {
         let (Some(review), Some(rec)) = (review, rec) else {
             return;
         };
-        if str_at(&review, "verdict") != Some("auto") || str_at(&rec, "state") != Some("ready") {
+        if rec.get("pr").is_some()
+            || str_at(&review, "verdict") != Some("auto")
+            || str_at(&rec, "state") != Some("ready")
+        {
             return;
         }
         if self.st().entries.iter().any(|e| id_of(e) == id)
@@ -1316,6 +1321,7 @@ impl LandingHub {
     /// notice.
     async fn rejoin(&self, id: &str) {
         let review = self.resort(id).await;
+        let _turn = self.pr_open.read().await;
         let (rec, entry) = {
             let st = self.st();
             (
@@ -1329,7 +1335,11 @@ impl LandingHub {
         let (Some(rec), Some(entry)) = (rec, entry) else {
             return;
         };
-        if in_queue(&entry) || str_at(&rec, "state") != Some("ready") || truthy_at(&rec, "group") {
+        if rec.get("pr").is_some()
+            || in_queue(&entry)
+            || str_at(&rec, "state") != Some("ready")
+            || truthy_at(&rec, "group")
+        {
             return;
         }
         let ok = match &review {
@@ -1798,7 +1808,8 @@ impl LandingHub {
             ));
         };
         can_land(&review, approve)?;
-        // a second "land" may have queued it while this one sorted
+        // A second land or an open may have claimed it while this one sorted.
+        let _turn = self.pr_open.read().await;
         let cur = self.landable(&rid)?;
         let flags = QueueFlags {
             auto: false,
@@ -1895,7 +1906,15 @@ impl LandingHub {
                 }
                 _ => {}
             }
+            let _turn = self.pr_open.read().await;
             let current = self.st().runs.iter().find(|x| id_of(x) == rid).cloned();
+            if let Some(number) = current.as_ref().and_then(|rec| rec.get("pr")) {
+                skipped.push(skip(
+                    r,
+                    &format!("it opened PR #{number}; a run lands or opens a PR, never both"),
+                ));
+                continue;
+            }
             let grouped = r.get("group").is_some()
                 || current.as_ref().is_some_and(|c| c.get("group").is_some());
             if grouped
@@ -2062,6 +2081,7 @@ impl LandingHub {
 
     /// `drop()`: a sent-back entry, its branch and its worktree given up.
     pub async fn drop_branch(&self, id: &str, why: Option<&str>) -> Result<(), LandError> {
+        let _turn = self.pr_open.read().await;
         let rec = self.find(id);
         if let Some(r) = &rec
             && r.get("pr").is_some()
@@ -3000,19 +3020,20 @@ impl LandingDeps for ServerDeps {
             .is_some_and(|s| crate::branches::run_going(&s, id))
     }
 
-    /// A refused open leaves the branch ready with a notice. Once opening
-    /// it would need GitHub, the queue cannot predict the branch's state.
     fn open_pr<'a>(&'a self, id: &'a str) -> Fut<'a, Result<(), String>> {
         Box::pin(async move {
-            if let Some(s) = self.state() {
-                if let Some((_, why)) = crate::prs::open_refusal(&s, id).await {
-                    return Err(why);
-                }
-                s.landing
-                    .mark_unsure(&format!("branch {id} needs the GitHub PR watch"));
-            }
-            Ok(())
+            let s = self
+                .state()
+                .ok_or_else(|| "server is stopping".to_owned())?;
+            crate::prs::open(&s, id, false)
+                .await
+                .map(|_| ())
+                .map_err(|(_, why)| why)
         })
+    }
+
+    fn pr_held(&self, id: &str) -> bool {
+        self.state().is_some_and(|s| s.prs.holds(id))
     }
 
     fn work_note(&self, id: &str, text: &str) {
@@ -3154,12 +3175,10 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
             if !name.ends_with(".json") {
                 continue;
             }
-            match jsjson::read_text(&join(&runs, &name)).map(|t| jsjson::parse(&t)) {
-                Ok(Err(Unheld)) => return Some("a branch record holds what serde cannot read"),
-                Ok(Ok(Some(v))) if truthy_at(&v, "openPr") && v.get("pr").is_none() => {
-                    return Some("a branch record opens a PR once ready, which the PR watch does");
-                }
-                _ => {}
+            if let Ok(Err(Unheld)) =
+                jsjson::read_text(&join(&runs, &name)).map(|t| jsjson::parse(&t))
+            {
+                return Some("a branch record holds what serde cannot read");
             }
         }
     }
