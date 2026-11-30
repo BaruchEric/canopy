@@ -79,8 +79,8 @@
 //! JavaScriptCore's words, serde here), a judge scenario on a backend
 //! with a gateway key (Jev is not ported), which holds its entry with
 //! "scenarios could not run: the judge is not in the Rust port yet", a
-//! branch that settles ready to open a PR (`open_pr`: the PR watch would
-//! push it and open the PR), or a trigger event whose start waits on a
+//! branch whose open passes the local checks (`open_pr`: the PR watch
+//! would push it and open the PR), or a trigger event whose start waits on a
 //! part this port does not have (`triggerwork.rs`: the Bun server's queue
 //! would hold its run).
 //!
@@ -3000,14 +3000,16 @@ impl LandingDeps for ServerDeps {
             .is_some_and(|s| crate::branches::run_going(&s, id))
     }
 
-    /// The PR watch opens the PR of a branch that settled ready; it is not
-    /// in the port, so the hub stops answering from here.
+    /// A refused open leaves the branch ready with a notice. Once opening
+    /// it would need GitHub, the queue cannot predict the branch's state.
     fn open_pr<'a>(&'a self, id: &'a str) -> Fut<'a, Result<(), String>> {
         Box::pin(async move {
             if let Some(s) = self.state() {
-                s.landing.mark_unsure(&format!(
-                    "branch {id} settled ready to open a PR, which the PR watch does and the Rust port does not"
-                ));
+                if let Some((_, why)) = crate::prs::open_refusal(&s, id).await {
+                    return Err(why);
+                }
+                s.landing
+                    .mark_unsure(&format!("branch {id} needs the GitHub PR watch"));
             }
             Ok(())
         })

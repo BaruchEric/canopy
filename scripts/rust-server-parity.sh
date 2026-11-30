@@ -45,6 +45,10 @@
 # files byte for byte under the same masks and the notes frames each
 # stream heard. Then canopy-rs's note verb runs against each server and
 # must print the same.
+# The empty PR watch and its route refusals are checked without seeding a PR:
+# malformed bodies, bad flags, wrong methods, unknown paths, and an absent
+# branch/watch on open, set, close and rebase. These focused calls compare
+# statuses and bodies and fail if either server accidentally answers 501.
 #
 # Health and capacity (scripts/rust-health-parity.sh, sourced): both get
 # seeded repo checks, canopy's layer, capacity.json, a statusline cache and
@@ -444,6 +448,33 @@ nstep() {
   done
   compare "n-$name"
 }
+
+# Compare both responses with the reference server and require the expected
+# status, so a shared empty list or error cannot hide a missed route.
+prstep() {
+  local expected=$1 name=$2
+  shift
+  nstep "$@"
+  if [ "$(head -1 "$S/rs.n-$name")" != "status $expected" ]; then
+    differ+=("pr-$name-status")
+  fi
+}
+prstep 200 empty-watch GET /api/prs
+prstep 400 bad-body POST /api/prs/open 'not json'
+prstep 400 missing-run POST /api/prs/open '{}'
+prstep 400 bad-draft POST /api/prs/open '{"run":"missing-branch","draft":"yes"}'
+prstep 400 bad-auto-fix POST /api/prs/set '{"run":"missing-watch","autoFix":"yes"}'
+prstep 400 bad-auto-merge POST /api/prs/set '{"run":"missing-watch","autoMerge":1}'
+prstep 404 wrong-method GET /api/prs/open
+prstep 404 wrong-method-put PUT /api/prs
+prstep 404 unknown-path GET /api/prs/nope
+prstep 404 unknown-post POST /api/prs/nope '{"run":"missing-watch"}'
+prstep 404 unknown-prefix POST /api/prsomething '{"run":"missing-watch"}'
+prstep 404 open-absent POST /api/prs/open '{"run":"missing-branch"}'
+prstep 404 set-absent POST /api/prs/set '{"run":"missing-watch"}'
+prstep 404 close-absent POST /api/prs/close '{"run":"missing-watch"}'
+prstep 404 rebase-absent POST /api/prs/rebase '{"run":"missing-watch"}'
+
 # a reminder months away, so its words hold still between the two runs
 at="$(($(date +%Y) + 1))-06-01 09:00"
 at2="$(($(date +%Y) + 1))-06-02 10:00"
@@ -531,7 +562,7 @@ hsame0=$nsame
 health_steps
 
 echo "same: $same"
-echo "reminder, trigger file and notes steps same: $hsame0 of $hs0"
+echo "reminder, trigger file, PR and notes steps same: $hsame0 of $hs0"
 echo "health and capacity steps same: $((nsame - hsame0)) of $((nsteps - hs0))"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
 if [ ${#differ[@]} -gt 0 ]; then

@@ -179,6 +179,10 @@ pub async fn fallback(
     req: Request,
 ) -> Response {
     let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    // PrHub.handle checks this prefix even on an unknown PR subpath.
+    if path.starts_with("/api/prs") {
+        return crate::prs::route(&s, req).await;
+    }
     match answer(s.gates, &method, &path) {
         Some(r) => r,
         None => not_ported(method, req.uri().clone()).await,

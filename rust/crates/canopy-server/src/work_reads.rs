@@ -1,10 +1,6 @@
-//! The work-state reads the page makes on its first load: the incubator's
-//! projects, stages and advice, the landing queue, the kept worktrees, the
-//! PR watch and the work ledger. The Bun server's answers come from hubs
-//! that take records back at its start (only the server holding the flows
-//! lock, `flows/owner.lock`, takes them) and then change them as runs,
-//! flows and passes go. This port runs none of that, so each route answers
-//! only where its answer is the Bun server's own, and 501 otherwise:
+//! First-load reads for the incubator, kept trees and work ledger. Their
+//! keepers adopt records under the flows lock and can change them as work
+//! runs. These fallback reads serve only states they can reconstruct.
 //!
 //! - `/api/incubator/advice` reads `incubator/improvements.json` as both
 //!   kinds of Bun server do (`offered` in core/retro.ts), always.
@@ -16,12 +12,6 @@
 //!   no flows lock is held by another canopy (this server takes its own at
 //!   its start, as a Bun server in its place would). Otherwise its
 //!   fields are the runner's hello and the keeper's live queue: 501.
-//! - `/api/prs` is `[]` while nothing would open a PR watch (no landing
-//!   record that opens a PR, no record of a flow on a branch and no
-//!   trigger event queued; a flow in a checkout is canopy-server's own and
-//!   touches no branch) and with no `prs/` record; a record's watch is read
-//!   from GitHub on the keeper's loop. A branch run started here never asks
-//!   for a PR (that start answers 501).
 //! - `/api/work` and the routes under it are the work ledger's
 //!   (`work.rs`) while it keeps the records. Otherwise `GET /api/work` is
 //!   the ledger under `work/` while no flow on a branch, trigger event or
@@ -264,26 +254,22 @@ pub(crate) fn landing_opens_pr(config_dir: &str) -> bool {
     })
 }
 
-/// Nothing on disk would bring back or open a PR watch: no flow on a
-/// branch that opens a PR, no queued trigger event that opens one, no
-/// landing record that opens one and no `prs/` record. The quiet the PR
-/// watch's list and its health check answer under.
-pub(crate) fn pr_watch_idle(config_dir: &str) -> bool {
+/// A live landing hub handles its own automatic PR opens. When it could
+/// not adopt the landing records we still have to check those on disk.
+pub(crate) fn pr_sources_idle(config_dir: &str, landing_kept: bool) -> bool {
     !branch_flows_where(config_dir, |f| {
         canopy_core::js::truthy(f.get("branch").and_then(|b| b.get("openPr")))
     }) && !queued_events_where(config_dir, canopy_core::trigger::opens_pr)
-        && !landing_opens_pr(config_dir)
-        && !has_json(&join(config_dir, "prs"))
+        && (landing_kept || !landing_opens_pr(config_dir))
 }
 
-fn prs_answer(config_dir: &str) -> Answer {
-    pr_watch_idle(config_dir).then(|| json!([]))
+pub(crate) fn pr_watch_idle(config_dir: &str, landing_kept: bool) -> bool {
+    pr_sources_idle(config_dir, landing_kept) && !has_json(&join(config_dir, "prs"))
 }
 
-async fn prs(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let dir = s.config_dir.clone();
-    let a = blocking(move || prs_answer(&dir)).await;
-    answer(a, method, uri).await
+/// A branch run or its keeper may update or drop even a closed watch.
+pub(crate) fn archived_prs_idle(config_dir: &str) -> bool {
+    quiet(config_dir) && !landing_records(config_dir)
 }
 
 /* ---------- the work ledger ---------- */
@@ -501,7 +487,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/incubator", read(incubator))
         .route("/api/incubator/stages", read(stages))
         .route("/api/incubator/advice", read(advice))
-        .route("/api/prs", read(prs))
         .route("/api/work", axum::routing::any(crate::work::route))
         .route("/api/work/{*rest}", axum::routing::any(crate::work::route))
         .route("/api/trees", read(trees))
@@ -554,9 +539,9 @@ mod tests {
     #[test]
     fn no_pr_is_watched_until_a_record_or_a_run_could_bring_one() {
         let (_t, c) = dir();
-        assert_eq!(prs_answer(&c), Some(json!([])));
+        assert!(pr_watch_idle(&c, false));
         put(&c, "prs/p.json", "{}");
-        assert_eq!(prs_answer(&c), None);
+        assert!(!pr_watch_idle(&c, false));
     }
 
     fn item(id: &str, state: &str, updated: f64, repos: &[&str], closed: bool) -> Value {

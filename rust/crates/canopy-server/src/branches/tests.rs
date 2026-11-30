@@ -3,10 +3,8 @@
 //! the run route's branch flag and its default for propose, the worktree a
 //! branch run works in and its work item, its settle state, "land" through
 //! the landing routes, and a follow-up on a branch. A branch that opens a
-//! PR (`pr: true`) starts as there; the PR watch, which opens the PR once
-//! the branch settles ready, is not in the port, so those cases check the
-//! start and that the landing routes answer 501 from that point. (The two
-//! follow-up refusal cases are in landing's own tests.)
+//! PR (`pr: true`) reports a local refusal through both the landing notice
+//! and the explicit open route. GitHub creation still belongs to Bun.
 
 use super::*;
 use crate::app::{Setup, about, router};
@@ -141,6 +139,10 @@ async fn sh(cwd: &str, args: &[&str]) -> String {
 /// A server on a scratch root holding `proj` (one commit on main) and
 /// `bare` (no commit), keeping the flows lock and the landing records.
 async fn serve() -> Served {
+    serve_with_prs(&[]).await
+}
+
+async fn serve_with_prs(records: &[(&str, &str)]) -> Served {
     let t = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(t.path())
         .unwrap()
@@ -162,6 +164,11 @@ async fn serve() -> Served {
     exec(&["git", "init", "-q", &bare], &ExecOptions::default()).await;
     let config = format!("{base}/config");
     std::fs::create_dir_all(&config).unwrap();
+    for (name, text) in records {
+        let prs = std::path::Path::new(&config).join("prs");
+        std::fs::create_dir_all(&prs).unwrap();
+        std::fs::write(prs.join(name), text).unwrap();
+    }
     let state = Arc::new(
         AppState::start(Setup {
             root: root.clone(),
@@ -457,6 +464,14 @@ async fn a_run_in_the_checkout_and_a_branch_run_go_side_by_side() {
     })
     .await;
     assert_eq!(settled["outcome"], json!("unchanged"));
+    s.state.branches.queue().drained().await;
+    assert_eq!(
+        post(&s, "/api/prs/open", json!({"run":bid})).await,
+        (
+            409,
+            json!({"error":"only a ready run opens a PR; this one is nothing"})
+        )
+    );
 }
 
 #[tokio::test]
@@ -537,16 +552,21 @@ async fn pr_true_marks_the_branch_to_open_a_pr_when_ready_with_no_remote_it_wait
     .await;
     assert_eq!(status, 201, "{run}");
     assert_eq!(run["branch"]["openPr"], json!(true));
-    // ready, the PR watch would open its PR, or hold it with "its PR did
-    // not open: its repo has no remote to push to" as here; that is not in
-    // the port, so the landing routes answer 501 from here
-    settled_ready(&s, &field(&run, "id")).await;
-    until("the landing hub to stop answering", || async {
-        s.state.landing.unsure().then_some(())
+    let id = field(&run, "id");
+    settled_ready(&s, &id).await;
+    let why = "its repo has no remote to push to";
+    until("the failed PR open notice", || async {
+        let (code, queue) = call(&s.addr, "GET", "/api/landing", "").await;
+        assert_eq!(code, 200);
+        queue["notices"]
+            .as_array()?
+            .iter()
+            .any(|n| n["kind"] == "held" && n["why"] == format!("its PR did not open: {why}"))
+            .then_some(())
     })
     .await;
-    let (status, _) = call(&s.addr, "GET", "/api/landing", "").await;
-    assert_eq!(status, 501);
+    let (code, answer) = post(&s, "/api/prs/open", json!({"run":id})).await;
+    assert_eq!((code, answer), (409, json!({"error": why})));
 }
 
 #[tokio::test]
@@ -582,6 +602,13 @@ async fn a_ready_branch_takes_one_later_run_with_erics_words_or_with_none_to_res
     assert!(sent.1.contains("rename the flag"));
     // a Claude branch resumes its last session
     assert_eq!(sent.2.as_deref(), Some("sess-1"));
+    assert_eq!(
+        post(&s, "/api/prs/open", json!({"run":origin})).await,
+        (
+            409,
+            json!({"error":"the run is still going; open its PR once it ends"})
+        )
+    );
     let again = post(
         &s,
         "/api/landing/followup",
@@ -616,7 +643,7 @@ async fn a_ready_branch_takes_one_later_run_with_erics_words_or_with_none_to_res
 }
 
 #[tokio::test]
-async fn a_branch_whose_pr_the_pr_watch_holds_answers_409_and_starts_nothing() {
+async fn a_pr_open_checks_the_remote_and_dirty_worktree_before_contacting_github() {
     let s = serve().await;
     let proj = format!("{}/proj", s.root);
     let bare = format!("{}/../origin.git", s.root);
@@ -627,9 +654,6 @@ async fn a_branch_whose_pr_the_pr_watch_holds_answers_409_and_starts_nothing() {
     .await;
     sh(&proj, &["remote", "add", "origin", &bare]).await;
     sh(&proj, &["push", "-q", "origin", "main"]).await;
-    // a branch that opens a PR starts as there; the PR the watch would then
-    // open and hold, refusing a later run, is not in the port, so the PR
-    // list answers 501 while the branch's record would open one
     let (status, run) = post(
         &s,
         "/api/repos/run?id=proj",
@@ -637,9 +661,114 @@ async fn a_branch_whose_pr_the_pr_watch_holds_answers_409_and_starts_nothing() {
     )
     .await;
     assert_eq!(status, 201, "{run}");
+    let id = field(&run["branch"], "origin");
     settled_ready(&s, &field(&run, "id")).await;
-    let (status, _) = call(&s.addr, "GET", "/api/prs", "").await;
-    assert_eq!(status, 501);
+    s.state.landing.idle().await;
+    let open = || post(&s, "/api/prs/open", json!({"run": id, "draft": true}));
+    let (status, answer) = open().await;
+    assert_eq!(
+        (status, answer),
+        (409, json!({"error":"its remote origin is not on GitHub"}))
+    );
+    let (status, watches) = call(&s.addr, "GET", "/api/prs", "").await;
+    assert_eq!((status, watches), (200, json!([])));
+
+    // The URLs are read locally. A valid GitHub remote reaches the boundary
+    // before auth or push, even though its branch is otherwise eligible.
+    sh(
+        &proj,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:scratch/pr.git",
+        ],
+    )
+    .await;
+    assert_eq!(open().await.0, 501);
+    std::fs::write(format!("{}/loose", field(&run["branch"], "dir")), "edit").unwrap();
+    assert_eq!(
+        open().await,
+        (
+            409,
+            json!({"error":"its worktree has changes not committed"})
+        )
+    );
+    s.state.landing.mark_pr(&id, Some(7.0));
+    assert_eq!(
+        open().await,
+        (409, json!({"error":"it opened PR #7 already"}))
+    );
+}
+
+#[tokio::test]
+async fn the_keeper_lists_finished_watches_once_and_leaves_their_files_alone() {
+    let older = r#"{"id":"one","runId":"run-1","number":1,"openedAt":10,"state":{"status":"closed"},"checking":{"head":"old"}}"#;
+    let newer = r#"{"id":"two","number":2,"openedAt":20,"state":{"status":"merged"},"rebasing":true,"extra":7}"#;
+    let s = serve_with_prs(&[
+        ("a.json", older),
+        ("b.json", newer),
+        ("broken.json", "{"),
+        ("junk.json", "{}"),
+    ])
+    .await;
+    let (status, watches) = call(&s.addr, "GET", "/api/prs", "").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        watches,
+        json!([
+            {"id":"two","number":2,"openedAt":20,"state":{"status":"merged"},"extra":7},
+            {"id":"one","runId":"run-1","number":1,"openedAt":10,"state":{"status":"closed"}}
+        ])
+    );
+    assert_eq!(
+        post(&s, "/api/prs/rebase", json!({"run":"run-1"})).await,
+        (409, json!({"error":"it is closed"}))
+    );
+    assert_eq!(
+        post(&s, "/api/prs/rebase", json!({"run":"two"})).await,
+        (409, json!({"error":"it is merged"}))
+    );
+    let path = format!("{}/prs/a.json", s.config);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), older);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(get(&s, "/api/prs").await, watches);
+    assert_eq!(
+        post(&s, "/api/prs/close", json!({"run":"run-1"})).await.0,
+        501
+    );
+    assert_eq!(
+        post(&s, "/api/prs/set", json!({"run":"missing"})).await,
+        (404, json!({"error":"no PR by that id"}))
+    );
+}
+
+#[tokio::test]
+async fn a_watch_that_needs_polling_keeps_the_whole_list_unavailable() {
+    let s = serve_with_prs(&[
+        (
+            "old.json",
+            r#"{"id":"old","number":2,"openedAt":5,"state":{"status":"merged"}}"#,
+        ),
+        (
+            "live.json",
+            r#"{"id":"live","number":3,"openedAt":10,"state":{"status":"closed"},"swept":0}"#,
+        ),
+    ])
+    .await;
+    assert_eq!(call(&s.addr, "GET", "/api/prs", "").await.0, 501);
+    assert_eq!(
+        post(&s, "/api/prs/rebase", json!({"run":"missing"}))
+            .await
+            .0,
+        501
+    );
+    assert_eq!(
+        post(&s, "/api/prs/open", json!({"run":"x","draft":null}))
+            .await
+            .0,
+        400
+    );
 }
 
 /* ---------- capacity-heard.test.ts: a run's reading reaches capacity ---------- */

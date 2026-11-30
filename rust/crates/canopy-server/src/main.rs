@@ -34,6 +34,7 @@ mod landing;
 mod notes;
 mod people;
 mod presence;
+mod prs;
 mod pty;
 mod repohealth;
 mod routes;

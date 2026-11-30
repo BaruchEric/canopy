@@ -266,7 +266,7 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the remote repos refresh is not in the Rust port yet"
     } else if flag(&raw, "keepShells", false) && s.gates.tmux {
         "the keep pass is not in the Rust port yet"
-    } else if !crate::work_reads::pr_watch_idle(&dir) {
+    } else if s.landing.unsure() || !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()) {
         "the PR watch is not in the Rust port yet"
     } else if sources
         .iter()

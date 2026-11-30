@@ -54,10 +54,10 @@
 //! is read with gh). A trigger's start asks the same before it mints a work
 //! item (`ServerStarts::unported`, without the note's issue, which a
 //! trigger's start does not read). A branch that opens a PR once ready
-//! starts as there; the PR watch's part comes when it settles ready, where
-//! the landing hub stops answering (`landing.rs`). A fix or follow-up on a
-//! branch that held canopy's tools or a loadout answers 501 for those
-//! parts.
+//! starts as there. Once ready, a local refusal leaves a notice. A branch
+//! eligible for GitHub needs the rest of the PR watch (`prs.rs`). A fix or
+//! follow-up on a branch that held canopy's tools or a loadout answers 501
+//! for those parts.
 
 use axum::Json;
 use axum::http::StatusCode;

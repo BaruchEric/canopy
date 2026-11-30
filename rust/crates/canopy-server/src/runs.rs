@@ -32,8 +32,8 @@
 //!   (`remembered.json`, which would answer some prompts), and on a branch
 //!   what `branch_refusal` names (a dev task, the warm pool, a gates file
 //!   that is not JSON, a note naming a GitHub issue). A branch that opens a
-//!   PR once ready starts; the landing hub stops answering when it settles
-//!   ready (the PR watch is not in the port).
+//!   PR once ready starts. Local open refusals reach the landing queue as
+//!   held notices; a branch eligible for GitHub still needs the live watch.
 //! - `POST /api/runs/answer` settles a prompt; an allow that remembers a
 //!   rule answers 501. `stop`, `say`, `interrupt`, `name` and `model` are
 //!   the runner's, with the Bun server's refusals and statuses. `side`
