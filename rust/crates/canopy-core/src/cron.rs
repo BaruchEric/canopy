@@ -5,7 +5,7 @@
 //! (`parseWhen`), what a note's reminder and a wake are set by, and the
 //! time a command line starts with (`leadingWhen`), and when a line next
 //! fires (`nextFire`), which the trigger engine's schedules, polls and
-//! daily line run on. `lastClock` is not ported yet.
+//! daily line run on. `lastClock` supplies the ranger’s daily fresh-start mark.
 //!
 //! The sets keep the order the line names their values in, as a
 //! JavaScript `Set` does. Local time is the zone `TZ` names, else the
@@ -192,6 +192,48 @@ static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
 static ISO_WHEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?$").unwrap()
 });
+
+/// `CLOCK_RE` in core/cron.ts: `HH:MM` on a 24-hour clock.
+pub fn is_clock(v: &str) -> bool {
+    let b = v.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 2 || c.is_ascii_digit())
+        && (b[0] == b'0' || b[0] == b'1' || (b[0] == b'2' && b[1] <= b'3'))
+        && b[3] <= b'5'
+}
+
+/// The most recent daily clock mark, using the two local date setters from TS.
+pub fn last_clock(hhmm: &str, now: f64) -> Option<f64> {
+    last_clock_in(hhmm, now, &TimeZone::system())
+}
+
+fn last_clock_in(hhmm: &str, now: f64, zone: &TimeZone) -> Option<f64> {
+    if !is_clock(hhmm) || !now.is_finite() {
+        return None;
+    }
+    let hour = hhmm[..2].parse().ok()?;
+    let minute = hhmm[3..].parse().ok()?;
+    let today = Timestamp::from_millisecond(now.trunc() as i64)
+        .ok()?
+        .to_zoned_datetime(zone.clone());
+    let mark = today
+        .date()
+        .at(hour, minute, 0, 0)
+        .to_zoned_datetime(zone.clone())
+        .ok()?;
+    let at = mark.timestamp().as_millisecond() as f64;
+    if at <= now {
+        return Some(at);
+    }
+    // setDate keeps the wall time that setHours resolved during a clock gap.
+    local_ms(
+        mark.datetime().checked_add(Span::new().days(-1)).ok()?,
+        zone,
+    )
+}
 
 /// `leadingWhen()`: the time a command line starts with, in a form the
 /// server reads, and the words after it. `in 30m`, `at 14:00` and
@@ -494,6 +536,18 @@ mod tests {
 
     fn cron(line: &str) -> Cron {
         parse_cron(line).unwrap_or_else(|e| panic!("{line}: {e}"))
+    }
+
+    #[test]
+    fn last_clock_uses_the_resolved_local_time_when_stepping_back() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        let now = parse_date_time("2024-03-10T06:45:00Z", &zone).unwrap();
+        assert_eq!(
+            last_clock_in("02:30", now, &zone),
+            parse_date_time("2024-03-09T08:30:00Z", &zone)
+        );
+        assert_eq!(last_clock_in("01:45", now, &zone), Some(now));
+        assert_eq!(last_clock_in("1:45", now, &zone), None);
     }
 
     #[test]

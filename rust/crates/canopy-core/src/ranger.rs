@@ -8,12 +8,11 @@
 //! live tmux session remains in the server half.
 
 use crate::cron::{CRON_MAX, is_cron, next_fire, parse_cron, parse_when};
+pub use crate::cron::{is_clock, last_clock};
 use crate::harness::{agent_args, split_args, with_provider_file};
 use crate::js::{num as js_num, round as js_round};
 use crate::pathx::{js_len, js_trim};
 use crate::route::is_profile_name;
-use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -74,18 +73,6 @@ pub fn is_handle(v: &str) -> bool {
         && b.iter().all(|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
         })
-}
-
-/// `CLOCK_RE` in core/cron.ts: `HH:MM` on a 24-hour clock.
-pub fn is_clock(v: &str) -> bool {
-    let b = v.as_bytes();
-    b.len() == 5
-        && b[2] == b':'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 2 || c.is_ascii_digit())
-        && (b[0] == b'0' || b[0] == b'1' || (b[0] == b'2' && b[1] <= b'3'))
-        && b[3] <= b'5'
 }
 
 fn normalize_fresh(v: Option<&Value>) -> Value {
@@ -494,38 +481,6 @@ pub fn trust_prompt(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
-/// `lastClock()` for the local zone: the latest occurrence of `HH:MM` at or
-/// before `now`, with yesterday used when today's mark is still ahead.
-pub fn last_clock(hhmm: &str, now: f64) -> Option<f64> {
-    if !is_clock(hhmm) || !now.is_finite() {
-        return None;
-    }
-    let hour: i8 = hhmm[..2].parse().ok()?;
-    let minute: i8 = hhmm[3..].parse().ok()?;
-    let zone = TimeZone::system();
-    let today = Timestamp::from_millisecond(now.floor() as i64)
-        .ok()?
-        .to_zoned_datetime(zone.clone());
-    let at = today
-        .date()
-        .at(hour, minute, 0, 0)
-        .to_zoned_datetime(zone.clone())
-        .ok()?
-        .timestamp()
-        .as_millisecond() as f64;
-    if at <= now {
-        return Some(at);
-    }
-    today
-        .date()
-        .checked_add(Span::new().days(-1))
-        .ok()?
-        .at(hour, minute, 0, 0)
-        .to_zoned_datetime(zone)
-        .ok()
-        .map(|z| z.timestamp().as_millisecond() as f64)
-}
-
 /// Which fresh-start rule is due, with the transcript-size check taking
 /// precedence over the daily clock.
 pub fn fresh_due(
@@ -543,12 +498,10 @@ pub fn fresh_due(
     }
     if let (Some(daily), Some(session_at)) =
         (fresh.get("daily").and_then(Value::as_str), session_at)
+        && let Some(mark) = last_clock(daily, now)
+        && session_at < mark
     {
-        if let Some(mark) = last_clock(daily, now) {
-            if session_at < mark {
-                return Some("daily");
-            }
-        }
+        return Some("daily");
     }
     None
 }
@@ -1105,12 +1058,10 @@ mod tests {
 
     #[test]
     fn fresh_due_and_quiet_follow_the_daily_size_and_pane_rules() {
-        let now =
-            crate::cron::parse_date_time("2026-10-10T08:00", &jiff::tz::TimeZone::UTC).unwrap();
-        let old =
-            crate::cron::parse_date_time("2026-10-09T00:00", &jiff::tz::TimeZone::UTC).unwrap();
-        let recent =
-            crate::cron::parse_date_time("2026-10-10T05:00", &jiff::tz::TimeZone::UTC).unwrap();
+        let zone = jiff::tz::TimeZone::system();
+        let now = crate::cron::parse_date_time("2026-10-10T08:00", &zone).unwrap();
+        let old = crate::cron::parse_date_time("2026-10-09T00:00", &zone).unwrap();
+        let recent = crate::cron::parse_date_time("2026-10-10T05:00", &zone).unwrap();
         let fresh = json!({ "daily": "04:00", "maxMb": 25 });
         assert_eq!(fresh_due(now, &fresh, Some(old), Some(10.0)), Some("daily"));
         assert_eq!(fresh_due(now, &fresh, Some(recent), Some(10.0)), None);
