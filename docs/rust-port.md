@@ -278,7 +278,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `sinksync.ts` | 138 | not started |  |  |
 | `spec.ts` | 192 | ported | core `spec.rs` | load, plan, sync and state |
 | `sprout.ts` | 918 | partial | core `sprout.rs` | `STAGE_WORKFLOWS`, `oneLine`, `urlWithoutSecret`, `githubRepo`, `repoPage`, `handOffText`, SHIP and HAND_OFF, `isOwnStep`, `sproutEnded`, `lastDone`, `nextWorkflow`, `parsePick`, `pickRefusal`, `phaseRefusal`, `isSeedId`, `handOffFlag`, `textWithoutSecrets`, `isSproutId`, `parseSproutRecord`, `inputsIndex`, `parseQuestions` |
-| `sproutnote.ts` | 204 | partial | core `sproutnote.rs` | `ymd` (and `ymd_in`) only |
+| `sproutnote.ts` | 204 | ported | core `sproutnote.rs` | every export: project markdown, daily note paths/heads/lines and capped queue, note naming and legacy markers; `ymd`/`ymd_in` share the date helpers |
 | `sproutstore.ts` | 177 | ported | core `sprout/records.rs` | `SproutFiles` persistence, raw inputs, run answers, dismissal, ordered saves and root-filtered listing; record and answer files match the TypeScript JSON bytes and private modes |
 | `stageclient.ts` | 497 | ported | core `stageclient.rs` | `StageClient` (`spawn`, `exec`, `git`, `gitToFile`, `hello`, `busy`, `watch`, `fenceNow`, `fenceRefusal`, `claudeNow`, `probeNow`, `harnessesNow`), `seedGitThrough` and `holdQuiet` |
 | `stageshare.ts` | 142 | not started |  |  |
