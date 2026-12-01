@@ -10,13 +10,12 @@
 
 use crate::claudedrive::permission_ask;
 use crate::codexrun::{runs_inside, within};
-use crate::explain::{ExplainFlag, ExplainInput, explain_command, guarded_path, starts_outside};
 use crate::pathx::js_len;
 use crate::remember::{
     RememberedRule, RunScope, facts_of, paths_inside, remembered_for, rule_covers,
 };
 use crate::runtypes::PermissionAsk;
-use crate::shellwords::{EDIT_TOOLS, FILE_TOOLS, RuleOffer, rule_offer};
+use crate::shellwords::EDIT_TOOLS;
 use serde_json::{Map, Value};
 
 /// The deepest of `roots` holding `cwd`, or `None` when none does.
@@ -77,54 +76,9 @@ pub async fn session_rule<S: AsRef<str>>(
     paths_ok.then_some(hit.rule)
 }
 
-/// The rules a remember can save for `p` in the project at `root`, or `None`
-/// when none is offered (`rememberOffer` in `src/core/offer.ts`).
-pub fn remember_offer(p: &PermissionAsk, root: Option<&str>) -> Option<RuleOffer> {
-    if p.no_rule.as_deref().is_some_and(|s| !s.is_empty()) {
-        return None;
-    }
-    let input = ExplainInput {
-        tool: p.tool.clone(),
-        title: p.title.clone(),
-        command: p.command.clone(),
-        paths: p.paths.clone(),
-        cwd: p.cwd.clone(),
-    };
-    if starts_outside(&input, root) {
-        return None;
-    }
-    if p.tool == "Bash" {
-        let cmd = p.command.as_deref().filter(|s| !s.is_empty())?;
-        let read = explain_command(cmd, root, p.cwd.as_deref());
-        if read.flags.contains(&ExplainFlag::Outside) || read.guarded {
-            return None;
-        }
-        let offer = rule_offer("Bash", Some(cmd))?;
-        if !read.opaque {
-            return Some(offer);
-        }
-        // code canopy cannot read: only the exact command, never a bare Bash
-        if offer.chain {
-            return None;
-        }
-        let exact = offer.rules.last()?.clone();
-        return Some(RuleOffer {
-            rules: vec![exact],
-            pick: 0,
-            chain: false,
-        });
-    }
-    if !FILE_TOOLS.contains(&p.tool.as_str()) {
-        return None;
-    }
-    let paths = p.paths.as_deref().filter(|xs| !xs.is_empty())?;
-    if EDIT_TOOLS.contains(&p.tool.as_str())
-        && paths.iter().any(|x| guarded_path(x, root, None))
-    {
-        return None;
-    }
-    rule_offer(&p.tool, None)
-}
+/// The canonical `rememberOffer` implementation lives in `offer`, while this
+/// re-export keeps the session-rules callers on their existing path.
+pub use crate::offer::remember_offer;
 
 /// Whether `rule` may be remembered for a session's call in the repo at
 /// `root`: one the page offers for it and that covers it, as a run's

@@ -17,7 +17,7 @@ The port runs beside the TypeScript. Bun still runs everything that ships: the M
 | `canopy-cli` | the binary `canopy-rs` | `src/cli/` |
 | `canopy-server` | the binary `canopy-server`: the page, the tree and its stream, every first-load read, quick notes with their reminders, shells on tmux, the people and devices, live runs (in the checkout, on a branch, or in a seed through the stage runner) on all three harnesses, flows, the stage runner client (`stages.rs`), the trigger engine, the landing queue, best-of-N groups, the PR watch (with pre-merge scenarios), the work ledger, the live collisions, the stall watch, health and capacity | `src/server/index.ts` and its feature modules |
 
-Of 315 modules (106,675 lines of TypeScript under `src/core`, `src/server`, `src/cli`, `src/stage`, `src/egress` and `src/secrets`), the ledger records 154 ported, 59 in part and 102 not started. The table at the end lists each.
+Of 315 modules (106,675 lines of TypeScript under `src/core`, `src/server`, `src/cli`, `src/stage`, `src/egress` and `src/secrets`), the ledger records 172 ported, 54 in part and 89 not started. The table at the end lists each.
 
 ## What runs in Rust today
 
@@ -50,7 +50,7 @@ Of 315 modules (106,675 lines of TypeScript under `src/core`, `src/server`, `src
 
 ## How it was checked
 
-- `cd rust && cargo test --workspace -- --test-threads=4` passes 3,778 tests on macOS, with one ignored. Most are the TypeScript tests ported case by case: `exec.test.ts`, `host.test.ts`, `seedgit.test.ts`, `git.test.ts` (both halves, against real repos, the eight diverged-branch rebase cases and the seven amend cases included), `stalecopy.test.ts`, `scan.test.ts`, `meta.test.ts`, `spec.test.ts`, `treelines.test.ts`, `access.test.ts` (remotes), the callers tests, `api.test.ts`, `notes.test.ts`, `issues.test.ts`, `pr.test.ts`, the CLI's `scenarios`, `sweep`, `kit`, `loadouts`, `groups`, `work`, `land`, `floorplan`, `archify`, `diagnosis`, `understand`, `capacity`, `costs`, `plugins`, `people`, `clips`, `worktrees`, `fr`, `workflow` and `health` tests (each TS test has a Rust test named after it, the ones that share state run as named steps in the TS's order), and core's `workflow.test.ts`, `flowgraph.test.ts` and `fr.test.ts` with the clip functions of `clips.test.ts`. The fifth batch added the tests of the store's config write (with `config-shapes.json`, what the TypeScript's `saveConfig` wrote for ten shapes), `peersync`, `peers`, `secretcrypt` (with files the TypeScript wrote), `secretfile`, `helper`, `helperd`, the openers, `herdr`, `emulators`, `driver`, `claudedrive`, `codexrun`, `antigravity`, `acpfold`, `codexrpc`, `codextrust`, the runner's seven test files (in part), `runlog`, `flow.test.ts`'s 173 cases (and 14 recorded scenarios whose record files match the TypeScript engine's byte for byte), `flowstore`, `flow-runner`, `verdict`, `check`, `gatescheck`, `trigger`, the server's `triggers`, `schedules`, `stalls` and `flows`, `cron`'s `nextFire`, `digest`, core and server `landing`, `landing-run`, `review`, `scenario`, `worktree`, `touch`, `work`, `workstore`, `collisions`, core and server `health` and `capacity`, `healthstore`, `repohealth`, `capacity-heard`, core and server `prscenarios` and `prs` (open, work ledger, watch/restart, auto-fix, rebase, auto-merge, holdout scenarios, close and sweep close), and core and server `group`, `groups` and `group-start` (fan-out starts, validation, rollback, per-member profiles, serial dry-pass scoring, 1- and 2-reviewer runs, durable `_dispatch` journals, auto-land and PR dispatch, loser cleanup, `canBulkLand`, preflight invalidation, caller gate and restart adoption). canopy-server's own tests drive its routes over a real socket: the first-load reads, the 501s, a page's stream on the devices list and gone when it closes, the run routes, PR export and prune retention, and two servers on one config dir, where the second leaves the first one's flows and records alone. `land.test.ts` builds its entries with the queue's own `enqueue` and `advance`, which are not ported, so the Rust test writes the JSON those calls leave. The verbs' tests hand in a fake backend (`ask::tests::Fake`) as the TS tests hand in their own `ask`; `ask.rs`'s own tests run a raw HTTP server on a free port and check each way of not answering against the words Bun printed for it. No test makes a request to 127.0.0.1:7850.
+- `cd rust && cargo test --workspace -- --test-threads=4` passes 4,063 tests on macOS, with one ignored. Most are the TypeScript tests ported case by case: `exec.test.ts`, `host.test.ts`, `seedgit.test.ts`, `git.test.ts` (both halves, against real repos, the eight diverged-branch rebase cases and the seven amend cases included), `stalecopy.test.ts`, `scan.test.ts`, `meta.test.ts`, `spec.test.ts`, `treelines.test.ts`, `access.test.ts` (remotes), the callers tests, `api.test.ts`, `notes.test.ts`, `issues.test.ts`, `pr.test.ts`, the CLI's `scenarios`, `sweep`, `kit`, `loadouts`, `groups`, `work`, `land`, `floorplan`, `archify`, `diagnosis`, `understand`, `capacity`, `costs`, `plugins`, `people`, `clips`, `worktrees`, `fr`, `workflow` and `health` tests (each TS test has a Rust test named after it, the ones that share state run as named steps in the TS's order), and core's `workflow.test.ts`, `flowgraph.test.ts` and `fr.test.ts` with the clip functions of `clips.test.ts`. The fifth batch added the tests of the store's config write (with `config-shapes.json`, what the TypeScript's `saveConfig` wrote for ten shapes), `peersync`, `peers`, `secretcrypt` (with files the TypeScript wrote), `secretfile`, `helper`, `helperd`, the openers, `herdr`, `emulators`, `driver`, `claudedrive`, `codexrun`, `antigravity`, `acpfold`, `codexrpc`, `codextrust`, the runner's seven test files (in part), `runlog`, `flow.test.ts`'s 173 cases (and 14 recorded scenarios whose record files match the TypeScript engine's byte for byte), `flowstore`, `flow-runner`, `verdict`, `check`, `gatescheck`, `trigger`, the server's `triggers`, `schedules`, `stalls` and `flows`, `cron`'s `nextFire`, `digest`, core and server `landing`, `landing-run`, `review`, `scenario`, `worktree`, `touch`, `work`, `workstore`, `collisions`, core and server `health` and `capacity`, `healthstore`, `repohealth`, `capacity-heard`, core and server `prscenarios` and `prs` (open, work ledger, watch/restart, auto-fix, rebase, auto-merge, holdout scenarios, close and sweep close), and core and server `group`, `groups` and `group-start` (fan-out starts, validation, rollback, per-member profiles, serial dry-pass scoring, 1- and 2-reviewer runs, durable `_dispatch` journals, auto-land and PR dispatch, loser cleanup, `canBulkLand`, preflight invalidation, caller gate and restart adoption). canopy-server's own tests drive its routes over a real socket: the first-load reads, the 501s, a page's stream on the devices list and gone when it closes, the run routes, PR export and prune retention, and two servers on one config dir, where the second leaves the first one's flows and records alone. `land.test.ts` builds its entries with the queue's own `enqueue` and `advance`, which are not ported, so the Rust test writes the JSON those calls leave. The verbs' tests hand in a fake backend (`ask::tests::Fake`) as the TS tests hand in their own `ask`; `ask.rs`'s own tests run a raw HTTP server on a free port and check each way of not answering against the words Bun printed for it. No test makes a request to 127.0.0.1:7850.
 - `canopy-auth`'s parity tests read fixtures the TypeScript wrote (`rust/crates/canopy-auth/scripts/gen-fixtures.ts`): what every route needs for 5,796 paths by 7 methods, 68,400 origin cases, and a `callers.json` the TS minted. The Rust reads that book, checks its 9 tokens and writes it back byte for byte; `scripts/check-rust.ts` checks the other direction.
 - `bash scripts/rust-parity.sh [folder]` runs the TypeScript CLI and `canopy-rs` on the same folder against a scratch config dir and diffs tree, status, the bare form, version and a missing folder. On `~/dev` (175 lines of tree) every one came out byte-identical, with the last column (how long ago the newest commit was) masked because a scan of that size lets it tick over between the two runs. The script runs with `NO_COLOR`; under a real terminal (Python's `pty.spawn`) the colored tree of `~/dev/dev-tools` was byte-identical too, color codes and all.
 - The same script then builds two identical sets of scratch repos (a bare origin, clones, a repo with no remote, a detached checkout), with names, dates and the global git config pinned so both sides make the same hashes, and runs each git step through both CLIs, stdout, stderr and exit code apart: commit's usage, no message, nothing staged, a missing repo, `--all` and `--push` (which rebases onto a newer upstream first); push fast-forward, usage, a missing repo, no remote and detached; pull usage, fast-forward and a held `index.lock`; and the atlas case, a push refused over an upstream amend and then `--drop-stale`. All 16 came out byte-identical. `CANOPY_PARITY_KEEP=1` keeps the scratch dir to read.
@@ -115,12 +115,12 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `access.ts` | 122 | partial | core `meta.rs` | listRemotes only |
 | `acpfold.ts` | 379 | ported | core `acpfold.rs` | text steps grow through `FoldOut::text_set`; kept-wire replay uses the same reducer |
 | `actions.ts` | 576 | ported | core `actions.rs` | every prompt byte for byte, checked against 144 the TypeScript wrote (`actions/prompts.json`); `checkWhen` and `busyWith`; a cut through a surrogate pair prints U+FFFD |
-| `activity.ts` | 811 | not started |  |  |
+| `activity.ts` | 811 | ported | core `activity.rs` | transcript discovery, incremental reads and activity summaries |
 | `agent.ts` | 66 | partial | core `agent.rs` | `normalizeAgent` and `sameAgent`; no `describeAgent` or `withHarness` |
 | `agentscan.ts` | 361 | not started |  |  |
 | `agentstatus.ts` | 152 | not started |  |  |
 | `antigravity.ts` | 614 | ported | core `antigravity.rs` | a prompt the runner's stop answered waits for `stop()`; the `drained` option waits after each line until canopy-server's hook task has caught up (through `codexrpc.rs`) |
-| `applied.ts` | 33 | not started |  |  |
+| `applied.ts` | 33 | ported | core `applied.rs` | last-applied rotation stamps per sink and key |
 | `archify.ts` | 327 | partial | core `archify.rs` | the types, `isArchifyPick`, `isPlainName`, `archifyLine`, `checksWord`, `typeWord` |
 | `archifyvendor.ts` | 50 | not started |  |  |
 | `archive.ts` | 23 | not started |  |  |
@@ -147,13 +147,13 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `codexrun.ts` | 1100 | ported | core `codexrun.rs` | the real-codex test left out; the `drained` option waits after each line until canopy-server's hook task has caught up (through `codexrpc.rs`) |
 | `codextrust.ts` | 80 | ported | core `codextrust.rs` |  |
 | `compose.ts` | 92 | not started |  |  |
-| `coordinator.ts` | 1104 | partial | core `coordinator.rs` | `cardCarries`, `cardCounts`, `isProjectCard`, `NO_LOADOUT`, `isGoalAnchor` |
+| `coordinator.ts` | 1104 | ported | core `coordinator.rs` | plan validation, card edits, scheduling and settlement. The server coordinator still needs its runner wiring |
 | `cors.ts` | 33 | ported | auth `cors.rs` |  |
 | `costledger.ts` | 172 | ported | core `costledger.rs` | monthly JSONL journal, price loading/enrichment, session totals and ordered RunCosts tracking; server ingestion remains TypeScript |
 | `costs.ts` | 238 | ported | core `costs.rs` | price parsing, model and wildcard lookup, estimates, cumulative run deltas, group-aware ledger row parsing, and six-hour sane time bounds; server ingestion and costsheet reporting remain separate |
 | `costsheet.ts` | 273 | ported | core `costsheet.rs` | cost lines by service, repo and run, archive `sessionLines`, `windowStart`; the four-argument sheet API still derefs to the legacy totals shape so the current CLI output stays unchanged |
 | `cron.ts` | 246 | ported | core `cron.rs` | `parseCron`, `expandCron`, `isCron`, `CRON_MAX`, `parseWhen` (an ISO date read as Bun's Date reads it, a clock change by its compatible rule), `leadingWhen`, and `nextFire` with the clock-change rules, and `lastClock` for the ranger’s daily fresh start |
-| `deploy.ts` | 190 | not started |  |  |
+| `deploy.ts` | 190 | ported | core `deploy.rs` | deploy validation, Vercel commands and smoke checks |
 | `diagnosis.ts` | 312 | partial | core `diagnosis.rs` | the folder and page names, the languages, `diagnosisLine`, `changesLine`, `othersLine`, `languageWord`, `diagnosisFailure` |
 | `digest.ts` | 111 | ported | core `digest.rs` |  |
 | `driver.ts` | 722 | ported | core `driver.rs` | the `RunDriver` trait with `DriverCaps`; `RunCtx` behind one mutex; prompts parked synchronously |
@@ -167,7 +167,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `favorite.ts` | 32 | not started |  |  |
 | `filekind.ts` | 62 | not started |  |  |
 | `finder.ts` | 161 | not started |  |  |
-| `firebase.ts` | 131 | not started |  |  |
+| `firebase.ts` | 131 | ported | core `firebase.rs` | config validation, CLI arguments and Firebase output parsing |
 | `floorplan.ts` | 221 | partial | core `floorplan.rs` | `floorplanLine` only |
 | `floorplanvendor.ts` | 165 | not started |  |  |
 | `flow.ts` | 1959 | ported | core `flow.rs`, `flowrun.rs` | the whole engine, on the real runner through `FlowRunner` (`flowrun.rs`); 14 recorded scenarios leave the records the TypeScript engine leaves; the stage-runner release case of `flow-runner.test.ts` is ported too |
@@ -196,14 +196,14 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `history.ts` | 248 | ported | core `history.rs`, server `settings_reads.rs` | `locateHistory`, `RING_DAYS`, the projects/activity overview, local-day windows and failure fallback; session listing/detail/search and the Obsidian/plain note opener, with the existing server overview cache |
 | `historymerge.ts` | 32 | ported | core `historymerge.rs` |  |
 | `host.ts` | 110 | ported | core `host.rs` |  |
-| `improvements.ts` | 94 | partial | server `work_reads.rs` | the read behind `offers()` (a file that will not read is empty); the writes wait on the server |
+| `improvements.ts` | 94 | ported | core `improvements.rs` | reads and serialized updates of the incubator’s advice files |
 | `incubator.ts` | 1865 | not started |  |  |
 | `issue.ts` | 243 | not started |  |  |
 | `jev.ts` | 114 | not started |  |  |
 | `keep.ts` | 262 | ported | core `keep.rs` | records, retention/lost lookup, agent and argv detection, history clipping/counting, compact kept/replay files, banners, replay command quoting, continue/resume lines and card session lookup; server keep/sweep wiring remains a separate integration pass |
-| `kit.ts` | 714 | not started |  |  |
+| `kit.ts` | 714 | ported | core `kit.rs` | manifest parsing and skill, MCP and tool planning |
 | `kitapply.ts` | 142 | not started |  |  |
-| `kitfake.ts` | 42 | not started |  |  |
+| `kitfake.ts` | 42 | ported | core `kitfake.rs` | stand-in Claude CLI for kit tests |
 | `kitmcp.ts` | 404 | not started |  |  |
 | `kitscan.ts` | 359 | not started |  |  |
 | `landing.ts` | 386 | ported | core `landing.rs` | every export; ties in the queue's order follow `locale_cmp` (ICU's order for ASCII); a tail cut through a surrogate pair keeps U+FFFD |
@@ -217,17 +217,17 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `meta.ts` | 261 | ported | core `meta.rs` |  |
 | `move.ts` | 243 | not started |  |  |
 | `notes.ts` | 133 | ported | core `notes.rs` | the record, `openNotes`, `sortNotes`, `dueWord`, `noteText` (a cut through a surrogate pair ends in U+FFFD), `mintNoteId`, `isDue`, `remindDue` and the file read back; a lone-surrogate escape reads as U+FFFD rather than making the file look empty |
-| `offer.ts` | 35 | not started |  |  |
+| `offer.ts` | 35 | ported | core `offer.rs` | permission rules the prompt can offer to remember |
 | `openers.ts` | 737 | partial | core `openers.rs`, `term.rs`, `types.rs`, server `harnesses.rs` | everything `runIntent` reaches, run through the `Desk`; `findBinary`, `LoginHarnesses`, `harnessesFrom`, `backendCaps`, `sshSessionArgs` for a shell and `isOpenerId`; not the login-shell probe, `availableHarnesses`, `hostOpeners`, `hasBinary` or `missingHarness` |
 | `panesizes.ts` | 129 | partial | core `screenlayouts.rs` | the panes table and `parsePaneSizes` |
 | `passkeeper.ts` | 93 | not started |  |  |
 | `paste.ts` | 63 | ported | core `paste.rs` | image names, shell quoting, file storage and expiry for shell pastes and preview pictures |
 | `peers.ts` | 219 | ported | core `peers.rs` | `Peer` is a struct whose `alias: None` is a local peer; JavaScript's `i` flag and `.` are kept in the missing and unreachable words and the globs |
 | `peersync.ts` | 1494 | ported | core `peersync.rs` | every pass, the gate's checks, take, track, seed, clone and reset; `syncRepo` and `syncAll` hand back a shared future; the `GIT_*` variables are left out of each command (`exec::forget_env_prefix`) rather than deleted from the process |
-| `people.ts` | 486 | partial | auth `people.rs`, core `people.rs`, server `people.rs` | the roles (core, the one copy canopy-auth re-exports) and what each may do (auth); `people.json` read record by record, scopes, role words and the lookups; no changes, invites or activity log |
+| `people.ts` | 486 | ported | core `people.rs` | role words, roster validation and storage, team folders, invites and activity labels |
 | `pickscript.ts` | 236 | not started |  |  |
 | `pluginfake.ts` | 177 | not started |  |  |
-| `plugins.ts` | 426 | partial | cli `plugins.rs` | `isPluginAgent` and `opText` only |
+| `plugins.ts` | 426 | ported | core `plugins.rs` | catalog and settings parsing, operation planning, CLI arguments and result handling |
 | `pluginscan.ts` | 289 | not started |  |  |
 | `ports.ts` | 277 | not started |  |  |
 | `pr.ts` | 250 | ported | core `pr.rs` | `gh` responses, merge and rebase decisions, polling, fix prompts and the PR body |
@@ -235,7 +235,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `preview.ts` | 480 | not started |  |  |
 | `previewPublic.ts` | 34 | not started |  |  |
 | `procs.ts` | 184 | partial | core `procs.rs` | pid, ppid, argv, the walk, `processTree`; no comm, state, CPU or start time |
-| `providers.ts` | 212 | not started |  |  |
+| `providers.ts` | 212 | ported | core `providers.rs` | provider settings, environment resolution and per-machine plans |
 | `prscenarios.ts` | 57 | ported | core `prscenarios.rs` | `PASS_FAILED`, `scenarioHold`, `holdPass`, `settlePass`, `failPass` |
 | `push.ts` | 351 | not started |  |  |
 | `ranger.ts` | 365 | ported | core `ranger.rs` | settings normalization and patching, sanitized argv, hello and brief construction, freshness/quiet/trust rules, wake input/read-back/rendering and cron timing; live server start/delivery remains in the server row |
@@ -243,7 +243,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `remember.ts` | 265 | ported | core `remember.rs` | rule matching, scopes, on-disk path containment and `remembered.json` persistence; runner and session integration remains pending |
 | `remote.ts` | 75 | ported | core `remote.rs` |  |
 | `repohealth.ts` | 203 | ported | core `repohealth.rs` | `mergeChecks` and `blockedWhy`; bad JSON is worded by serde, so a route that would show it answers 501 |
-| `retro.ts` | 374 | partial | core `retro.rs` | `parseAdvice`, `parseImprovements`, `offered`, `adviceWorkflow`; a cut that halves a surrogate pair is refused (501); fold, decide, the markdown and the retro itself wait on the server |
+| `retro.ts` | 374 | ported | core `retro.rs` | retro records, decisions, advice parsing and folding |
 | `review.ts` | 356 | ported | core `review.rs`, `glob.rs` | whether a JS or TS change is only comments or format is asked of Bun's transpiler (`bun -e`); JSON-parse words are serde's and flagged |
 | `route.ts` | 406 | partial | core `route.rs` | profiles, roles and repo overrides read back, `GET /api/agents`'s shape, and the resolver a start reads (`resolveAgent`, `resolveClaude`, `roleTakes`, `roleRefusal`, `claudeOnlyTask`) |
 | `runerror.ts` | 55 | ported | core `runerror.rs` |  |
@@ -254,7 +254,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `runtools.ts` | 48 | ported | core `runtools.rs` |  |
 | `scan.ts` | 393 | partial | core `scan.rs` | local and ssh sources; forgejo sources are not |
 | `scenario.ts` | 159 | ported | core `scenario.rs` | settings that are not JSON are worded by serde and flagged |
-| `scope.ts` | 353 | not started |  |  |
+| `scope.ts` | 353 | ported | core `scope.rs` | folder rules, route classification and filtering of responses and events |
 | `screenlayouts.ts` | 332 | partial | core `screenlayouts.rs` | the presets, the recommended layouts and the profile checks; matching a profile to a screen is the page's |
 | `search.ts` | 86 | not started |  |  |
 | `secretcrypt.ts` | 123 | ported | core `secretcrypt.rs` | age read by the `age` crate and written from ring and scrypt in age-encryption 0.3.1's layout (the crate's writer adds a grease stanza); ed25519 through ring in WebCrypto's PKCS#8 v1 and raw forms; no post-quantum or tag recipients |
@@ -273,7 +273,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `sessions.ts` | 390 | ported | core `sessions.rs` | Claude and Codex session discovery, lookup and resume command construction. `GET /api/repos/resumable` lists both harnesses by modification time |
 | `shellname.ts` | 12 | ported | core `shellname.rs` |  |
 | `shellwords.ts` | 359 | ported | core `shellwords.rs` |  |
-| `shipper.ts` | 682 | not started |  |  |
+| `shipper.ts` | 682 | ported | core `shipper.rs` | ship plans, deployment checks and state transitions with injected external operations |
 | `sidequestion.ts` | 75 | ported | core `sidequestion.rs` |  |
 | `sinks.ts` | 412 | not started |  |  |
 | `sinkssh.ts` | 129 | not started |  |  |
@@ -328,11 +328,11 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 
 | Module | Lines | Status | Rust | Notes |
 |---|---:|---|---|---|
-| `actor.ts` | 25 | not started |  |  |
+| `actor.ts` | 25 | ported | server `actor.rs` | request attribution in the Rust server |
 | `answers.ts` | 40 | ported | core `runtypes.rs` | `parse_answer` |
 | `archify.ts` | 220 | not started |  |  |
 | `asks.ts` | 362 | not started |  |  |
-| `body.ts` | 33 | not started |  |  |
+| `body.ts` | 33 | ported | server `body.rs` | bounded request-body reads used by the auth routes |
 | `branchtrees.ts` | 719 | partial | server `work_reads.rs` | GET `/api/trees` where adopt and the follow pass would change no record and tmux is off; the POSTs answer 501 |
 | `callers.ts` | 885 | ported | auth `book.rs`, `gate.rs`, `auth.rs` | reads and writes the same callers.json, both ways |
 | `capacity.ts` | 717 | partial | server `capacity.rs` | the readers, `capacity.json`, the governor's `may`, the routes and the frame; held starts, wake and release over the flows, the landing queue and the trigger engine; the runner's `onRun`, `onHeard` and `touch`; a valid `POST /api/capacity` answers 501 (no config write is wired), the cost ledger is not read, and the statusline file is looked at every second instead of watched |
@@ -342,7 +342,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `diagnosis.ts` | 232 | not started |  |  |
 | `floorplan.ts` | 212 | not started |  |  |
 | `forgejo.ts` | 72 | not started |  | the trigger engine's calls answer that Forgejo is not in the Rust port yet |
-| `goalfiles.ts` | 263 | not started |  |  |
+| `goalfiles.ts` | 263 | ported | server `goalfiles.rs` | file storage, reads and pruning. Coordinator HTTP wiring is pending |
 | `groups.ts` | 1180 | ported | server `groups.rs`, `group_records.rs` | full `GroupHub`: creation, member fan-out (`branches::start_group`), serial dry-pass scoring with `git diff --shortstat`, 1- and 2-reviewer runs, durable winner dispatch (`_dispatch` journal), auto-land/PR triggers, loser cleanup with 24h `keptUntil` sweep, `canBulkLand`, restart adoption and HTTP routes |
 | `health.ts` | 345 | ported | server `health.rs`, `selfcheck.rs` | a heal the port cannot run keeps its button and answers 501; `/api/health` answers 501 where a check would say what canopy-server cannot know (`selfcheck.rs` lists when) |
 | `healthstore.ts` | 122 | ported | server `healthstore.rs` | byte for byte |

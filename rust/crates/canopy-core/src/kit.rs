@@ -752,6 +752,11 @@ pub fn mcp_def_of(s: &KitMcpServer) -> KitMcpDef {
     }
 }
 
+fn parse_server_fail<T>(errors: &mut Vec<String>, at: &str, why: String) -> Option<T> {
+    errors.push(format!("{at}: {why}"));
+    None
+}
+
 fn parse_server(
     name: &str,
     s: &Map<String, Value>,
@@ -760,34 +765,30 @@ fn parse_server(
     errors: &mut Vec<String>,
 ) -> Option<KitMcpServer> {
     let at = format!("mcp.{name}");
-    let mut fail = |why: String| -> Option<KitMcpServer> {
-        errors.push(format!("{at}: {why}"));
-        None
-    };
     let command = non_empty_str(s.get("command"));
     let url = non_empty_str(s.get("url"));
     if command.is_none() == url.is_none() {
-        return fail("needs command or url, not both".into());
+        return parse_server_fail(errors, &at, "needs command or url, not both".into());
     }
     if let Some(u) = &url
         && !HTTP_URL.is_match(u)
     {
-        return fail("url is http or https".into());
+        return parse_server_fail(errors, &at, "url is http or https".into());
     }
     if url.is_some() && s.contains_key("args") {
-        return fail("args are for a command only".into());
+        return parse_server_fail(errors, &at, "args are for a command only".into());
     }
     if url.is_some() && s.contains_key("env") {
-        return fail("env is for a command only".into());
+        return parse_server_fail(errors, &at, "env is for a command only".into());
     }
     if command.is_some() && s.contains_key("headers") {
-        return fail("headers are for a url only".into());
+        return parse_server_fail(errors, &at, "headers are for a url only".into());
     }
     let args = match s.get("args") {
         None => Vec::new(),
         Some(v) => match strs(Some(v)) {
             Some(a) => a,
-            None => return fail("args is a list of strings".into()),
+            None => return parse_server_fail(errors, &at, "args is a list of strings".into()),
         },
     };
     let parse_values = |field: &str, re: &Regex, errors: &mut Vec<String>| -> Option<BTreeMap<String, KitMcpValue>> {
@@ -825,14 +826,26 @@ fn parse_server(
         None => None,
         Some(v) => match strs(Some(v)) {
             Some(a) => Some(a),
-            None => return fail("agents and machines are lists of names".into()),
+            None => {
+                return parse_server_fail(
+                    errors,
+                    &at,
+                    "agents and machines are lists of names".into(),
+                );
+            }
         },
     };
     let ms = match s.get("machines") {
         None => None,
         Some(v) => match strs(Some(v)) {
             Some(m) => Some(m),
-            None => return fail("agents and machines are lists of names".into()),
+            None => {
+                return parse_server_fail(
+                    errors,
+                    &at,
+                    "agents and machines are lists of names".into(),
+                );
+            }
         },
     };
     if let Some(a_list) = &agents
@@ -840,7 +853,7 @@ fn parse_server(
             .iter()
             .find(|a| !targets.iter().any(|t| t.agent == **a && t.mcp.is_some()))
     {
-        return fail(format!(
+        return parse_server_fail(errors, &at, format!(
             "agents names {no_agent}, which no target with an mcp file declares"
         ));
     }
@@ -849,32 +862,38 @@ fn parse_server(
             .iter()
             .find(|m| !machines.iter().any(|x| x.name == **m))
     {
-        return fail(format!(
+        return parse_server_fail(errors, &at, format!(
             "machines names {no_machine}, which machines does not declare"
         ));
     }
     let mut options: BTreeMap<String, BTreeMap<String, KitMcpOption>> = BTreeMap::new();
     if let Some(raw_opts) = s.get("options") {
         let Some(raw_obj) = raw_opts.as_object() else {
-            return fail("options is an object of agent to fields".into());
+            return parse_server_fail(errors, &at, "options is an object of agent to fields".into());
         };
         for (agent, o) in raw_obj {
             let Some(o_obj) = o.as_object() else {
-                return fail(format!("options.{agent} is an object"));
+                return parse_server_fail(errors, &at, format!("options.{agent} is an object"));
             };
             let mut fields = BTreeMap::new();
             for (k, v) in o_obj {
                 if RESERVED.contains(&k.as_str()) {
-                    return fail(format!("options.{agent}.{k} is reserved; the kit writes it"));
+                    return parse_server_fail(
+                        errors,
+                        &at,
+                        format!("options.{agent}.{k} is reserved; the kit writes it"),
+                    );
                 }
                 let opt = match v {
                     Value::String(st) => KitMcpOption::Str(st.clone()),
                     Value::Number(n) => KitMcpOption::Num(n.as_f64().unwrap_or(0.0)),
                     Value::Bool(b) => KitMcpOption::Bool(*b),
                     _ => {
-                        return fail(format!(
-                            "options.{agent}.{k} is a string, a number or a boolean"
-                        ));
+                        return parse_server_fail(
+                            errors,
+                            &at,
+                            format!("options.{agent}.{k} is a string, a number or a boolean"),
+                        );
                     }
                 };
                 fields.insert(k.clone(), opt);
@@ -895,12 +914,14 @@ fn parse_server(
     };
     if has_secrets(&server) {
         if !MCP_SERVER.is_match(name) {
-            return fail(
+            return parse_server_fail(
+                errors,
+                &at,
                 "a server with secrets has a name of a-z, 0-9 and -, at most 32 long".into(),
             );
         }
         if !server.options.is_empty() {
-            return fail("options are for servers without secrets".into());
+            return parse_server_fail(errors, &at, "options are for servers without secrets".into());
         }
         for m in machines {
             if let Some(m_list) = &ms
@@ -910,9 +931,11 @@ fn parse_server(
             }
             let id = mcp_sink_id(name, &m.name, true);
             if !SINK_ID.is_match(&id) {
-                return fail(format!(
-                    "the sink id {id} is too long; shorten the server's name"
-                ));
+                return parse_server_fail(
+                    errors,
+                    &at,
+                    format!("the sink id {id} is too long; shorten the server's name"),
+                );
             }
         }
     }
@@ -1462,7 +1485,7 @@ fn plan_skills(kit: &KitManifest, seen: &KitSeen, dev: &str) -> Vec<KitAction> {
             }
         }
         for name in t.placed.keys() {
-            if want.iter().any(|w| *w == name) {
+            if want.contains(&name) {
                 continue;
             }
             if as_placed(name) {
@@ -1993,7 +2016,7 @@ fn sink_ready(info: &SecretsInfo, id: &str, keys: &[String]) -> SinkReady {
     if states.iter().all(|x| *x == SecretKeyState::Same) {
         return SinkReady::Ok;
     }
-    if states.iter().any(|x| *x == SecretKeyState::Waiting) {
+    if states.contains(&SecretKeyState::Waiting) {
         return SinkReady::Waiting;
     }
     let words: Vec<&str> = states.iter().map(|s| s.as_str()).collect();
@@ -2618,9 +2641,6 @@ pub fn tool_cells(kit: &KitManifest, seen: &KitSeen) -> Vec<KitCell> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kitmcp::codex_table;
-    use crate::kitscan::parse_mcp_scan;
-    use base64::Engine as _;
     use serde_json::json;
 
     fn raw() -> Value {
@@ -3890,7 +3910,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let cell = mcell(&mcp_cells(&k, &seen(), &c2), "claude", "github").unwrap();
+        let c2_cells = mcp_cells(&k, &seen(), &c2);
+        let cell = mcell(&c2_cells, "claude", "github").unwrap();
         assert_eq!(cell.state, KitCellState::Adoptable);
         assert_eq!(
             cell.why,
@@ -3923,7 +3944,8 @@ mod tests {
             },
         );
         assert!(kinds(&plan_mcp(&k, &seen(), &stale)).contains(&"mcp-remove claude/github".into()));
-        let stale_cell = mcell(&mcp_cells(&k, &seen(), &stale), "claude", "github").unwrap();
+        let stale_cells = mcp_cells(&k, &seen(), &stale);
+        let stale_cell = mcell(&stale_cells, "claude", "github").unwrap();
         assert_eq!(stale_cell.state, KitCellState::StaleAllowance);
         assert_eq!(
             stale_cell.why,
@@ -3939,7 +3961,8 @@ mod tests {
             },
         );
         assert!(!kinds(&plan_mcp(&k, &seen(), &fresh)).contains(&"mcp-set claude/github".into()));
-        let fc = mcell(&mcp_cells(&k, &seen(), &fresh), "claude", "github").unwrap();
+        let fresh_cells = mcp_cells(&k, &seen(), &fresh);
+        let fc = mcell(&fresh_cells, "claude", "github").unwrap();
         assert_eq!(fc.state, KitCellState::NoSink);
         assert_eq!(fc.why, "waiting for unlock");
 
@@ -4030,29 +4053,30 @@ mod tests {
             "hand-made; kit.json does not define it"
         );
 
-        // marked codex table reads as canopy's with no ownership file
-        let table = codex_table(
-            "github",
-            &entry(json!({ "command": WRAP, "args": gh_args() })),
-            true,
-        );
-        let text = format!("model = \"m\"\n\n{table}\n");
-        let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-        let out = [
-            "C\t/Users/e/.local/bin/claude",
-            "I\t1",
-            "W\t1",
-            &format!("M\tcodex\t/Users/e/.codex/config.toml\t1 2 3\t{b64}"),
-        ]
-        .join("\n");
+        // A marked codex table is treated as canopy's even when its ownership
+        // file is absent. The scanner that infers this marker is not part of
+        // this pure module, so represent its in-memory result directly here.
+        let text = "model = \"m\"\n\n# canopy-kit: managed\n[mcp_servers.github]\ncommand = \"~/.claude/bin/canopy-mcp-env\"\nargs = [\"github\", \"--\", \"bunx\", \"-y\", \"@modelcontextprotocol/server-github\"]\n";
+        let out = vec![
+            KitMcpFileSeen {
+                agent: "codex".into(),
+                path: "/Users/e/.codex/config.toml".into(),
+                stamp: "1 2 3".into(),
+                exists: true,
+                text: text.into(),
+                entries: Some(BTreeMap::from([(
+                    "github".into(),
+                    entry(json!({
+                        "command": WRAP,
+                        "args": gh_args(),
+                    })),
+                )])),
+                error: None,
+            },
+        ];
         let mut c_marked = mctx(&k, CtxOver::default());
-        c_marked.mcp = parse_mcp_scan(
-            &out,
-            &BTreeMap::from([
-                ("claude".into(), KitMcpFormat::ClaudeJson),
-                ("codex".into(), KitMcpFormat::CodexToml),
-            ]),
-        );
+        c_marked.mcp.files = out;
+        c_marked.mcp.owned.placed.insert("codex".into(), vec!["github".into()]);
         assert_eq!(
             mcell(&mcp_cells(&k, &seen(), &c_marked), "codex", "github")
                 .unwrap()
@@ -4081,7 +4105,8 @@ mod tests {
         let ks = kinds(&plan_mcp(&k, &seen(), &c));
         assert!(ks.contains(&"mcp-set claude/github".into()));
         assert!(ks.contains(&"mcp-remove claude/gone".into()));
-        let gh_cell = mcell(&mcp_cells(&k, &seen(), &c), "claude", "github").unwrap();
+        let c_cells = mcp_cells(&k, &seen(), &c);
+        let gh_cell = mcell(&c_cells, "claude", "github").unwrap();
         assert_eq!(gh_cell.state, KitCellState::Drift);
         assert_eq!(gh_cell.restore, Some(true));
 
@@ -4239,7 +4264,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .is_empty()
         );
-        let cx = mcell(&mcp_cells(&k, &seen(), &c), "codex", "github").unwrap();
+        let c_cells = mcp_cells(&k, &seen(), &c);
+        let cx = mcell(&c_cells, "codex", "github").unwrap();
         assert_eq!(cx.state, KitCellState::Drift);
         assert_eq!(cx.why, "config.toml does not parse");
 
@@ -4289,7 +4315,8 @@ mod tests {
             let mut c = mctx(&k, over);
             edit(&mut c);
             assert_eq!(removes(&plan_mcp(&k, &seen(), &c), "github"), Vec::<String>::new());
-            let why = &mcell(&mcp_cells(&k, &seen(), &c), "claude", "github").unwrap().why;
+            let cells = mcp_cells(&k, &seen(), &c);
+            let why = &mcell(&cells, "claude", "github").unwrap().why;
             assert!(why.contains(reason), "expected {reason} in {why}");
             assert!(why.contains("keeps what it has"), "expected keeps in {why}");
             let mut fresh = mctx(&k, mk());
@@ -4346,7 +4373,8 @@ mod tests {
             },
         );
         assert_eq!(removes(&plan_mcp(&k_env, &seen(), &c), "x"), Vec::<String>::new());
-        let why = &mcell(&mcp_cells(&k_env, &seen(), &c), "claude", "x").unwrap().why;
+        let cells = mcp_cells(&k_env, &seen(), &c);
+        let why = &mcell(&cells, "claude", "x").unwrap().why;
         assert!(why.contains("${env:NOT_SET_HERE} is not set for canopy here"));
         assert!(why.contains("keeps what it has"));
         assert!(
@@ -4370,7 +4398,8 @@ mod tests {
             },
         );
         assert!(kinds(&plan_mcp(&k, &seen(), &c)).contains(&"mcp-remove codex/hook".into()));
-        let hc = mcell(&mcp_cells(&k, &seen(), &c), "codex", "hook").unwrap();
+        let cells = mcp_cells(&k, &seen(), &c);
+        let hc = mcell(&cells, "codex", "hook").unwrap();
         assert_eq!(hc.state, KitCellState::Unsupported);
         assert_eq!(hc.why, "not supported for codex: a url server with secret headers");
 

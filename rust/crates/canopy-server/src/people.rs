@@ -5,6 +5,7 @@
 //! (`POST /api/people/at`). Every change to the roster (add, set, remove,
 //! teams, invites, an invite spent by a join) is not ported yet.
 
+pub use canopy_core::scope::{SCOPE_CLOSED, SCOPE_OUTSIDE, in_scope as in_folders};
 use canopy_auth::people::{Me, Role, role_allows};
 use canopy_auth::rights::Right;
 use canopy_auth::{AuthPeople, Caller, CallersMode, Invited};
@@ -398,20 +399,6 @@ pub fn parse_places(v: &Value) -> Option<Vec<String>> {
     }
     Some(out)
 }
-
-/// A team folder is a whole local path or SSH locator prefix (`inScope`).
-pub fn in_folders(folders: &[String], path: &str) -> bool {
-    folders.iter().any(|folder| {
-        path == folder
-            || (folder == "/" && path.starts_with('/'))
-            || path
-                .strip_prefix(folder.as_str())
-                .is_some_and(|tail| tail.starts_with('/'))
-    })
-}
-
-pub const SCOPE_OUTSIDE: &str = "that is not in your teams' folders";
-pub const SCOPE_CLOSED: &str = "your teams' folders hold what you reach here, and this is not one of the things they reach; an owner or an admin sees it";
 
 /// What `POST /api/people/at` answers: its status and body, and whether
 /// the people list moved for every page.

@@ -95,3 +95,57 @@ pub fn fake_claude(dir: impl AsRef<Path>) -> String {
     let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
     path.to_string_lossy().into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::process::Command;
+    use tempfile::tempdir;
+
+    #[test]
+    fn fake_claude_adds_and_removes_an_mcp_server() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let log = dir.path().join("claude.log");
+        let fake = fake_claude(dir.path());
+        let run = |args: &[&str]| {
+            Command::new(&fake)
+                .args(args)
+                .env("HOME", &home)
+                .env("FAKE_CLAUDE_LOG", &log)
+                .output()
+                .unwrap()
+        };
+        let add = run(&[
+            "mcp",
+            "add-json",
+            "github",
+            r#"{"type":"stdio","command":"echo","args":["hi"]}"#,
+            "--scope",
+            "user",
+        ]);
+        assert!(
+            add.status.success(),
+            "add failed: {}",
+            String::from_utf8_lossy(&add.stderr)
+        );
+        let file = home.join(".claude.json");
+        let added: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            added["mcpServers"]["github"]["command"],
+            Value::String("echo".into())
+        );
+
+        let remove = run(&["mcp", "remove", "github", "--scope", "user"]);
+        assert!(
+            remove.status.success(),
+            "remove failed: {}",
+            String::from_utf8_lossy(&remove.stderr)
+        );
+        let removed: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(removed["mcpServers"].get("github").is_none());
+        assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
+    }
+}

@@ -686,15 +686,15 @@ pub fn op_args(req: &PluginOpSpec) -> Result<Vec<String>, String> {
     {
         return Err("a marketplace name is required".into());
     }
-    if req.op == PluginOp::MarketAdd {
-        if let Some(bad) = source_problem(req.source.as_deref().unwrap_or("")) {
-            return Err(bad.into());
-        }
+    if req.op == PluginOp::MarketAdd
+        && let Some(bad) = source_problem(req.source.as_deref().unwrap_or(""))
+    {
+        return Err(bad.into());
     }
-    if let Some(accept) = req.accept.as_deref() {
-        if !sha256_regex().is_match(accept) {
-            return Err("accept is the sha256 the CLI showed".into());
-        }
+    if let Some(accept) = req.accept.as_deref()
+        && !sha256_regex().is_match(accept)
+    {
+        return Err("accept is the sha256 the CLI showed".into());
     }
     let accept: Vec<String> = match req.accept.as_deref().filter(|s| !s.is_empty()) {
         Some(a) => vec!["--accept-command".into(), a.into()],
@@ -779,10 +779,10 @@ fn shown_command(v: &Value, depth: usize) -> Option<(String, String)> {
     let command = non_empty_str(obj.get("command"))
         .or_else(|| non_empty_str(obj.get("text")))
         .or_else(|| non_empty_str(obj.get("display")));
-    if let (Some(sha), Some(command)) = (sha, command) {
-        if sha256_regex().is_match(&sha) {
-            return Some((command, sha));
-        }
+    if let (Some(sha), Some(command)) = (sha, command)
+        && sha256_regex().is_match(&sha)
+    {
+        return Some((command, sha));
     }
     for x in obj.values() {
         if let Some(found) = shown_command(x, depth + 1) {
@@ -826,28 +826,28 @@ pub fn outcome_of(agent: PluginAgent, code: i32, stdout: &str, stderr: &str) -> 
                 u
             }
         });
-    if agent == PluginAgent::Claude {
-        if let Some(obj) = j {
-            let is_ok = obj.get("outcome").and_then(Value::as_str) == Some("ok");
-            let shown = if is_ok {
-                None
-            } else {
-                shown_command(&Value::Object(obj.clone()), 0)
-            };
-            if let Some((command, sha256)) = shown {
-                return PluginOutcome::Confirm {
-                    message,
-                    command,
-                    sha256,
-                };
-            }
-            let already = obj.get("alreadyInGoalState").and_then(Value::as_bool) == Some(true);
-            return if is_ok || already {
-                PluginOutcome::Ok { message }
-            } else {
-                PluginOutcome::Failed { message }
+    if agent == PluginAgent::Claude
+        && let Some(obj) = j
+    {
+        let is_ok = obj.get("outcome").and_then(Value::as_str) == Some("ok");
+        let shown = if is_ok {
+            None
+        } else {
+            shown_command(&Value::Object(obj.clone()), 0)
+        };
+        if let Some((command, sha256)) = shown {
+            return PluginOutcome::Confirm {
+                message,
+                command,
+                sha256,
             };
         }
+        let already = obj.get("alreadyInGoalState").and_then(Value::as_bool) == Some(true);
+        return if is_ok || already {
+            PluginOutcome::Ok { message }
+        } else {
+            PluginOutcome::Failed { message }
+        };
     }
     if code == 0 {
         PluginOutcome::Ok { message }
@@ -867,12 +867,11 @@ pub fn catalog_of(agent: PluginAgent, v: &Value) -> Vec<PluginCatalogEntry> {
     let mut installed = HashSet::new();
     if let Some(inst) = obj.get("installed").and_then(Value::as_array) {
         for p in inst {
-            if let Some(pobj) = p.as_object() {
-                if let Some(id) =
-                    non_empty_str(pobj.get("id")).or_else(|| non_empty_str(pobj.get("pluginId")))
-                {
-                    installed.insert(id);
-                }
+            if let Some(pobj) = p.as_object()
+                && let Some(id) = non_empty_str(pobj.get("id"))
+                    .or_else(|| non_empty_str(pobj.get("pluginId")))
+            {
+                installed.insert(id);
             }
         }
     }
