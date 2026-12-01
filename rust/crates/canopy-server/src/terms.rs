@@ -1275,8 +1275,7 @@ const PROMPT_MAX: usize = 6000;
 const TYPE_BEAT: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// `SEED_AGENT_REFUSAL` in src/core/sprout.ts
-const SEED_AGENT_REFUSAL: &str =
-    "a seed's agents run through the incubator; open a plain shell to work in it yourself";
+pub(crate) use canopy_core::sprout::SEED_AGENT_REFUSAL;
 
 /// `launchPick`: a launch pick off a query string, `profile=` over `harness=`.
 fn launch_pick(profile: Option<&str>, harness: Option<&str>) -> Option<LaunchPick> {

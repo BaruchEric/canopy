@@ -66,6 +66,7 @@ use canopy_core::pathx::{dirname, join, js_trim, resolve};
 use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent};
 use canopy_core::runner::{BRANCH_RUNS_PER_REPO, StartArgs, StartExtras, mint_run_id};
 use canopy_core::runtypes::{Run, is_run_active};
+use canopy_core::sprout::SEED_AGENT_REFUSAL;
 use canopy_core::stageclient::{FenceNow, StageClient, WatchStop};
 use canopy_core::stagewire::{COORD_LOGIN, Fenced, STAGE_AWAY};
 use canopy_core::trigger::{Plan, workflow_plan};
@@ -90,9 +91,6 @@ use crate::goalform::{Form, FormError, Part};
 /// `COORD_REFUSAL`: what a coordinate run says where no isolated
 /// coordinator runner is set up: it never runs unsandboxed.
 pub const COORD_REFUSAL: &str = "the coordinator runs only where an isolated coordinator runner is set up (docs/deploy.md, The coordinator)";
-/// `SEED_AGENT_REFUSAL` (core/sprout.ts)
-const SEED_AGENT_REFUSAL: &str =
-    "a seed's agents run through the incubator; open a plain shell to work in it yourself";
 /// `CARD_FLOW_CLAUDE`
 const CARD_FLOW_CLAUDE: &str = "a card's flow needs Claude Code";
 /// `CARRY_ON`: what a card's run carries on with when a follow-up says nothing
