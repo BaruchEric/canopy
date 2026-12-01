@@ -199,7 +199,8 @@ test.skipIf(!tmux)("a stack whose folder went another way is taken down by name 
   await again.start();
   await until(() => downs().length > 0, "the down");
   expect(downs()).toEqual([["compose", "-p", name(), "down", "-v"]]);
-  expect(said.join(" ")).toContain(`${tree.dir} is gone`);
+  // the words go out once endTree has finished, a step after the down
+  await until(() => said.join(" ").includes(`${tree.dir} is gone`), "the words that it went");
 });
 
 test.skipIf(!tmux)("a kept tree's card runs under its own prefix, and a run's id cannot share it", async () => {
