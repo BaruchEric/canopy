@@ -51,7 +51,7 @@ async fn task_repo(state: &AppState, id: &str) -> Option<String> {
 }
 
 /// Whether `id` is this backend's repo-less ranger session.
-fn ranger_ref(state: &AppState, id: &str) -> bool {
+pub(crate) fn ranger_ref(state: &AppState, id: &str) -> bool {
     let raw = (state.config)()
         .map(|config| config.raw)
         .unwrap_or(Value::Null);

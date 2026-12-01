@@ -12,8 +12,8 @@
 //!   adopt would change no record (every tree's folder there and listed by
 //!   git, none caught preparing or merging, no unrecorded worktree on a
 //!   branch) and its follow pass would rebase none (no tree that follows a
-//!   base whose commit moved past `syncedTo`), with no tmux to hold shells
-//!   in them. With trees on record and a flows lock another canopy holds it
+//!   base whose commit moved past `syncedTo`), each with the shells the
+//!   shell routes hold in it. With trees on record and a flows lock another canopy holds it
 //!   is 501, since a canopy without the lock lists none. Wherever a route
 //!   here reads the lock, the one this server took is no lock at all.
 //! - `/api/health` is `selfcheck.rs`'s, which answers it while each of its
@@ -336,6 +336,58 @@ async fn settled(rt: &RepoTrees) -> bool {
     true
 }
 
+/// One kept tree as a shell in it needs it (`shellTree`, `treeAt`): the
+/// checkout it was made from, its folder and the port on its record.
+pub(crate) struct KeptTree {
+    pub(crate) repo_path: String,
+    pub(crate) slug: String,
+    pub(crate) branch: String,
+    pub(crate) dir: String,
+    pub(crate) port: Option<f64>,
+}
+
+/// The kept trees as the keeper's records hold them once its adopt has run
+/// (`BranchTrees.records`), for a shell in one (`terms/trees.rs`). None
+/// where they are not this port's to tell, which is where `GET /api/trees`
+/// answers 501: a record that will not read, trees on record with a flows
+/// lock another canopy holds, or a record the adopt or its follow pass
+/// would change.
+pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
+    let root = resolve(&join(&s.config_dir, "trees"));
+    let local: Vec<Repo> = s
+        .result
+        .read()
+        .await
+        .repos
+        .iter()
+        .filter(|r| r.host.is_none() && r.path.starts_with('/'))
+        .cloned()
+        .collect();
+    let on_disk = tokio::task::spawn_blocking(move || trees_on_disk(&root, local))
+        .await
+        .ok()
+        .flatten()?;
+    if !on_disk.is_empty() && lock_elsewhere(&s.config_dir) {
+        return None;
+    }
+    let mut out = vec![];
+    for rt in &on_disk {
+        if !settled(rt).await {
+            return None;
+        }
+        for t in &rt.trees {
+            out.push(KeptTree {
+                repo_path: rt.repo.path.clone(),
+                slug: t.slug.clone(),
+                branch: t.branch.clone(),
+                dir: join(&rt.repo_dir, &t.slug),
+                port: t.json.get("port").and_then(Value::as_f64),
+            });
+        }
+    }
+    Some(out)
+}
+
 async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     let root = resolve(&join(&s.config_dir, "trees"));
     let ports = std::env::var("CANOPY_TREE_PORTS").unwrap_or_else(|_| TREE_PORTS_DEFAULT.into());
@@ -356,7 +408,9 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
     let Some(on_disk) = on_disk else {
         return not_ported(method, uri).await;
     };
-    if !on_disk.is_empty() && (lock_elsewhere(&s.config_dir) || s.gates.tmux) {
+    // the shells in a tree are the shell routes' to count (`terms.rs`)
+    let uncounted = s.gates.tmux && s.shells.get().is_none();
+    if !on_disk.is_empty() && (lock_elsewhere(&s.config_dir) || uncounted) {
         return not_ported(method, uri).await;
     }
     let mut repos = vec![];
@@ -381,8 +435,13 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
                     .unwrap_or_default()
             };
             tree.extend(st);
-            // without tmux no shell outlives a restart, so none sits in a tree
-            tree.insert("shells".into(), json!(0));
+            // the shells held in it (`shellsIn`); a server with no shell
+            // routes holds none
+            let shells = match s.shells.get() {
+                Some(t) => t.shells_in(&dir).await,
+                None => 0,
+            };
+            tree.insert("shells".into(), json!(shells));
             trees.push(Value::Object(tree));
         }
         repos.push(json!({ "repoId": rt.repo.id, "repoPath": rt.repo.path, "trees": trees }));

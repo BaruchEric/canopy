@@ -514,8 +514,7 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
 }
 
 #[tokio::test]
-async fn a_broker_tmux_with_the_ranger_or_keep_shells_and_the_librarys_sync_each_make_the_list_unknown()
- {
+async fn a_broker_tmux_with_the_ranger_and_the_librarys_sync_each_make_the_list_unknown() {
     let chan = crate::gated::Gates {
         chan: true,
         ..off()
@@ -534,11 +533,9 @@ async fn a_broker_tmux_with_the_ranger_or_keep_shells_and_the_librarys_sync_each
         unknown_why(&s.state).await.as_deref(),
         Some("the ranger is not in the Rust port yet")
     );
+    // kept shells are the shells' own pass now (`terms/keeping.rs`)
     let s = serve_with(json!({ "keepShells": true }), tmux, |_| {}).await;
-    assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("the keep pass is not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&s.state).await.as_deref(), None);
     let s = serve_with(json!({ "librarySync": "on" }), off(), |_| {}).await;
     assert_eq!(
         unknown_why(&s.state).await.as_deref(),
