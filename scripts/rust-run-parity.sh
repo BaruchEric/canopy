@@ -46,14 +46,41 @@
 # starts a branch run on each server: its answer, its record and work item,
 # its end, its dismissal, and each copy's branches and worktrees after it.
 #
+# The rest of a run's start is driven too. Both servers read one kit.json
+# (CANOPY_KIT) whose machine is this backend, with a server and two
+# loadouts, over a repo skill and two user skills. On claude: the loadouts
+# as the page reads them and as a start would take one, a chat with a
+# loadout (its model and effort on argv, one settings file of its own, gone
+# at its end), a loadout with a server and canopy's tools (both in the run's
+# mcp.json), a chat that holds canopy's tools with no loadout and a job that
+# calls one, an allow that remembers a rule, the same again for a prompt a
+# subagent asks, the next job's same prompt answered by that rule, and both
+# rules forgotten. The rule answers a prompt asked alone: beside a second
+# prompt in the same breath, whether the allow or that prompt comes first
+# follows how long the rule's check of the folder took, on either server.
+# On codex and Antigravity: a
+# chat that holds canopy's tools, the server on argv or in the session's
+# setup. Last, forks of ended runs, each a branch run of its own: of a
+# dismissed job read from its kept record at one of its steps, of a chat
+# from its end with a note, of a chat onto codex by profile, of a codex
+# job, and the route's refusals. The stand-ins give no session id canopy
+# could resume (sess-1, thr-1), so every fork here starts from a brief of
+# the steps; a cut transcript and a whole session are the Rust tests' own.
+# A run's files under run-tools are read as written, less the token and the
+# server's port.
+#
 # Run ids, which each side mints, are masked in order of their start, and
-# so are a branch's id and its work item's; clocks this run made are
+# so are a branch's id, its work item's and a remembered rule's; clocks this
+# run made are
 # masked; canopy-server's config dir, scan root, repo keys and fake logs
 # are named as the Bun server's. The wire's tick lines, which mark a quiet
 # of 250 ms and so follow the machine's load, are left out of its diff; so
 # is an Antigravity turn's durationMs (canopy's own clock from prompt to
-# answer), and the stand-in codex's thread/started is put before canopy's
-# first turn/start, which follows how the pipe cut the two lines.
+# answer) and that of a claude result that came after its turn's early one
+# (the subagent runs, timed the same way), and the stand-in codex's
+# thread/started is put before canopy's first turn/start, which follows how
+# the pipe cut the two lines. Each copy's refs and worktrees, which git
+# lists by names that hold minted ids, are sorted once those are masked.
 #
 #   bash scripts/rust-run-parity.sh
 #
@@ -84,8 +111,27 @@ mkdir -p "$S/root" "$S/home" "$S/seed" "$S/bin" "$S/bun" "$S/rs" "$S/codex" "$S/
 # app runs on claude; cx and ag are routed to codex and Antigravity
 for r in app cx ag; do
   git init -q -b main "$S/root/$r"
+done
+# a skill of the repo's own and two of the user's, for a loadout to keep or
+# turn off
+mkdir -p "$S/root/app/.claude/skills/repo-skill" "$S/home/.claude/skills/zeta" "$S/home/.claude/skills/alpha"
+printf -- '---\nname: repo-skill\ndescription: the repo'"'"'s own\n---\n\nDo the repo'"'"'s thing.\n' >"$S/root/app/.claude/skills/repo-skill/SKILL.md"
+printf -- '---\nname: zeta\ndescription: the last one\n---\n' >"$S/home/.claude/skills/zeta/SKILL.md"
+printf -- '---\nname: alpha\ndescription: the first one\n---\n' >"$S/home/.claude/skills/alpha/SKILL.md"
+for r in app cx ag; do
+  git -C "$S/root/$r" add -A
   git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 done
+# one kit for both servers: this backend is its one machine
+cat >"$S/kit.json" <<JSON
+{"version": 1,
+ "machines": {"here": {"backend": "scratch"}},
+ "targets": [{"agent": "claude", "skills": "$S/store/skills", "mode": "store"}],
+ "skills": {},
+ "mcp": {"probe": {"command": "true", "args": [], "machines": ["here"]}},
+ "loadouts": {"docs": {"model": "haiku", "effort": "low", "skills": ["repo-skill"]},
+              "helper": {"skills": ["repo-skill"], "mcp": ["probe"], "canopyTools": true}}}
+JSON
 cp -a "$S/root" "$S/root-rs"
 key_of() { python3 -c 'import hashlib, os, sys; p = sys.argv[1]; print((os.path.basename(p) or "repo") + "-" + hashlib.sha1(p.encode()).hexdigest()[:8])' "$1"; }
 # each repo key's hash on canopy-server's copy and on the Bun server's, for
@@ -93,7 +139,7 @@ key_of() { python3 -c 'import hashlib, os, sys; p = sys.argv[1]; print((os.path.
 KEYS=$(for r in app cx ag; do printf '%s:%s ' "$(key_of "$S/root-rs/$r" | sed 's/.*-//')" "$(key_of "$S/root/$r" | sed 's/.*-//')"; done)
 export KEYS
 # the routes name each copy's folder, so both servers read one config
-printf '{"self": "scratch", "agents": {"%s": {"harness": "codex", "yolo": false}, "%s": {"harness": "codex", "yolo": false}, "%s": {"harness": "antigravity", "yolo": false}, "%s": {"harness": "antigravity", "yolo": false}}}\n' \
+printf '{"self": "scratch", "profiles": {"cxp": {"harness": "codex", "model": "default", "effort": "default", "yolo": false, "extra": ""}}, "agents": {"%s": {"harness": "codex", "yolo": false}, "%s": {"harness": "codex", "yolo": false}, "%s": {"harness": "antigravity", "yolo": false}, "%s": {"harness": "antigravity", "yolo": false}}}\n' \
   "$S/root/cx" "$S/root-rs/cx" "$S/root/ag" "$S/root-rs/ag" >"$S/seed/config.json"
 cp -r "$S/seed" "$S/config-bun"
 cp -r "$S/seed" "$S/config-rs"
@@ -101,6 +147,8 @@ echo job >"$S/mode"
 cat >"$S/bin/claude" <<SH
 #!/bin/sh
 for a in "\$@"; do [ "\$a" = --no-session-persistence ] && exit 1; done
+# the servers its init says started, where a step names them
+[ -f "$S/mcp" ] && export FAKE_CLAUDE_MCP="\$(cat "$S/mcp")"
 FAKE_CLAUDE_MODE=\$(cat "$S/mode") exec "$bun" "$here/src/core/testdata/fake-claude.ts" "\$@"
 SH
 chmod +x "$S/bin/claude"
@@ -118,6 +166,9 @@ cat >"$S/bin/agy" <<SH
 FAKE_AGY_SCENARIO="$S/agy/\$(cat "$S/agy-mode").json" exec "$bun" "$here/src/core/testdata/fake-agy-acp.ts" "\$@"
 SH
 chmod +x "$S/bin/codex" "$S/bin/agy"
+# a run's canopy tools are served by this machine's bun, which the Bun
+# server knows as itself and canopy-server finds on its PATH
+ln -s "$bun" "$S/bin/bun"
 echo none >"$S/codex-mode"
 echo none >"$S/agy-mode"
 path="$S/bin:/usr/local/bin:/usr/bin:/bin"
@@ -136,7 +187,7 @@ if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
 fi
 common=(HOME="$S/home" PATH="$path" SHELL=/bin/sh LANG=C.UTF-8 TZ="${TZ:-UTC}"
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0
-  CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0 CODEX_HOME="$S/home/.codex"
+  CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0 CODEX_HOME="$S/home/.codex" CANOPY_KIT="$S/kit.json"
   FAKE_STEER_MS=5000 FAKE_STEER_NEXT_MS=100)
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" FAKE_CLAUDE_LOG="$S/bun/fake.log" \
   FAKE_CODEX_LOG="$S/bun/codex.log" FAKE_AGY_LOG="$S/bun/agy.log" \
@@ -172,7 +223,7 @@ sleep 5
 # one server. Each step's answer goes to <out>/<step> as its status and body;
 # the ids of the runs it started go to <out>/ids, one a line, in order.
 cat >"$S/drive.py" <<'PY'
-import json, os, subprocess, sys, time, urllib.request, urllib.error
+import json, os, re, subprocess, sys, time, urllib.request, urllib.error
 port, out, mode_file, cli, cli_home = sys.argv[1:6]
 base = f"http://127.0.0.1:{port}"
 ids = []
@@ -232,7 +283,18 @@ def done(r):
 def said(text):
     return lambda r: any(s.get("text") == text for s in r["steps"])
 
+def over(r):
+    """ended, with its outcome in: the record gains that once the repo's status
+    is read, a moment after the end"""
+    return done(r) and "outcome" in r
+
 def snap(name, rid):
+    # an ended run is read once its outcome is in, however long the status
+    # read took on a busy machine; its frame is out by then too, ahead of
+    # the next step's
+    r = get(rid)
+    if r and done(r):
+        wait(rid, over, f"the outcome before {name}", 10)
     step(name, "GET", f"/api/runs/{rid}")
 
 def runs_cli(name, *args):
@@ -424,9 +486,115 @@ runs_cli("name-unknown", "run", "name", "nope", "x")
 time.sleep(1)
 snap("cli-done", cli_chat)
 
-# ---------- codex (repo cx) and Antigravity (repo ag) ----------
+# ---------- the rest of a start: a loadout, canopy's tools, remembered rules ----------
 
 base_dir = os.path.dirname(mode_file)
+side = os.path.basename(out)
+cfg = os.path.join(base_dir, "config-" + side)
+root = os.path.join(base_dir, "root" if side == "bun" else "root-rs")
+
+def held(name, rid):
+    """the files a run holds under run-tools, as written, less the token and the port"""
+    parts = []
+    for kind in ("settings", "mcp"):
+        path = os.path.join(cfg, "run-tools", f"{rid}.{kind}.json")
+        try:
+            perms = oct(os.stat(path).st_mode & 0o777)
+            text = open(path).read()
+        except FileNotFoundError:
+            parts.append(f"== {kind}: none")
+            continue
+        text = re.sub(r'("CANOPY_TOKEN": ?")[^"]+', r"\1<token>", text)
+        parts.append(f"== {kind} {perms}\n" + text.replace(f":{port}", ":<port>"))
+    with open(os.path.join(out, name), "w") as f:
+        f.write("\n".join(parts) + "\n")
+
+def replied(r):
+    return r["status"] == "idle" and r.get("result")
+
+def chat_with(name, body, what):
+    """a chat started with what the body adds, its files while it waits and after its end"""
+    rid = start(f"{name}-start", {"action": "chat", "note": "hello", **body}, "chat")
+    if not rid:
+        return
+    wait(rid, replied, f"{what}'s reply")
+    held(f"{name}-files", rid)
+    step(f"{name}-stop", "POST", "/api/runs/stop", {"id": rid})
+    wait(rid, done, f"{what}'s end")
+    time.sleep(0.5)
+    snap(f"{name}-done", rid)
+    held(f"{name}-files-after", rid)
+
+step("loadouts", "GET", "/api/loadouts")
+step("load-resolve", "GET", "/api/loadouts/resolve?id=app&action=ask")
+step("load-resolve-norepo", "GET", "/api/loadouts/resolve?id=nope&action=ask")
+step("load-unknown", "POST", "/api/repos/run?id=app", {"action": "ask", "note": "x", "loadout": "nope"})
+step("load-badname", "POST", "/api/repos/run?id=app", {"action": "ask", "note": "x", "loadout": 5})
+# a loadout's model, effort and settings file; then one with a server and
+# canopy's tools; then canopy's tools alone
+chat_with("load", {"loadout": "docs"}, "the loadout chat")
+# claude's init names the servers that started: a loadout's server that is
+# not among them ends the run, so the stand-in says both are up
+up = os.path.join(base_dir, "mcp")
+with open(up, "w") as f:
+    json.dump([{"name": "probe", "status": "connected"}, {"name": "canopy", "status": "connected"}], f)
+chat_with("helper", {"loadout": "helper"}, "the helper chat")
+os.remove(up)
+chat_with("tools", {"canopyTools": True}, "the tools chat")
+step("tools-bad", "POST", "/api/repos/run?id=app", {"action": "ask", "note": "x", "canopyTools": "yes"})
+# a job that calls one of canopy's tools and ends
+tj = start("tools-job-start", {"action": "ask", "note": "read the board", "canopyTools": True}, "canopytool")
+if tj:
+    wait(tj, done, "the tools job's end")
+    time.sleep(0.5)
+    snap("tools-job-done", tj)
+    held("tools-job-files-after", tj)
+
+# an allow that remembers a rule, and the next run's same prompt answered by it
+step("rem-empty", "GET", "/api/remembered")
+rm = start("rem-start", {"action": "ask", "note": "push it"}, "job")
+wait(rm, lambda r: r["status"] == "waiting", "the prompt to remember")
+step("rem-bad", "POST", "/api/runs/answer", {"id": rm, "promptId": "p1", "answer": {"kind": "allow", "remember": {"rule": "Bash(", "scope": "repo"}}})
+step("rem-allow", "POST", "/api/runs/answer", {"id": rm, "promptId": "p1", "answer": {"kind": "allow", "remember": {"rule": "Bash(git push:*)", "scope": "repo"}}})
+wait(rm, done, "the remembering job's end")
+time.sleep(0.5)
+snap("rem-done", rm)
+# the same for the one prompt a subagent asks, which the next run's rule
+# then answers with no one there
+def timed(rid):
+    """a run whose result waits on a subagent: its durationMs is canopy's own clock"""
+    if rid:
+        with open(os.path.join(out, "timed"), "a") as f:
+            f.write(rid + "\n")
+
+ra = start("rema-start", {"action": "ask", "note": "read the log"}, "async")
+timed(ra)
+waiting = wait(ra, lambda r: r["status"] == "waiting" and r.get("prompt"), "the subagent's prompt")
+snap("rema-waiting", ra)
+asked = (waiting.get("prompt") or {}).get("id", "p1")
+step("rema-allow", "POST", "/api/runs/answer", {"id": ra, "promptId": asked, "answer": {"kind": "allow", "remember": {"rule": "Bash(git log:*)", "scope": "repo"}}})
+wait(ra, done, "the second remembering job's end")
+time.sleep(0.5)
+snap("rema-done", ra)
+code, kept_rules = step("rem-list", "GET", "/api/remembered")
+kept_rules = kept_rules if isinstance(kept_rules, list) else (kept_rules or {}).get("rules", [])
+with open(os.path.join(out, "rules"), "a") as f:
+    for rule in kept_rules:
+        f.write(rule["id"] + "\n")
+step("rem-check", "POST", "/api/remembered/check", {"tool": "Bash", "input": {"command": "git push origin"}, "cwd": os.path.join(root, "app")})
+step("rem-check-noinput", "POST", "/api/remembered/check", {"tool": "Bash", "cwd": os.path.join(root, "app")})
+r2 = start("rem2-start", {"action": "ask", "note": "read the log again"}, "async")
+timed(r2)
+wait(r2, done, "the job the rule answers")
+step("rem2-stop", "POST", "/api/runs/stop", {"id": r2})
+time.sleep(0.5)
+snap("rem2-done", r2)
+for n, rule in enumerate(kept_rules, 1):
+    step(f"rem-forget-{n}", "POST", "/api/remembered/forget", {"id": rule["id"]})
+    step(f"rem-forget-{n}-again", "POST", "/api/remembered/forget", {"id": rule["id"]})
+step("rem-list-after", "GET", "/api/remembered")
+
+# ---------- codex (repo cx) and Antigravity (repo ag) ----------
 
 def harness_mode(kind, name, scenario):
     with open(os.path.join(base_dir, kind, name + ".json"), "w") as f:
@@ -698,6 +866,23 @@ wait(aa, done, "agy's sign-in failure")
 settled(aa, "agy's sign-in failure")
 snap("ag-auth-done", aa)
 
+# canopy's tools on codex and on Antigravity: the server on argv or in the
+# session's setup, the token in the run's file
+def tools_on(repo, name, kind, scenario, reply, what):
+    rid = start_on(repo, f"{name}-start", {"action": "chat", "note": "hello", "canopyTools": True}, kind, "tools", scenario)
+    if not rid:
+        return
+    wait(rid, idle_with(reply), f"{what}'s reply with canopy's tools")
+    held(f"{name}-files", rid)
+    step(f"{name}-stop", "POST", "/api/runs/stop", {"id": rid})
+    wait(rid, done, f"{what}'s chat with canopy's tools to end")
+    settled(rid, f"{what}'s chat with canopy's tools")
+    snap(f"{name}-done", rid)
+    held(f"{name}-files-after", rid)
+
+tools_on("cx", "cx-tools", "codex", {"turns": [[cmsg("m1", "hi"), turn_done]]}, "hi", "codex")
+tools_on("ag", "ag-tools", "agy", {"turns": [[atext("one"), end_turn]]}, "one", "agy")
+
 # canopy-rs's `canopy run`: a branch run on the stand-in, in a worktree of
 # its own with a work item, its end (nothing committed), its record in the
 # landing queue, and its dismissal, which leaves the tree
@@ -725,6 +910,51 @@ if br:
 else:
     with open(os.path.join(out, "timeouts"), "a") as f:
         f.write("canopy run started no branch run\n")
+
+# ---------- forks of ended runs, each a branch run of its own ----------
+
+def fork(name, body, what):
+    code, run = step(name, "POST", "/api/runs/fork", body)
+    if code != 201 or not run:
+        return
+    keep_id(run["id"])
+    with open(os.path.join(out, "origins"), "a") as f:
+        f.write(run["branch"]["origin"] + "\n")
+    wait(run["id"], lambda r: done(r) and (r.get("branch") or {}).get("state") != "working", f"{what}'s end")
+    settled(run["id"], what)
+    time.sleep(0.5)
+    snap(f"{name}-done", run["id"])
+
+mode("chat")
+# the dismissed job, read from its kept record and its wire, at its second step
+fork("fork-kept", {"run": job, "step": 2}, "the fork of a kept run")
+# a chat from its end, with a note
+fork("fork-end", {"run": chat, "note": "  go on with it "}, "the fork from the end")
+# onto codex by profile, and a codex job on codex
+harness_mode("codex", "fork", {"turns": [[cmsg("f1", "forked"), turn_done]]})
+fork("fork-profile", {"run": chat, "profile": "cxp"}, "the fork onto codex")
+fork("fork-cx", {"run": cj, "step": 1}, "the fork of a codex job")
+step("fork-norun", "POST", "/api/runs/fork", {"run": "00000000"})
+step("fork-badid", "POST", "/api/runs/fork", {"run": "../x"})
+step("fork-noid", "POST", "/api/runs/fork", {})
+step("fork-past", "POST", "/api/runs/fork", {"run": chat, "step": 99})
+step("fork-zero", "POST", "/api/runs/fork", {"run": chat, "step": 0})
+step("fork-half", "POST", "/api/runs/fork", {"run": chat, "step": 1.5})
+step("fork-named", "POST", "/api/runs/fork", {"run": chat, "step": "nope"})
+step("fork-steptype", "POST", "/api/runs/fork", {"run": chat, "step": True})
+step("fork-noprofile", "POST", "/api/runs/fork", {"run": chat, "profile": "none"})
+step("fork-profiletype", "POST", "/api/runs/fork", {"run": chat, "profile": 7})
+step("fork-notjson", "POST", "/api/runs/fork", raw="[1]")
+going = start("fork-going-start", {"action": "chat", "note": "hello"}, "chat")
+if going:
+    wait(going, replied, "the chat that is still going")
+    step("fork-going", "POST", "/api/runs/fork", {"run": going})
+    step("fork-going-stop", "POST", "/api/runs/stop", {"id": going})
+    wait(going, over, "the going chat's end")
+time.sleep(1)
+step("fork-work", "GET", "/api/work")
+step("fork-landing", "GET", "/api/landing")
+step("fork-list", "GET", "/api/runs")
 PY
 
 mkdir -p "$S/cli-home/config"
@@ -746,11 +976,13 @@ import json, os, re, sys
 t0 = int(sys.argv[1]); side = sys.argv[2]; S = sys.argv[3]; path = sys.argv[4]
 ids = [l.strip() for l in open(f"{S}/{side}/ids") if l.strip()]
 text = open(path, encoding="utf-8", errors="replace").read()
+timed = [l.strip() for l in open(f"{S}/{side}/timed") if l.strip()] if os.path.exists(f"{S}/{side}/timed") else []
 # an Antigravity turn's durationMs is canopy's own clock from its prompt to
-# the answer, which follows the machine's load
+# the answer, which follows the machine's load; so is that of a claude
+# result that outran its turn's early one
 def calm(v):
     if isinstance(v, dict):
-        if v.get("harness") == "antigravity" and isinstance(v.get("result"), dict) and "durationMs" in v["result"]:
+        if (v.get("harness") == "antigravity" or v.get("id") in timed) and isinstance(v.get("result"), dict) and "durationMs" in v["result"]:
             v["result"]["durationMs"] = "<dur>"
         for x in v.values():
             calm(x)
@@ -767,7 +999,8 @@ if text.startswith("status "):
         pass
 else:
     lines = [
-        re.sub(r'("durationMs": ?)\d+(?:\.\d+)?', r'\1"<dur>"', line) if re.search(r'"harness": ?"antigravity"', line) else line
+        re.sub(r'("durationMs": ?)\d+(?:\.\d+)?', r'\1"<dur>"', line)
+        if re.search(r'"harness": ?"antigravity"', line) or any(t in line for t in timed) else line
         for line in text.split("\n")]
     # the stand-in codex writes thread/start's answer and thread/started
     # back to back: whether canopy's turn/start goes out between them
@@ -786,6 +1019,9 @@ for pair in os.environ["KEYS"].split():
     text = text.replace(kr, kb)
 for n, i in enumerate(ids, 1):
     text = text.replace(i, f"<run{n}>")
+rules = [l.strip() for l in open(f"{S}/{side}/rules") if l.strip()] if os.path.exists(f"{S}/{side}/rules") else []
+for n, i in enumerate(rules, 1):
+    text = text.replace(i, f"<rule{n}>")
 origins = [l.strip() for l in open(f"{S}/{side}/origins") if l.strip()] if os.path.exists(f"{S}/{side}/origins") else []
 for n, i in enumerate(origins, 1):
     text = text.replace(i, f"<branch{n}>")
@@ -817,7 +1053,7 @@ compare() {
 }
 
 # each step's answer
-for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^origins$' -e '^events$' -e '^fake.log$' -e '^codex.log$' -e '^agy.log$'); do
+for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^origins$' -e '^rules$' -e '^timed$' -e '^events$' -e '^fake.log$' -e '^codex.log$' -e '^agy.log$'); do
   if [ ! -f "$S/rs/$f" ]; then
     differ+=("$f (canopy-server never got to it)")
     continue
@@ -896,12 +1132,24 @@ for side in bun rs; do
   root="$S/root"
   [ $side = rs ] && root="$S/root-rs"
   {
-    for f in "$S/config-$side"/work/*.json "$S/config-$side"/landing/runs/*.json; do
+    # a work item and a landing record are filed under ids each side mints:
+    # read in the order their branches started
+    python3 -c '
+import glob, os, sys
+cfg, origins = sys.argv[1:3]
+order = [l.strip() for l in open(origins) if l.strip()] if os.path.exists(origins) else []
+def place(path):
+    text = os.path.basename(path) + open(path).read()
+    return (min([n for n, o in enumerate(order) if o in text], default=len(order)), path)
+for kind in ("work/*.json", "landing/runs/*.json"):
+    for f in sorted(glob.glob(os.path.join(cfg, kind)), key=place):
+        print(f)' "$S/config-$side" "$S/$side/origins" >"$S/$side.branchfiles"
+    while read -r f; do
       [ -f "$f" ] || continue
       echo "== ${f#$S/config-$side/}"
       cat "$f"
       echo
-    done
+    done <"$S/$side.branchfiles"
     echo "== git"
     git -C "$root/app" log --all --format='%H %P %s%d' | LC_ALL=C sort
     git -C "$root/app" branch --format='%(refname:short) %(objectname)' | LC_ALL=C sort
@@ -909,9 +1157,40 @@ for side in bun rs; do
     echo "== worktrees"
     (cd "$S/config-$side" && { find worktrees -maxdepth 2 -mindepth 2 -type d 2>/dev/null || true; } | LC_ALL=C sort)
   } >"$S/$side.branchstate.raw"
-  mask $side "$S/$side.branchstate.raw" >"$S/$side.branchstate"
+  mask $side "$S/$side.branchstate.raw" | python3 -c '
+import re, sys
+# git lists refs and worktrees by name, and the names hold ids each side
+# mints: each list sorted now that the ids are masked, a commit line with
+# its refs sorted too, a worktree kept whole
+head, cut, rest = sys.stdin.read().partition("== git\n")
+git, cut2, trees = rest.partition("== worktrees\n")
+def blocks(text):
+    out = []
+    for line in text.split("\n"):
+        if not line:
+            continue
+        line = re.sub(r"\(([^()]*)\)$", lambda m: "(" + ", ".join(sorted(m.group(1).split(", "))) + ")", line)
+        if out and out[-1][0].startswith("worktree ") and re.match(r"(HEAD |branch |detached|bare|locked|prunable)", line):
+            out[-1].append(line)
+        else:
+            out.append([line])
+    return "".join("\n".join(b) + "\n" for b in sorted(out))
+sys.stdout.write(head + cut + blocks(git) + cut2 + blocks(trees))' >"$S/$side.branchstate"
 done
 compare branchstate
+
+# what the runs left under run-tools: nothing, on either server
+for side in bun rs; do
+  (cd "$S/config-$side" && { find run-tools -type f 2>/dev/null || true; } | LC_ALL=C sort) >"$S/$side.tools-end"
+done
+compare tools-end
+
+# a wait that ran out on both servers compares the same and proves nothing
+for side in bun rs; do
+  if [ -s "$S/$side/timeouts" ]; then
+    differ+=("timeouts on $side ($(tr '\n' ';' <"$S/$side/timeouts"))")
+  fi
+done
 
 echo "run steps same: $same of $steps"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
