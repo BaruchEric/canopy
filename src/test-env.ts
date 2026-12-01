@@ -4,9 +4,9 @@
  *  which change what the server under test does. Bun sets `NODE_ENV=test`
  *  only when it is unset, so the suite resets them itself; a test that wants
  *  one sets it. */
-import { setDefaultTimeout } from "bun:test";
-import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, setDefaultTimeout } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 process.env["NODE_ENV"] = "test";
 
@@ -55,12 +55,39 @@ process.env["TZ"] = "Etc/UTC";
 process.env["SHELL"] = "/bin/bash";
 delete process.env["TMUX"];
 
-// A unix socket path holds 103 characters on macOS, and a test server's tmux
-// socket sits at <tmpdir>/canopy-<name>-XXXXXX/config/tmux.sock. The system
-// tmpdir is 48 characters, which fits; a tool that nests its own folder
-// under $TMPDIR (context-mode's sandbox, at 65) does not, and every test
-// that starts a server then fails with "File name too long". /tmp fits.
-if (tmpdir().length > 56) process.env["TMPDIR"] = "/tmp";
+// Every temp folder the run makes goes under one root of its own, and the
+// root goes when the run ends. Most tests never remove theirs: on 2026-12-01
+// the Mac's temp folder held 3,968 of them (960 MB, a seed repo each), which
+// Spotlight kept indexing and the ~/.zshrc quarantine find kept walking. The
+// root sits in /tmp, not under the system tmpdir, because a unix socket path
+// holds 103 characters on macOS and a test server's tmux socket sits at
+// <tmpdir>/canopy-<name>-XXXXXX/config/tmux.sock: the system tmpdir is 48
+// characters, which leaves no room for a root under it (a tool that nests its
+// own folder under $TMPDIR, context-mode's sandbox at 65, already did not
+// fit). A name ending in .noindex keeps Spotlight out while the run lasts. A
+// run that is killed leaves its root, so a root more than six hours old goes
+// at the next run's start.
+const TESTS_ROOT = /^canopy-tests-\d+-[a-z0-9]+\.noindex$/;
+for (const name of readdirSync("/tmp")) {
+  if (!TESTS_ROOT.test(name)) continue;
+  try {
+    if (Date.now() - statSync(join("/tmp", name)).mtimeMs > 6 * 3_600_000) rmSync(join("/tmp", name), { recursive: true, force: true });
+  } catch {
+    // another run's root, gone or going
+  }
+}
+const testsRoot = join("/tmp", `canopy-tests-${process.pid}-${Date.now().toString(36)}.noindex`);
+mkdirSync(testsRoot, { mode: 0o700 });
+process.env["TMPDIR"] = testsRoot;
+// Bun 1.4.5's test runner fires no process "exit", but an afterAll in a
+// preload runs once, after the last file.
+afterAll(() => {
+  try {
+    rmSync(testsRoot, { recursive: true, force: true });
+  } catch {
+    // a process the run started still holds a file; the next run's sweep takes it
+  }
+});
 
 // Bun's 5 s default is too tight for the tests that start a server, a tmux
 // session or a git clone while the rest of the suite runs: under load (a

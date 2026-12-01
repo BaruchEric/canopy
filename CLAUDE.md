@@ -72,7 +72,7 @@ How the main pieces fit:
 - Styling is one stylesheet, `ui/src/styles.css`, with `light-dark()` tokens. No CSS framework, and the theme setting only flips `color-scheme`.
 - oxlint enforces `react/rules-of-hooks` as an error, so a hook after an early return fails lint.
 - Runs never use the Agent SDK or an API key. They spawn the user's installed `claude` so the user's Max login, settings and CLAUDE.md files apply (SPEC.md, 2026-08-24).
-- The suite runs on macOS and on Linux (inside the mini's containers), so a test that shells out must use flags both BSD and GNU tools accept. `bun test` preloads `src/test-env.ts`, which clears the `CANOPY_*` variables a canopy shell inherits so tests never reach a live server. Bun pins JS dates to UTC under test, so tests that care about local days pass explicit dates.
+- The suite runs on macOS and on Linux (inside the mini's containers), so a test that shells out must use flags both BSD and GNU tools accept. `bun test` preloads `src/test-env.ts`, which clears the `CANOPY_*` variables a canopy shell inherits so tests never reach a live server, and points `TMPDIR` at a root of the run's own (`/tmp/canopy-tests-<pid>-<id>.noindex`) that it removes after the last file, so a test need not remove its own temp folders. Bun pins JS dates to UTC under test, so tests that care about local days pass explicit dates.
 
 ## Docs
 
