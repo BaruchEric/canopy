@@ -26,13 +26,14 @@ bash scripts/rust-landing-parity.sh    # the landing queue on scratch repos, the
 bash scripts/rust-pr-parity.sh         # PR watch lifecycle (open, poll, set, rebase, screen, auto-merge, close, restart) using scratch git and a stand-in gh
 bash scripts/rust-groups-parity.sh     # best-of-N groups (validation, auto-land, 2-reviewer disagreement, pick, land-all, red gates, drop with keep, restart, CLI) on the stand-in claude
 bash scripts/rust-flow-parity.sh       # flows on the stand-in claude through each server, a restart that brings one back included
+bash scripts/rust-coordinator-parity.sh  # the coordinator on the stand-in claude through each server: goals, cards and their children, a restart, canopy-rs's verbs
 ```
 
 - The backend and CLI are being ported to Rust in `rust/` (docs/rust-port.md has the ledger and its rules). Bun still runs everything that ships, so a TypeScript change needs no Rust change in the same commit. When one turns a cargo test red, that is drift the port fixes, not the session that made it. The tests cover:
   - git, the tree and the gate: the git parsers, the push and pull messages, the scan walk, the tree's lines, the callers gate;
   - the CLI: the COMMANDS list and the words of `note`, `awake`, `issues`, `pr`, `scenarios`, `sweep`, `kit`, `loadouts`, `groups`, `work`, `land`, `floorplan`, `archify`, `diagnosis`, `understand`, `capacity`, `costs`, `plugins`, `people`, `clip`, `worktrees`, `fr`, `workflow`, `health`, `run`, `runs`, `auth`, `tenant` (register included), `coordinator`, `mcp`, `secrets` (recover included), `new`, `incubator`, `ranger`, `library`, `helper` and its loop, `push`, `source` (add and rm included), `peers`, `spec` and its drift;
   - files read back or written: config.json as `saveConfig` writes it, the workflow parser, notes, clips, cron lines, ranger records, gates files, work items, kept trees, screen layouts, flow records, trigger events, landing records, run logs, `capacity.json` and the health history;
-  - the server: a first-load route's answer, a shell's routes or websocket frames, runs and their routes, the claude, codex and agy drivers' wire, flows, triggers, the landing queue, best-of-N groups, the PR watch, health, capacity and the work ledger.
+  - the server: a first-load route's answer, a shell's routes or websocket frames, runs and their routes, a run's loadout, tools and remembered rules, a fork, the claude, codex and agy drivers' wire, flows, triggers, the landing queue, best-of-N groups, the PR watch, the coordinator, health, capacity and the work ledger.
 
   canopy-rs reads `src/core/help.ts` when it builds, so a help change reaches both CLIs. `canopy-server` needs `CANOPY_CONFIG_DIR` and never takes port 7850.
 - All four gates (typecheck, lint, test, build) pass before work counts as done. The build matters: the server serves `dist/web`, so a stale build shows a stale UI. In a fresh worktree, build before test: three route tests (origin, callers-route, scope-route) read `dist/web/index.html` and fail with a 500 when it is missing.
