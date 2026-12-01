@@ -250,10 +250,26 @@ fn is_usage_probe(argv: &[String]) -> bool {
     })
 }
 
+/// A print call given no tools answers in words and can change nothing, so
+/// it is no agent: canopy's run namer is one (`claude -p … --tools ""`). A
+/// Mac's `ps` drops the empty word, so there the next word is a flag; a tool
+/// list never starts with `--`.
+fn is_toolless(argv: &[String]) -> bool {
+    argv.iter().any(|w| matches!(w.as_str(), "-p" | "--print" | "--prompt"))
+        && argv.iter().enumerate().any(|(i, w)| {
+            w == "--tools="
+                || (w == "--tools"
+                    && argv
+                        .get(i + 1)
+                        .is_none_or(|n| n.is_empty() || n.starts_with("--")))
+        })
+}
+
 fn is_helper(argv: &[String]) -> bool {
     HELPER_VERBS.contains(&verb_of(argv))
         || argv.iter().any(|w| HELPER_FLAGS.contains(&w.as_str()))
         || is_usage_probe(argv)
+        || is_toolless(argv)
 }
 
 /// The harness a process is, or `None`. Measured, not assumed: Claude Code's
@@ -770,6 +786,28 @@ mod tests {
             classify("agy", &sv(&["agy", "--model", "gemini-4-neon"])),
             Some("antigravity")
         );
+    }
+
+    #[test]
+    fn a_print_call_given_no_tools_the_run_namers_is_no_agent_one_with_tools_is() {
+        let namer = [
+            "claude", "-p", "Name the task below", "--model", "haiku", "--tools", "",
+            "--strict-mcp-config", "--no-session-persistence",
+        ];
+        assert_eq!(classify("claude", &sv(&namer)), None);
+        // a Mac's ps: the args split on spaces, the empty word gone
+        let mac = "/Users/e/.local/bin/claude -p Name the task below --model haiku --tools  --strict-mcp-config --no-session-persistence";
+        let words: Vec<&str> = mac.split_whitespace().collect();
+        assert_eq!(classify("claude", &sv(&words)), None);
+        assert_eq!(classify("claude", &sv(&["claude", "--print", "hi", "--tools="])), None);
+        assert_eq!(classify("claude", &sv(&["claude", "-p", "hi", "--tools"])), None);
+        assert_eq!(
+            classify("claude", &sv(&["claude", "-p", "fix the build", "--tools", "Bash,Edit"])),
+            Some("claude")
+        );
+        assert_eq!(classify("claude", &sv(&["claude", "-p", "fix the build"])), Some("claude"));
+        // no tools, but a session someone sits at
+        assert_eq!(classify("claude", &sv(&["claude", "--tools", ""])), Some("claude"));
     }
 
     // a Mac's ps and lsof

@@ -85,6 +85,20 @@ describe("/proc", () => {
     expect(classify("agy", ["agy", "-p", "/usage", "--output-format", "json"])).toBeNull();
     expect(classify("agy", ["agy", "--model", "gemini-4-neon"])).toBe("antigravity");
   });
+
+  test("a print call given no tools, the run namer's, is no agent; one with tools is", () => {
+    const namer = ["-p", "Name the task below", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence"];
+    expect(classify("claude", ["claude", ...namer])).toBeNull();
+    // a Mac's ps: the args split on spaces, the empty word gone
+    const mac = "/Users/e/.local/bin/claude -p Name the task below --model haiku --tools  --strict-mcp-config --no-session-persistence";
+    expect(classify("claude", mac.split(/\s+/))).toBeNull();
+    expect(classify("claude", ["claude", "--print", "hi", "--tools="])).toBeNull();
+    expect(classify("claude", ["claude", "-p", "hi", "--tools"])).toBeNull();
+    expect(classify("claude", ["claude", "-p", "fix the build", "--tools", "Bash,Edit"])).toBe("claude");
+    expect(classify("claude", ["claude", "-p", "fix the build"])).toBe("claude");
+    // no tools, but a session someone sits at
+    expect(classify("claude", ["claude", "--tools", ""])).toBe("claude");
+  });
 });
 
 describe("a Mac's ps and lsof", () => {

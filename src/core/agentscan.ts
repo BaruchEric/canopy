@@ -125,10 +125,19 @@ const HELPER_VERB = new Set(["daemon", "app-server", "plugin", "mcp"]);
 /** the subcommand: the word after the program, or after the script when an
  *  interpreter runs one (the npm codex is `node …/codex app-server`) */
 const verbOf = (argv: readonly string[]): string => argv[INTERPRETER.test(base(argv[0] ?? "").toLowerCase()) ? 2 : 1] ?? "";
+const PRINT = new Set(["-p", "--print", "--prompt"]);
 const isUsageProbe = (argv: readonly string[]): boolean =>
-  argv.some((w, i) => (w === "-p" || w === "--print" || w === "--prompt") && argv[i + 1] === "/usage");
+  argv.some((w, i) => PRINT.has(w) && argv[i + 1] === "/usage");
+/** A print call given no tools: it answers in words and can change nothing,
+ *  so it is no agent. canopy's run namer is one, `claude -p … --tools ""`,
+ *  a haiku call per run that lived long enough for a scan now and then. A
+ *  Mac's `ps` drops the empty word, so there the next word is a flag; a
+ *  tool list never starts with `--`. */
+const isToolless = (argv: readonly string[]): boolean =>
+  argv.some((w) => PRINT.has(w)) &&
+  argv.some((w, i) => w === "--tools=" || (w === "--tools" && (argv[i + 1] ?? "").replace(/^--.*/, "") === ""));
 const isHelper = (argv: readonly string[]): boolean =>
-  HELPER_VERB.has(verbOf(argv)) || argv.some((w) => HELPER.has(w)) || isUsageProbe(argv);
+  HELPER_VERB.has(verbOf(argv)) || argv.some((w) => HELPER.has(w)) || isUsageProbe(argv) || isToolless(argv);
 
 /**
  * The harness a process is, or null. Measured, not assumed: Claude Code's
