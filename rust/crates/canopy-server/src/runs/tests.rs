@@ -424,6 +424,17 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
             500,
             "write what the agent should do first",
         ),
+        // no coordinator runner is set up here, so none starts
+        (
+            json!({"action": "coordinate", "note": "x"}),
+            409,
+            crate::coordrunner::COORD_REFUSAL,
+        ),
+        (
+            json!({"action": "coordinate", "note": "x", "branch": true}),
+            400,
+            "a coordinator works on no branch; each of its tasks gets one",
+        ),
     ];
     for (body, status, error) in cases {
         let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
@@ -434,7 +445,6 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
         );
     }
     for body in [
-        json!({"action": "coordinate", "note": "x"}),
         json!({"action": "ask", "note": "x", "loadout": "docs"}),
         json!({"action": "ask", "note": "x", "branch": true, "devTask": true}),
         json!({"action": "ask", "note": "#12 fix it", "branch": true}),

@@ -144,7 +144,7 @@ async fn takes_a_plan_only_for_a_coordinator_still_going() {
 }
 
 /// The method and the path's shape are the route's to refuse
-/// (`coordroutes.rs`); the hub answers only the five words it knows.
+/// (`coordrunner.rs`); the hub answers only the five words it knows.
 #[tokio::test]
 async fn answers_only_its_own_routes() {
     let fx = Fx::new();

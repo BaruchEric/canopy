@@ -19,13 +19,20 @@
 //! is in JavaScript. The pumps run one after another on one worker task
 //! (`queue`), which is the TypeScript's promise chain.
 //!
-//! The routes (`coordroutes.rs`) answer `/api/coordinator/{plan, tasks,
+//! The routes (`coordrunner.rs`) answer `/api/coordinator/{plan, tasks,
 //! start, hold, followup}` through `answer`, which is `handle()` without the
 //! request: a body over `MAX_BODY` is 413, one that is no JSON object 400,
 //! and a `CoordError` its own status.
+//!
+//! One thing here is not in the TypeScript: `CoordDeps::unported`, the seam
+//! for a card whose work needs a part canopy-server does not have (a kept
+//! tree, a project, a loadout). Plan, tasks and start answer 501 with the
+//! part's name once the Bun server's own refusals have passed and before
+//! anything is written. The default answers None, so the hub's tests run it
+//! as the TypeScript runs.
 
 use canopy_auth::{Caller, CallerKind, Right, allows};
-use canopy_core::capacity::{Limited, is_capacity_words, limited_words};
+use canopy_core::capacity::{Limited, is_capacity_words, limited_words_in};
 use canopy_core::coordinator::{
     CardSettlement, ChildBranch, FlowGone, MAX_NOTE, MAX_PLAN, MAY_LAND_LATER, NextToStartCtx,
     PROJECT_GONE, PlanBy, PlanContext, PlanWorkflow, ProjectNoteState, ProjectStep, RepoLocation,
@@ -258,6 +265,10 @@ pub trait CoordDeps: Send + Sync {
     }
     fn ready_wait(&self) -> f64 {
         READY_WAIT
+    }
+    /// the backend's clock, which a limit's reset is worded in
+    fn zone(&self) -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::system()
     }
 }
 
@@ -581,6 +592,7 @@ impl CoordinatorHub {
 
     /// Resolves once every pump asked for so far is done and the notes it
     /// queued have had their turn.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn idle(&self) {
         loop {
             let done = self.queue(|_| async {});
@@ -600,6 +612,7 @@ impl CoordinatorHub {
     }
 
     /// how many ready children's waits have a timer set
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn waiting(&self) -> usize {
         self.st().timers.len()
     }
@@ -670,7 +683,9 @@ impl CoordinatorHub {
                     return t.clone();
                 }
                 let u = f(t);
-                if u.to_string() != t.to_string() {
+                // as the JSON text, so a key that moved counts as a change
+                let (was, now) = (t.to_string(), u.to_string());
+                if was != now {
                     changed = true;
                 }
                 u
@@ -700,7 +715,7 @@ impl CoordinatorHub {
                         .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(task_id)))
             })
         {
-            let _ = self.pump(coord_id);
+            drop(self.pump(coord_id));
         }
     }
 
@@ -1663,7 +1678,7 @@ impl CoordinatorHub {
                 && is_run_active(&r)
                 && tasks_of(&r).iter().any(|t| state_of(t) == "queued")
             {
-                let _ = self.pump(id_of(&r));
+                drop(self.pump(id_of(&r)));
             }
         }
     }
@@ -1671,6 +1686,8 @@ impl CoordinatorHub {
     /// The kept trees moved (a tree's setup settled, a merge ended): pumps
     /// every coordinator still going with a card queued for a tree, and a
     /// limited tree card waiting for its tree tries its resume again (FR-067).
+    /// The kept trees are not in canopy-server, so only the tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_trees(&self) {
         let _t = self.turn();
         for r in self.deps.runs() {
@@ -1680,7 +1697,7 @@ impl CoordinatorHub {
                     .iter()
                     .any(|t| state_of(t) == "queued" && has(t, "tree"))
             {
-                let _ = self.pump(id_of(&r));
+                drop(self.pump(id_of(&r)));
             }
         }
         self.retry_in_tree(None);
@@ -1696,7 +1713,7 @@ impl CoordinatorHub {
             }
             for t in tasks_of(&coord) {
                 if waits_for_tree(&t) && repo_id.is_none_or(|r| s(&t, "treeRepo") == Some(r)) {
-                    let _ = self.resume_limited(id_of(&coord), id_of(&t), "normal");
+                    drop(self.resume_limited(id_of(&coord), id_of(&t), "normal"));
                 }
             }
         }
@@ -1844,16 +1861,13 @@ impl CoordinatorHub {
         {
             return None;
         }
-        let t = ran
-            .iter()
-            .filter(|x| {
-                if !matches!(state_of(x), "running" | "done" | "failed") {
-                    return false;
-                }
-                let own = word(x, "run").and_then(|r| self.deps.run(r));
-                !own.is_some_and(|o| is_run_active(&o))
-            })
-            .next_back()?;
+        let t = ran.iter().rfind(|x| {
+            if !matches!(state_of(x), "running" | "done" | "failed") {
+                return false;
+            }
+            let own = word(x, "run").and_then(|r| self.deps.run(r));
+            !own.is_some_and(|o| is_run_active(&o))
+        })?;
         let id = id_of(t).to_string();
         if let Some(r) = word(t, "run") {
             self.cancel(r);
@@ -1888,9 +1902,10 @@ impl CoordinatorHub {
             if limited_of(task).is_none()
                 || !(is_capacity_words(outcome) || (in_tree && is_tree_wait(outcome)))
             {
-                let words = limited_words(
+                let words = limited_words_in(
                     child.get("limited").and_then(Limited::from_value).as_ref(),
                     self.now(),
+                    &self.deps.zone(),
                 );
                 self.update(coord_id, task_id, |x| {
                     let mut m = obj(&with_outcome(x, Some(&words)));
@@ -2062,6 +2077,7 @@ impl CoordinatorHub {
 
     /// The running project cards that hold a sprout, in every coordinator: a
     /// coordinator that ended still has its card settle, with nothing said.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn holding(&self, id: &str) -> Vec<(String, Value)> {
         let mut out = Vec::new();
         for coord in self.deps.runs() {
@@ -2129,7 +2145,9 @@ impl CoordinatorHub {
     }
 
     /// The incubator's every change to a sprout: the running project card
-    /// holding it takes its step.
+    /// holding it takes its step. canopy-server's incubator makes no
+    /// sprout for a card, so only the tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_sprout(&self, sprout: &Value) {
         let _t = self.turn();
         for (coord_id, t) in self.holding(id_of(sprout)) {
@@ -2139,6 +2157,7 @@ impl CoordinatorHub {
 
     /// The incubator dismissed a sprout: the running project card holding it
     /// fails `PROJECT_GONE`, with its note.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_sprout_gone(&self, id: &str) {
         let _t = self.turn();
         for (coord_id, t) in self.holding(id) {
@@ -2204,7 +2223,7 @@ impl CoordinatorHub {
             }
             for t in tasks_of(&coord) {
                 if state_of(&t) == "running" && limited_of(&t) == Some(0.0) {
-                    let _ = self.resume_limited(id_of(&coord), id_of(&t), "normal");
+                    drop(self.resume_limited(id_of(&coord), id_of(&t), "normal"));
                 }
             }
         }
@@ -2430,7 +2449,7 @@ impl CoordinatorHub {
             self.update(coord_id, task_id, |x| settled_as(x, "done", Some("landed")));
             self.queue_note(coord_id, landed_note(t));
             if is_run_active(coord) && tasks_of(coord).iter().any(|x| state_of(x) == "queued") {
-                let _ = self.pump(coord_id);
+                drop(self.pump(coord_id));
             }
             return;
         }

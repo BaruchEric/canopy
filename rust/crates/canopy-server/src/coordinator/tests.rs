@@ -41,6 +41,7 @@ pub(super) type AsyncProject =
 
 /// The dependencies a test replaces; None keeps the fake's own.
 #[derive(Default, Clone)]
+#[allow(clippy::type_complexity)]
 pub(super) struct Over {
     pub start_child: Option<AsyncStart>,
     pub resume_child: Option<AsyncResume>,
@@ -276,11 +277,6 @@ impl Fx {
             Some(slot) => *slot = flow,
             None => flows.push(flow),
         }
-    }
-
-    /// `flows.delete(id)`
-    pub fn drop_flow(&self, id: &str) {
-        lock(&self.flows).retain(|f| id_of(f) != id);
     }
 
     pub fn clock(&self) -> f64 {
@@ -522,6 +518,10 @@ impl Fake {
 }
 
 impl CoordDeps for Fake {
+    /// Bun pins a test's dates to UTC
+    fn zone(&self) -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::UTC
+    }
     fn run(&self, id: &str) -> Option<Value> {
         self.fx.run(id)
     }

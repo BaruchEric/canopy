@@ -28,7 +28,10 @@
 //! Jev is not in the port, so with a gateway key set a start whose
 //! workflow has a verdict or judge gate answers 501. Left out of a change,
 //! since none of them runs here: the groups' recheck, tailchan's card, the
-//! incubator, the coordinator, and a card flow's files.
+//! incubator, and a card flow's files. The coordinator's hub hears a flow's
+//! change from the ordered hook task (`branches.rs`, `Change::Flow`), where
+//! `on_change` queues it, since the engine calls `on_change` with its lock
+//! held and the hub asks the engine for a flow.
 //!
 //! Records are written through `FlowFiles` only while this server holds
 //! the flows lock (`keep`, called from `AppState::keep_flows` once the lock
@@ -392,6 +395,7 @@ impl FlowsHub {
         let (save_files, forget_files) = (files.clone(), files.clone());
         let landing = s.landing.clone();
         let runner_for_end = s.runner.clone();
+        let coord_hooks = s.hooks.clone();
         let hooks = FlowHooks {
             on_change: Box::new(move |flow| {
                 seen1.put(flow);
@@ -405,6 +409,9 @@ impl FlowsHub {
                     }
                 }
                 triggers.on_flow(&Value::Object(flow.clone()));
+                // the coordinator hub's cards, on the ordered task: this
+                // hook runs with the engine's lock held
+                coord_hooks.send(crate::branches::Change::Flow(Value::Object(flow.clone())));
             }),
             on_gone: Box::new(move |id| {
                 seen2.drop_id(id);
@@ -755,7 +762,7 @@ pub fn has_profile(raw: &Value, name: &str) -> bool {
 }
 
 /// `stepProfileRefusal`: a step naming a profile this backend has not got.
-fn step_profile_refusal(raw: &Value, wf: &Value) -> Option<String> {
+pub(crate) fn step_profile_refusal(raw: &Value, wf: &Value) -> Option<String> {
     let step = steps(wf).iter().find(|s| {
         s.get("agent")
             .and_then(Value::as_str)
@@ -800,7 +807,11 @@ const PICK_KEEPER: &str = "the incubator keeper's deployment and source checks";
 
 /// Why a workflow cannot start here when the Bun server would start it, or
 /// None: the parts the module header names.
-async fn missing_part(s: &AppState, wf: &Value, paths: &[String]) -> Option<String> {
+pub(crate) async fn missing_part(
+    s: &AppState,
+    wf: &Value,
+    paths: &[String],
+) -> Option<String> {
     if steps(wf).iter().any(|st| st["check"] == "@pick-check") {
         let keeping = s.incubator.read().await;
         if paths.iter().any(|p| keeping.needs_pick_keeper(p)) {

@@ -26,13 +26,15 @@
 //!   driver hearing canopy's version from package.json in its handshake. A
 //!   priority other than interactive asks the capacity hub's governor. It
 //!   answers 501 where the start needs a part canopy-server does not have
-//!   yet: a group (`times` over 1), a coordinator, an incubator seed's
+//!   yet: a group (`times` over 1), an incubator seed's
 //!   stage, a loadout (named, or inherited while kit.json exists), canopy's
 //!   tools for the run (a run token and its mcp.json, which codex takes as
 //!   `-c` lines and agy through session setup), remembered rules on file
 //!   (`remembered.json`, which would answer some prompts), and on a branch
 //!   what `branch_refusal` names (a dev task, the warm pool, a gates file
-//!   that is not JSON, a note naming a GitHub issue). A branch that opens a
+//!   that is not JSON, a note naming a GitHub issue). A `coordinate` start
+//!   is `coordrunner.rs`'s `start_coordinator`, through the coordinator's
+//!   own runner, with the Bun server's refusals. A branch that opens a
 //!   PR once ready starts. Local open refusals reach the landing queue as
 //!   held notices; a branch eligible for GitHub still needs the live watch.
 //! - `POST /api/runs/answer` settles a prompt; an allow that remembers a
@@ -53,11 +55,14 @@
 //!
 //! A run's change goes to the hubs as the Bun server's `onChange` sends it
 //! (`branches.rs`): the capacity hub at once, then, on one ordered task,
-//! the flows, the landing queue, the live collisions, the trigger engine,
-//! the work ledger and the repos' checks. A run's own count of the plan's
-//! windows reaches the capacity hub (`on_heard`), on any harness. Left out:
-//! the cost ledger's row per result, keep-awake's count, the groups, PR
-//! and coordinator hubs, and tailchan's card, none of which runs here.
+//! the flows, the landing queue, the groups, the live collisions, the PR
+//! watch, the trigger engine, the coordinator hub, the work ledger and the
+//! repos' checks, and for a coordinate run that ended its token, its folder
+//! and, where it failed before it planned a card, its goal's files
+//! (`coordrunner.rs`). A run let go takes its coordinator's folder too. A
+//! run's own count of the plan's windows reaches the capacity hub
+//! (`on_heard`), on any harness. Left out: the cost ledger's row per
+//! result, keep-awake's count and tailchan's card, none of which runs here.
 //! A run's end reads its repo's status again and sends the card as a
 //! `repo` frame, as `freshStatus` does, without the own remotes' tips; the
 //! live collisions hear the fresh status.
@@ -120,6 +125,8 @@ pub type DriverSlot = Arc<std::sync::Mutex<Option<canopy_core::runner::DriverFac
 pub struct RunWire {
     pub me: crate::branches::Me,
     pub hooks: Arc<crate::branches::HookQueue>,
+    /// the coordinator's runner, which a coordinate run starts through
+    pub coord: Arc<crate::coordrunner::CoordServer>,
 }
 
 fn refuse(status: u16, error: impl Into<String>) -> Response {
@@ -174,7 +181,12 @@ impl Runs {
         }));
         let (changes, gone) = (events.clone(), events);
         let slots = RunSlots::default();
-        let RunWire { me, hooks: queue } = wire;
+        let RunWire {
+            me,
+            hooks: queue,
+            coord,
+        } = wire;
+        let coord_away = coord.clone();
         let drained = crate::branches::HookQueue::drain_fn(&queue);
         let change_me = me.clone();
         let hooks = RunnerHooks {
@@ -183,6 +195,11 @@ impl Runs {
             }),
             on_gone: Arc::new(move |id: &str| {
                 let _ = gone.send(json!({ "type": "run-gone", "id": id }).to_string());
+                // a coordinator's folder goes with its run
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let id = id.to_string();
+                    rt.spawn(async move { crate::coordrunner::drop_coord_folder(&id).await });
+                }
             }),
             on_heard: Some(crate::branches::on_heard(me.clone())),
             status: Some(status),
@@ -225,8 +242,8 @@ impl Runs {
                 })),
                 stage_exec: Some(Arc::new(move || stages_exec.stage_for())),
                 stage_away: Some(Arc::new(move || stages_away.stage_away())),
-                coord_exec: None,
-                coord_away: None,
+                coord_exec: Some(Arc::new(move || coord.exec())),
+                coord_away: Some(Arc::new(move || coord_away.away())),
                 quiet_wait_ms: None,
                 remembered: None,
                 may: Some(crate::branches::may(me)),
@@ -402,7 +419,7 @@ pub(crate) fn by_whom(c: &Option<canopy_auth::Caller>) -> String {
 }
 
 /// `deviceNameOf`: the device a browser said it is, while it is on the stream.
-fn device_name_of(s: &AppState, client: Option<&Value>) -> Option<String> {
+pub(crate) fn device_name_of(s: &AppState, client: Option<&Value>) -> Option<String> {
     let id = client.and_then(Value::as_str)?;
     s.presence
         .devices()
@@ -877,6 +894,8 @@ pub async fn start_run(
                 pr,
                 priority: priority.unwrap_or_else(|| "low".into()),
                 reviewers,
+                parent: None,
+                work: None,
             },
         )
         .await
@@ -892,7 +911,8 @@ pub async fn start_run(
                 "a coordinator works on no branch; each of its tasks gets one",
             );
         }
-        return part_refusal("the coordinator");
+        let who = by_whom(&caller_of(&caller));
+        return crate::coordrunner::start_route(&s, repo, &note, b.get("client"), who).await;
     }
     // startRepoRun
     if let Some(host) = &repo.host {

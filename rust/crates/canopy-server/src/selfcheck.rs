@@ -39,7 +39,7 @@
 //!
 //! `GET /api/health` and the heal answer 501, naming why, where a check
 //! would say something canopy-server cannot know (`unknown_why`): a broker
-//! set, the ranger on where tmux runs, a stage runner or coordinator, the
+//! set, the ranger on where tmux runs, the
 //! Library's sync on, a browser subscribed to push or a push key that will
 //! not read, a trigger rule's poll that could not run here (each rule is a
 //! check of its own, `canopy:triggers:<name>`, from `triggerwork.rs`;
@@ -179,10 +179,6 @@ fn gone_repo(r: &Repo) -> bool {
         && !Path::new(&join(&r.path, ".git")).exists()
 }
 
-fn env_set(k: &str) -> bool {
-    std::env::var(k).is_ok_and(|v| !v.trim().is_empty())
-}
-
 fn config_raw(s: &AppState) -> Option<Value> {
     (s.config)().ok().map(|c| c.raw)
 }
@@ -241,8 +237,6 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         "the tailchan, registry and asks streams are not in the Rust port yet"
     } else if ranger_on && s.gates.tmux {
         "the ranger is not in the Rust port yet"
-    } else if env_set("CANOPY_COORD_SOCKET") {
-        "the coordinator is not in the Rust port yet"
     } else if raw
         .get("librarySync")
         .and_then(Value::as_str)
@@ -633,6 +627,8 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
 
     // the stage runner redials on its own watch; health only reports it
     state.stages.register_health(hub);
+    // and so does the coordinator's runner, for `canopy:coord-login`
+    state.coordinator.register_health(hub);
 }
 
 /// `watchCheck()`'s stand-in: a local source as a check, ok while its last

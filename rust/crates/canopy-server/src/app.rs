@@ -107,6 +107,9 @@ pub struct AppState {
     /// branch runs' side: the work ledger, the live collisions and the
     /// runner's ordered hooks (`branches.rs`)
     pub branches: Arc<crate::branches::Branches>,
+    /// the coordinator hub, its runner's client and its listener's state
+    /// (`coordrunner.rs`)
+    pub coordinator: Arc<crate::coordrunner::CoordServer>,
     /// this state, for the runner's hooks, which come back to it
     pub me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>,
 }
@@ -246,6 +249,7 @@ impl AppState {
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
             &hostname(),
         );
+        let coordinator = crate::coordrunner::CoordServer::from_env(me.clone());
         let runs = Arc::new(crate::runs::Runs::new(
             &s.root,
             &s.config_dir,
@@ -256,6 +260,7 @@ impl AppState {
             crate::runs::RunWire {
                 me: me.clone(),
                 hooks: branches.queue(),
+                coord: coordinator.clone(),
             },
         ));
         runs.recover().await;
@@ -323,6 +328,7 @@ impl AppState {
             flows,
             trigger_outside,
             branches,
+            coordinator,
             me,
         })
     }
@@ -451,6 +457,7 @@ impl AppState {
         self.triggers.detach();
         self.triggers.idle().await;
         self.stages.stop();
+        self.coordinator.stop();
         self.branches.work.detach().await;
         self.flows.settled().await;
         self.flows.flows.stop_all();
@@ -564,7 +571,15 @@ async fn rescan_route(state: State<Arc<AppState>>) -> axum::response::Response {
 }
 
 async fn about_route(State(s): State<Arc<AppState>>) -> Json<Value> {
-    Json(s.about.clone())
+    // read at each request, as the Bun server's getter is: whether a
+    // coordinator can start here changes with its runner and its listener
+    let mut about = s.about.clone();
+    if let Some(m) = about.as_object_mut()
+        && m.contains_key("coordinator")
+    {
+        m.insert("coordinator".into(), json!(s.coordinator.about_flag()));
+    }
+    Json(about)
 }
 
 async fn sources(State(s): State<Arc<AppState>>) -> Json<Value> {
@@ -777,6 +792,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::terms::routes(&state, &keeper))
         .merge(crate::selfcheck::routes())
         .merge(crate::capacity::routes())
+        .merge(crate::coordrunner::routes())
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
         .with_state(state.clone())

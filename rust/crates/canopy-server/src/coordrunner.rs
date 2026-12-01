@@ -1,0 +1,1852 @@
+//! The coordinator on the server (`src/server/index.ts`, FR-010 and FR-067):
+//! the coordinator's own runner, its listener, a coordinator's start, a new
+//! goal from the top, and what the hub (`coordinator.rs`) asks of the rest
+//! of the server: a card's child run, group or flow, a resume after a limit,
+//! what the landing queue and the PR watch know of a branch.
+//!
+//! The coordinator's agent runs in its own container behind the egress
+//! proxy. This server reaches it as the Bun server does: a second stage
+//! client on `CANOPY_COORD_SOCKET`, and a listener of its own on
+//! `CANOPY_COORD_PORT`, where every request is in the coordinator's lane
+//! (`gate.rs`'s `OnLane`).
+//!
+//! Which way each route goes (`routes()`):
+//! - `GET /api/coordinator/workflows` answers as the Bun server's.
+//! - `POST /api/coordinator/new` reads the form as Bun does (`goalform.rs`)
+//!   and starts a goal at the anchor, with the Bun server's refusals in its
+//!   order. It answers 501 for a content type that names a URL-encoded form
+//!   too (Bun reads that body as one), and for a file sent with an empty
+//!   file name (the Bun server answers that in JavaScriptCore's words).
+//! - `POST /api/coordinator/{plan, tasks, start, hold, followup}` go to the
+//!   hub. A card that needs a part canopy-server does not have answers 501
+//!   on plan, tasks and start, naming the part (`card_part`, the one seam):
+//!   a kept tree's card, a project card, a loadout other than `none`, and
+//!   what a branch start refuses here (remembered rules, kit.json where the
+//!   card does not say `none`, the warm pool, a gates file that is not
+//!   JSON), a group where the group hub is unsure, and a workflow where the
+//!   gateway's evaluator is set. `start_child` asks again, and a card whose
+//!   part went missing since fails with the same words.
+//! - `POST /api/repos/run` with `coordinate` (`runs.rs`) starts through
+//!   `start_coordinator`.
+//! - Any other method on these paths is 501, as an unknown route is.
+//!
+//! What differs from the Bun server and is not compared: the listener's
+//! bind failure carries the OS's words, and the listener has no cap of its
+//! own on a body (the hub's 256 KiB is the only POST its lane lets through).
+//! A coordinate run runs with its permissions bypassed and takes no loadout,
+//! so remembered rules and kit.json do not hold its start back.
+
+use axum::extract::{Path, Request, State};
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use axum::{Extension, Json, Router};
+use canopy_auth::book::MintOpts;
+use canopy_auth::gate::CoordPort;
+use canopy_auth::{CallerBook, CallerKind, CallersMode, coordinator_refusal};
+use canopy_core::actions::action_spec;
+use canopy_core::coordinator::{
+    GOAL_LIMITS, NO_LOADOUT, PlanWorkflow, RepoLocation, card_files_line, coord_workflows,
+    goal_anchor, goal_file_names, goal_repo_line, goal_top_line, is_goal_anchor, is_project_card,
+    with_standing_rules,
+};
+use canopy_core::flow::StartOpts;
+use canopy_core::harness::{takes_effort, takes_model};
+use canopy_core::health::{HealMode, HealthScope};
+use canopy_core::js::{list_at, str_at, truthy, truthy_at};
+use canopy_core::loadout::LoadoutsInfo;
+use canopy_core::pathx::{dirname, join, js_trim, resolve};
+use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent};
+use canopy_core::runner::{BRANCH_RUNS_PER_REPO, StartArgs, StartExtras, mint_run_id};
+use canopy_core::runtypes::{Run, is_run_active};
+use canopy_core::stageclient::{FenceNow, StageClient, WatchStop};
+use canopy_core::stagewire::{COORD_LOGIN, Fenced, STAGE_AWAY};
+use canopy_core::trigger::{Plan, workflow_plan};
+use canopy_core::types::Repo;
+use canopy_core::workflows::{bundled_dir, find_workflow, load_workflows};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use crate::app::AppState;
+use crate::branches::{Me, StartError, WorkStart};
+use crate::coordinator::{
+    Branch, ChildResume, ChildStart, CoordDeps, CoordinatorHub, Fut, MAX_BODY,
+};
+use crate::gate::GateCaller;
+use crate::goalfiles::{
+    GoalActive, GoalFile, drop_goal_files, goal_file_list, goal_files_dir, live_goal_ids,
+    prune_goal_files, write_goal_files,
+};
+use crate::goalform::{Form, FormError, Part};
+
+/// `COORD_REFUSAL`: what a coordinate run says where no isolated
+/// coordinator runner is set up: it never runs unsandboxed.
+pub const COORD_REFUSAL: &str = "the coordinator runs only where an isolated coordinator runner is set up (docs/deploy.md, The coordinator)";
+/// `SEED_AGENT_REFUSAL` (core/sprout.ts)
+const SEED_AGENT_REFUSAL: &str =
+    "a seed's agents run through the incubator; open a plain shell to work in it yourself";
+/// `CARD_FLOW_CLAUDE`
+const CARD_FLOW_CLAUDE: &str = "a card's flow needs Claude Code";
+/// `CARRY_ON`: what a card's run carries on with when a follow-up says nothing
+const CARRY_ON: &str = "Carry on with the task from where you stopped.";
+/// how often the coordinator's runner is asked whether it answers
+const COORD_EVERY_MS: u64 = 15_000;
+/// a kept tree's card and a project card, as a 501 names them
+const TREE_PART: &str = "a kept tree's card";
+const PROJECT_PART: &str = "a project card";
+const LOADOUT_PART: &str = "a run's loadout";
+
+/// `AFTER_LIMIT`: what a card's child that hit the plan's usage limit
+/// carries on with.
+fn after_limit() -> String {
+    format!("The plan's usage window has reset. {CARRY_ON}")
+}
+
+/// a goal's form over its bytes cap, with room for the form's own framing
+const GOAL_FORM_MAX: usize = GOAL_LIMITS.bytes + 1024 * 1024;
+
+fn goal_too_big() -> String {
+    format!(
+        "a goal's files come to over {} MB",
+        GOAL_LIMITS.bytes / (1024 * 1024)
+    )
+}
+
+fn env_trim(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| js_trim(&v).to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// `coordSeeds()`: the coordinator runner's seeds, `CANOPY_COORD_ROOT`.
+pub fn coord_seeds() -> Option<String> {
+    env_trim("CANOPY_COORD_ROOT")
+}
+
+/// An `HttpError`: a status and the words of its `error`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub error: String,
+}
+
+impl Refusal {
+    pub fn new(status: u16, error: impl Into<String>) -> Refusal {
+        Refusal {
+            status,
+            error: error.into(),
+        }
+    }
+
+    pub fn response(self) -> Response {
+        answer(self.status, json!({ "error": self.error }))
+    }
+}
+
+fn answer(status: u16, body: Value) -> Response {
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(body),
+    )
+        .into_response()
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/* ---------- the coordinator's runner and listener ---------- */
+
+/// The coordinator hub with what stands around it: its runner's client,
+/// the gate's mode, its listener's state and the caller book its tokens
+/// are minted in.
+pub struct CoordServer {
+    pub hub: Arc<CoordinatorHub>,
+    /// the coordinator's runner, a second stage runner on its own socket;
+    /// none, and every coordinate run is refused
+    client: Option<Arc<StageClient>>,
+    /// read once: the gate's mode, which a coordinator needs to be enforce
+    mode: CallersMode,
+    /// the port of the coordinator's own listener, where its lane holds
+    listen: CoordPort,
+    /// why the coordinator's listener is not up, None once it is
+    down: Mutex<Option<String>>,
+    /// set by `main` once the gate is built
+    book: OnceLock<Arc<CallerBook>>,
+    /// the repos as the last request found them, for the hub's reads that
+    /// cannot wait on the tree
+    repos: Arc<Mutex<Vec<Repo>>>,
+    watch: Mutex<Option<WatchStop>>,
+    rules_failed: AtomicBool,
+}
+
+impl CoordServer {
+    /// As the environment sets it: `CANOPY_COORD_SOCKET`, `CANOPY_CALLERS`
+    /// and `CANOPY_COORD_PORT`.
+    pub fn from_env(me: Me) -> Arc<CoordServer> {
+        let socket = std::env::var("CANOPY_COORD_SOCKET")
+            .ok()
+            .filter(|v| !v.is_empty());
+        Self::new(
+            me,
+            socket.map(StageClient::new),
+            canopy_auth::callers_mode_env(),
+            canopy_auth::coord_port_env(),
+        )
+    }
+
+    pub fn new(
+        me: Me,
+        client: Option<Arc<StageClient>>,
+        mode: CallersMode,
+        listen: CoordPort,
+    ) -> Arc<CoordServer> {
+        let repos: Arc<Mutex<Vec<Repo>>> = Arc::default();
+        let down = listen
+            .error
+            .clone()
+            .unwrap_or_else(|| "the coordinator's listener has not started yet".into());
+        Arc::new(CoordServer {
+            hub: CoordinatorHub::new(Arc::new(ServerCoord {
+                me,
+                repos: repos.clone(),
+            })),
+            client,
+            mode,
+            listen,
+            down: Mutex::new(Some(down)),
+            book: OnceLock::new(),
+            repos,
+            watch: Mutex::new(None),
+            rules_failed: AtomicBool::new(false),
+        })
+    }
+
+    pub fn set_book(&self, book: Arc<CallerBook>) {
+        let _ = self.book.set(book);
+    }
+
+    /// `coordRefusal()`: no coordinator outside enforce or without its
+    /// listener; with no runner set up the runner's own refusal says why.
+    pub fn refusal(&self) -> Option<String> {
+        let down = lock(&self.down).clone();
+        coordinator_refusal(
+            self.mode,
+            if self.client.is_some() {
+                down.as_deref()
+            } else {
+                None
+            },
+        )
+    }
+
+    /// `coordUnfenced()`: why the runner may not start one though it
+    /// answers: its fence is not confirmed, in its own words.
+    fn unfenced(&self) -> Option<String> {
+        match self.client.as_ref().and_then(|c| c.fence_now()) {
+            Some(FenceNow {
+                fenced: Fenced::True,
+                ..
+            }) => None,
+            Some(FenceNow {
+                reason: Some(reason),
+                ..
+            }) => Some(reason),
+            _ => Some("the coordinator's runner says nothing of its fence".into()),
+        }
+    }
+
+    /// The runner's `coordExec`: the client while it answers behind its
+    /// fence, under enforce, with the listener up.
+    pub fn exec(&self) -> Option<Arc<StageClient>> {
+        let c = self.client.as_ref()?;
+        (self.refusal().is_none() && c.harnesses_now().is_some() && self.unfenced().is_none())
+            .then(|| c.clone())
+    }
+
+    /// The runner's `coordAway`: why a coordinate run cannot start.
+    pub fn away(&self) -> String {
+        let Some(c) = &self.client else {
+            return COORD_REFUSAL.into();
+        };
+        self.refusal().unwrap_or_else(|| {
+            if c.harnesses_now().is_some() {
+                self.unfenced().unwrap_or_else(|| STAGE_AWAY.into())
+            } else {
+                "the isolated coordinator runner is not answering".into()
+            }
+        })
+    }
+
+    /// `/api/about`'s `coordinator`: a runner set up that has answered a
+    /// hello, under enforce, with the coordinator's listener up.
+    pub fn about_flag(&self) -> bool {
+        self.client
+            .as_ref()
+            .is_some_and(|c| self.refusal().is_none() && c.harnesses_now().is_some())
+    }
+
+    /// `coordRunnerOrRefuse()`: the address a coordinator reaches canopy at
+    /// and its seeds, or the 409 that says why none runs here.
+    pub fn runner_or_refuse(&self) -> Result<(String, String), Refusal> {
+        if self.client.is_none() {
+            return Err(Refusal::new(409, COORD_REFUSAL));
+        }
+        if let Some(why) = self.refusal() {
+            return Err(Refusal::new(409, why));
+        }
+        let Some(api) = env_trim("CANOPY_COORD_API") else {
+            return Err(Refusal::new(
+                409,
+                "CANOPY_COORD_API is not set, so a coordinator would have no address to reach canopy at",
+            ));
+        };
+        let Some(seeds) = coord_seeds() else {
+            return Err(Refusal::new(
+                409,
+                "CANOPY_COORD_ROOT is not set, so a coordinator would have no folder to start in",
+            ));
+        };
+        Ok((api, seeds))
+    }
+
+    /// The hosts the origin check lets through on the coordinator's own
+    /// listener: its address on its bridge's gateway.
+    fn lane_hosts(&self) -> Vec<String> {
+        if self.client.is_none() {
+            return vec![];
+        }
+        canopy_auth::coord_api_host(std::env::var("CANOPY_COORD_API").ok().as_deref())
+            .into_iter()
+            .collect()
+    }
+
+    /// The repos as they are now, for the hub's `known`, `tree_card` and
+    /// `unported`.
+    async fn see_repos(&self, s: &AppState) {
+        let repos = s.result.read().await.repos.clone();
+        *lock(&self.repos) = repos;
+    }
+
+    /// `canopy:coord-login`, on a backend with a coordinator runner.
+    pub fn register_health(&self, hub: &crate::health::HealthHub) {
+        if self.client.is_some() {
+            hub.add(crate::health::CheckDef::fed(
+                "canopy:coord-login",
+                "coordinator's claude login",
+                HealthScope::Canopy,
+                HealMode::SelfHeal,
+            ));
+        }
+    }
+
+    /// The runner redials on a watch of its own, so `harnesses_now` and the
+    /// fence stay fresh for a coordinate run's start and `/api/about`.
+    pub fn start_watch(&self, state: &Arc<AppState>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let weak = Arc::downgrade(state);
+        let asked = client.clone();
+        let stop = client.watch(
+            COORD_EVERY_MS,
+            Some(Arc::new(|| eprintln!("coordinator: its runner answers"))),
+            Some(Arc::new(|| {
+                eprintln!("coordinator: its runner is not answering");
+            })),
+            Some(Arc::new(move || {
+                if let Some(h) = weak.upgrade().and_then(|s| s.health.get().cloned()) {
+                    h.hub.report(
+                        "canopy:coord-login",
+                        crate::stages::StageRuntime::login_probe_result(&asked, COORD_LOGIN),
+                    );
+                }
+            })),
+        );
+        *lock(&self.watch) = Some(stop);
+    }
+
+    pub fn stop(&self) {
+        if let Some(w) = lock(&self.watch).take() {
+            w.stop();
+        }
+        self.hub.stop();
+    }
+
+    /// A coordinator's token and folder live exactly as long as its run:
+    /// once a coordinate run has ended, its token is dropped and its folder
+    /// removed. A top goal's files outlive it for its cards, so they go
+    /// with it only when it failed before it planned one.
+    pub async fn run_ended(&self, run: &Value) {
+        if str_at(run, "action") != Some("coordinate") || is_run_active_value(run) {
+            return;
+        }
+        let id = str_at(run, "id").unwrap_or("");
+        if let Some(book) = self.book.get() {
+            let _ = book.drop_run(id);
+        }
+        drop_coord_folder(id).await;
+        if let Some(seeds) = coord_seeds()
+            && str_at(run, "status") == Some("failed")
+            && is_goal_anchor(str_at(run, "repoId").unwrap_or(""))
+            && list_at(run, "tasks").is_empty()
+        {
+            drop_goal_files(&seeds, id).await;
+        }
+    }
+}
+
+fn is_run_active_value(run: &Value) -> bool {
+    is_run_active(run)
+}
+
+/// The coordinator's own listener, bound like the main one, where every
+/// request is in its lane: which socket a call came in on is something
+/// nothing in the coordinator's container can forge. A port it cannot take
+/// leaves the coordinator off, not canopy down.
+pub async fn listen(state: &Arc<AppState>, app: Router, host: &str, main_port: u16) {
+    let coord = &state.coordinator;
+    if coord.client.is_none() {
+        return;
+    }
+    let Some(want) = coord.listen.port else {
+        if let Some(e) = &coord.listen.error {
+            eprintln!("callers: {e}");
+        }
+        return;
+    };
+    let failed = |why: String| {
+        let down = format!(
+            "the coordinator's listener could not take port {want} ({why}), so no coordinator starts"
+        );
+        eprintln!("callers: {down}");
+        *lock(&coord.down) = Some(down);
+    };
+    if want != 0 && want == main_port {
+        return failed("it is canopy's own port".into());
+    }
+    let listener = match tokio::net::TcpListener::bind((host, want)).await {
+        Ok(l) => l,
+        Err(e) => return failed(e.to_string()),
+    };
+    let port = listener.local_addr().map_or(want, |a| a.port());
+    let app = app.layer(Extension(crate::gate::OnLane(coord.lane_hosts())));
+    *lock(&coord.down) = None;
+    eprintln!("coordinator: its listener is on {host}:{port}");
+    tokio::spawn(async move {
+        let served = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+        if let Err(e) = served {
+            eprintln!("coordinator: its listener stopped: {e}");
+        }
+    });
+}
+
+/// `dropCoordFolder()`: a coordinator's folder, `<CANOPY_COORD_ROOT>/<run
+/// id>`, once its run has ended or gone: that exact directory under the
+/// root and nothing else, never a link, and nothing for an id that is not a
+/// run id.
+pub async fn drop_coord_folder(id: &str) {
+    let Some(seeds) = coord_seeds() else { return };
+    let is_id = id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !seeds.starts_with('/') || !is_id {
+        return;
+    }
+    let dir = join(&seeds, id);
+    if dirname(&dir) != resolve(&seeds) {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    })
+    .await;
+}
+
+/* ---------- a goal's folder ---------- */
+
+struct GoalFolder {
+    dir: String,
+    files: Vec<String>,
+}
+
+/// `goalFolder()`: a goal's files folder and the plain files in it, for a
+/// coordinator started from the top; None for one started at a repo.
+async fn goal_folder(s: &AppState, coord_id: &str) -> Option<GoalFolder> {
+    let run = s.runs.runner.get(coord_id)?;
+    let seeds = coord_seeds()?;
+    if run.action != "coordinate" || !is_goal_anchor(&run.repo_id) {
+        return None;
+    }
+    let dir = goal_files_dir(&seeds, coord_id);
+    let files = goal_file_list(&dir).await;
+    Some(GoalFolder { dir, files })
+}
+
+/// `goalFolderWith()`: the goal's files folder when it still holds every
+/// name a card lists; an error naming what is gone, the folder or the files.
+async fn goal_folder_with(
+    s: &AppState,
+    coord_id: &str,
+    names: &[String],
+) -> Result<GoalFolder, String> {
+    let Some(folder) = goal_folder(s, coord_id).await else {
+        return Err("the goal's files folder is gone".into());
+    };
+    let missing: Vec<&str> = names
+        .iter()
+        .filter(|n| !folder.files.contains(n))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} {} no longer in the goal's files folder",
+            missing.join(", "),
+            if missing.len() == 1 { "is" } else { "are" }
+        ));
+    }
+    Ok(folder)
+}
+
+/// `pruneGoals()`: takes the goals' files folders a week past their newest
+/// file whose coordinator is not going, that no run at work still reads,
+/// and that no branch's landing record holds for a later fix or follow-up.
+pub async fn prune_goals(s: &AppState) {
+    let Some(seeds) = coord_seeds() else { return };
+    let mut active: Vec<GoalActive> = s
+        .runs
+        .runner
+        .list()
+        .iter()
+        .filter(|r| r.status.active())
+        .map(GoalActive::from_run)
+        .collect();
+    let info = s.landing.info();
+    active.extend(list_at(&info, "runs").iter().map(GoalActive::from_value));
+    let live = live_goal_ids(&seeds, &active);
+    prune_goal_files(&seeds, &live, canopy_core::types::now_ms()).await;
+}
+
+/* ---------- a coordinator's start ---------- */
+
+/// `GoalStart`: what a goal started from the top brings beyond its text.
+#[derive(Default)]
+pub struct GoalStart {
+    pub repos: Vec<String>,
+    pub files: Vec<GoalFile>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// `standingRules()`: Eric's standing rules for every manager,
+/// `~/.claude/manager.md`, read at each coordinator start. A missing file
+/// is no rules; any other read error is logged once and is no rules.
+async fn standing_rules(coord: &CoordServer) -> Option<String> {
+    let home = env_trim("HOME").unwrap_or_else(|| {
+        std::env::home_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let file = join(&join(&home, ".claude"), "manager.md");
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            if !coord.rules_failed.swap(true, Ordering::SeqCst) {
+                eprintln!(
+                    "coordinator: could not read ~/.claude/manager.md, so no standing rules apply: {}",
+                    canopy_core::fserr::bun_message(&e, "open", &file)
+                );
+            }
+            None
+        }
+    }
+}
+
+/// `coordinatorBrief()`: the prompt a coordinator starts from: the config
+/// dir's copy, else the bundled one, else the action's own line. Its last
+/// line says where the goal was started.
+async fn coordinator_brief(s: &AppState, last: &str) -> String {
+    let mut brief = String::new();
+    for file in [
+        join(&s.config_dir, "coordinator.md"),
+        join(&canopy_core::version::canopy_dir(), "lib/coordinator.md"),
+    ] {
+        if let Ok(bytes) = tokio::fs::read(&file).await {
+            brief = js_trim(&String::from_utf8_lossy(&bytes)).to_string();
+        }
+        if !brief.is_empty() {
+            break;
+        }
+    }
+    if brief.is_empty() {
+        brief = action_spec("coordinate").map_or_else(String::new, |a| a.task);
+    }
+    let rules = standing_rules(&s.coordinator).await;
+    with_standing_rules(&format!("{brief}\n\n{last}"), rules.as_deref())
+}
+
+/// `startCoordinator()`: a coordinator at a repo (FR-010), or from the top
+/// at the goal anchor (FR-067). It runs only through the isolated
+/// coordinator runner, on Claude Code with its permissions bypassed inside
+/// that sandbox, and gets a `coordinator` token bound to its run and the
+/// address it reaches canopy at. A start that fails revokes the token and
+/// removes both folders.
+pub async fn start_coordinator(
+    s: &Arc<AppState>,
+    repo: Repo,
+    goal: &str,
+    client: Option<&Value>,
+    who: String,
+    opts: GoalStart,
+) -> Result<Run, Refusal> {
+    let top = is_goal_anchor(&repo.id);
+    if !top {
+        if let Some(host) = &repo.host {
+            return Err(Refusal::new(
+                400,
+                format!(
+                    "a coordinator runs only on this machine; {} is on {host}",
+                    repo.name
+                ),
+            ));
+        }
+        if truthy(repo.forge.as_ref()) {
+            return Err(Refusal::new(
+                400,
+                format!(
+                    "{} is on the forge; a coordinator starts at a repo on this machine",
+                    repo.name
+                ),
+            ));
+        }
+        if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
+            return Err(Refusal::new(400, SEED_AGENT_REFUSAL));
+        }
+    }
+    let coord = &s.coordinator;
+    let (api, seeds) = coord.runner_or_refuse()?;
+    if js_trim(goal).is_empty() {
+        return Err(Refusal::new(400, "write the goal first"));
+    }
+    if !top && s.runs.runner.coordinator_for(&repo.id).is_some() {
+        return Err(Refusal::new(
+            409,
+            format!("{} already has a coordinator going", repo.name),
+        ));
+    }
+    // Claude Code alone, in bypass mode; a route's extra flags are dropped.
+    // A goal from the top takes the coordinate route with no repo's
+    // override, and the model and effort picked over it.
+    let raw = (s.config)()
+        .map(|c| c.raw)
+        .map_err(|e| Refusal::new(500, e))?;
+    let routing = Routing::from_config(&raw);
+    let path = if top { "" } else { repo.path.as_str() };
+    let mut agent = resolve_agent(&routing, path, "coordinate", None, None).settings;
+    if let Some(m) = agent.as_object_mut() {
+        m.insert("harness".into(), json!("claude"));
+        m.insert("yolo".into(), json!(true));
+        m.insert("extra".into(), json!(""));
+        if let Some(model) = &opts.model {
+            m.insert("model".into(), json!(model));
+        }
+        if let Some(effort) = &opts.effort {
+            m.insert("effort".into(), json!(effort));
+        }
+    }
+    let by = crate::runs::device_name_of(s, client);
+    let id = mint_run_id();
+    // its own folder under the coord runner's seeds, the same path in both
+    // containers: no checkout, nothing of the repo's
+    let cwd = join(&seeds, &id);
+    let files = if top { opts.files } else { vec![] };
+    // a files folder only for a goal that brings files
+    let files_dir = (!files.is_empty()).then(|| goal_files_dir(&seeds, &id));
+    let last = if top {
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        goal_top_line(&opts.repos, files_dir.as_deref(), &names)
+    } else {
+        goal_repo_line(&repo.id)
+    };
+    let mut spec = action_spec("coordinate").expect("the coordinate action");
+    spec.task = coordinator_brief(s, &last).await;
+    let made = {
+        let cwd = cwd.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&cwd)
+                .map_err(|e| canopy_core::fserr::bun_message(&e, "mkdir", &cwd))?;
+            std::fs::set_permissions(&cwd, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| canopy_core::fserr::bun_message(&e, "chmod", &cwd))
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    if let Err(e) = made {
+        return Err(Refusal::new(
+            500,
+            format!("could not make the coordinator's folder {cwd}: {e}"),
+        ));
+    }
+    let mut wrote = false;
+    let mut minted: Option<String> = None;
+    let started: Result<Run, Refusal> = async {
+        if let Some(dir) = &files_dir {
+            write_goal_files(dir, &files).await.map_err(|e| {
+                Refusal::new(
+                    500,
+                    format!("could not write the goal's files to {dir}: {e}"),
+                )
+            })?;
+            wrote = true;
+        }
+        let Some(book) = coord.book.get() else {
+            return Err(Refusal::new(500, "the caller book is not open yet"));
+        };
+        let got = book.mint(
+            CallerKind::Coordinator,
+            MintOpts {
+                label: format!("coordinator {}", repo.id),
+                term: None,
+                run: Some(id.clone()),
+                user: crate::actor::actor().map(|a| a.person),
+            },
+        );
+        minted = Some(got.caller.id.clone());
+        let mut args = StartArgs::new(repo.clone(), "coordinate", spec, goal, agent);
+        args.by = by;
+        args.extras = StartExtras {
+            id: Some(id.clone()),
+            cwd: Some(cwd.clone()),
+            env: Some(vec![
+                ("CANOPY_API".into(), api),
+                ("CANOPY_TOKEN".into(), got.token),
+            ]),
+            add_dirs: files_dir.clone().map(|d| vec![d]),
+            who: Some(who),
+            ..Default::default()
+        };
+        s.runs.runner.start(args).map_err(|e| match e {
+            canopy_core::runner::RunError::StageAway(m) => Refusal::new(503, m),
+            other => Refusal::new(400, other.message()),
+        })
+    }
+    .await;
+    match started {
+        Ok(run) => {
+            // the hooks hear the start's change before the answer, as the
+            // TypeScript calls them inside the start
+            s.branches.queue().drained().await;
+            Ok(run)
+        }
+        Err(e) => {
+            if let (Some(id), Some(book)) = (&minted, coord.book.get()) {
+                let _ = book.revoke(id);
+            }
+            let _ = tokio::fs::remove_dir_all(&cwd).await;
+            // write_goal_files removes a folder it made when it fails itself
+            if let Some(dir) = files_dir.filter(|_| wrote) {
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// `newGoal()`: `POST /api/coordinator/new` (FR-067), a goal from the top,
+/// multipart, as the composer and the CLI send it. A backend that runs no
+/// coordinator refuses before the form is read, and everything is checked
+/// before anything is made.
+async fn new_goal(
+    s: &Arc<AppState>,
+    who: String,
+    headers: &axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Result<Run, Refusal> {
+    // a backend that runs no coordinator says so before it takes an upload
+    s.coordinator.runner_or_refuse()?;
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !content_type
+        .to_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        return Err(Refusal::new(415, "send a goal as multipart/form-data"));
+    }
+    // read no further than the cap: a form sent in chunks names no length
+    let Some(bytes) = crate::body::body_up_to(headers, body, GOAL_FORM_MAX).await else {
+        return Err(Refusal::new(413, goal_too_big()));
+    };
+    let form: Form = match crate::goalform::parse(&content_type, &bytes) {
+        Ok(f) => f,
+        Err(FormError::Unreadable) => {
+            return Err(Refusal::new(400, "the form could not be read"));
+        }
+        Err(FormError::TwoTypes) => {
+            return Err(Refusal::new(
+                501,
+                not_ported("a goal's form whose content type names a URL-encoded form too"),
+            ));
+        }
+    };
+    let text = |name: &str| match form.get(name) {
+        Some(Part::Text(t)) => js_trim(t).to_string(),
+        _ => String::new(),
+    };
+    let goal = match form.get("goal") {
+        Some(Part::Text(t)) => t.clone(),
+        _ => String::new(),
+    };
+    if goal.encode_utf16().count() > GOAL_LIMITS.goal {
+        return Err(Refusal::new(
+            400,
+            format!("the goal is over {} characters", GOAL_LIMITS.goal),
+        ));
+    }
+    let named: Vec<String> = form
+        .get_all("repos[]")
+        .into_iter()
+        .filter_map(|p| match p {
+            Part::Text(t) if !js_trim(t).is_empty() => Some(js_trim(t).to_string()),
+            _ => None,
+        })
+        .collect();
+    if named.len() > GOAL_LIMITS.repos {
+        return Err(Refusal::new(
+            400,
+            format!("at most {} repos", GOAL_LIMITS.repos),
+        ));
+    }
+    let mut repos: Vec<String> = vec![];
+    for id in named {
+        if !repos.contains(&id) {
+            repos.push(id);
+        }
+    }
+    {
+        let tree = s.result.read().await;
+        for id in &repos {
+            let Some(repo) = tree.repos.iter().find(|r| &r.id == id) else {
+                return Err(Refusal::new(400, format!("no repo {id} on this backend")));
+            };
+            if repo.host.is_some() || truthy(repo.forge.as_ref()) {
+                return Err(Refusal::new(
+                    400,
+                    format!("{id} is not a folder on this machine"),
+                ));
+            }
+            if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
+                return Err(Refusal::new(
+                    400,
+                    format!("{id} is an incubator seed; a goal names repos"),
+                ));
+            }
+        }
+    }
+    let uploads: Vec<(&String, &Vec<u8>)> = form
+        .get_all("file")
+        .into_iter()
+        .chain(form.get_all("files[]"))
+        .filter_map(|p| match p {
+            Part::File { name, data } => Some((name, data)),
+            Part::Text(_) => None,
+        })
+        .collect();
+    if uploads.len() > GOAL_LIMITS.files {
+        return Err(Refusal::new(
+            400,
+            format!("at most {} files", GOAL_LIMITS.files),
+        ));
+    }
+    if uploads.iter().map(|(_, d)| d.len()).sum::<usize>() > GOAL_LIMITS.bytes {
+        return Err(Refusal::new(413, goal_too_big()));
+    }
+    let model = text("model");
+    if !model.is_empty() && !takes_model("claude", &model) {
+        return Err(Refusal::new(
+            400,
+            format!("claude does not take model {model}"),
+        ));
+    }
+    let effort = text("effort");
+    if !effort.is_empty() && !takes_effort("claude", &effort) {
+        return Err(Refusal::new(
+            400,
+            format!("claude does not take effort {effort}"),
+        ));
+    }
+    // Bun hands a file part with an empty file name over with no name at
+    // all, and the Bun server then fails in JavaScriptCore's own words
+    if uploads.iter().any(|(n, _)| n.is_empty()) {
+        return Err(Refusal::new(
+            501,
+            not_ported("a goal's file sent with an empty file name"),
+        ));
+    }
+    let labels: Vec<&str> = uploads.iter().map(|(n, _)| n.as_str()).collect();
+    let names = goal_file_names(&labels);
+    let files: Vec<GoalFile> = uploads
+        .iter()
+        .enumerate()
+        .map(|(i, (_, data))| GoalFile {
+            name: names.get(i).cloned().unwrap_or_else(|| "file".into()),
+            data: (*data).clone(),
+        })
+        .collect();
+    let client = text("client");
+    let client = (!client.is_empty()).then(|| json!(client));
+    let run = start_coordinator(
+        s,
+        goal_anchor(&s.root),
+        &goal,
+        client.as_ref(),
+        who,
+        GoalStart {
+            repos,
+            files,
+            model: (!model.is_empty()).then_some(model),
+            effort: (!effort.is_empty()).then_some(effort),
+        },
+    )
+    .await?;
+    let state = s.clone();
+    tokio::spawn(async move { prune_goals(&state).await });
+    Ok(run)
+}
+
+/* ---------- a card's start ---------- */
+
+/// The one seam between a card and the parts of a run's start this port
+/// does not have: the part of `card`'s work canopy-server cannot do as the
+/// Bun server would, named as a 501 names it, or None. `repo` is the card's
+/// repo when the tree holds it.
+///
+/// A card that names a loadout other than `none` needs loadout application
+/// at its run's start, and so does one that names none where kit.json may
+/// hand it a default. When that is ported, this is where a card's loadout
+/// is let through.
+pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -> Option<String> {
+    if card.get("tree").is_some_and(|t| !t.is_null()) {
+        return Some(TREE_PART.into());
+    }
+    if is_project_card(card) {
+        return Some(PROJECT_PART.into());
+    }
+    let named = card.get("equip").and_then(|e| e.get("loadout"));
+    let none = named.and_then(Value::as_str) == Some(NO_LOADOUT);
+    if named.is_some() && !none {
+        return Some(LOADOUT_PART.into());
+    }
+    // kit.json's defaults may hand a card that names none a loadout
+    if !none && std::path::Path::new(&*lock(&s.runs.kit)).exists() {
+        return Some(LOADOUT_PART.into());
+    }
+    if crate::runs::remembered_rules(&s.config_dir) {
+        return Some("remembered rules answering a run's prompts".into());
+    }
+    if let Some(repo) = repo
+        && let Some(what) = crate::branches::branch_refusal(raw, repo, "", false)
+    {
+        return Some(what.into());
+    }
+    let times = card.get("times").and_then(Value::as_f64).unwrap_or(1.0);
+    if times > 1.0 && s.groups.unsure() {
+        return Some("a group record serde cannot hold".into());
+    }
+    if card.get("workflow").is_some_and(|w| truthy(Some(w))) && s.gates.evaluator {
+        return Some("the gateway's evaluator and judge".into());
+    }
+    None
+}
+
+fn not_ported(part: &str) -> String {
+    format!("{part} is not in the Rust port yet")
+}
+
+/// What a card's start came to, short of a child: the words it waits with,
+/// or the words it fails with.
+enum CardStop {
+    Busy(String),
+    Fail(String),
+}
+
+impl From<String> for CardStop {
+    fn from(message: String) -> CardStop {
+        CardStop::Fail(message)
+    }
+}
+
+impl From<StartError> for CardStop {
+    /// another branch run took the last slot while this one got ready, or
+    /// the governor holds the card (FR-036): it waits either way
+    fn from(e: StartError) -> CardStop {
+        match e {
+            StartError::SlotsFull(m) => CardStop::Busy(m),
+            StartError::CapacityHeld { message, .. } => CardStop::Busy(message),
+            other => CardStop::Fail(other.message()),
+        }
+    }
+}
+
+fn harness_of(agent: &Value) -> String {
+    str_at(agent, "harness").unwrap_or("claude").to_string()
+}
+
+/// `cardFiles()`: a card that lists its goal's files gets a line for under
+/// its note naming each, and the folder its run is given. The coordinator
+/// can rewrite its goal's folder, so a name it planned with may be gone by
+/// the start: that fails the card naming it.
+async fn card_files(
+    s: &AppState,
+    coord_id: &str,
+    task: &Value,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let names: Vec<String> = list_at(task, "files")
+        .iter()
+        .filter_map(|f| f.as_str().map(String::from))
+        .collect();
+    if names.is_empty() {
+        return Ok((None, vec![]));
+    }
+    let folder = goal_folder_with(s, coord_id, &names).await?;
+    Ok((Some(card_files_line(&folder.dir, &names)), vec![folder.dir]))
+}
+
+/// `startCoordChild()`: a coordinator's card as a branch run: the repo's
+/// agent on its job route, `by` coordinator and `parent` the coordinator.
+/// It lands through the landing queue. A repo whose branch slots are full
+/// answers busy, and the card waits.
+async fn start_coord_child(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+    priority: &str,
+) -> Result<ChildStart, String> {
+    match coord_child(s, coord_id, task, priority).await {
+        Ok(started) => Ok(started),
+        Err(CardStop::Busy(words)) => Ok(ChildStart::Busy(words)),
+        Err(CardStop::Fail(words)) => Err(words),
+    }
+}
+
+async fn coord_child(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+    priority: &str,
+) -> Result<ChildStart, CardStop> {
+    let card = str_at(task, "id").unwrap_or("");
+    if is_project_card(task) {
+        return Err(CardStop::Fail(format!(
+            "{card} is a project card; it starts in the incubator"
+        )));
+    }
+    let repo_id = str_at(task, "repo").unwrap_or("");
+    let repo = {
+        let tree = s.result.read().await;
+        tree.repos.iter().find(|r| r.id == repo_id).cloned()
+    };
+    let Some(repo) = repo else {
+        return Err(CardStop::Fail(format!(
+            "{repo_id} is no longer in the tree"
+        )));
+    };
+    if repo.host.is_some() || truthy(repo.forge.as_ref()) {
+        return Err(CardStop::Fail(format!(
+            "{} is not a folder on this machine",
+            repo.name
+        )));
+    }
+    if canopy_core::scan::is_seed_path(&s.root, &repo.path) {
+        return Err(CardStop::Fail(format!(
+            "{} is an incubator seed; its runs work in the seed, not on a branch",
+            repo.name
+        )));
+    }
+    let raw = (s.config)().map(|c| c.raw)?;
+    // asked again: the machine may have changed since the card was taken
+    if let Some(part) = card_part(s, &raw, Some(&repo), task) {
+        return Err(CardStop::Fail(not_ported(&part)));
+    }
+    let times = task
+        .get("times")
+        .and_then(Value::as_f64)
+        .map_or(1, |t| t as usize);
+    // the runner's own count takes held branch runs too, so both are asked
+    let going = crate::branches::branch_slots_taken(s, &repo.id)
+        .max(s.runs.runner.branch_slots_for(&repo.id));
+    if going + times > BRANCH_RUNS_PER_REPO {
+        return Err(CardStop::Busy(format!(
+            "{} has {going} branch runs going",
+            repo.name
+        )));
+    }
+    let work = WorkStart {
+        title: str_at(task, "title").unwrap_or("").to_string(),
+        from: json!({ "kind": "coordinator", "run": coord_id, "card": card }),
+    };
+    let action = str_at(task, "action").unwrap_or("").to_string();
+    let note = str_at(task, "note").unwrap_or("").to_string();
+    if truthy(task.get("workflow")) {
+        return coord_workflow(s, coord_id, task, &repo, work, priority, &raw).await;
+    }
+    if times > 1 {
+        // a group's members are low unless "start anyway" let the card go,
+        // and it lands by Eric's hand: a fan-out is a choice to compare
+        let started = crate::branches::start_group(
+            s,
+            crate::branches::GroupStartArgs {
+                repo,
+                action,
+                note,
+                by: Some("coordinator".into()),
+                who: None,
+                times,
+                profiles: None,
+                auto_land: false,
+                pr: false,
+                priority: if priority == "interactive" {
+                    "interactive".into()
+                } else {
+                    "low".into()
+                },
+                reviewers: None,
+                parent: Some(coord_id.to_string()),
+                work: Some(work),
+            },
+        )
+        .await;
+        return match started {
+            Ok(group) => Ok(ChildStart::Group(group)),
+            Err(StartError::Http(409, m)) => Err(CardStop::Busy(m)),
+            Err(e) => Err(e.into()),
+        };
+    }
+    let routing = Routing::from_config(&raw);
+    let scope = AgentScope {
+        kind: "task".into(),
+        name: action.clone(),
+    };
+    let routed = resolve_agent(&routing, &repo.path, "job", None, Some(&scope)).settings;
+    let harness = harness_of(&routed);
+    if action == "propose" && harness != "claude" {
+        return Err(CardStop::Fail("plan, then build needs Claude Code".into()));
+    }
+    if let Some(why) = crate::flows::harness_refusal(s, &raw, &harness, &repo.path) {
+        return Err(CardStop::Fail(why));
+    }
+    // validate_plan keeps files off a card with times or a workflow, so
+    // only a card's one run gets here with them
+    let (line, dirs) = card_files(s, coord_id, task).await?;
+    let note = match line {
+        Some(line) => format!("{note}\n\n{line}"),
+        None => note,
+    };
+    // a card's child names its parent and never `child`: the tool-child
+    // refusal and depth are for runs a run starts through canopy's tools
+    let extras = StartExtras {
+        parent: Some(coord_id.to_string()),
+        priority: (priority != "interactive").then(|| priority.to_string()),
+        add_dirs: (!dirs.is_empty()).then_some(dirs),
+        ..Default::default()
+    };
+    crate::branches::need_capacity(s, &harness, priority)?;
+    let Some(spec) = action_spec(&action) else {
+        return Err(CardStop::Fail(format!("unknown action: {action}")));
+    };
+    let run = crate::branches::start_branch_run(
+        s,
+        &repo,
+        &action,
+        &note,
+        routed,
+        Some("coordinator".into()),
+        false,
+        spec,
+        extras,
+        work,
+        None,
+    )
+    .await?;
+    Ok(ChildStart::Run(
+        serde_json::to_value(run).unwrap_or(Value::Null),
+    ))
+}
+
+/// `startCoordWorkflow()`: a coordinator's card that names a workflow
+/// (FR-065). The workflow is read from the source the card names, never by
+/// name through the repo's merged list: the repo's own only when Eric
+/// picked it (`workflowRepo`), else the bundled and user ones. The repo's
+/// modes are laid over it. One plain step is a branch run with that step's
+/// spec, as a trigger's but attended; anything more is a flow on a branch
+/// of its own, at the pump's priority. Every step runs Claude Code. Every
+/// refusal comes before anything is written.
+async fn coord_workflow(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+    repo: &Repo,
+    work: WorkStart,
+    priority: &str,
+    raw: &Value,
+) -> Result<ChildStart, CardStop> {
+    let name = str_at(task, "workflow").unwrap_or("").to_string();
+    let own = task.get("workflowRepo") == Some(&Value::Bool(true));
+    let entries = {
+        let (bundled, config_dir, path) = (bundled_dir(), s.config_dir.clone(), repo.path.clone());
+        tokio::task::spawn_blocking(move || {
+            load_workflows(&bundled, &config_dir, own.then_some(path.as_str()))
+        })
+        .await
+        .unwrap_or_default()
+    };
+    // the repo's own of that name may be gone, and the merged list would
+    // then answer the bundled one
+    let found = find_workflow(&entries, &name)
+        .filter(|w| w.get("listed") != Some(&Value::Bool(false)))
+        .filter(|w| own == (str_at(w, "source") == Some("repo")))
+        .cloned();
+    let Some(found) = found else {
+        return Err(CardStop::Fail(if own {
+            format!("{} has no workflow {name} of its own", repo.name)
+        } else {
+            format!("no workflow {name}")
+        }));
+    };
+    // the parser's words can quote the file, which is the repo's text and
+    // not the coordinator's to read; the page's workflows list shows them
+    let Ok(wf) = crate::flows::with_repo_modes(repo, &found).await else {
+        return Err(CardStop::Fail(format!(
+            "{}'s {} does not read; the repo's workflows show why",
+            repo.name,
+            canopy_core::flowmodes::FLOW_MODES_FILE
+        )));
+    };
+    let plan = workflow_plan(&wf);
+    if let Plan::Refused(why) = &plan {
+        return Err(CardStop::Fail(why.clone()));
+    }
+    if let Some(why) = crate::flows::step_profile_refusal(raw, &wf) {
+        return Err(CardStop::Fail(why));
+    }
+    let wf_name = str_at(&wf, "name").unwrap_or("").to_string();
+    let routing = Routing::from_config(raw);
+    let scope = AgentScope {
+        kind: "workflow".into(),
+        name: wf_name.clone(),
+    };
+    let base =
+        crate::flows::claude_step_agent(&routing, &repo.path, None, Some(&scope), CARD_FLOW_CLAUDE);
+    let select = {
+        let (routing, path, scope, base) = (
+            routing.clone(),
+            repo.path.clone(),
+            scope.clone(),
+            base.clone(),
+        );
+        move |profile: Option<&str>| -> Value {
+            match profile.filter(|p| !p.is_empty()) {
+                Some(p) => {
+                    resolve_agent(
+                        &routing,
+                        &path,
+                        "job",
+                        Some(&LaunchPick::Profile(p.to_string())),
+                        Some(&scope),
+                    )
+                    .settings
+                }
+                None => base.clone(),
+            }
+        }
+    };
+    let steps = list_at(&wf, "steps");
+    for step in steps.iter().filter(|st| truthy(st.get("body"))) {
+        let harness = harness_of(&select(str_at(step, "agent")));
+        if harness != "claude" {
+            return Err(CardStop::Fail(format!(
+                "step {} of {wf_name} runs {harness}; a card's flow needs Claude Code",
+                str_at(step, "name").unwrap_or("")
+            )));
+        }
+    }
+    if let Some(why) = crate::flows::harness_refusal(s, raw, "claude", &repo.path) {
+        return Err(CardStop::Fail(why));
+    }
+    // the governor before anything is made, so a held card writes nothing
+    crate::branches::need_capacity(s, "claude", priority)?;
+    if let Some(why) = crate::flows::missing_part(s, &wf, std::slice::from_ref(&repo.path)).await {
+        return Err(CardStop::Fail(not_ported(&why)));
+    }
+    let note = str_at(task, "note").unwrap_or("").to_string();
+    if let Plan::Run { task, tools, turns } = plan {
+        let mut spec = action_spec("ask").expect("the ask action");
+        let text = |k: &str| str_at(&wf, k).unwrap_or("").to_string();
+        spec.label = text("label");
+        spec.verb = text("verb");
+        spec.blurb = text("blurb");
+        spec.allowed_tools = tools;
+        spec.max_turns = turns as i64;
+        spec.expects_change = truthy_at(&wf, "expectsChange");
+        spec.task = task;
+        let extras = StartExtras {
+            parent: Some(coord_id.to_string()),
+            priority: (priority != "interactive").then(|| priority.to_string()),
+            ..Default::default()
+        };
+        let agent = select(steps.first().and_then(|st| str_at(st, "agent")));
+        let run = crate::branches::start_branch_run(
+            s,
+            repo,
+            "ask",
+            &note,
+            agent,
+            Some("coordinator".into()),
+            false,
+            spec,
+            extras,
+            work,
+            None,
+        )
+        .await?;
+        return Ok(ChildStart::Run(
+            serde_json::to_value(run).unwrap_or(Value::Null),
+        ));
+    }
+    crate::branches::with_branch_start(s, &repo.id, async {
+        let going = crate::branches::branch_slots_taken(s, &repo.id)
+            .max(s.runs.runner.branch_slots_for(&repo.id));
+        if going >= BRANCH_RUNS_PER_REPO {
+            return Err(CardStop::Busy(format!(
+                "{} has {going} branch runs going",
+                repo.name
+            )));
+        }
+        let starts = &s.flows.branches;
+        let item = starts.mint_work(json!({ "title": work.title, "from": work.from }), &repo.id)?;
+        // chosen first, so what the flow keeps under its id is in place
+        // before the first step starts
+        let id = mint_run_id();
+        let dropped = |message: &str| {
+            starts.close_work(
+                &item,
+                "dropped",
+                &format!("the flow did not start: {message}"),
+            );
+        };
+        let cut = match starts
+            .cut_branch(repo.clone(), note.clone(), false, item.clone(), None)
+            .await
+        {
+            Ok(cut) => cut,
+            Err(e) => {
+                dropped(&e.message());
+                return Err(match e {
+                    crate::flows::BranchRefusal::SlotsFull(m)
+                    | crate::flows::BranchRefusal::CapacityHeld(m) => CardStop::Busy(m),
+                    other => CardStop::Fail(other.message()),
+                });
+            }
+        };
+        let (dir, branch) = (
+            cut.branch
+                .get("dir")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            cut.branch
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        );
+        let mut job = wf.clone();
+        if let Some(m) = job.as_object_mut() {
+            m.insert("agentRole".into(), json!("job"));
+        }
+        let agent: canopy_core::flow::StepAgent =
+            Arc::new(move |profile, _workflow, _role| Ok(select(profile)));
+        let started = s.flows.flows.start(
+            repo.clone(),
+            job,
+            &note,
+            agent,
+            StartOpts {
+                branch: Some(cut),
+                priority: Some(priority.to_string()),
+                id: Some(id),
+                ..StartOpts::default()
+            },
+        );
+        match started {
+            Ok(flow) => Ok(ChildStart::Flow(Value::Object(flow))),
+            Err(e) => {
+                dropped(&e);
+                let _ =
+                    canopy_core::worktree::remove_run_tree(&repo.path, &dir, Some(&branch), None)
+                        .await;
+                Err(CardStop::Fail(e))
+            }
+        }
+    })
+    .await
+}
+
+/// `resumeCoordChild()`: a card's child that ended on the plan's limit,
+/// carried on (FR-036): a later run on the same branch, its session
+/// resumed, as a new child of the same coordinator. Never where a follow-up
+/// may not go: beside another writer on the branch, on a branch with a
+/// landing entry, or on a PR the PR watch fixes from its comments.
+async fn resume_coord_child(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    child: &Value,
+    priority: &str,
+) -> Result<ChildResume, String> {
+    let rec = child
+        .get("branch")
+        .and_then(|b| str_at(b, "origin"))
+        .and_then(|origin| s.landing.record(origin));
+    let Some(rec) = rec else {
+        return Err("its branch is gone, so the card cannot carry on".into());
+    };
+    let rec_id = str_at(&rec, "id").unwrap_or("").to_string();
+    if crate::branches::branch_busy(s, &rec_id) {
+        return Ok(ChildResume::Busy(canopy_core::landing::BRANCH_BUSY.into()));
+    }
+    let info = s.landing.info();
+    let entry = list_at(&info, "entries")
+        .iter()
+        .find(|e| str_at(e, "id") == Some(rec_id.as_str()));
+    if let Some(held) = canopy_core::landing::entry_refusal(entry) {
+        return Ok(ChildResume::Busy(held));
+    }
+    if s.prs.holds(&rec_id) {
+        return Ok(ChildResume::Busy(canopy_core::landing::PR_HELD.into()));
+    }
+    let started = crate::branches::starting_on(
+        s,
+        &rec_id,
+        crate::branches::start_branch_fix(
+            s,
+            &rec,
+            &after_limit(),
+            "carry on after the limit",
+            true,
+            crate::branches::FixStart {
+                priority: Some(priority.to_string()),
+                parent: Some(coord_id.to_string()),
+            },
+        ),
+    )
+    .await;
+    match started {
+        Ok(run) => Ok(ChildResume::Run(
+            serde_json::to_value(run).unwrap_or(Value::Null),
+        )),
+        Err(StartError::SlotsFull(m)) => Ok(ChildResume::Busy(m)),
+        Err(StartError::CapacityHeld { message, .. }) => Ok(ChildResume::Busy(message)),
+        Err(e) => Err(e.message()),
+    }
+}
+
+/// `branchFacts()`: a branch by its origin as the landing queue and the PR
+/// watch know it: its entry, its PR's address and whether it merged, the
+/// sort's verdict, whether it opens a PR in place of the queue, and the
+/// record's branch state and last run's end while the queue keeps the
+/// record.
+fn branch_facts(s: &AppState, origin: &str) -> Branch {
+    let rec = s.landing.record(origin);
+    let info = s.landing.info();
+    let entries = list_at(&info, "entries").to_vec();
+    let entry = entries
+        .iter()
+        .find(|e| str_at(e, "id") == Some(origin))
+        .cloned();
+    let prs = s.prs.info();
+    let pr = prs.iter().find(|w| str_at(w, "id") == Some(origin));
+    let status = pr
+        .and_then(|p| p.get("state"))
+        .and_then(|st| str_at(st, "status"));
+    let review = rec.as_ref().and_then(|r| r.get("review"));
+    Branch {
+        entries: entry.is_some().then_some(entries),
+        entry,
+        pr_url: pr.and_then(|p| str_at(p, "url")).map(String::from),
+        pr_merged: status == Some("merged"),
+        pr_closed: status == Some("closed"),
+        verdict: review
+            .filter(|v| truthy(Some(v)))
+            .and_then(|v| str_at(v, "verdict"))
+            .map(String::from),
+        open_pr: rec.as_ref().is_some_and(|r| truthy_at(r, "openPr")),
+        branch_state: rec
+            .as_ref()
+            .and_then(|r| str_at(r, "state"))
+            .map(String::from),
+        branch_ended: rec
+            .as_ref()
+            .and_then(|r| r.get("endedAt"))
+            .and_then(Value::as_f64)
+            .map(|at| at as i64),
+        // dropped with its worktree, or landed or merged (which the entry
+        // or the PR says)
+        gone: rec.is_none(),
+        work_landed: false,
+    }
+}
+
+/// `coordWorkflowNames()`: the workflows a coordinator's card in a repo may
+/// name: the bundled and user ones that parse and are listed, and with
+/// `with_repo` the repo's own as well, each marked. The two lists are read
+/// apart, since a repo's own replaces a bundled one of its name in the
+/// merged list, and a coordinator still names the bundled one.
+async fn coord_workflow_names(s: &AppState, repo_id: &str, with_repo: bool) -> Vec<PlanWorkflow> {
+    fn usable(list: &[Value]) -> impl Iterator<Item = &Value> {
+        list.iter()
+            .filter(|e| e.get("ok") == Some(&Value::Bool(true)))
+            .filter_map(|e| e.get("workflow"))
+            .filter(|w| w.get("listed") != Some(&Value::Bool(false)))
+    }
+    let read = |path: Option<String>| {
+        let (bundled, config_dir) = (bundled_dir(), s.config_dir.clone());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                load_workflows(&bundled, &config_dir, path.as_deref())
+            })
+            .await
+            .unwrap_or_default()
+        }
+    };
+    let shared = read(None).await;
+    let mut out: Vec<PlanWorkflow> = usable(&shared)
+        .map(|w| PlanWorkflow {
+            name: str_at(w, "name").unwrap_or("").to_string(),
+            from_repo: false,
+        })
+        .collect();
+    if !with_repo {
+        return out;
+    }
+    let repo = {
+        let tree = s.result.read().await;
+        tree.repos.iter().find(|r| r.id == repo_id).cloned()
+    };
+    let Some(repo) = repo.filter(|r| r.host.is_none() && !truthy(r.forge.as_ref())) else {
+        return out;
+    };
+    let merged = read(Some(repo.path.clone())).await;
+    out.extend(
+        usable(&merged)
+            .filter(|w| str_at(w, "source") == Some("repo"))
+            .map(|w| PlanWorkflow {
+                name: str_at(w, "name").unwrap_or("").to_string(),
+                from_repo: true,
+            }),
+    );
+    out
+}
+
+/* ---------- what the hub asks of the server ---------- */
+
+/// `CoordinatorDeps` over the served state, as index.ts wires them.
+struct ServerCoord {
+    me: Me,
+    repos: Arc<Mutex<Vec<Repo>>>,
+}
+
+impl ServerCoord {
+    fn state(&self) -> Option<Arc<AppState>> {
+        self.me.get().and_then(Weak::upgrade)
+    }
+
+    fn repo(&self, id: &str) -> Option<Repo> {
+        lock(&self.repos).iter().find(|r| r.id == id).cloned()
+    }
+
+    /// `broadcast`: the run's frame and the capacity hub's touch. No hub
+    /// hears it: the cards are the coordinator hub's own.
+    fn tell(&self, s: &AppState, run: Option<Run>) {
+        let Some(run) = run else { return };
+        let _ = s
+            .events
+            .send(json!({ "type": "run", "run": run }).to_string());
+        if let Some(c) = s.capacity.get() {
+            c.touch();
+        }
+    }
+}
+
+const STOPPING: &str = "the server is stopping";
+
+impl CoordDeps for ServerCoord {
+    fn run(&self, id: &str) -> Option<Value> {
+        serde_json::to_value(self.state()?.runs.runner.get(id)?).ok()
+    }
+
+    fn runs(&self) -> Vec<Value> {
+        let Some(s) = self.state() else { return vec![] };
+        s.runs
+            .runner
+            .list()
+            .iter()
+            .filter_map(|r| serde_json::to_value(r).ok())
+            .collect()
+    }
+
+    fn start_child<'a>(
+        &'a self,
+        coord_id: &'a str,
+        task: &'a Value,
+        priority: &'a str,
+    ) -> Fut<'a, Result<ChildStart, String>> {
+        Box::pin(async move {
+            let s = self.state().ok_or(STOPPING)?;
+            start_coord_child(&s, coord_id, task, priority).await
+        })
+    }
+
+    fn resume_child<'a>(
+        &'a self,
+        coord_id: &'a str,
+        task: &'a Value,
+        child: &'a Value,
+        priority: &'a str,
+    ) -> Option<Fut<'a, Result<ChildResume, String>>> {
+        Some(Box::pin(async move {
+            // a tree card's child carries on in its tree, never on a branch
+            if task.get("tree").is_some_and(|t| !t.is_null()) {
+                return Err(not_ported(TREE_PART));
+            }
+            let s = self.state().ok_or(STOPPING)?;
+            resume_coord_child(&s, coord_id, child, priority).await
+        }))
+    }
+
+    fn follows_trees(&self) -> bool {
+        true
+    }
+
+    /// The Bun server follows a card up in its kept tree. No card here
+    /// names one (`card_part`), so this is reached by none.
+    fn follow_tree<'a>(
+        &'a self,
+        _coord_id: &'a str,
+        _task: &'a Value,
+        _note: Option<&'a str>,
+        _priority: &'a str,
+    ) -> Option<Fut<'a, Result<ChildResume, String>>> {
+        Some(Box::pin(async { Err(not_ported(TREE_PART)) }))
+    }
+
+    fn say(&self, run_id: &str, text: &str) -> Result<(), String> {
+        let s = self.state().ok_or(STOPPING)?;
+        s.runs
+            .runner
+            .say(run_id, text, false)
+            .map(|_| ())
+            .map_err(|e| e.message())
+    }
+
+    fn repo_full(&self, repo: &str, need: usize) -> bool {
+        self.state().is_some_and(|s| {
+            crate::branches::branch_slots_taken(&s, repo) + need > BRANCH_RUNS_PER_REPO
+        })
+    }
+
+    fn group(&self, id: &str) -> Option<Value> {
+        self.state()?
+            .groups
+            .info()
+            .into_iter()
+            .find(|g| str_at(g, "id") == Some(id))
+    }
+
+    fn known(&self, repo: &str) -> Option<RepoLocation> {
+        let r = self.repo(repo)?;
+        Some(if r.host.is_some() || truthy(r.forge.as_ref()) {
+            RepoLocation::Remote
+        } else {
+            RepoLocation::Local
+        })
+    }
+
+    fn landing(&self, run: &Value) -> Branch {
+        let origin = run.get("branch").and_then(|b| str_at(b, "origin"));
+        match (self.state(), origin.filter(|o| !o.is_empty())) {
+            (Some(s), Some(origin)) => branch_facts(&s, origin),
+            _ => Branch::default(),
+        }
+    }
+
+    fn branch(&self, origin: &str) -> Option<Branch> {
+        Some(branch_facts(&*self.state()?, origin))
+    }
+
+    fn flow(&self, id: &str) -> Option<Value> {
+        self.state()?.flows.flows.get(id).map(Value::Object)
+    }
+
+    /// kit.json's loadouts. A card that would need them is refused by
+    /// `card_part` before the plan is checked against them, so none is read.
+    fn loadouts(&self) -> LoadoutsInfo {
+        canopy_core::loadout::parse_loadouts(&Value::Null, None)
+    }
+
+    fn workflows<'a>(&'a self, repo: &'a str, with_repo: bool) -> Fut<'a, Vec<PlanWorkflow>> {
+        Box::pin(async move {
+            match self.state() {
+                Some(s) => coord_workflow_names(&s, repo, with_repo).await,
+                None => vec![],
+            }
+        })
+    }
+
+    fn goal_files<'a>(&'a self, coord_id: &'a str) -> Fut<'a, Vec<String>> {
+        Box::pin(async move {
+            match self.state() {
+                Some(s) => goal_folder(&s, coord_id)
+                    .await
+                    .map(|f| f.files)
+                    .unwrap_or_default(),
+                None => vec![],
+            }
+        })
+    }
+
+    /// `isTreeCard`: a repo of the kept worktrees' source.
+    fn tree_card(&self, repo: &str) -> bool {
+        self.repo(repo).is_some_and(|r| {
+            r.source == crate::tree::TREES_SOURCE
+                || r.source.ends_with(&format!(
+                    "{}{}",
+                    canopy_core::backendid::SEP,
+                    crate::tree::TREES_SOURCE
+                ))
+        })
+    }
+
+    fn set_cards(&self, coord_id: &str, tasks: Vec<Value>, next_card: Option<i64>) {
+        if let Some(s) = self.state() {
+            let run = s.runs.runner.set_cards(coord_id, tasks, next_card);
+            self.tell(&s, run);
+        }
+    }
+
+    fn set_held(&self, coord_id: &str, held: bool) {
+        if let Some(s) = self.state() {
+            let run = s.runs.runner.set_held(coord_id, held);
+            self.tell(&s, run);
+        }
+    }
+
+    fn unported(&self, card: &Value) -> Option<String> {
+        let s = self.state()?;
+        let raw = (s.config)().ok()?.raw;
+        let repo = str_at(card, "repo").and_then(|id| self.repo(id));
+        card_part(&s, &raw, repo.as_ref(), card)
+    }
+
+    fn work_note(&self, id: &str, text: &str) {
+        if let Some(s) = self.state() {
+            s.branches.work.note(id, text, "canopy");
+        }
+    }
+
+    fn work_state(&self, id: &str) -> Option<String> {
+        let item = self.state()?.branches.work.get(id)?;
+        str_at(&item, "state").map(String::from)
+    }
+}
+
+/* ---------- routes ---------- */
+
+/// `GET /api/coordinator/workflows`: the workflows a coordinator may name.
+async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+    if method != Method::GET {
+        return crate::routes::not_ported(method, uri).await;
+    }
+    let (bundled, config_dir) = (bundled_dir(), s.config_dir.clone());
+    let entries = tokio::task::spawn_blocking(move || load_workflows(&bundled, &config_dir, None))
+        .await
+        .unwrap_or_default();
+    answer(200, json!(coord_workflows(&entries)))
+}
+
+/// `POST /api/coordinator/new`.
+async fn new_route(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    req: Request,
+) -> Response {
+    if req.method() != Method::POST {
+        return crate::routes::not_ported(req.method().clone(), req.uri().clone()).await;
+    }
+    let who = crate::runs::by_whom(&crate::runs::caller_of(&caller));
+    let (parts, body) = req.into_parts();
+    match new_goal(&s, who, &parts.headers, body).await {
+        Ok(run) => answer(201, serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
+    }
+}
+
+/// `POST /api/coordinator/{plan, tasks, start, hold, followup}`: the hub's.
+async fn hub_route(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    Path(act): Path<String>,
+    req: Request,
+) -> Response {
+    let (method, uri) = (req.method().clone(), req.uri().clone());
+    let known = ["plan", "tasks", "start", "hold", "followup"].contains(&act.as_str());
+    if method != Method::POST || !known {
+        return crate::routes::not_ported(method, uri).await;
+    }
+    let caller = crate::runs::caller_of(&caller);
+    let (parts, body) = req.into_parts();
+    let read = crate::body::body_up_to(&parts.headers, body, MAX_BODY).await;
+    s.coordinator.see_repos(&s).await;
+    match s
+        .coordinator
+        .hub
+        .answer(&act, read.as_deref(), caller.as_ref())
+        .await
+    {
+        Some((status, body)) => answer(status, body),
+        None => crate::routes::not_ported(method, uri).await,
+    }
+}
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/coordinator/workflows", any(workflows_route))
+        .route("/api/coordinator/new", any(new_route))
+        .route("/api/coordinator/{act}", any(hub_route))
+        .route("/api/coordinator/{act}/", any(hub_route))
+}
+
+/// `POST /api/repos/run` with `coordinate`: a coordinator at a repo.
+pub async fn start_route(
+    s: &Arc<AppState>,
+    repo: Repo,
+    goal: &str,
+    client: Option<&Value>,
+    who: String,
+) -> Response {
+    match start_coordinator(s, repo, goal, client, who, GoalStart::default()).await {
+        Ok(run) => answer(201, serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
+    }
+}
