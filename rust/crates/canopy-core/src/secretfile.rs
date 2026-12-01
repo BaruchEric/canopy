@@ -46,6 +46,14 @@ pub static ALLOW: LazyLock<Regex> = LazyLock::new(|| {
         "^(sink:[a-z][a-z0-9-]{{0,62}}|mcp:{MCP_SERVER_SRC}#{HASH_SRC})$"
     ))
 });
+static MCP_ALLOW: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!("^mcp:({MCP_SERVER_SRC})#({HASH_SRC})$")));
+/// a kit MCP server that may hold secrets: its sink ids must pass SINK_ID
+pub const MCP_SERVER_STRICT_SRC: &str = "[a-z][a-z0-9-]{0,31}";
+pub static MCP_SERVER: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!("^{MCP_SERVER_STRICT_SRC}$")));
+/// an http header a secret can fill; also a one-segment JSON_PATH
+pub static HEADER_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z][A-Za-z0-9-]{0,63}$"));
 /// an X25519 recipient; a post-quantum one is longer and not taken yet
 pub static AGE_RECIPIENT: LazyLock<Regex> = LazyLock::new(|| re(r"^age1[02-9ac-hj-np-z]{58}$"));
 static STAMP: LazyLock<Regex> =
@@ -587,6 +595,38 @@ pub fn file_problems(f: &SecretFile) -> Vec<String> {
         }
     }
     out
+}
+
+/// `mcpSinkId()`: the sink that carries one MCP server's env, or its headers, on one machine.
+pub fn mcp_sink_id(server: &str, machine: &str, headers: bool) -> String {
+    if headers {
+        format!("mcp-{server}-{machine}-headers")
+    } else {
+        format!("mcp-{server}-{machine}")
+    }
+}
+
+/// `mcpEnvPath()`: where that sink lives under a machine's home.
+pub fn mcp_env_path(home: &str, server: &str, headers: bool) -> String {
+    let base = home.trim_end_matches('/');
+    let ext = if headers { ".headers.json" } else { ".env" };
+    format!("{base}/.claude/mcp-env/{server}{ext}")
+}
+
+/// Parsed `mcp:<server>#<hash>` allowlist entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpAllow {
+    pub server: String,
+    pub hash: String,
+}
+
+/// `parseMcpAllow()`.
+pub fn parse_mcp_allow(entry: &str) -> Option<McpAllow> {
+    let caps = MCP_ALLOW.captures(entry)?;
+    Some(McpAllow {
+        server: caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string(),
+        hash: caps.get(2).map(|m| m.as_str()).unwrap_or("").to_string(),
+    })
 }
 
 /// Put a machine's recipient into the keys, where it was or at the end, as

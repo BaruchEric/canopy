@@ -83,7 +83,7 @@ pub fn harness(h: &str) -> Option<&'static HarnessInfo> {
 
 static MODEL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$").unwrap());
-static PROVIDER_RE: LazyLock<Regex> =
+pub static PROVIDER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$").unwrap());
 
 /// Whether `h` takes this model: "default" always, a listed one, or for an
