@@ -510,7 +510,10 @@ if round_ == "one":
     snap("held", g)
     step("capacity-held", "GET", "/api/capacity", pick=lambda c: c.get("held"))
     step("resume", "POST", "/api/coordinator/hold", {"run": g, "held": False})
-    wait("t1 landed", lambda: cards(g)["t1"]["state"] == "done" and cards(g)["t1"].get("outcome") == "landed")
+    # the card can read landed a moment before the landing queue lets its
+    # branch go, so the queue is waited on too
+    wait("t1 landed", lambda: cards(g)["t1"]["state"] == "done" and cards(g)["t1"].get("outcome") == "landed"
+         and not get("/api/landing").get("runs"))
     quiet(g)
     snap("docs-landed", g)
     step("start-started", "POST", "/api/coordinator/start", {"run": g, "ids": ["t1"]})
