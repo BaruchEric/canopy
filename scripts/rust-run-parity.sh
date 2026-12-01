@@ -1096,7 +1096,7 @@ for side in bun rs; do
       elif [ -f "$dir/wire.jsonl" ]; then echo "(wire not settled)"; grep -v '^{"canopy":"tick"' "$dir/wire.jsonl" || true
       else echo "(no wire)"; fi
       echo "== modes $n"
-      stat -c '%a %n' "$dir" "$dir"/* 2>/dev/null | sed "s#$dir#.#" || true
+      { stat -c '%a %n' "$dir" "$dir"/* 2>/dev/null || stat -f '%Lp %N' "$dir" "$dir"/* 2>/dev/null; } | sed "s#$dir#.#" || true
     } >>"$S/$side.runlog.raw"
   done <"$S/$side/ids"
   mask $side "$S/$side.runlog.raw" >"$S/$side.runlog"

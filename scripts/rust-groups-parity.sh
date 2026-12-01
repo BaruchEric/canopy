@@ -121,7 +121,11 @@ S, t0, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 raw = open(sys.argv[4], encoding="utf-8", errors="replace").read()
 
 # Replace dynamic ids in order of first appearance (groups, work items, runs, commits)
-def mask_text(text):
+def mask_w(text):
+    seen = {}
+    return re.sub(r"w-[a-z2-7]{8}", lambda m: seen.setdefault(m.group(0), f"w-<w{len(seen)+1}>"), text)
+
+def mask_text(text, work=True):
     text = text.replace(S, "<S>")
     text = text.replace("/root-bun/", "/root/").replace("/root-rs/", "/root/")
     text = text.replace("/config-bun/", "/config/").replace("/config-rs/", "/config/")
@@ -142,7 +146,8 @@ def mask_text(text):
         return seen_sha.setdefault(v, f"<sha{len(seen_sha)+1}>")
 
     text = re.sub(r"g-[0-9a-f]{8}", rep_g, text)
-    text = re.sub(r"w-[a-z2-7]{8}", rep_w, text)
+    if work:
+        text = re.sub(r"w-[a-z2-7]{8}", rep_w, text)
     # 8-hex run/origin ids in JSON fields or branch paths
     text = re.sub(r'"(?:id|run|origin|runId|winner|entry)":"([0-9a-f]{8})"', rep_r, text)
     text = re.sub(r'"([0-9a-f]{8})":\{', rep_r, text)
@@ -160,8 +165,11 @@ def mask_text(text):
     return text
 
 if mode == "json":
-    masked = mask_text(raw)
-    obj = json.loads(masked)
+    # work ids are named once the keys are sorted, since each member's score
+    # is added as its run starts and the raw order of the scores map is a
+    # race; then sorted again, so a map keyed by a branch sorts by its name
+    obj = json.loads(mask_text(raw, work=False))
+    obj = json.loads(mask_w(json.dumps(obj, sort_keys=True)))
     out = json.dumps(obj, sort_keys=True, indent=2) + "\n"
     sys.stdout.write(out.replace("1111111111111", "<ms>"))
 else:

@@ -1083,7 +1083,8 @@ JSON
 printf '{"canopy":"start","at":%s,"run":"k3cccccc","repo":"gone/old","action":"propose","harness":"codex","argv":[]}\n' \
   "$t2" >"$runs/k3cccccc/wire.jsonl"
 for id in k1aaaaaa k2bbbbbb k3cccccc; do gzip -n "$runs/$id/wire.jsonl"; done
-touch -d "@$((t2 / 1000 + 43200))" "$runs/k3cccccc/wire.jsonl.gz"
+# touch -d @seconds is GNU only; BSD touch on a Mac refuses it
+python3 -c 'import os, sys; t = int(sys.argv[1]); os.utime(sys.argv[2], (t, t))' "$((t2 / 1000 + 43200))" "$runs/k3cccccc/wire.jsonl.gz"
 hcheck run-kept run
 hcheck run-kept-slash run --backend "$CANOPY_API/"
 hcheck run-show run show k1aaaaaa
@@ -1613,9 +1614,18 @@ printf '{\n  "name": "acme",\n  "root": "/srv/acme",\n  "port": %s,\n  "host": "
 printf '{\n  "name": "rio",\n  "root": "/srv/rio",\n  "port": %s,\n  "host": "compose",\n  "url": "https://mini.example.ts.net:7881",\n  "created": 1\n}\n' "$port" >"$th/.local/share/canopy-tenants/rio/tenant.json"
 printf '{\n  "name": "gone",\n  "root": "/srv/gone",\n  "port": 7882,\n  "host": "compose",\n  "url": "http://127.0.0.1:1",\n  "created": 1\n}\n' >"$th/.local/share/canopy-tenants/gone/tenant.json"
 printf '{' >"$scratch/config/tenants/junk/tenant.json"
-if [ ! -e "$scratch/config/config.json" ]; then
-  printf '{"backends": [{"name": "mac", "tailnet": "http://mac.example:7850"}]}\n' >"$scratch/config/config.json"
-fi
+# tenant-add-taken must stop at the name: on a Mac a tenant add that gets
+# past it loads a launchd job. Earlier steps may have written config.json,
+# so "mac" goes into whatever backends it already has.
+python3 - "$scratch/config/config.json" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+cfg = json.load(open(p)) if os.path.exists(p) else {}
+backends = cfg.setdefault("backends", [])
+if not any(b.get("name") == "mac" for b in backends):
+    backends.append({"name": "mac", "tailnet": "http://mac.example:7850"})
+    open(p, "w").write(json.dumps(cfg) + "\n")
+PY
 (
   export HOME="$th"
   hcheck tenant tenant
@@ -1630,6 +1640,15 @@ fi
   hcheck tenant-add-taken tenant add mac --root "$scratch/troot"
   hcheck tenant-add-folder tenant add newt --root "$scratch/no-such-folder"
   hcheck tenant-add-port tenant add newt --root "$scratch/troot" --port 7000
+  # every add above must stop at a refusal: one that made a tenant has a
+  # launchd job running on a Mac, so stop it and fail
+  for d in "$scratch/config/tenants"/*/; do
+    made=$(basename "$d")
+    case $made in acme | junk | empty) continue ;; esac
+    launchctl bootout "gui/$(id -u)/canopy.tenant.$made" 2>/dev/null || true
+    echo "tenant add $made was not refused and made a tenant; stopped it" >&2
+    exit 1
+  done
   hcheck tenant-up-usage tenant up
   hcheck tenant-up-none tenant up nosuch
   hcheck tenant-remove-usage tenant remove a b
@@ -2014,7 +2033,11 @@ same recover-wrapped "$scratch/ts.recover-wrapped-shape" "$scratch/rs.recover-wr
 # files are compared.
 fakebin=$scratch/fake-openers
 mkdir -p "$fakebin"
-for b in kitty code xdg-open; do
+# on a Mac the openers are open, osascript and kitty.app's kitten, and the
+# simulators come from xcrun: each real one opens windows or boots a device
+stand_ins=(kitty code xdg-open)
+[ "$(uname -s)" = Darwin ] && stand_ins+=(open osascript kitten)
+for b in "${stand_ins[@]}"; do
   cat >"$fakebin/$b" <<'EOF'
 #!/bin/sh
 # a stand-in desktop opener: it logs its words and opens nothing
@@ -2030,8 +2053,14 @@ fi
 EOF
   chmod +x "$fakebin/$b"
 done
+# no simulator or emulator lists here: each answers as a machine without one
+for b in xcrun adb emulator; do
+  printf '#!/bin/sh\necho "%s: not on this scratch PATH" >&2\nexit 1\n' "$b" >"$fakebin/$b"
+  chmod +x "$fakebin/$b"
+done
+stand_ins+=(xcrun adb emulator)
 hpath="$fakebin:$(dirname "$bun"):/usr/local/bin:/usr/bin:/bin"
-for b in kitty code xdg-open; do
+for b in "${stand_ins[@]}"; do
   if [ "$(env PATH="$hpath" sh -c "command -v $b")" != "$fakebin/$b" ]; then
     echo "differs (helper-loop): $b on the scratch PATH is not the stand-in" >&2
     exit 1

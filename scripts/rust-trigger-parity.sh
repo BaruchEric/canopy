@@ -237,7 +237,7 @@ step() {
     {
       # the last status line: a large body is sent after a 100 Continue
       grep '^HTTP/' "$S/$side.$name.head" | tail -1 | awk '{print "status", $2}'
-      grep -i '^\(content-type\|cache-control\|location\):' "$S/$side.$name.head" | tr -d '\r' | sed 's/^\([^:]*\)/\L\1/' | sort
+      grep -i '^\(content-type\|cache-control\|location\):' "$S/$side.$name.head" | tr -d '\r' | awk '{ i = index($0, ":"); print tolower(substr($0, 1, i)) substr($0, i + 1) }' | sort
       echo
       cat "$S/$side.$name.body"
       echo
