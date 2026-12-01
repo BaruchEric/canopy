@@ -23,9 +23,11 @@
 //!   a kept tree's card, a project card, a loadout other than `none`, and
 //!   what a branch start refuses here (remembered rules, kit.json where the
 //!   card does not say `none`, the warm pool, a gates file that is not
-//!   JSON), a group where the group hub is unsure, and a workflow where the
-//!   gateway's evaluator is set. `start_child` asks again, and a card whose
-//!   part went missing since fails with the same words.
+//!   JSON), and a group where the group hub is unsure. `start_child` asks
+//!   again, and a card whose part went missing since fails with the same
+//!   words. So does a card whose workflow needs a part the flows do not
+//!   have (`flows.rs`'s `missing_part`). A verdict or judge gate in a
+//!   card's flow asks the gateway (`jev.rs`) as any flow's does.
 //! - `POST /api/repos/run` with `coordinate` (`runs.rs`) starts through
 //!   `start_coordinator`.
 //! - Any other method on these paths is 501, as an unknown route is.
@@ -964,9 +966,6 @@ pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -
     let times = card.get("times").and_then(Value::as_f64).unwrap_or(1.0);
     if times > 1.0 && s.groups.unsure() {
         return Some("a group record serde cannot hold".into());
-    }
-    if card.get("workflow").is_some_and(|w| truthy(Some(w))) && s.gates.evaluator {
-        return Some("the gateway's evaluator and judge".into());
     }
     None
 }
