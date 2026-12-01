@@ -24,9 +24,9 @@
 //! for the outcome, the tree's fingerprint before and after each run and a
 //! branch's state are read here; a done flow on a branch hands its last
 //! step's run to the landing queue (`LandingHub::hand_over`). A step's run
-//! carries the flow's starter (`who`). There is no evaluator and no judge:
-//! Jev is not in the port, so with a gateway key set a start whose
-//! workflow has a verdict or judge gate answers 501. Left out of a change,
+//! carries the flow's starter (`who`). The evaluator and the judge are
+//! the server's gateway (`jev.rs`) where a gateway key is set and none
+//! where it is not, as index.ts hands them out. Left out of a change,
 //! since none of them runs here: the groups' recheck, tailchan's card, the
 //! incubator, the coordinator, and a card flow's files.
 //!
@@ -52,9 +52,12 @@
 //!   the repo's committed modes, after the Bun server's refusals. A step
 //!   runs on the harness its route names: Claude Code, codex or
 //!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
-//!   canopy-server does not have: a keeper-owned seed's pick check, a verdict or judge gate with a gateway key
-//!   set, or a modes file that is not JSON (JavaScriptCore's words are not
-//!   copied).
+//!   canopy-server does not have: a keeper-owned seed's pick check, a
+//!   judge step on a seed that reads `.canopy/answers.md` with a gateway
+//!   key set (the Bun server hands the judge the incubator's stored
+//!   answers in place of the file, and the incubator's store is not kept
+//!   here), or a modes file that is not JSON (JavaScriptCore's words are
+//!   not copied).
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
 //!   graph under its committed modes, 501 for a modes file that is not
 //!   JSON.
@@ -295,6 +298,8 @@ pub struct FlowsSetup {
     pub hooks: Arc<crate::branches::HookQueue>,
     /// the branch starts (`branches::ServerStarts`)
     pub branches: Arc<dyn BranchStarts>,
+    /// Jev where a gateway key is set: the verdict and judge gates' answers
+    pub jev: Option<Arc<crate::jev::Gateway>>,
 }
 
 fn words() -> FlowWords {
@@ -433,8 +438,8 @@ impl FlowsHub {
                 let path = repo.path.clone();
                 Some(Box::pin(async move { Ok(gate_tools(&path).await) }))
             })),
-            evaluator: None,
-            judge: None,
+            evaluator: s.jev.as_ref().map(|jev| jev.verdict_hook()),
+            judge: s.jev.as_ref().map(|jev| jev.judge_hook()),
             evidence: Some(Box::new(|repo, paths| {
                 let (path, paths) = (repo.path.clone(), paths.to_vec());
                 Box::pin(async move { canopy_core::evidence::read_evidence(&path, &paths).await })
@@ -807,14 +812,22 @@ async fn missing_part(s: &AppState, wf: &Value, paths: &[String]) -> Option<Stri
             return Some(PICK_KEEPER.into());
         }
     }
-    let gated = steps(wf).iter().any(|st| {
-        matches!(
-            st.get("gate").and_then(Value::as_str),
-            Some("verdict" | "judge")
-        )
+    // index.ts's evidence hook: a seed's answers.md is canopy's record,
+    // built at the gate from the incubator's own store, which only the
+    // keeper holds. Without a gateway the gate parks before it reads.
+    let stored_answers = steps(wf).iter().any(|st| {
+        st.get("gate").and_then(Value::as_str) == Some("judge")
+            && canopy_core::js::list_at(st, "evidence")
+                .iter()
+                .any(|p| p.as_str() == Some(canopy_core::sprout::ANSWERS_FILE))
     });
-    if gated && s.gates.evaluator {
-        return Some("the gateway's evaluator and judge".into());
+    let seed = || {
+        paths
+            .iter()
+            .any(|p| canopy_core::scan::is_seed_path(&s.root, p))
+    };
+    if stored_answers && s.jev.is_some() && seed() {
+        return Some("a seed's stored answers as a judge's evidence".into());
     }
     None
 }

@@ -124,13 +124,10 @@ async fn none() -> Json<Value> {
     Json(json!([]))
 }
 
-/// `flows.hasEvaluator`: false without a gateway key. With one the Bun
-/// server's flows can ask the evaluator, and this port runs no flows yet.
-async fn verdict(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if s.gates.evaluator {
-        return not_ported(method, uri).await;
-    }
-    Json(json!({ "ready": false })).into_response()
+/// `flows.hasEvaluator`: whether the flows have a gateway to ask, which
+/// is whether a gateway key was set when the server started (`jev.rs`).
+async fn verdict(State(s): State<Arc<AppState>>) -> Response {
+    Json(json!({ "ready": s.flows.flows.has_evaluator() })).into_response()
 }
 
 /// The agents' pulses read the broker's cards; without a broker there are
