@@ -65,6 +65,8 @@ mod branches;
 mod collisions;
 mod work;
 
+mod coordinator;
+
 use app::{AppState, Setup, about, read_config, rescan_every};
 use canopy_core::pathx::resolve;
 use canopy_core::version::canopy_dir;
