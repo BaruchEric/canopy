@@ -5,18 +5,28 @@
 //! broadcasts `{ type: "stages", stages }` on SSE when state changes, routes
 //! seed git calls through `seed_git_through` and seed busy checks through
 //! `set_seed_busy`, and runs stage step checks through `run_check_stage` +
-//! `hold_quiet`.
+//! `hold_quiet`. The watch pumps the incubator's queue (`keeper.rs`) as the
+//! Bun server's does: when the runner comes back or goes away, when a hello
+//! resumes a parked flow or the fence flips, and after the stage routing is
+//! read again. The `stages` frame carries the reason queued sprouts wait.
 
 use canopy_core::check::run_check_stage;
-use canopy_core::exec::{AbortSignal, set_seed_git};
+use canopy_core::exec::AbortSignal;
+#[cfg(not(test))]
+use canopy_core::exec::set_seed_git;
 use canopy_core::flow::CheckResult;
 use canopy_core::health::ProbeResult;
 use canopy_core::pathx::join;
 use canopy_core::runner::{QUIET_WAIT, StageExec};
 use canopy_core::scan::{SEEDS_DIR, is_seed_path};
-use canopy_core::seedgit::{
-    SeedStages, seed_busy_for, seed_roots_now, set_seed_busy, set_seed_roots,
-};
+use canopy_core::seedgit::{SeedStages, seed_busy_for, seed_roots_now};
+#[cfg(not(test))]
+use canopy_core::seedgit::{set_seed_busy, set_seed_roots};
+// One test process holds many servers at once, so a test's server adds its
+// seeds dir and its hooks to the others' where a real server sets its own
+// (`keeper_testkit.rs`).
+#[cfg(test)]
+use crate::keeper::testkit::{set_seed_busy, set_seed_git, set_seed_roots};
 use canopy_core::sprout::STAGE_WORKFLOWS;
 use canopy_core::stageclient::{
     FenceNow, QuietHold, StageClient, WatchStop, hold_quiet, seed_git_through,
@@ -64,16 +74,33 @@ pub struct StageRuntime {
     watch_stop: Mutex<Option<WatchStop>>,
     /// Grace timer task handle.
     grace_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Seeds whose status read was put off and is asked again, by repo id.
+    held: Mutex<std::collections::HashSet<String>>,
+}
+
+/// How often a status read put off by a held seed asks again (`SEED_RETRY`
+/// in `src/server/index.ts`).
+pub const SEED_RETRY_MS: u64 = 1_000;
+
+/// `busySeed` in `src/server/index.ts`: a seed canopy runs no git in for
+/// now (`seedgit.rs`).
+pub fn busy_seed(repo: &canopy_core::types::Repo) -> bool {
+    repo.host.as_deref().is_none_or(str::is_empty)
+        && repo.forge.as_ref().is_none_or(Value::is_null)
+        && canopy_core::seedgit::seed_busy(&repo.path)
 }
 
 impl StageRuntime {
     /// Reads `CANOPY_STAGE_SOCKET` and `CANOPY_INCUBATOR_UNISOLATED` from the
     /// process environment, matching `src/server/index.ts`.
     pub fn from_env() -> Arc<Self> {
-        let socket = std::env::var("CANOPY_STAGE_SOCKET")
-            .ok()
-            .filter(|v| !v.is_empty());
-        let unisolated = std::env::var("CANOPY_INCUBATOR_UNISOLATED").as_deref() == Ok("1");
+        #[cfg(not(test))]
+        let var = |name: &str| std::env::var(name);
+        // a test's own settings stand over the machine's (`keeper_testkit.rs`)
+        #[cfg(test)]
+        let var = crate::keeper::testkit::env_var;
+        let socket = var("CANOPY_STAGE_SOCKET").ok().filter(|v| !v.is_empty());
+        let unisolated = var("CANOPY_INCUBATOR_UNISOLATED").as_deref() == Ok("1");
         Self::new(socket, unisolated)
     }
 
@@ -89,11 +116,68 @@ impl StageRuntime {
             told_stages: Mutex::new(None),
             watch_stop: Mutex::new(None),
             grace_task: Mutex::new(None),
+            held: Mutex::new(std::collections::HashSet::new()),
         })
     }
 
     pub fn has_runner(&self) -> bool {
         self.client.is_some()
+    }
+
+    /// `scheduleRefresh(state, id, SEED_RETRY)` for a seed held now: a busy
+    /// seed, or one whose stage runner could not read it. Its card keeps
+    /// its last status and is read again in a second, and each read that
+    /// is held still asks again from inside. One wait a seed, as the Bun
+    /// server keeps one timer a repo.
+    pub fn read_later(self: &Arc<Self>, state: &AppState, id: &str) {
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(server) = state.me.get().cloned() else {
+            return;
+        };
+        let waits = self
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string());
+        if !waits {
+            return;
+        }
+        let (me, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(SEED_RETRY_MS)).await;
+            me.held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            if let Some(s) = server.upgrade() {
+                let _ = crate::runs::fresh_status(&s, &id).await;
+            }
+        });
+    }
+
+    /// `scanOne`'s fold of a scan in `src/server/index.ts`: a seed whose
+    /// read the scan was refused keeps its card's last status and error,
+    /// and is read again later. By the refusal, not by the seed being busy
+    /// now: it may have gone quiet between the read and here.
+    pub fn keep_held(
+        self: &Arc<Self>,
+        state: &AppState,
+        last: &canopy_core::types::ScanResult,
+        mut fresh: canopy_core::types::ScanResult,
+    ) -> canopy_core::types::ScanResult {
+        for r in fresh.repos.iter_mut() {
+            if !canopy_core::seedgit::seed_held(r.error.as_deref()) {
+                continue;
+            }
+            self.read_later(state, &r.id);
+            if let Some(was) = last.repos.iter().find(|p| p.id == r.id) {
+                r.status = was.status.clone();
+                r.error = was.error.clone();
+            }
+        }
+        fresh
     }
 
     #[cfg(test)]
@@ -248,7 +332,7 @@ impl StageRuntime {
 
     /// Broadcasts `{ type: "stages", stages }` when what `stages_now` says changed.
     pub fn tell_stages(&self, state: &AppState, not_keeping: Option<String>) {
-        let now = self.stages_now(not_keeping, None);
+        let now = self.stages_now(not_keeping, state.inc_keeper.inc.waiting());
         let said = canopy_core::jsjson::stringify_compact(&now);
         let mut prev = self.told_stages.lock().unwrap_or_else(|e| e.into_inner());
         if prev.as_deref() == Some(said.as_str()) {
@@ -337,6 +421,8 @@ impl StageRuntime {
                 return;
             };
             let rt = rt_up.clone();
+            // the queue first, so the frame says what it waits for now
+            s.inc_keeper.inc.pump();
             tokio::spawn(async move {
                 let why = s.incubator.read().await.why();
                 rt.tell_stages(&s, why);
@@ -359,6 +445,7 @@ impl StageRuntime {
                 );
             }
             let rt = rt_down.clone();
+            s.inc_keeper.inc.pump();
             tokio::spawn(async move {
                 let why = s.incubator.read().await.why();
                 rt.tell_stages(&s, why);
@@ -366,6 +453,8 @@ impl StageRuntime {
         });
 
         let weak_ans = Arc::downgrade(&state);
+        // whether the last good hello said fenced: a flip pumps the queue
+        let was_fenced = AtomicBool::new(self.unfenced_why().is_none());
         let rt_ans = self.clone();
         let client_ans = client.clone();
         let on_answer: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -387,8 +476,17 @@ impl StageRuntime {
                     Self::login_probe_result(&client_ans, STAGES_LOGIN),
                 );
             }
-            if unfenced.is_none() {
-                let _ = s.flows.flows.resume_stage_parks();
+            // Parks resume only on a hello that says fenced; the resumed
+            // flows take their slots back before the queue is pumped, which
+            // a flip of the fence does too.
+            let fenced = unfenced.is_none();
+            let resumed = if fenced {
+                s.flows.flows.resume_stage_parks()
+            } else {
+                0
+            };
+            if resumed > 0 || fenced != was_fenced.swap(fenced, Ordering::SeqCst) {
+                s.inc_keeper.inc.pump();
             }
             let rt = rt_ans.clone();
             tokio::spawn(async move {
@@ -400,6 +498,8 @@ impl StageRuntime {
                     }
                 })
                 .await;
+                // routing and workflow files can change which stages may start
+                s.inc_keeper.inc.pump();
                 let why = s.incubator.read().await.why();
                 rt.tell_stages(&s, why);
             });
@@ -666,3 +766,7 @@ mod tests {
         h2.abort();
     }
 }
+
+#[cfg(test)]
+#[path = "stages_server_tests.rs"]
+mod server_tests;

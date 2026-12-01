@@ -743,7 +743,7 @@ async fn a_trigger_events_resume_picks_its_stopped_branch_flow_up() {
 }
 
 #[tokio::test]
-async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
+async fn a_pick_check_runs_in_the_keeper_s_own_seed_as_in_any_repo() {
     let scratch = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(scratch.path()).unwrap();
     let root = base.join("root").to_str().unwrap().to_owned();
@@ -774,31 +774,26 @@ async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
     )
     .unwrap();
     let s = serve_on(&root, &cfg, Play::Ends).await;
-    let (code, body) = call(
-        &s.addr,
-        "POST",
-        "/api/repos/flow?id=_incubator%2Fowned",
-        r#"{"workflow":"pick"}"#,
-    )
-    .await;
-    assert_eq!(code, 501, "{body}");
-    assert!(body["error"].as_str().unwrap().contains(PICK_KEEPER));
-    let (code, body) = call(
-        &s.addr,
-        "POST",
-        "/api/repos/flow?id=other",
-        r#"{"workflow":"pick"}"#,
-    )
-    .await;
-    assert_eq!(code, 201, "{body}");
-    let id = body["id"].as_str().unwrap();
-    until("missing pick reported by the check", async || {
-        s.state.flows.flows.get(id).is_some_and(|f| {
-            f["steps"][0]["check"]["exit"] == 1
-                && f["steps"][0]["check"]["output"]
-                    == ".canopy/pick.json is missing: research ends by writing it"
+    // the server that keeps the incubator asks it about a pick once the
+    // files pass, so the seed it keeps is no reason to refuse the flow
+    for repo in ["_incubator%2Fowned", "other"] {
+        let (code, body) = call(
+            &s.addr,
+            "POST",
+            &format!("/api/repos/flow?id={repo}"),
+            r#"{"workflow":"pick"}"#,
+        )
+        .await;
+        assert_eq!(code, 201, "{repo}: {body}");
+        let id = body["id"].as_str().unwrap();
+        until("missing pick reported by the check", async || {
+            s.state.flows.flows.get(id).is_some_and(|f| {
+                f["steps"][0]["check"]["exit"] == 1
+                    && f["steps"][0]["check"]["output"]
+                        == ".canopy/pick.json is missing: research ends by writing it"
+            })
         })
-    })
-    .await;
-    s.state.flows.detach().await;
+        .await;
+    }
+    s.state.stop().await;
 }

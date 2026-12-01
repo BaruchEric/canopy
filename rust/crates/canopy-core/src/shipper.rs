@@ -517,8 +517,10 @@ impl Shipper {
             })
             .await?;
             if (300..400).contains(&res.status) {
+                // an empty location is none, as `loc ? ... : null` reads it
                 let next = res
                     .header("location")
+                    .filter(|loc| !loc.is_empty())
                     .and_then(|loc| Url::parse(&at).ok()?.join(loc).ok());
                 let same_host = next
                     .as_ref()

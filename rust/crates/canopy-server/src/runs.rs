@@ -273,7 +273,19 @@ pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::ty
         let result = s.result.read().await;
         result.repos.iter().find(|r| r.id == repo_id).cloned()
     }?;
+    // a busy seed keeps its last status and is read once it is quiet: the
+    // caller judges on no status, never on a reading from before the run
+    if crate::stages::busy_seed(&repo) {
+        s.stages.read_later(s, repo_id);
+        return None;
+    }
     let fresh = canopy_core::scan::refresh_repo(&repo, None).await;
+    // the read itself was refused: the seed went busy meanwhile, or its
+    // stage runner could not read it
+    if canopy_core::seedgit::seed_held(fresh.error.as_deref()) {
+        s.stages.read_later(s, repo_id);
+        return None;
+    }
     let next = {
         let mut result = s.result.write().await;
         let i = result.repos.iter().position(|r| r.id == repo_id)?;
@@ -1068,8 +1080,16 @@ async fn answer(
     if matches!(answer, RunAnswer::Allow { remember: Some(_) }) {
         return not_ported(method, uri).await;
     }
+    // the questions as they were asked, before the answer settles them
+    let asked = crate::keeper::asked_now(runner, id, prompt, &answer);
     match runner.answer(id, prompt, answer) {
-        Ok(run) => ok(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Ok(run) => {
+            // an answer inside an incubator stage is one of the sprout's inputs
+            if let Some((questions, answers)) = asked {
+                s.inc_keeper.inc.run_answered(id, &questions, &answers);
+            }
+            ok(serde_json::to_value(run).unwrap_or(Value::Null))
+        }
         Err(AnswerError::NotWaiting) => refuse(409, canopy_core::driver::NOT_WAITING),
         Err(AnswerError::Misfit(m)) => refuse(500, m),
     }
