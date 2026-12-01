@@ -1,10 +1,13 @@
-//! The shells behind the page's terminals, on tmux (the shell half of
-//! src/server/index.ts and src/core/tmux.ts's calls). Every shell is a
-//! session on canopy's own tmux server, `<config>/tmux.sock`, so it
-//! outlives the socket and the server; every socket on it runs a tmux
-//! client of its own on a pty (`pty.rs`). The session carries the repo,
-//! place, path, handle and label as options, so the list is enough to
-//! rebuild what the page reads after a restart.
+//! The shells behind the page's terminals (the shell half of
+//! src/server/index.ts and src/core/tmux.ts's calls). Where tmux runs,
+//! every shell is a session on canopy's own tmux server,
+//! `<config>/tmux.sock`, so it outlives the socket and the server; every
+//! socket on it runs a tmux client of its own on a pty (`pty.rs`). The
+//! session carries the repo, place, path, handle and label as options, so
+//! the list is enough to rebuild what the page reads after a restart. With
+//! no tmux on the machine, or `CANOPY_TMUX=0`, a shell is one process on a
+//! plain pty that every socket on it shares (`terms/plain.rs`), and it ends
+//! with the server.
 //!
 //! Which way each route goes:
 //! - `GET /api/term` (the websocket): the same query, frames and close
@@ -16,19 +19,25 @@
 //!   environment: `CANOPY_TERM`, `CANOPY_BACKEND`, `CANOPY_REPO`,
 //!   `CANOPY_API` (once the server listens), a shell token minted for the
 //!   caller's person, `TZ`, and `TAILCHAN_AS` while a broker is set.
-//!   What this port does not do yet answers 501 before the upgrade or 1011
-//!   after it, never a shell that differs from the Bun server's: a plain
-//!   pty (no tmux, or `CANOPY_TMUX=0`), a shell in a kept worktree
+//!   `start=agent` types the shell route's agent into a shell the socket
+//!   starts, a launch pick (`profile=`, `harness=`) over the route and
+//!   `prompt=` as its first message; a harness this backend lacks, or a
+//!   seed, closes 1011 with the reason before any shell starts.
+//!   What this port does not do yet answers 501 before the upgrade, never
+//!   a shell that differs from the Bun server's: a shell in a kept worktree
 //!   (`tree=`, or a card of the trees source, whose environment names the
-//!   tree), the ranger's session, and a start that types an agent in
-//!   (`start=agent`; a join onto a held shell still goes ahead).
+//!   tree), and a join onto the ranger's session while the ranger is on
+//!   where tmux runs (its hub holds that session, and is not ported). The
+//!   ranger's name without `attach=1` is refused 400, and with the ranger
+//!   off a join closes 4404, as nothing holds a session under it.
 //! - `GET /api/terms`: tmux's sessions, the map brought in line with them
 //!   first, as `listTerms` does. `GET /api/terms/kept`: the records on disk
 //!   minus the expired ones and the live sessions; the expired ones stay
 //!   on disk here, where the Bun server deletes them.
-//! - `DELETE /api/terms`: ends a shell, refused while an agent runs in it
-//!   unless `force=1`, as the Bun server does. A session on the tmux server
-//!   that is neither a shell nor a task (the ranger's) answers 501.
+//! - `DELETE /api/terms`: ends a shell (`endTerm`), refused while an agent
+//!   runs in it unless `force=1`, as the Bun server does. A task's session
+//!   and the ranger's name are refused 400 in the Bun server's words; any
+//!   other session the tmux server holds under the name is killed.
 //! - `GET /api/terms/text`, `/screen`, `/watched`, `/agent` and `POST
 //!   /api/terms/label`, `/place`, `/keys`: thin over tmux, as the Bun
 //!   server's.
@@ -42,8 +51,11 @@
 //! Health's tmux check reads the tmux server and the shells held here
 //! through `tmux_base` and `held` (`AppState::shells`).
 //!
-//! Left out: the keep pass that snapshots shells, the sweep's end, the
-//! activity line "opened a shell", and moves. The tmux client's
+//! A shell a socket starts leaves the activity line "opened a shell"
+//! (`People::note`).
+//!
+//! Left out: the keep pass that snapshots shells, the sweep's end, and
+//! moves. The tmux client's
 //! environment also goes without `TMUX` and `TMUX_PANE`, where the Bun
 //! server passes its own on: a server started inside a tmux pane would
 //! otherwise find every attach refused as nested.
@@ -51,6 +63,7 @@
 use axum::Json;
 use axum::Router;
 mod images;
+mod plain;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, State};
@@ -61,10 +74,15 @@ use canopy_auth::{AuthPeople, CallerBook, MintOpts, rights::CallerKind};
 use canopy_core::backends::{config_self, self_name};
 use canopy_core::exec::{ExecOptions, ExecResult, exec};
 use canopy_core::harness::is_harness;
-use canopy_core::host::parse_locator;
+use canopy_core::host::{TOKEN_REF, parse_locator, shell_quote};
+use canopy_core::js::slice_units;
 use canopy_core::keep::{
     KEEP_DAYS, agent_in, clean_label, expired_shells, forget_kept, list_kept, lost_shells,
 };
+use canopy_core::openers::agent_line;
+use canopy_core::ranger::normalize_ranger;
+use canopy_core::route::{LaunchPick, Routing, is_profile_name, resolve_agent};
+use canopy_core::scan::is_seed_path;
 use canopy_core::sessions::newest_transcript;
 use canopy_core::shellname::is_shell_command;
 use canopy_core::store::flag;
@@ -73,10 +91,10 @@ use canopy_core::term::{
     parse_term_message, shell_args, shell_handle, term_env, term_place, term_size,
 };
 use canopy_core::tmux::{
-    HISTORY_LINES, PaneInfo, TmuxMeta, TmuxSession, attach_args, capture_args, has_args,
+    HISTORY_LINES, LINE_END, PaneInfo, TmuxMeta, TmuxSession, attach_args, capture_args, has_args,
     history_size_args, is_duplicate, keys_args, kill_args, label_args, list_args, new_session_args,
     no_server, pane_args, parse_pane, parse_sessions, place_args, prime_text, screen_args,
-    text_args, tmux_argv,
+    send_line_args, text_args, tmux_argv,
 };
 use canopy_core::types::now_ms;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -88,6 +106,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::OnceCell;
 
+use crate::actor::Actor;
 use crate::app::AppState;
 use crate::gate::{GateCaller, Gatekeeper};
 use crate::pty::{PtyCommand, PtyEvent, PtyProcess, spawn_on_pty};
@@ -163,6 +182,9 @@ pub struct TermInfo {
     pub attached: bool,
     pub viewers: Vec<String>,
     pub started_at: i64,
+    /// when a restore brought it back (`restoredAt`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,6 +206,8 @@ struct Live {
     last_input: Option<i64>,
     /// when it was taken into the map, for the list's order
     order: u64,
+    /// the shell itself, where no tmux holds it (a plain pty)
+    pty: Option<plain::PtyShell>,
 }
 
 /// The order shells were taken in: the list goes in it, as the Bun
@@ -198,6 +222,7 @@ impl Live {
             ending: Arc::new(AtomicBool::new(false)),
             last_input: None,
             order: TAKEN.fetch_add(1, Ordering::SeqCst),
+            pty: None,
         }
     }
 
@@ -217,7 +242,14 @@ pub struct TermsSetup {
     pub book: Arc<CallerBook>,
     /// this server's own address, when it is not the process-wide one
     pub api_url: Option<String>,
+    /// the agent's line in place of the settings' own, as a test of the
+    /// Bun server passes one (`agentLine`)
+    pub agent_line: Option<AgentLine>,
 }
+
+/// What types an agent's line: the settings and the environment its own
+/// commands are to see.
+pub type AgentLine = Arc<dyn Fn(&Value, &[(String, String)]) -> String + Send + Sync>;
 
 pub struct Terms {
     tmux: Option<Vec<String>>,
@@ -227,6 +259,11 @@ pub struct Terms {
     tz: Mutex<Option<String>>,
     book: Arc<CallerBook>,
     api_url: Option<String>,
+    agent_line: Option<AgentLine>,
+    /// the outer tmux's names in this server's environment: kept from every
+    /// tmux client, and handed to a shell on a plain pty as the Bun server
+    /// hands its own on
+    outer_tmux: Vec<(String, String)>,
     live: Mutex<HashMap<String, Live>>,
     next_socket: AtomicU64,
     loaded: OnceCell<()>,
@@ -256,6 +293,8 @@ impl Terms {
             tz: Mutex::new(tz),
             book: s.book,
             api_url: s.api_url,
+            agent_line: s.agent_line,
+            outer_tmux: vec![],
             live: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(1),
             loaded: OnceCell::new(),
@@ -276,13 +315,18 @@ impl Terms {
         } else {
             None
         };
-        Terms::new(TermsSetup {
+        let mut t = Terms::new(TermsSetup {
             tmux,
             shell: crate::harnesses::user_shell(),
             env: child_env(std::env::vars()),
             book,
             api_url: None,
-        })
+            agent_line: None,
+        });
+        t.outer_tmux = std::env::vars()
+            .filter(|(k, _)| k == "TMUX" || k == "TMUX_PANE")
+            .collect();
+        t
     }
 
     /// the argv front for canopy's tmux server, None without one (health's
@@ -373,10 +417,12 @@ impl Terms {
         base: &[String],
         meta: &TmuxMeta,
         size: TermSize,
+        command: Option<&[String]>,
     ) -> Result<(), String> {
-        let command = shell_args(&meta.path, &self.shell);
+        let shell = shell_args(&meta.path, &self.shell);
+        let command = command.unwrap_or(&shell);
         let r = self
-            .run(&new_session_args(base, meta, size, &command), 15_000)
+            .run(&new_session_args(base, meta, size, command), 15_000)
             .await;
         if r.code != 0 && !is_duplicate(&r.stderr) {
             let why = r.stderr.trim();
@@ -432,6 +478,7 @@ impl Terms {
                         attached: false,
                         viewers: vec![],
                         started_at: s.created_at,
+                        restored_at: None,
                         handle: s.handle.clone(),
                         task: s.task.clone(),
                         label: s.label.clone(),
@@ -558,16 +605,7 @@ impl Terms {
         if parse_locator(path).host.is_some() {
             return vec![];
         }
-        let raw = (s.config)().map(|c| c.raw).unwrap_or(Value::Null);
-        let backend = self_name(config_self(&raw).as_deref(), &s.hostname);
-        let mut env = vec![
-            ("CANOPY_TERM".to_string(), id.to_string()),
-            ("CANOPY_BACKEND".into(), backend),
-            ("CANOPY_REPO".into(), repo_id.to_string()),
-        ];
-        if let Some(api) = self.api_url() {
-            env.push(("CANOPY_API".into(), api));
-        }
+        let mut env = self.canopy_env(s, repo_id, path, id);
         // the book keeps hashes and cannot hand an old token back
         let _ = self.book.drop_term(id);
         let minted = self.book.mint(
@@ -581,6 +619,121 @@ impl Terms {
             env.push(("TZ".into(), tz));
         }
         env
+    }
+}
+
+impl Terms {
+    /// Where a shell runs, in its environment (`canopyEnv`): the shell's id,
+    /// this backend's name, the repo's id here, and this server's address.
+    /// None for an ssh line.
+    fn canopy_env(
+        &self,
+        s: &AppState,
+        repo_id: &str,
+        path: &str,
+        id: &str,
+    ) -> Vec<(String, String)> {
+        if parse_locator(path).host.is_some() {
+            return vec![];
+        }
+        let raw = (s.config)().map(|c| c.raw).unwrap_or(Value::Null);
+        let backend = self_name(config_self(&raw).as_deref(), &s.hostname);
+        let mut env = vec![
+            ("CANOPY_TERM".to_string(), id.to_string()),
+            ("CANOPY_BACKEND".into(), backend),
+            ("CANOPY_REPO".into(), repo_id.to_string()),
+        ];
+        if let Some(api) = self.api_url() {
+            env.push(("CANOPY_API".into(), api));
+        }
+        env
+    }
+
+    /// What the agent in a canopy shell hands its own commands (`lineEnv`):
+    /// its tailchan handle and where it runs. For a line typed into a shell
+    /// that is already running, so it never mints: the token is the
+    /// reference the shell expands to its own.
+    async fn line_env(
+        &self,
+        s: &AppState,
+        repo_id: &str,
+        path: &str,
+        id: &str,
+    ) -> Vec<(String, String)> {
+        let local = parse_locator(path).host.is_none();
+        let mut env = vec![];
+        if s.gates.chan && local {
+            let name = s
+                .result
+                .read()
+                .await
+                .repos
+                .iter()
+                .find(|r| r.id == repo_id)
+                .map_or_else(|| repo_id.to_string(), |r| r.name.clone());
+            env.push(("TAILCHAN_AS".to_string(), shell_handle(&name, id)));
+        }
+        env.extend(self.canopy_env(s, repo_id, path, id));
+        if local {
+            env.push(("CANOPY_TOKEN".into(), TOKEN_REF.to_string()));
+        }
+        env
+    }
+
+    /// The settings' harness with their flags as one shell line
+    /// (`state.agentLine`), or the stand-in a test passed.
+    fn agent_line_for(&self, s: &AppState, agent: &Value, env: &[(String, String)]) -> String {
+        match &self.agent_line {
+            Some(f) => f(agent, env),
+            None => {
+                let providers = canopy_core::pathx::join(&s.config_dir, "providers");
+                agent_line(agent, None, env, Some(&providers))
+            }
+        }
+    }
+
+    /// A shell someone opened, as a line of who did what (`noteShell`); a
+    /// start with nobody asking leaves none.
+    fn note_shell(&self, s: &AppState, who: Option<&Actor>, repo_id: &str, repo_name: &str) {
+        if let Some(who) = who {
+            s.people
+                .note(who, "opened a shell", Some((repo_id, repo_name)));
+        }
+    }
+
+    /// Ends a shell by id (`endTerm`); false when there is none. On a pty
+    /// the shell is hung up and its exit drops it; on tmux the session is
+    /// killed and its clients follow.
+    pub(crate) async fn end_term(&self, s: &AppState, id: &str) -> bool {
+        let Some(base) = self.tmux.clone() else {
+            let input = lock(&self.live)
+                .get(id)
+                .and_then(|l| l.pty.as_ref().map(|p| p.input.clone()));
+            return match input {
+                Some(input) => {
+                    let _ = input.send(plain::PtyIn::Close);
+                    true
+                }
+                None => false,
+            };
+        };
+        let held = lock(&self.live).get(id).map(|l| l.ending.clone());
+        if held.is_none() && !self.has_session(&base, id).await {
+            return false;
+        }
+        if let Some(h) = &held {
+            h.store(true, Ordering::SeqCst);
+        }
+        self.drop_shell(&base, id).await;
+        forget_kept(&s.config_dir, id);
+        self.tell_terms(s);
+        true
+    }
+
+    /// Kills a shell's session and lets go of it here (`dropShell`).
+    async fn drop_shell(&self, base: &[String], id: &str) {
+        self.run(&kill_args(base, id), 10_000).await;
+        self.drop_live(id, None);
     }
 }
 
@@ -646,38 +799,27 @@ async fn end(
         // a task's session the map has not read yet is still a task
         let _ = t.reconcile().await;
     }
-    let (held, task) = {
-        let live = lock(&t.live);
-        let l = live.get(&term);
-        (
-            l.map(|l| l.ending.clone()),
-            l.is_some_and(|l| l.info.task.is_some()),
-        )
-    };
+    let task = lock(&t.live)
+        .get(&term)
+        .is_some_and(|l| l.info.task.is_some());
     if task {
         return refuse(400, "that is a task; stop it from its repo's tasks");
     }
-    let Some(base) = t.tmux.clone() else {
-        return refuse(404, "no such shell");
-    };
-    if held.is_none() && t.has_session(&base, &term).await {
-        return not_ported(axum::http::Method::DELETE, uri).await;
+    if crate::scope_refs::ranger_ref(&s, &term) {
+        return refuse(400, "that is the ranger; turn it off in settings");
     }
-    // A tab's × asks without force, and an agent in the shell keeps it.
+    // A tab's close button asks without force, and an agent in the shell
+    // keeps it.
     if q(&qs, "force") != Some("1")
-        && let Some(pane) = t.pane_info(&base, &term).await
+        && let Some(base) = &t.tmux
+        && let Some(pane) = t.pane_info(base, &term).await
         && pane_agent(&pane).await.is_some()
     {
         return refuse(409, "an agent is running in that shell");
     }
-    let Some(held) = held else {
+    if !t.end_term(&s, &term).await {
         return refuse(404, "no such shell");
-    };
-    held.store(true, Ordering::SeqCst);
-    t.run(&kill_args(&base, &term), 10_000).await;
-    t.drop_live(&term, Some(&held));
-    forget_kept(&s.config_dir, &term);
-    t.tell_terms(&s);
+    }
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -932,13 +1074,40 @@ struct Socket {
     id: String,
     place: String,
     attach: bool,
-    /// a start that types an agent in, which this port refuses
-    wants_agent: bool,
+    /// the agent a new shell has typed in (`start=agent`), by its settings
+    start: Option<Value>,
+    /// why that start is refused before any shell starts
+    refused: Option<String>,
+    /// the agent's first message
+    prompt: String,
     label: Option<String>,
     size: TermSize,
     device: Option<String>,
-    /// the person a shell this socket starts is minted for
-    user: String,
+    /// who the socket is handled for: a shell it starts is theirs
+    actor: Actor,
+    /// what a shell in a kept worktree adds to its environment (`treeEnv`)
+    tree_env: Vec<(String, String)>,
+}
+
+/// the longest first message a new agent shell takes off its socket's url
+/// (`PROMPT_MAX`), in UTF-16 units as the Bun server cuts it
+const PROMPT_MAX: usize = 6000;
+
+/// the beat a new shell gets to read input before a line is typed into it
+const TYPE_BEAT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// `SEED_AGENT_REFUSAL` in src/core/sprout.ts
+const SEED_AGENT_REFUSAL: &str =
+    "a seed's agents run through the incubator; open a plain shell to work in it yourself";
+
+/// `launchPick`: a launch pick off a query string, `profile=` over `harness=`.
+fn launch_pick(profile: Option<&str>, harness: Option<&str>) -> Option<LaunchPick> {
+    if let Some(p) = profile.filter(|p| is_profile_name(p)) {
+        return Some(LaunchPick::Profile(p.to_string()));
+    }
+    harness
+        .filter(|h| is_harness(h))
+        .map(|h| LaunchPick::Harness(h.to_string()))
 }
 
 /// `/api/term`: a shell in the browser, upgraded once the query checks out.
@@ -950,6 +1119,28 @@ async fn term_socket(
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let qs = query(&uri);
+    // The ranger's session has no repo: its id alone, and only to join. The
+    // ranger's hub is what holds it, and this port has none: with the
+    // ranger off nothing holds a session under its name, which the Bun
+    // server says after the upgrade; with it on the session is the hub's.
+    if let Some(term) = q(&qs, "term")
+        && crate::scope_refs::ranger_ref(&s, term)
+    {
+        if q(&qs, "attach") != Some("1") {
+            return refuse(400, "the ranger's session is only joined (attach=1)");
+        }
+        let raw = (s.config)().map(|c| c.raw).unwrap_or(Value::Null);
+        if s.gates.tmux && normalize_ranger(raw.get("ranger"))["on"] == Value::Bool(true) {
+            return refuse(501, "the ranger's session is not in the Rust port yet");
+        }
+        return match ws {
+            Ok(ws) => ws.on_upgrade(|socket| async move {
+                let (mut sink, _) = socket.split();
+                close(&mut sink, TERM_GONE, "that shell is gone").await;
+            }),
+            Err(_) => refuse(426, "a websocket is expected here"),
+        };
+    }
     let repo_id = q(&qs, "id").unwrap_or("");
     let repo = s
         .result
@@ -977,12 +1168,49 @@ async fn term_socket(
             "a shell in a kept worktree is not in the Rust port yet",
         );
     }
+    let path = repo.path.clone();
+    let tree_env: Vec<(String, String)> = vec![];
     let id = q(&qs, "term").unwrap_or("");
     if !is_term_id(id) {
         return refuse(400, "a shell is named by 32 hex digits in term=");
     }
     let attach = q(&qs, "attach") == Some("1");
-    let wants_agent = !attach && matches!(q(&qs, "start"), Some("agent" | "claude"));
+    // start=agent types the shell route's agent in, a launch pick (profile=
+    // or harness=) beating the route; start=claude is the same from a page
+    // older than harnesses
+    let wants = !attach && matches!(q(&qs, "start"), Some("agent" | "claude"));
+    let (start, refused) = if wants {
+        let raw = match (s.config)() {
+            Ok(c) => c.raw,
+            Err(e) => return refuse(500, &e),
+        };
+        let pick = launch_pick(q(&qs, "profile"), q(&qs, "harness"));
+        let agent = resolve_agent(
+            &Routing::from_config(&raw),
+            &repo.path,
+            "shell",
+            pick.as_ref(),
+            None,
+        )
+        .settings;
+        // a seed's agents start through the incubator alone, with its limits
+        let refused = if is_seed_path(&s.root, &repo.path) {
+            Some(SEED_AGENT_REFUSAL.to_string())
+        } else {
+            let harness = agent
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("claude");
+            crate::flows::harness_refusal(&s, &raw, harness, &repo.path)
+        };
+        (Some(agent), refused)
+    } else {
+        (None, None)
+    };
+    let prompt = match &start {
+        Some(_) => slice_units(q(&qs, "prompt").unwrap_or(""), 0, Some(PROMPT_MAX)),
+        None => String::new(),
+    };
     let device = q(&qs, "client")
         .filter(|d| d.len() == 16 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .map(String::from);
@@ -991,25 +1219,28 @@ async fn term_socket(
     } else {
         clean_label(q(&qs, "label").unwrap_or(""))
     };
-    let Some(base) = t.tmux.clone() else {
-        return refuse(501, "a shell on a plain pty is not in the Rust port yet");
-    };
     let caller = caller.and_then(|Extension(GateCaller(c, _))| c);
     let ctx = Socket {
         repo_id: repo.id.clone(),
         repo_name: repo.name.clone(),
-        path: repo.path.clone(),
+        path,
         id: id.to_string(),
         place: term_place(q(&qs, "place")).to_string(),
         attach,
-        wants_agent,
+        start,
+        refused,
+        prompt,
         label,
         size: term_size(q(&qs, "cols"), q(&qs, "rows")),
         device,
-        user: AuthPeople::id_of(&*s.people, caller.as_ref()),
+        actor: Actor {
+            person: AuthPeople::id_of(&*s.people, caller.as_ref()),
+            kind: caller.as_ref().map_or(CallerKind::None, |c| c.kind),
+        },
+        tree_env,
     };
     match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| join(s, t, base, ctx, socket)),
+        Ok(ws) => ws.on_upgrade(move |socket| join(s, t, ctx, socket)),
         Err(_) => refuse(426, "a websocket is expected here"),
     }
 }
@@ -1029,10 +1260,44 @@ async fn close(sink: &mut Sink, code: u16, reason: &str) {
         .await;
 }
 
-/// A socket onto a shell on tmux (`joinTmuxTerm`): the session made when
-/// this is the first socket to name it, then what scrolled off before now,
-/// then a client of the socket's own on the session.
-async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, socket: WebSocket) {
+/// The agent's line into a shell this socket just started (`typeAgent`),
+/// after the beat the shell needs to read input, with the first message as
+/// its argument.
+async fn type_agent(s: Arc<AppState>, t: Arc<Terms>, id: String, agent: Value, prompt: String) {
+    let at = lock(&t.live)
+        .get(&id)
+        .map(|l| (l.info.repo_id.clone(), l.info.path.clone()));
+    let Some((repo_id, path)) = at else {
+        return;
+    };
+    let env = t.line_env(&s, &repo_id, &path, &id).await;
+    let base = t.agent_line_for(&s, &agent, &env);
+    let line = if prompt.is_empty() {
+        base
+    } else {
+        format!("{base} {}", shell_quote(&prompt))
+    };
+    tokio::time::sleep(TYPE_BEAT).await;
+    match &t.tmux {
+        Some(base) => {
+            t.run(&send_line_args(base, &id, &line), 10_000).await;
+        }
+        None => {
+            let input = lock(&t.live)
+                .get(&id)
+                .and_then(|l| l.pty.as_ref().map(|p| p.input.clone()));
+            if let Some(input) = input {
+                let _ = input.send(plain::PtyIn::Write(
+                    format!("{line}{LINE_END}").into_bytes(),
+                ));
+            }
+        }
+    }
+}
+
+/// A socket onto a shell: what the Bun server's `open` checks before any
+/// shell starts, then the tmux join or the plain pty's.
+async fn join(s: Arc<AppState>, t: Arc<Terms>, ctx: Socket, socket: WebSocket) {
     let (mut sink, stream) = socket.split();
     t.ensure_loaded().await;
     let id = ctx.id.clone();
@@ -1047,7 +1312,7 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
     };
     // A socket may finish upgrading after another client creates this session.
     // Check the actual session before sending scrollback or attaching the pty.
-    if let Some(folders) = s.people.caller_folders(Some(&ctx.user)).await {
+    if let Some(folders) = s.people.caller_folders(Some(&ctx.actor.person)).await {
         let repo_id = existing_repo.as_deref().unwrap_or(&ctx.repo_id);
         let allowed = s
             .result
@@ -1068,14 +1333,33 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
     if held.is_none() && (ctx.attach || t.lost(&s.config_dir).iter().any(|k| k.id == id)) {
         return close(&mut sink, TERM_GONE, "that shell is gone").await;
     }
-    if held.is_none() && ctx.wants_agent {
-        return close(
-            &mut sink,
-            1011,
-            "starting an agent in a shell is not in the Rust port yet",
-        )
-        .await;
+    // a start on a harness this backend lacks ends here, before any shell
+    // starts, with the reason as the tab's last line; a join onto a held
+    // shell starts nothing and goes ahead
+    if held.is_none()
+        && let Some(why) = &ctx.refused
+    {
+        return close(&mut sink, 1011, why).await;
     }
+    match t.tmux.clone() {
+        Some(base) => join_tmux(s, t, base, ctx, held, sink, stream).await,
+        None => plain::join(s, t, ctx, sink, stream).await,
+    }
+}
+
+/// A socket onto a shell on tmux (`joinTmuxTerm`): the session made when
+/// this is the first socket to name it, then what scrolled off before now,
+/// then a client of the socket's own on the session.
+async fn join_tmux(
+    s: Arc<AppState>,
+    t: Arc<Terms>,
+    base: Vec<String>,
+    ctx: Socket,
+    held: Option<Arc<AtomicBool>>,
+    mut sink: Sink,
+    stream: SplitStream<WebSocket>,
+) {
+    let id = ctx.id.clone();
     let held = match held {
         Some(h) => {
             if !t.has_session(&base, &id).await {
@@ -1088,6 +1372,8 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
         None => {
             let local = parse_locator(&ctx.path).host.is_none();
             let handle = (s.gates.chan && local).then(|| shell_handle(&ctx.repo_name, &id));
+            let mut env = t.session_env(&s, &ctx.repo_id, &ctx.path, &id, &ctx.actor.person);
+            env.extend(ctx.tree_env.iter().cloned());
             let meta = TmuxMeta {
                 id: id.clone(),
                 repo_id: ctx.repo_id.clone(),
@@ -1095,9 +1381,9 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
                 place: ctx.place.clone(),
                 handle: handle.clone(),
                 label: ctx.label.clone(),
-                env: t.session_env(&s, &ctx.repo_id, &ctx.path, &id, &ctx.user),
+                env,
             };
-            if let Err(e) = t.new_session(&base, &meta, ctx.size).await {
+            if let Err(e) = t.new_session(&base, &meta, ctx.size, None).await {
                 return close(&mut sink, 1011, &e).await;
             }
             let live = Live::new(TermInfo {
@@ -1108,6 +1394,7 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
                 attached: false,
                 viewers: vec![],
                 started_at: now_ms(),
+                restored_at: None,
                 handle,
                 task: None,
                 label: ctx.label.clone(),
@@ -1116,6 +1403,16 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
             let h = live.ending.clone();
             lock(&t.live).insert(id.clone(), live);
             t.tell_terms(&s);
+            t.note_shell(&s, Some(&ctx.actor), &ctx.repo_id, &ctx.repo_name);
+            if let Some(start) = &ctx.start {
+                tokio::spawn(type_agent(
+                    s.clone(),
+                    t.clone(),
+                    id.clone(),
+                    start.clone(),
+                    ctx.prompt.clone(),
+                ));
+            }
             h
         }
     };
@@ -1375,6 +1672,7 @@ mod tests {
                 .output()
                 .unwrap();
             std::fs::create_dir_all(dir.path().join("config")).unwrap();
+            std::fs::create_dir_all(dir.path().join("home")).unwrap();
             Root { dir }
         }
 
@@ -1409,12 +1707,43 @@ mod tests {
         }
     }
 
+    /// What a test server is started with beyond its root and its tmux.
+    #[derive(Clone, Default)]
+    struct Opts {
+        /// the agent's line, as the Bun server's tests pass one
+        agent_line: Option<AgentLine>,
+    }
+
     fn serve(root: &Root, tmux: Option<&Tmux>) -> Served {
+        serve_with(root, tmux, Opts::default())
+    }
+
+    /// The config a test server reads: the file in its scratch config dir,
+    /// so a switch a route saves is the one the next read finds.
+    fn config_in(dir: &str) -> Result<CanopyConfig, String> {
+        let raw = std::fs::read_to_string(format!("{dir}/config.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| json!({}));
+        Ok(canopy_core::store::normalize(raw))
+    }
+
+    fn serve_with(root: &Root, tmux: Option<&Tmux>, opts: Opts) -> Served {
         let root_dir = root.path("root");
         let config_dir = root.path("config");
         let callers = root.path("callers.json");
         let base = tmux.map(|t| t.base.clone());
-        let env = tmux.map(|t| t.env.clone()).unwrap_or_default();
+        // a shell on a plain pty gets this server's environment
+        let env = tmux.map(|t| t.env.clone()).unwrap_or_else(|| {
+            vec![
+                (
+                    "PATH".to_string(),
+                    std::env::var("PATH").unwrap_or_default(),
+                ),
+                ("HOME".into(), root.path("home")),
+                ("LANG".into(), "C.UTF-8".into()),
+            ]
+        });
         let (tx, rx) = std::sync::mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -1431,7 +1760,10 @@ mod tests {
                         root: root_dir,
                         config_dir: config_dir.clone(),
                         about: about("/r"),
-                        config: Box::new(|| Ok(CanopyConfig::default())),
+                        config: {
+                            let dir = config_dir.clone();
+                            Box::new(move || config_in(&dir))
+                        },
                         harnesses: Box::new(|| vec!["claude"]),
                         people: Arc::new(People::new(&config_dir)),
                         gates,
@@ -1455,6 +1787,7 @@ mod tests {
                     env,
                     book,
                     api_url: Some(format!("http://127.0.0.1:{}", addr.port())),
+                    agent_line: opts.agent_line.clone(),
                 }));
                 state.shells.set(terms.clone()).ok().unwrap();
                 let app = Router::new()
@@ -1992,19 +2325,158 @@ mod tests {
         assert_eq!(tmux.sessions(), []);
     }
 
+    // src/server/term.test.ts, "a shell on a plain pty (CANOPY_TMUX=0)"
     #[tokio::test]
-    async fn a_shell_on_a_plain_pty_is_not_in_the_rust_port_yet() {
+    async fn ends_with_the_server() {
+        let root = Root::new();
+        let mut s = serve(&root, None);
+        let id = "0000000000000000ffffffffffffffff";
+        let c = connect(&s.addr, &[("term", id)]).await;
+        c.send("printf 'plain-%s\\n' one\n");
+        until_text(&c, "plain-one").await;
+        assert_eq!(ids(&terms_on(&s.addr).await), [id]);
+        s.stop();
+        let s = serve(&root, None);
+        assert_eq!(terms_on(&s.addr).await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_plain_pty_shell_is_shared_and_keeps_what_it_wrote_for_the_next_socket() {
         let root = Root::new();
         let s = serve(&root, None);
-        let (status, body) = http(&s.addr, "GET", &format!("/api/term?id=app&term={ID}"), "").await;
-        assert_eq!(status, 501, "{body}");
-        assert_eq!(terms_on(&s.addr).await, json!([]));
+        let first = connect(&s.addr, &[("term", ID), ("place", "panel")]).await;
+        first.send("printf 'held-%s\\n' one\n");
+        until_text(&first, "held-one").await;
+        let list = terms_on(&s.addr).await;
+        assert_eq!(find(&list, ID)["place"], "panel");
+        assert_eq!(find(&list, ID)["attached"], true);
+        // the routes that read a pane have none to read
+        let (status, body) = http(&s.addr, "GET", &format!("/api/terms/text?term={ID}"), "").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (200, r#"{"text":null,"fullscreen":false}"#)
+        );
         let (status, body) = http(&s.addr, "GET", "/api/terms/kept", "").await;
         assert_eq!(
             (status, body.as_str()),
             (200, r#"{"keeping":false,"kept":[]}"#)
         );
+        // who opened it is a line of activity
+        let log = std::fs::read_to_string(root.path("config/activity.jsonl")).unwrap();
+        let line: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(line["what"], "opened a shell");
+        assert_eq!(
+            (
+                &line["person"],
+                &line["kind"],
+                &line["repo"],
+                &line["repoId"]
+            ),
+            (
+                &json!("owner"),
+                &json!("none"),
+                &json!("app"),
+                &json!("app")
+            )
+        );
+        first.close();
+        first.closed().await;
+        until_terms(
+            &s.addr,
+            |l| l[0]["attached"] == false,
+            "the socket to leave",
+        )
+        .await;
+
+        // the next socket gets the scrollback, then shares the shell
+        let second = connect(&s.addr, &[("term", ID), ("attach", "1")]).await;
+        until_text(&second, "held-one").await;
+        // a resize reaches the shell
+        second.resize(132, 41);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        second.send("stty size\n");
+        until_text(&second, "41 132").await;
+        let third = connect(&s.addr, &[("term", ID)]).await;
+        third.send("printf 'both-%s\\n' see\n");
+        until_text(&second, "both-see").await;
+        until_text(&third, "both-see").await;
+
+        // DELETE hangs the shell up: both hear the exit and close
+        assert_eq!(delete(&s.addr, ID).await, 200);
+        assert_eq!(
+            second.closed().await,
+            (1000, "the shell exited".to_string())
+        );
+        assert_eq!(third.closed().await.0, 1000);
+        assert!(second.exited() && third.exited());
+        until_terms(&s.addr, |l| l == &json!([]), "the shell to go").await;
         assert_eq!(delete(&s.addr, ID).await, 404);
+        // a rejoin for a name nothing holds is told so
+        let gone = connect(&s.addr, &[("term", ID), ("attach", "1")]).await;
+        assert_eq!(
+            gone.closed().await,
+            (TERM_GONE, "that shell is gone".to_string())
+        );
+    }
+
+    // src/server/start-pty.test.ts
+    #[tokio::test]
+    async fn the_line_is_typed_and_the_route_answers_null_all_the_same() {
+        let root = Root::new();
+        let line: AgentLine = Arc::new(|_, _| "printf 'agent-%s\\n' up".to_string());
+        let s = serve_with(
+            &root,
+            None,
+            Opts {
+                agent_line: Some(line),
+            },
+        );
+        let id = "e0000000000000000000000000000005";
+        let c = connect(
+            &s.addr,
+            &[("term", id), ("place", "panel"), ("start", "agent")],
+        )
+        .await;
+        until_text(&c, "agent-up").await;
+        let (status, body) = http(&s.addr, "GET", &format!("/api/terms/agent?term={id}"), "").await;
+        assert_eq!((status, body.as_str()), (200, r#"{"agent":null}"#));
+        c.close();
+    }
+
+    #[tokio::test]
+    async fn the_rangers_name_is_never_a_shells() {
+        let root = Root::new();
+        let s = serve(&root, None);
+        let me = self_name(None, &crate::app::hostname());
+        let ranger = canopy_core::ranger::ranger_term_id(&me);
+        let (status, body) = http(&s.addr, "GET", &format!("/api/term?term={ranger}"), "").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                400,
+                r#"{"error":"the ranger's session is only joined (attach=1)"}"#
+            )
+        );
+        let (status, body) =
+            http(&s.addr, "DELETE", &format!("/api/terms?term={ranger}"), "").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                400,
+                r#"{"error":"that is the ranger; turn it off in settings"}"#
+            )
+        );
+        // with the ranger off nothing holds its session, which a join hears
+        let url = format!("ws://{}/api/term?term={ranger}&attach=1", s.addr);
+        let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let (_, mut stream) = ws.split();
+        let mut closed = None;
+        while let Some(Ok(m)) = stream.next().await {
+            if let Ws::Close(Some(f)) = m {
+                closed = Some((u16::from(f.code), f.reason.to_string()));
+            }
+        }
+        assert_eq!(closed, Some((TERM_GONE, "that shell is gone".to_string())));
     }
 
     #[tokio::test]
@@ -2278,6 +2750,7 @@ mod tests {
                 attached: false,
                 viewers: vec![],
                 started_at: 0,
+                restored_at: None,
                 handle: None,
                 task: None,
                 label: None,
