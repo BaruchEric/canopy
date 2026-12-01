@@ -2047,8 +2047,18 @@ mod tests {
 
     /// One HTTP/1.1 request; the status and the body.
     async fn read_http(mut s: tokio::net::TcpStream) -> (u16, String) {
-        let mut out = String::new();
-        let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_string(&mut out)).await;
+        // Read until the server closes, keeping what came before an error:
+        // a server that answers early and closes can reset the socket after
+        // its answer, and read_to_string would drop what it had read.
+        let mut got = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = s.read(&mut chunk).await {
+                got.extend_from_slice(&chunk[..n]);
+            }
+        })
+        .await;
+        let out = String::from_utf8_lossy(&got);
         let status = out.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
         let body = out
             .split_once("\r\n\r\n")
