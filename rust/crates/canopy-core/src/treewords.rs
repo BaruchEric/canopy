@@ -1,10 +1,39 @@
 //! The words for a kept worktree (`src/core/treewords.ts`): `treeWords`,
 //! the row `canopy worktrees` prints for a tree, read off the backend's
-//! JSON. The refusals, the branch-name check and the tree cards stay in the
-//! TypeScript.
+//! JSON, and `isBranchName`, git's branch-name rules checked before git
+//! runs. The refusals and the tree cards stay in the TypeScript.
 
 use crate::js::{field, num_at, str_at, truthy_at};
+use crate::pathx::{js_len, js_ws};
 use serde_json::Value;
+
+/// `isBranchName()`: git's own rules for a branch name (`check-ref-format
+/// --branch`), the ones worth refusing before git does: no spaces or control
+/// characters, none of `~ ^ : ? * [ \`, no `..` or `@{`, no leading dash, no
+/// component that starts with a dot or ends in `.lock`, no empty component,
+/// no trailing dot or slash, and not `@` alone.
+pub fn is_branch_name(name: &str) -> bool {
+    if name.is_empty() || name == "@" || js_len(name) > 200 {
+        return false;
+    }
+    if name.chars().any(|c| {
+        js_ws(c)
+            || matches!(
+                c,
+                '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '\u{0000}'..='\u{001f}' | '\u{007f}'
+            )
+    }) {
+        return false;
+    }
+    if name.contains("..") || name.contains("@{") || name.starts_with('-') {
+        return false;
+    }
+    if name.ends_with('.') || name.ends_with('/') {
+        return false;
+    }
+    name.split('/')
+        .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
 
 /// `treeWords()`: the tree's standing against its base, its changed files,
 /// its port, its state, what stopped its merge or sync (the first line),
@@ -116,5 +145,25 @@ mod tests {
             tree_words(&tree(json!({"state": "merging"}))),
             "merging :7912"
         );
+    }
+
+    #[test]
+    fn branch_name_checks_follow_git_rules() {
+        assert!(is_branch_name("feat/login"));
+        assert!(is_branch_name("fix-1"));
+        assert!(!is_branch_name(""));
+        assert!(!is_branch_name("@"));
+        assert!(!is_branch_name(&"a".repeat(201)));
+        assert!(is_branch_name(&"a".repeat(200)));
+        assert!(!is_branch_name("has space"));
+        assert!(!is_branch_name("a~b"));
+        assert!(!is_branch_name("a..b"));
+        assert!(!is_branch_name("a@{b"));
+        assert!(!is_branch_name("-bad"));
+        assert!(!is_branch_name("a."));
+        assert!(!is_branch_name("a/"));
+        assert!(!is_branch_name("a//b"));
+        assert!(!is_branch_name("a/.hidden"));
+        assert!(!is_branch_name("a/b.lock"));
     }
 }
