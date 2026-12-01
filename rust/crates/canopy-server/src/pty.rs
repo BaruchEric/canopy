@@ -7,8 +7,9 @@
 //! TypeScript does; a hangup is SIGHUP, then SIGKILL after three seconds
 //! for a process that ignores it.
 //!
-//! canopy-server runs only tmux clients on a pty (`terms.rs`); a plain pty
-//! shell, which ends with the server, is not ported.
+//! canopy-server runs two things on a pty: a tmux client for a socket on a
+//! tmux shell (`terms.rs`), and the shell itself where no tmux holds it
+//! (`terms/plain.rs`), which ends with the server.
 
 use canopy_core::term::TermSize;
 use rustix::process::{Pid, Signal, kill_process};

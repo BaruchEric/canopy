@@ -17,7 +17,7 @@ The port runs beside the TypeScript. Bun still runs everything that ships: the M
 | `canopy-cli` | the binary `canopy-rs` | `src/cli/` |
 | `canopy-server` | the binary `canopy-server`: the page, the tree and its stream, every first-load read, quick notes with their reminders, shells on tmux, the people and devices, live runs (in the checkout, on a branch, or in a seed through the stage runner) on all three harnesses, flows, the stage runner client (`stages.rs`), the trigger engine, the landing queue, best-of-N groups, the PR watch (with pre-merge scenarios), the work ledger, the live collisions, the stall watch, health and capacity | `src/server/index.ts` and its feature modules |
 
-Of 315 modules (106,675 lines of TypeScript under `src/core`, `src/server`, `src/cli`, `src/stage`, `src/egress` and `src/secrets`), the ledger records 173 ported, 54 in part and 88 not started. The table at the end lists each.
+Of 315 modules (106,675 lines of TypeScript under `src/core`, `src/server`, `src/cli`, `src/stage`, `src/egress` and `src/secrets`), the ledger records 188 ported, 50 in part and 77 not started. The table at the end lists each.
 
 ## What runs in Rust today
 
@@ -38,7 +38,7 @@ Of 315 modules (106,675 lines of TypeScript under `src/core`, `src/server`, `src
 - canopy-server takes the flows lock (`flows/owner.lock`, `flowslock.rs`) once its port is bound, as index.ts does, and lets go of it on SIGINT or SIGTERM. Holding it, it takes back the work ledger, the landing records, the flows and the trigger events in index.ts's order. The routes that read the lock count the one this server took as no lock, since a Bun server in its place would have taken it too.
 - The incubator reader (`incubator.rs`) and stage runner integration (`stages.rs`, `stagewire.rs`, `stageclient.rs`): serves this launch root's projects newest first, individual project details with their inputs index, and advice. A server without the flows lock reads each request from disk and refuses writes with 503, naming the holder when known. `/api/incubator/stages` reports live stage runner state (`mode`, `isolated`, `unfenced`, `login`, `notKeeping`) across `CANOPY_STAGE_SOCKET`, `CANOPY_INCUBATOR_UNISOLATED=1` and off modes, watches the runner's `hello` ticks, broadcasts `stages` SSE frames on change, routes seed git through `seedGitThrough` and seed busy checks through `setSeedBusy` + `holdQuiet`, and reports `canopy:stages` and `canopy:stage-login` health checks. A keeper serves advice and the empty incubator; full sprout creation, stage orchestration and project writes are still pending.
 - Runs (`runs.rs`, `branches.rs`): `POST /api/repos/run` starts a run in the repo's checkout, in an incubator seed (through the stage runner or unisolated, refusing branch/canopyTools/loadout with 400 and stages-off/runner-away with 503), or on a branch of its own (a worktree under the config dir, a work item minted for it, the gates' setup line run first) — or a best-of-N branch group (`times` 2 or 3, with per-member profiles, rollback on failure, auto-land, PR and 1- or 2-reviewer options) — on Claude Code, codex (`codexrun.rs`, the app-server's JSON-RPC) or Antigravity (`antigravity.rs`, ACP to `agy acp`). The live and kept lists, a run's record and export, prune, answer, stop, say, interrupt, name, model, side and child are ported, with the `run` and `run-gone` frames and each run's transcript under `<config>/runs`. The replay route reconstructs saved Claude, Codex and Antigravity wires and redacts them with the current secrets. A run's change reaches the capacity hub at once, then, on one ordered task, the flows, the landing queue, best-of-N groups (`groups.rs`), the live collisions (`collisions.rs`), the PR watch (`prs.rs`), the trigger engine, the work ledger (`work.rs`) and the repos' checks. The stall watchdog (`stalls.rs`) runs every minute and resumes a stalled branch run once. A start answers 501 for a coordinator, a loadout, canopy's tools for the run or remembered rules on file, and on a branch for a dev task, the warm pool, a gates file that is not JSON or a note that opens with a GitHub issue. An allow that remembers a rule and `fork` answer 501; prune and export also answer 501 while landing or PR records sit there that this server does not keep.
-- Flows (`flows.rs`): the engine runs on the server's runner (`flowrun.rs`) with the flow and fleet routes, the workflow list, the `flow` and `fleet` frames, seed shell checks through the stage runner (with `holdQuiet` and `resumeStageParks` when a fenced hello lands), and records written only under the flows lock. The built-in checks `@questions`, `@advice` and `@pick-check` read bounded plain files in the backend. A start answers 501 for a pick in a project the keeper owns, a verdict or judge gate while a gateway key is set (Jev is not ported), or a modes file that is not JSON. An incubator seed's or a coordinator card's flow record stays on disk untouched across restarts, and `GET /api/flows` answers 501 while one is there.
+- Flows (`flows.rs`): the engine runs on the server's runner (`flowrun.rs`) with the flow and fleet routes, the workflow list, the `flow` and `fleet` frames, seed shell checks through the stage runner (with `holdQuiet` and `resumeStageParks` when a fenced hello lands), and records written only under the flows lock. The built-in checks `@questions`, `@advice` and `@pick-check` read bounded plain files in the backend. A start answers 501 for a pick in a project the keeper owns, a verdict or judge gate while a gateway key is set (Jev's client is in canopy-core, and nothing in canopy-server calls it yet), or a modes file that is not JSON. An incubator seed's or a coordinator card's flow record stays on disk untouched across restarts, and `GET /api/flows` answers 501 while one is there.
 - The trigger engine (`triggers.rs`, `triggerwork.rs`): hooks, polls, the schedule clock, the events, the queue for a branch slot and the daily line. A fire makes every check the Bun server makes, then cuts the branch for a run or a flow; resume picks a stopped flow up or starts a fix run. `GET /api/triggers` answers 501 while an event waits on a part this port lacks (the warm pool, a gates file that is not JSON), while the landing hub has stopped answering, or while triggers.json or a rule's modes file is not JSON. The outside services stay unwired: a poll that would list a repo's issues, a Linear agent session's hook and the Linear install's code trade answer 501 or fail with "not in the Rust port yet", and the ranger's DM is not sent.
 - The PR watch (`prs.rs`, `prscenarios.rs`): opens a ready branch on GitHub from the sheet or when its run settles, adopts live and finished watches under the flows lock (stripping stale `rebasing`/`checking` marks), polls open and swept watches on the 5-second loop, runs auto-fix (failed checks, conflict rebases and trusted review comments, wired to the capacity governor's holds, wake and release), runs manual and automatic rebases with lease pushes, screens review rules and runs holdout scenarios off the serial queue before auto-merge, cleans up merged branches and worktrees (forgetting the landing record and closing the work item), handles `set`, `rebase`, `close`, `sweepClose`, `closeAuthored` and `readState`, reports `canopy:prs` health, and feeds live PR state into the work ledger, run export and run retention.
 - Best-of-N groups (`group.rs`, `group_records.rs`, `groups.rs`): full `GroupHub` lifecycle under the flows lock. Starts fan-out groups (`POST /api/repos/run` with `times` 2 or 3, per-member profiles, slot reservation, durable pre-cut group file, atomic rollback of trees/branches/landing records/work items on failure), scores members serially per repo (`dryGates` + `git diff --shortstat`), runs one or two compare reviewers in the checkout (reversed prompt for the second, safe flow routing with `yolo: false`, deferred when checkout is full), handles manual pick/re-review/drop (with 24h `keptUntil` retention and periodic sweep), dispatches picked winners durably (`_dispatch` journal on disk, stripped from public responses and SSE frames) to auto-land or open a PR, gates bulk `land-all` (`canBulkLand`), feeds member profiles back to branch fixes, adopts in-flight and terminal groups across restarts, and blocks team-scoped callers. Only a group file holding JSON serde cannot read declines keeping the landing queue (501).
@@ -120,8 +120,8 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `actions.ts` | 576 | ported | core `actions.rs` | every prompt byte for byte, checked against 144 the TypeScript wrote (`actions/prompts.json`); `checkWhen` and `busyWith`; a cut through a surrogate pair prints U+FFFD |
 | `activity.ts` | 811 | ported | core `activity.rs` | transcript discovery, incremental reads and activity summaries |
 | `agent.ts` | 66 | partial | core `agent.rs` | `normalizeAgent` and `sameAgent`; no `describeAgent` or `withHarness` |
-| `agentscan.ts` | 361 | not started |  |  |
-| `agentstatus.ts` | 152 | not started |  |  |
+| `agentscan.ts` | 361 | ported | core `agentscan.rs`, `procs.rs` | the process table's agents, `ps` and `/proc` parsing, the under-test and container marks, an agent's tree, and the working, idle and unknown states between scans; the stat line and boot time cases are tested in `procs.rs` |
+| `agentstatus.ts` | 152 | ported | core `agentstatus.rs` | a card's finer state with its pulse and asks, the few-word line, background work, long calls, stalls and `samePulse` |
 | `antigravity.ts` | 614 | ported | core `antigravity.rs` | a prompt the runner's stop answered waits for `stop()`; the `drained` option waits after each line until canopy-server's hook task has caught up (through `codexrpc.rs`) |
 | `applied.ts` | 33 | ported | core `applied.rs` | last-applied rotation stamps per sink and key |
 | `archify.ts` | 327 | partial | core `archify.rs` | the types, `isArchifyPick`, `isPlainName`, `archifyLine`, `checksWord`, `typeWord` |
@@ -202,7 +202,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `improvements.ts` | 94 | ported | core `improvements.rs` | reads and serialized updates of the incubator’s advice files |
 | `incubator.ts` | 1865 | not started |  |  |
 | `issue.ts` | 243 | not started |  |  |
-| `jev.ts` | 114 | not started |  |  |
+| `jev.ts` | 114 | ported | core `jev.rs` | the gateway key read, the question sets sent, retries, timeouts and the error words; nothing in canopy-server calls it yet |
 | `keep.ts` | 262 | ported | core `keep.rs` | records, retention/lost lookup, agent and argv detection, history clipping/counting, compact kept/replay files, banners, replay command quoting, continue/resume lines and card session lookup; server keep/sweep wiring remains a separate integration pass |
 | `kit.ts` | 714 | ported | core `kit.rs` | manifest parsing and skill, MCP and tool planning |
 | `kitapply.ts` | 142 | not started |  |  |
@@ -212,13 +212,13 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `landing.ts` | 386 | ported | core `landing.rs` | every export; ties in the queue's order follow `locale_cmp` (ICU's order for ASCII); a tail cut through a surrogate pair keeps U+FFFD |
 | `launch.ts` | 292 | partial | core `launch.rs` | `normalizeLaunch` and `isDefaultLaunch`; no release assets, builds or the launch |
 | `launcher.ts` | 838 | not started |  |  |
-| `leftovers.ts` | 127 | not started |  |  |
+| `leftovers.ts` | 127 | ported | core `leftovers.rs` | which making folders, shared copies, mirrors and dismissed records are old enough to go, and which a listed sprout still holds |
 | `library.ts` | 252 | partial | core `library.rs`, cli `library.rs`, auth `origin.rs` | `libraryArgs`, `libraryStateDir`, `libraryCommand` and the origin gate; not the `Library` worker or `libraryCall` |
 | `libsync.ts` | 432 | partial | core `store.rs` | `LIBRARY_SYNC_MODES` only |
 | `loadout.ts` | 482 | ported | `canopy-core::loadout` | parsing, defaults, cards, per-run equipment, skill overrides and provider settings; live run application remains pending |
 | `mentions.ts` | 310 | ported | core `mentions.rs` | command, skill and plugin scans, cached per repo, served by `GET /api/repos/mentions` |
 | `meta.ts` | 261 | ported | core `meta.rs` |  |
-| `move.ts` | 243 | not started |  |  |
+| `move.ts` | 243 | ported | core `session_move.rs` | `movePath`, `rewriteTranscript`, `placeTranscript`, `transcriptConflict`, `endAgent` and `moveFileList`; `QUIT` is `quit_command`; the move routes still answer 501 |
 | `notes.ts` | 133 | ported | core `notes.rs` | the record, `openNotes`, `sortNotes`, `dueWord`, `noteText` (a cut through a surrogate pair ends in U+FFFD), `mintNoteId`, `isDue`, `remindDue` and the file read back; a lone-surrogate escape reads as U+FFFD rather than making the file look empty |
 | `offer.ts` | 35 | ported | core `offer.rs` | permission rules the prompt can offer to remember |
 | `openers.ts` | 737 | partial | core `openers.rs`, `term.rs`, `types.rs`, server `harnesses.rs` | everything `runIntent` reaches, run through the `Desk`; `findBinary`, `LoginHarnesses`, `harnessesFrom`, `backendCaps`, `sshSessionArgs` for a shell and `isOpenerId`; not the login-shell probe, `availableHarnesses`, `hostOpeners`, `hasBinary` or `missingHarness` |
@@ -228,7 +228,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `peers.ts` | 219 | ported | core `peers.rs` | `Peer` is a struct whose `alias: None` is a local peer; JavaScript's `i` flag and `.` are kept in the missing and unreachable words and the globs |
 | `peersync.ts` | 1494 | ported | core `peersync.rs` | every pass, the gate's checks, take, track, seed, clone and reset; `syncRepo` and `syncAll` hand back a shared future; the `GIT_*` variables are left out of each command (`exec::forget_env_prefix`) rather than deleted from the process |
 | `people.ts` | 486 | ported | core `people.rs` | role words, roster validation and storage, team folders, invites and activity labels |
-| `pickscript.ts` | 236 | not started |  |  |
+| `pickscript.ts` | 236 | ported | core `pickscript.rs` | `PICK_SCRIPT` and its constants, checked byte for byte against the TypeScript source; its other cases sit in `preview.test.ts`, which waits on `preview.ts` |
 | `pluginfake.ts` | 177 | not started |  |  |
 | `plugins.ts` | 426 | ported | core `plugins.rs` | catalog and settings parsing, operation planning, CLI arguments and result handling |
 | `pluginscan.ts` | 289 | not started |  |  |
@@ -237,7 +237,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `presence.ts` | 95 | ported | server `presence.rs` | `parseStream` and `devicesOf` |
 | `preview.ts` | 480 | not started |  |  |
 | `previewPublic.ts` | 34 | not started |  |  |
-| `procs.ts` | 184 | partial | core `procs.rs` | pid, ppid, argv, the walk, `processTree`; no comm, state, CPU or start time |
+| `procs.ts` | 184 | ported | core `procs.rs` | pid, ppid, comm, state, CPU and start time from a stat line, the boot time, a cmdline's words, a Mac's `ps` lines, the walk and `processTree` |
 | `providers.ts` | 212 | ported | core `providers.rs` | provider settings, environment resolution and per-machine plans |
 | `prscenarios.ts` | 57 | ported | core `prscenarios.rs` | `PASS_FAILED`, `scenarioHold`, `holdPass`, `settlePass`, `failPass` |
 | `push.ts` | 351 | not started |  |  |
@@ -268,11 +268,11 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `secretsclient.ts` | 36 | not started |  |  |
 | `secretwire.samples.ts` | 42 | not started |  |  |
 | `secretwire.ts` | 300 | partial | core `secretwire.rs` | the proposal, pending and passphrase limits, `proposedWords`, `skippedWords` |
-| `seed.ts` | 380 | partial | core `seed.rs` | `readSeed`, including the 256 KiB limit and plain-file checks |
+| `seed.ts` | 380 | ported | core `seed.rs` | `makeSeed` (a fresh repo or a clone built aside, its settings, `.canopy` and hooks stripped, no token left behind), `commitSeed`, `removeSeed`, `readSeed` and `writeSeed` with their link and path refusals |
 | `seedgit.ts` | 237 | ported | core `seedgit.rs` | the stage runner's side of the hook waits on src/stage |
 | `seedmirror.ts` | 173 | ported | core `seedmirror.rs` | every export; bundle HEAD parsing and bundling through the seed-git seam, held/empty/refusal handling, per-seed serialized mirror sync, detached HEADs, ref pruning and temporary-bundle cleanup; checked with scratch git repositories |
-| `seedsource.ts` | 282 | not started |  |  |
-| `sessionrules.ts` | 62 | not started |  |  |
+| `seedsource.ts` | 282 | ported | core `seedsource.rs` | `extendTarget`, `upstreamLicense` and the rebuild for extend and renovate, with each rerun after a cut swap |
+| `sessionrules.ts` | 62 | ported | core `sessionrules.rs` | which kept rule answers a session's call, by repo, key and the project's edge |
 | `sessions.ts` | 390 | ported | core `sessions.rs` | Claude and Codex session discovery, lookup and resume command construction. `GET /api/repos/resumable` lists both harnesses by modification time |
 | `shellname.ts` | 12 | ported | core `shellname.rs` |  |
 | `shellwords.ts` | 359 | ported | core `shellwords.rs` |  |
@@ -286,12 +286,12 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `sproutnote.ts` | 204 | ported | core `sproutnote.rs` | every export: project markdown, daily note paths/heads/lines and capped queue, note naming and legacy markers; `ymd`/`ymd_in` share the date helpers |
 | `sproutstore.ts` | 177 | ported | core `sprout/records.rs` | `SproutFiles` persistence, raw inputs, run answers, dismissal, ordered saves and root-filtered listing; record and answer files match the TypeScript JSON bytes and private modes |
 | `stageclient.ts` | 497 | ported | core `stageclient.rs` | `StageClient` (`spawn`, `exec`, `git`, `gitToFile`, `hello`, `busy`, `watch`, `fenceNow`, `fenceRefusal`, `claudeNow`, `probeNow`, `harnessesNow`), `seedGitThrough` and `holdQuiet` |
-| `stageshare.ts` | 142 | not started |  |  |
-| `stagetoken.ts` | 172 | not started |  |  |
+| `stageshare.ts` | 142 | ported | core `stageshare.rs` | the workspace snapshot, a sprout's inputs and record under the share, unshare, and userinfo taken out of every url |
+| `stagetoken.ts` | 172 | ported | core `stagetoken.rs` | the token found in a stream and masked on the screen, `stage-token`'s words, the hosts and folders, and the save |
 | `stagewire.ts` | 391 | ported | core `stagewire.rs` | every frame, parser, encoder, refusal, `childEnv`, `gitEnv`, `loginEnv`, `passEnvNames`, `proxyEnv`, login/probe words and base64 chunking |
 | `stalecopy.ts` | 186 | ported | core `stalecopy.rs` |  |
 | `stall.ts` | 95 | ported | core `stall.rs` |  |
-| `steer.ts` | 68 | not started |  |  |
+| `steer.ts` | 68 | ported | core `steer.rs`, `tmux.rs` | a pane's choice, Codex's agent list and the words' checks; the steer buffer and `typedAsEmpty` cases are tested in `tmux.rs` |
 | `store.ts` | 698 | partial | core `store.rs`, `warm.rs`, `history.rs`, `ranger.rs` | the whole `normalize`, `loadConfig`, `loadConfigReadOnly`, `saveConfig`, `withConfig`, `slugify`, `uniqueId`, `defaultLabel`, `addSource`, `removeSource` and `providersDir`, checked byte for byte against what the TypeScript's `saveConfig` wrote (`config-shapes.json`); a config serde_json cannot hold goes to the TypeScript CLI and is never moved aside; not the other setters, `agentFor`, `launchFor` or `tasksFor` |
 | `suggest.ts` | 190 | ported | core `suggest.rs` | heuristic fallback, Claude and Codex invocation parity, provider settings, scratch seeding and non-zero/empty-output fallback |
 | `sweep.ts` | 265 | ported | core `sweep.rs` | the kinds, `mayClose`, `DEFAULT_SWEEP`, `RUNS_KEEP`, `normalizeSweep`, settings patching, comments and the pure planner; actual closes remain in `server/sweep.ts` |
@@ -301,7 +301,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `tasks.ts` | 515 | partial | core `tasks.rs` | names, patches, `tasks.json`, detection; no env filling, layer merge, backoff, status, logs or sweep |
 | `tenant.ts` | 212 | ported | core `tenant.rs` |  |
 | `term.ts` | 245 | partial | core `term.rs`, server `pty.rs` | everything pure, and `spawnOnPty` for tmux clients; no plain-pty `startTerm` |
-| `tmux.ts` | 816 | partial | core `tmux.rs`, server `terms.rs` | the shells' argv, the list and pane parsers, `primeText`, and the calls; no tasks, ranger session, steer buffers, `typedAsEmpty` or `parseActivity` |
+| `tmux.ts` | 816 | ported | core `tmux.rs`, server `terms.rs`, `pty.rs` | every argv, parser and call: shells, tasks, the ranger's session, steer buffers, `typedAsEmpty` and `parseActivity`; `attachTmuxTerm` is canopy-server's own, in `pty.rs` |
 | `todos.ts` | 42 | ported | core `todos.rs` |  |
 | `touch.ts` | 269 | ported | core `touch.rs` | the touched sets, `overlap`, `collide`, `pairId`, `flipped` and the words |
 | `transcribe.ts` | 100 | not started |  |  |
@@ -313,7 +313,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `understand.ts` | 284 | partial | core `understand.rs` | `understandLine`, `isWait`, `PREPARING_WORDS` |
 | `understandvendor.ts` | 53 | not started |  |  |
 | `vault.ts` | 177 | not started |  |  |
-| `verdict.ts` | 201 | partial | core `verdict.rs` | `decide`, `verdictState`, `decideJudge`, `judgeState`, `decideScenario`, `scenarioState`, the thresholds and the evidence clip; not the question sets the gateway is sent |
+| `verdict.ts` | 201 | ported | core `verdict.rs` | the three question sets with their exact keys, the thresholds, `decide`, `decideJudge`, `decideScenario`, the three states and the evidence clip |
 | `version.ts` | 50 | ported | core `version.rs` |  |
 | `voice.ts` | 102 | not started |  |  |
 | `voicelive.ts` | 120 | not started |  |  |
@@ -368,7 +368,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `registry.ts` | 233 | partial | server `gated.rs` | the answer with no broker |
 | `repohealth.ts` | 391 | partial | server `repohealth.rs` | the probes, heals and sync with the scan; `onRun` from the runner's hooks; a task's status and restart, the GitHub "own" check and the config writes are parameters with nothing wired; a saved health file is picked up after the 30-second rescan, not by a watcher |
 | `runtools.ts` | 85 | not started |  | canopy's tools for a run answer 501 |
-| `scenarios.ts` | 324 | ported | server `scenarios.rs` | set/settings reads, `copySet`, `runScenarioSet` and `/api/scenarios` list/names/add/remove/run routes; an active gateway judge is explicitly 501 because Jev is not ported |
+| `scenarios.ts` | 324 | ported | server `scenarios.rs` | set/settings reads, `copySet`, `runScenarioSet` and `/api/scenarios` list/names/add/remove/run routes; an active gateway judge is explicitly 501 because nothing here calls Jev yet |
 | `scope.ts` | 145 | ported | server `scope.rs`, `scope_refs.rs`, `gate.rs`, `app.rs` | Roster roles and team folders gate requests, live and saved IDs, socket upgrades, list responses and event frames. |
 | `secrets.ts` | 332 | partial | server `settings_reads.rs` | `GET /api/secrets` for a reader that pulls nothing (no socket, no pin with a remote, no key on a Mac) |
 | `stacks.ts` | 85 | not started |  |  |

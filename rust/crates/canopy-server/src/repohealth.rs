@@ -139,7 +139,7 @@ fn connect_why(e: &std::io::Error, host: &str) -> String {
     e.to_string()
 }
 
-fn dns_failed(words: &str) -> bool {
+pub(crate) fn dns_failed(words: &str) -> bool {
     let w = words.to_ascii_lowercase();
     w.contains("dns error")
         || w.contains("failed to lookup address")

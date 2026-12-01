@@ -365,7 +365,14 @@ pub struct People {
     kept: Mutex<(Option<SystemTime>, PeopleFile)>,
     /// the repos each browser has open, by its id, as its person said
     places: Mutex<HashMap<String, Place>>,
+    /// how many lines of activity this server has written, and the lock
+    /// that keeps them in order (`logging` and `logged`)
+    logged: Mutex<u64>,
 }
+
+/// how large `activity.jsonl` grows before its older half goes
+/// (`ACTIVITY_MAX`)
+const ACTIVITY_MAX: u64 = 2 * 1024 * 1024;
 
 /// how long a place outlives its browser's stream, so a place said just
 /// before the stream opened is not lost
@@ -414,6 +421,61 @@ impl People {
             dir: dir.into(),
             kept: Mutex::new((None, parse_people(&Value::Null))),
             places: Mutex::new(HashMap::new()),
+            logged: Mutex::new(0),
+        }
+    }
+
+    /// One line of activity in `activity.jsonl` (`note`): who did what, and
+    /// the repo it names by id and name. Never fails the call it describes:
+    /// a full disk is said on stderr and nothing else.
+    pub fn note(&self, who: &crate::actor::Actor, what: &str, repo: Option<(&str, &str)>) {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let line = canopy_core::people::ActivityLine {
+            at: canopy_core::types::now_ms(),
+            person: who.person.clone(),
+            kind: who.kind.as_str().to_string(),
+            what: what.to_string(),
+            repo: repo.map(|(_, name)| name.to_string()),
+            repo_id: repo.map(|(id, _)| id.to_string()),
+        };
+        let file = canopy_core::pathx::join(&self.dir, "activity.jsonl");
+        let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+        let wrote = (|| -> std::io::Result<()> {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.dir)?;
+            let text = serde_json::to_string(&line).map_err(std::io::Error::other)?;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(&file)?;
+            f.write_all(format!("{text}\n").as_bytes())?;
+            *logged += 1;
+            if (*logged).is_multiple_of(50) && std::fs::metadata(&file)?.len() > ACTIVITY_MAX {
+                // the older half goes (`cutActivity`)
+                let raw = std::fs::read_to_string(&file)?;
+                let lines: Vec<&str> = raw.split('\n').filter(|l| !l.is_empty()).collect();
+                let tmp = format!(
+                    "{file}.tmp-{}-{}",
+                    std::process::id(),
+                    &canopy_core::js::random_uuid()[..8]
+                );
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp)?;
+                out.write_all(format!("{}\n", lines[lines.len() / 2..].join("\n")).as_bytes())?;
+                std::fs::rename(&tmp, &file)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = wrote {
+            eprintln!("people: could not log activity ({e})");
         }
     }
 

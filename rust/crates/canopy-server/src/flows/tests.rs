@@ -86,9 +86,20 @@ impl RunDriver for Driver {
 /// stand-in driver, the flows lock taken (which takes the records back),
 /// then served on a free port.
 async fn serve_on(root: &str, config_dir: &str, play: Play) -> Served {
+    serve_jev(root, config_dir, play, None).await
+}
+
+/// `serve_on` with the gateway a server with a key would ask.
+async fn serve_jev(
+    root: &str,
+    config_dir: &str,
+    play: Play,
+    jev: Option<Arc<crate::jev::Gateway>>,
+) -> Served {
     let cfg_dir = config_dir.to_string();
+    let setup = |s| AppState::start_with_jev(s, crate::triggers::TICK_EVERY, jev);
     let state = Arc::new(
-        AppState::start(Setup {
+        setup(Setup {
             root: root.into(),
             config_dir: config_dir.into(),
             about: about("/r"),
@@ -801,4 +812,206 @@ async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
     })
     .await;
     s.state.flows.detach().await;
+}
+
+/* ---------- verdict and judge gates on the gateway (jev.rs) ---------- */
+
+/// A root with one repo and one seed, each with a committed notes file,
+/// and two workflows: a verdict gate then a judge gate that reads the
+/// notes, and a judge gate that reads `.canopy/answers.md`.
+async fn gates_scratch() -> (tempfile::TempDir, String, String) {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(scratch.path()).unwrap();
+    let root = base.join("root").to_str().unwrap().to_owned();
+    let cfg = base.join("config").to_str().unwrap().to_owned();
+    std::fs::create_dir_all(format!("{cfg}/workflows")).unwrap();
+    std::fs::write(
+        format!("{cfg}/workflows/gated.md"),
+        "---\nblurb: two gates\n---\n\n## Build\ngate: verdict\n\nBuild it.\n\n## Review\ngate: judge\nevidence: notes.md\n\nJudge the build.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        format!("{cfg}/workflows/answers.md"),
+        "---\nblurb: a judge of the answers\n---\n\n## Review\ngate: judge\nevidence: .canopy/answers.md\n\nJudge it.\n",
+    )
+    .unwrap();
+    for name in ["app", "_incubator/seed"] {
+        let path = format!("{root}/{name}");
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]).await;
+        std::fs::write(format!("{path}/notes.md"), "NOTES OF THE BUILD\n").unwrap();
+        git(&path, &["add", "."]).await;
+        git(&path, &["commit", "-qm", "notes"]).await;
+    }
+    (scratch, root, cfg)
+}
+
+/// the flow `id` once it has stopped moving: done, gated or failed
+async fn flow_settled(s: &Served, id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let flows = flow_list(s).await;
+        if let Some(f) = find(&flows, id)
+            && matches!(f["status"].as_str(), Some("done" | "gated" | "failed"))
+        {
+            return f.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "flow {id} did not settle: {flows:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn start_flow(s: &Served, repo: &str, workflow: &str) -> (u16, Value) {
+    let body = json!({ "workflow": workflow }).to_string();
+    let path = format!("/api/repos/flow?id={}", repo.replace('/', "%2F"));
+    call(&s.addr, "POST", &path, &body).await
+}
+
+#[tokio::test]
+async fn a_verdict_gate_and_a_judge_gate_ask_the_gateway_and_go_on_its_yes() {
+    use crate::jev::standin::StandIn;
+    let (_scratch, root, cfg) = gates_scratch().await;
+    let gateway = StandIn::agreeing().await;
+    let s = serve_jev(&root, &cfg, Play::Ends, Some(gateway.gateway())).await;
+    let (status, ready) = call(&s.addr, "GET", "/api/verdict", "").await;
+    assert_eq!((status, ready), (200, json!({ "ready": true })));
+
+    let (status, flow) = start_flow(&s, "app", "gated").await;
+    assert_eq!(status, 201, "{flow}");
+    let done = flow_settled(&s, flow["id"].as_str().unwrap()).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["steps"][0]["verdict"]["go"], true, "{done}");
+    assert_eq!(
+        done["steps"][0]["verdict"]["answers"]["outcome"]["choice"],
+        "done"
+    );
+    assert_eq!(done["steps"][1]["judgment"]["go"], true, "{done}");
+    assert_eq!(
+        done["steps"][1]["judgment"]["answers"]["fit"],
+        json!({ "choice": "meets", "probabilities": { "meets": 0.9, "partly": 0.05, "misses": 0.05 } })
+    );
+
+    // one request a gate, each with the state the TypeScript builds
+    let asked = gateway.seen();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0].questions(), ["outcome", "needsYou", "offScope"]);
+    assert_eq!(
+        asked[0].state(),
+        canopy_core::verdict::verdict_state("done", None, Some(false))
+    );
+    assert_eq!(asked[1].questions(), ["fit", "evidence", "rules"]);
+    let judged = asked[1].state();
+    assert!(judged.contains("Judge the build."), "{judged}");
+    assert!(judged.contains("NOTES OF THE BUILD"), "{judged}");
+    s.state.flows.detach().await;
+}
+
+#[tokio::test]
+async fn a_gate_parks_on_the_gateways_no_and_on_its_failure() {
+    use crate::jev::standin::{StandIn, judged, verdict};
+    let (_scratch, root, cfg) = gates_scratch().await;
+    // the verdict says the step got only partly done
+    let partly = StandIn::start(|_| (200, verdict("partial", 0.1, 0.1))).await;
+    let s = serve_jev(&root, &cfg, Play::Ends, Some(partly.gateway())).await;
+    let (_, flow) = start_flow(&s, "app", "gated").await;
+    let held = flow_settled(&s, flow["id"].as_str().unwrap()).await;
+    assert_eq!(held["status"], "gated", "{held}");
+    assert_eq!(held["steps"][0]["verdict"]["go"], false, "{held}");
+    assert_eq!(
+        held["steps"][0]["reason"], "the step got only partly done",
+        "{held}"
+    );
+    s.state.flows.detach().await;
+
+    // the judge turns the work down: the verdict passed, the judgment holds
+    let (_scratch, root, cfg) = gates_scratch().await;
+    let misses = StandIn::start(|seen| {
+        let body = if seen.questions()[0] == "fit" {
+            judged("misses", 0.9, 0.02)
+        } else {
+            verdict("done", 0.03, 0.02)
+        };
+        (200, body)
+    })
+    .await;
+    let s = serve_jev(&root, &cfg, Play::Ends, Some(misses.gateway())).await;
+    let (_, flow) = start_flow(&s, "app", "gated").await;
+    let held = flow_settled(&s, flow["id"].as_str().unwrap()).await;
+    assert_eq!(held["status"], "gated", "{held}");
+    assert_eq!(held["steps"][0]["status"], "passed", "{held}");
+    assert_eq!(held["steps"][1]["judgment"]["go"], false, "{held}");
+    assert_eq!(
+        held["steps"][1]["reason"], "the judge says the work misses the intent",
+        "{held}"
+    );
+    s.state.flows.detach().await;
+
+    // a gateway that fails is asked three times, then the gate is the user's
+    let (_scratch, root, cfg) = gates_scratch().await;
+    let down = StandIn::start(|_| {
+        let body = r#"{"error":{"message":"it broke","type":"internal_server_error"},"generationId":"gen_1"}"#;
+        (500, body.to_string())
+    })
+    .await;
+    let s = serve_jev(&root, &cfg, Play::Ends, Some(down.gateway())).await;
+    let (_, flow) = start_flow(&s, "app", "gated").await;
+    let held = flow_settled(&s, flow["id"].as_str().unwrap()).await;
+    assert_eq!(held["status"], "gated", "{held}");
+    assert_eq!(
+        held["steps"][0]["reason"], "verdict unavailable: it broke [gen_1]",
+        "{held}"
+    );
+    assert!(held["steps"][0].get("verdict").is_none(), "{held}");
+    assert_eq!(down.seen().len(), 3);
+    s.state.flows.detach().await;
+}
+
+#[tokio::test]
+async fn without_a_key_a_gate_is_the_users_and_nothing_is_asked() {
+    let (_scratch, root, cfg) = gates_scratch().await;
+    let s = serve_on(&root, &cfg, Play::Ends).await;
+    let (status, ready) = call(&s.addr, "GET", "/api/verdict", "").await;
+    assert_eq!((status, ready), (200, json!({ "ready": false })));
+    let (status, flow) = start_flow(&s, "app", "gated").await;
+    assert_eq!(status, 201, "{flow}");
+    let held = flow_settled(&s, flow["id"].as_str().unwrap()).await;
+    assert_eq!(held["status"], "gated", "{held}");
+    assert_eq!(
+        held["steps"][0]["reason"],
+        "no gateway key, so the verdict is yours"
+    );
+    s.state.flows.detach().await;
+}
+
+/// The Bun server hands a seed's judge the incubator's stored answers in
+/// place of `.canopy/answers.md`. This server does not hold that store, so
+/// with a gateway to ask it refuses the start and does not judge the file.
+#[tokio::test]
+async fn a_seeds_stored_answers_as_evidence_is_refused_only_with_a_gateway() {
+    use crate::jev::standin::StandIn;
+    let (_scratch, root, cfg) = gates_scratch().await;
+    let gateway = StandIn::agreeing().await;
+    let s = serve_jev(&root, &cfg, Play::Ends, Some(gateway.gateway())).await;
+    let (status, body) = start_flow(&s, "_incubator/seed", "answers").await;
+    assert_eq!(status, 501, "{body}");
+    assert_eq!(
+        body["error"],
+        "a seed's stored answers as a judge's evidence is not in the Rust port yet"
+    );
+    // the same file in a repo that is no seed is a file like any other
+    let (status, body) = start_flow(&s, "app", "answers").await;
+    assert_eq!(status, 201, "{body}");
+    // and a seed's other evidence is read from the seed
+    let (status, body) = start_flow(&s, "_incubator/seed", "gated").await;
+    assert_eq!(status, 201, "{body}");
+    s.state.flows.detach().await;
+
+    let (_scratch, root, cfg) = gates_scratch().await;
+    let keyless = serve_on(&root, &cfg, Play::Ends).await;
+    let (status, body) = start_flow(&keyless, "_incubator/seed", "answers").await;
+    assert_eq!(status, 201, "{body}");
+    keyless.state.flows.detach().await;
 }

@@ -36,6 +36,7 @@ mod harnesses;
 mod health;
 mod healthstore;
 mod incubator;
+mod jev;
 mod landing;
 mod layouts;
 mod notes;

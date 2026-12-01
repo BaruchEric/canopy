@@ -16,7 +16,14 @@
 # uncommitted, one caught mid-gate in its queue), two run worktrees no
 # record names (one with a commit, one without), and two notices; and a
 # repo `web` with a holdout set of a command scenario and a judge scenario
-# and one branch run. No gateway key is set, so the judge holds that entry.
+# that reads three files as evidence, and three branch runs that each add
+# one of them. Both servers have a gateway key, so the judge is asked.
+# Neither asks the real gateway: each has a stand-in of its own
+# (src/core/testdata/fake-gateway.ts on a free port), which canopy-server
+# reaches through CANOPY_GATEWAY_URL and the Bun server through the preload
+# src/core/testdata/gateway-redirect.ts. A stand-in says yes unless the
+# state it is sent carries a directive, which two of the runs' files do
+# ([jev:no], [jev:down]), and it logs every request it gets.
 #
 # Steps, each sent to both servers the same way: the first read after both
 # took the records back (the mid-gate entry lands on its own), the diff of
@@ -24,7 +31,9 @@
 # land a clean branch, two on one line (the second comes back with a
 # conflict), one whose gate goes red, fix it's and a follow-up's refusals,
 # drops, seen, land all, an orphan queued and one removed, a stopped run's
-# refusal, the judge hold and "land anyway", and the 404s. After each step
+# refusal, the judge (a yes that lands, a no that sends the branch back on
+# its score, and a gateway that fails three times and leaves the entry held
+# for "land anyway"), and the 404s. After each step
 # the script compares the answer, the record files under landing/ byte for
 # byte, the git state of each copy (every commit with its refs, the
 # branches, the worktrees) and the `landing` frames each stream heard, with
@@ -144,6 +153,10 @@ seed() {
   g -C "$web" add -A
   g -C "$web" commit -q -m first
   run "$side" web w-judge ready f.txt 'f\n'
+  # the judge reads these as evidence: one tells the stand-in to say no,
+  # the other to fail
+  run "$side" web w-no ready h.txt '[jev:no] the refund never came\n'
+  run "$side" web w-down ready g.txt '[jev:down]\n'
   # jobs: each branch run's setup commits a numbered file in its worktree,
   # counted in the repo's own git folder so both sides number alike
   local jobs="$S/root-$side/jobs"
@@ -156,7 +169,7 @@ seed() {
   g -C "$jobs" commit -q -m first
   local set="$cfg/scenarios/$(key_of "$web")"
   put "$set/smoke.md" '---\nname: smoke\nkind: command\nrun: test -f a.txt\n---\n'
-  put "$set/refund.md" '---\nname: refund\nkind: judge\n---\nA customer asks for a refund and gets it.\n'
+  put "$set/refund.md" '---\nname: refund\nkind: judge\nevidence: f.txt g.txt h.txt\n---\nA customer asks for a refund and gets it.\n'
 }
 for side in bun rs; do seed $side; done
 kb_app=$(key_of "$S/root-bun/app")
@@ -174,17 +187,40 @@ export KB_JOBS KR_JOBS KB_APP KR_APP KB_WEB KR_WEB
 free() { "$bun" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);'; }
 bp=$(free)
 rp=$(free)
-if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
-  echo "a free port came back as 7850" >&2
+gbp=$(free)
+grp=$(free)
+for p in "$bp" "$rp" "$gbp" "$grp"; do
+  if [ "$p" = 7850 ]; then
+    echo "a free port came back as 7850" >&2
+    exit 1
+  fi
+done
+# each server's stand-in gateway; its log is what that server asked it
+for side in bun rs; do
+  port=$gbp
+  [ $side = rs ] && port=$grp
+  : >"$S/$side.gateway"
+  env -i HOME="$S/home" PATH="$spath" FAKE_GATEWAY_PORT="$port" FAKE_GATEWAY_LOG="$S/$side.gateway" \
+    "$bun" "$here/src/core/testdata/fake-gateway.ts" >"$S/gateway-$side.out" 2>&1 &
+  pids+=($!)
+done
+for _ in $(seq 1 100); do
+  [ -s "$S/gateway-bun.out" ] && [ -s "$S/gateway-rs.out" ] && break
+  sleep 0.1
+done
+if [ "$(head -1 "$S/gateway-bun.out")" != "http://127.0.0.1:$gbp/v4/ai" ] || [ "$(head -1 "$S/gateway-rs.out")" != "http://127.0.0.1:$grp/v4/ai" ]; then
+  echo "a stand-in gateway did not come up" >&2
+  cat "$S/gateway-bun.out" "$S/gateway-rs.out" >&2
   exit 1
 fi
 common=(HOME="$S/home" PATH="$spath" SHELL=/bin/sh LANG=C.UTF-8 TZ="${TZ:-UTC}"
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0
-  "${pin[@]}")
-env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" \
-  "$bun" "$here/bin/canopy.ts" ui "$S/root-bun" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
+  AI_GATEWAY_API_KEY=parity-key "${pin[@]}")
+env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" CANOPY_GATEWAY_URL="http://127.0.0.1:$gbp/v4/ai" \
+  "$bun" --preload "$here/src/core/testdata/gateway-redirect.ts" \
+  "$here/bin/canopy.ts" ui "$S/root-bun" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
 pids+=($!)
-env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" \
+env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" CANOPY_GATEWAY_URL="http://127.0.0.1:$grp/v4/ai" \
   "$server" "$S/root-rs" --port "$rp" --web "$here/dist/web" >"$S/rs.log" 2>&1 &
 pids+=($!)
 up=0
@@ -522,9 +558,15 @@ step orphan-remove POST /api/landing/orphan '{"dir": "@WT/o-2", "action": "remov
 step orphan-gone POST /api/landing/orphan '{"dir": "@WT/o-2", "action": "queue"}'
 step after-orphans GET /api/landing
 step land-stopped POST /api/landing/land '{"run": "r-stopped"}'
+# the judge says yes and the branch lands; it says no and the branch is sent
+# back on its score; the gateway fails three times and the entry is held
+# for a person, whose "land anyway" skips the judge
 step land-judge POST /api/landing/land '{"run": "w-judge"}'
-step land-anyway POST /api/landing/land '{"run": "w-judge", "skipJudge": true}'
-step land-anyway-again POST /api/landing/land '{"run": "w-judge", "skipJudge": true}'
+step land-judge-no POST /api/landing/land '{"run": "w-no"}'
+step land-judge-down POST /api/landing/land '{"run": "w-down"}'
+step land-anyway POST /api/landing/land '{"run": "w-down", "skipJudge": true}'
+step land-anyway-again POST /api/landing/land '{"run": "w-down", "skipJudge": true}'
+step drop-judge-no POST /api/landing/drop '{"id": "w-no"}'
 step drop-stopped POST /api/landing/drop '{"id": "r-stopped"}'
 step not-found GET /api/landing/nope
 step put PUT /api/landing
@@ -587,6 +629,16 @@ if diff -q "$S/bun.run-records" "$S/rs.run-records" >/dev/null; then
 else
   differ+=("run-records")
   diff "$S/bun.run-records" "$S/rs.run-records" | head -30 || true
+fi
+
+# what each server asked its stand-in gateway: every request's method, path,
+# headers and body, as logged, with no mask
+nsteps=$((nsteps + 1))
+if [ -s "$S/bun.gateway" ] && diff -q "$S/bun.gateway" "$S/rs.gateway" >/dev/null; then
+  nsame=$((nsame + 1))
+else
+  differ+=("gateway")
+  diff "$S/bun.gateway" "$S/rs.gateway" | cut -c1-600 | head -30 || true
 fi
 
 echo "landing steps same: $nsame of $nsteps"

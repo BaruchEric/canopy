@@ -27,8 +27,7 @@ pub type PassChange = Box<dyn FnOnce(&Value) -> Value + Send + 'static>;
 pub type EndedFn = Arc<dyn Fn(String, PassChange) -> Fut<'static, ()> + Send + Sync>;
 
 /// Optional callback invoked when a pass hits a part the port cannot
-/// reproduce identically to Bun (a non-JSON scenarios.json or an active
-/// gateway judge).
+/// reproduce identically to Bun (a non-JSON scenarios.json).
 pub type UnsureFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Dependencies for one scenario pass (`PrScenarioDeps`).
@@ -173,7 +172,6 @@ impl PrScenarios {
         let started_at = (self.now)();
         let now_fn = self.now.clone();
         let ended = self.ended.clone();
-        let on_unsure = self.on_unsure.clone();
         let head_owned = head.clone();
 
         tokio::spawn(async move {
@@ -204,11 +202,6 @@ impl PrScenarios {
                     Box::new(move |cur: &Value| settle_pass(cur, &h, &run, minimum))
                 }
                 Err(err) => {
-                    if err == "the judge is not in the Rust port yet"
-                        && let Some(cb) = &on_unsure
-                    {
-                        cb(&err);
-                    }
                     eprintln!("prs: the scenarios for {branch} could not run: {err}");
                     let h = head_owned.clone();
                     Box::new(move |cur: &Value| fail_pass(cur, &h, None))
