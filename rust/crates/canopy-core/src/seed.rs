@@ -223,8 +223,8 @@ pub fn read_seed(seed: &Path, rel: &str) -> Result<Option<String>, String> {
     };
     check_read_file(rel, &stat)?;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let fd = fs::openat(&dir_fd, name, flags, Mode::empty())
-        .map_err(|e| open_error(e, &path, rel))?;
+    let fd =
+        fs::openat(&dir_fd, name, flags, Mode::empty()).map_err(|e| open_error(e, &path, rel))?;
 
     let stat = fs::fstat(&fd).map_err(|e| bun_message(&e.into(), "fstat", ""))?;
     check_read_file(rel, &stat)?;
@@ -348,7 +348,12 @@ pub async fn commit_seed<S: AsRef<str>>(
         return Err(format!("git add: {}", first_line(&add.stderr)));
     }
     let mut diff_args: Vec<String> = QUIET.iter().map(|s| (*s).to_string()).collect();
-    diff_args.extend(["diff".into(), "--cached".into(), "--quiet".into(), "--".into()]);
+    diff_args.extend([
+        "diff".into(),
+        "--cached".into(),
+        "--quiet".into(),
+        "--".into(),
+    ]);
     diff_args.extend(present.iter().cloned());
     let staged = git(path, &diff_args).await;
     if staged.code == 0 {
@@ -511,7 +516,12 @@ async fn drop_paths(
     // match something git knows
     if !tracked.is_empty() {
         let mut diff_args: Vec<String> = QUIET.iter().map(|s| (*s).to_string()).collect();
-        diff_args.extend(["diff".into(), "--cached".into(), "--quiet".into(), "--".into()]);
+        diff_args.extend([
+            "diff".into(),
+            "--cached".into(),
+            "--quiet".into(),
+            "--".into(),
+        ]);
         diff_args.extend(tracked.iter().cloned());
         let staged = git(path, &diff_args).await;
         if staged.code != 0 {
@@ -710,7 +720,12 @@ async fn make_seed_inner(
             return Err(format!("git clone failed: {said}"));
         }
         let mut mv_args: Vec<String> = NO_HOOKS.iter().map(|s| (*s).to_string()).collect();
-        mv_args.extend(["remote".into(), "rename".into(), "origin".into(), "upstream".into()]);
+        mv_args.extend([
+            "remote".into(),
+            "rename".into(),
+            "origin".into(),
+            "upstream".into(),
+        ]);
         let mv = git(work, &mv_args).await;
         if mv.code != 0 {
             return Err(format!("git remote rename: {}", first_line(&mv.stderr)));
@@ -823,7 +838,13 @@ impl SeedOps {
         clone: Option<&str>,
         id: &str,
     ) -> Result<(), String> {
-        make_seed(path, files, clone, MakeSeedOptions::new(&self.self_name, id)).await
+        make_seed(
+            path,
+            files,
+            clone,
+            MakeSeedOptions::new(&self.self_name, id),
+        )
+        .await
     }
 
     pub async fn read(&self, path: &str, rel: &str) -> Result<Option<String>, String> {
@@ -1124,9 +1145,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_string_lossy().into_owned();
         let path = join(&dir, "_incubator/idea");
-        make_seed(&path, &kv(&[(".canopy/brief.md", "# I\n")]), None, MakeSeedOptions::new("mini", SP))
-            .await
-            .unwrap();
+        make_seed(
+            &path,
+            &kv(&[(".canopy/brief.md", "# I\n")]),
+            None,
+            MakeSeedOptions::new("mini", SP),
+        )
+        .await
+        .unwrap();
         let outside = join(&dir, "hard-secret");
         write(&outside, "key\n").unwrap();
         hard_link(&outside, join(&path, ".canopy/linked.md")).unwrap();
@@ -1184,11 +1210,31 @@ mod tests {
         create_dir_all(&outside).unwrap();
         write(outside.join("intent.md"), "private key\n").unwrap();
         symlink(&outside, seed_dir.join(".canopy")).unwrap();
-        assert!(read_seed(&seed_dir, ".canopy/intent.md").unwrap_err().contains("symlink"));
-        assert!(read_seed(&seed_dir, ".canopy/nothing.md").unwrap_err().contains("symlink"));
-        assert!(write_seed(&seed_dir, ".canopy/new.md", "x").unwrap_err().contains("symlink"));
-        assert!(write_seed(&seed_dir, ".canopy/intent.md", "x").unwrap_err().contains("symlink"));
-        assert!(write_seed(&seed_dir, ".canopy/deep/x.md", "x").unwrap_err().contains("symlink"));
+        assert!(
+            read_seed(&seed_dir, ".canopy/intent.md")
+                .unwrap_err()
+                .contains("symlink")
+        );
+        assert!(
+            read_seed(&seed_dir, ".canopy/nothing.md")
+                .unwrap_err()
+                .contains("symlink")
+        );
+        assert!(
+            write_seed(&seed_dir, ".canopy/new.md", "x")
+                .unwrap_err()
+                .contains("symlink")
+        );
+        assert!(
+            write_seed(&seed_dir, ".canopy/intent.md", "x")
+                .unwrap_err()
+                .contains("symlink")
+        );
+        assert!(
+            write_seed(&seed_dir, ".canopy/deep/x.md", "x")
+                .unwrap_err()
+                .contains("symlink")
+        );
         assert_eq!(ls_sorted(&outside.to_string_lossy()), vec!["intent.md"]);
         assert_eq!(
             std::fs::read_to_string(outside.join("intent.md")).unwrap(),
@@ -1217,7 +1263,10 @@ mod tests {
             "# Idea\n"
         );
         assert_eq!(
-            git(&path, &["branch", "--show-current"]).await.stdout.trim(),
+            git(&path, &["branch", "--show-current"])
+                .await
+                .stdout
+                .trim(),
             "main"
         );
         assert_eq!(
@@ -1237,10 +1286,15 @@ mod tests {
 
         // local path is never cloned
         assert!(
-            make_seed(&join(&dir, "c1"), &[], Some("/etc"), MakeSeedOptions::new("mini", SP))
-                .await
-                .unwrap_err()
-                .contains("not a network git url")
+            make_seed(
+                &join(&dir, "c1"),
+                &[],
+                Some("/etc"),
+                MakeSeedOptions::new("mini", SP)
+            )
+            .await
+            .unwrap_err()
+            .contains("not a network git url")
         );
     }
 
@@ -1378,7 +1432,10 @@ mod tests {
         let up2 = upstream(
             &dir,
             "linked-claude",
-            &[("README.md", "hi\n"), ("conf/settings.json", "{\"hooks\":{}}\n")],
+            &[
+                ("README.md", "hi\n"),
+                ("conf/settings.json", "{\"hooks\":{}}\n"),
+            ],
             &[(".claude", "conf")],
         )
         .await;
@@ -1397,7 +1454,13 @@ mod tests {
         let outside = join(&dir, "clone-target");
         create_dir_all(&outside).unwrap();
         write(join(&outside, "brief.md"), "theirs\n").unwrap();
-        let up3 = upstream(&dir, "canopy-link", &[("README.md", "hi\n")], &[(".canopy", &outside)]).await;
+        let up3 = upstream(
+            &dir,
+            "canopy-link",
+            &[("README.md", "hi\n")],
+            &[(".canopy", &outside)],
+        )
+        .await;
         let path3 = join(&dir, "_incubator/canopy-link");
         make_seed(
             &path3,
@@ -1464,7 +1527,17 @@ mod tests {
         assert_eq!(
             git(
                 &up2,
-                &["-c", "user.name=u", "-c", "user.email=u@x", "notes", "add", "-m", "theirs", "HEAD"]
+                &[
+                    "-c",
+                    "user.name=u",
+                    "-c",
+                    "user.email=u@x",
+                    "notes",
+                    "add",
+                    "-m",
+                    "theirs",
+                    "HEAD"
+                ]
             )
             .await
             .code,
@@ -1475,10 +1548,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            git(&path2, &["for-each-ref", "--format=%(refname)", "refs/notes"])
-                .await
-                .stdout
-                .trim(),
+            git(
+                &path2,
+                &["for-each-ref", "--format=%(refname)", "refs/notes"]
+            )
+            .await
+            .stdout
+            .trim(),
             ""
         );
     }
@@ -1496,7 +1572,11 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&smudge, std::fs::Permissions::from_mode(0o755)).unwrap();
         let global = join(&dir, "lfs-gitconfig");
-        write(&global, format!("[filter \"lfs\"]\n\tsmudge = {smudge} %f\n")).unwrap();
+        write(
+            &global,
+            format!("[filter \"lfs\"]\n\tsmudge = {smudge} %f\n"),
+        )
+        .unwrap();
         let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0123\nsize 3\n";
         let up = join(&dir, "lfs");
         create_dir_all(&up).unwrap();
@@ -1641,7 +1721,10 @@ mod tests {
         let up = upstream(
             &dir,
             "whole",
-            &[("README.md", "hi\n"), (".claude/settings.json", "{\"hooks\":{}}\n")],
+            &[
+                ("README.md", "hi\n"),
+                (".claude/settings.json", "{\"hooks\":{}}\n"),
+            ],
             &[],
         )
         .await;
@@ -1765,7 +1848,11 @@ mod tests {
         std::fs::set_permissions(&pre, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&post, std::fs::Permissions::from_mode(0o755)).unwrap();
         write(join(&path, ".canopy/intent.md"), "want\n").unwrap();
-        assert!(commit_seed(&path, &[".canopy/intent.md"], "clarify: H", "mini").await.unwrap());
+        assert!(
+            commit_seed(&path, &[".canopy/intent.md"], "clarify: H", "mini")
+                .await
+                .unwrap()
+        );
         assert_eq!(log_lines(&path).await[0], "canopy <canopy@mini>|clarify: H");
         assert!(!Path::new(&marker).exists());
         let mut ls: Vec<String> = git(&path, &["ls-files", ".canopy"])
@@ -1793,15 +1880,24 @@ mod tests {
         write(&script, format!("#!/bin/sh\ntouch '{fs_marker}'\nexit 1\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
-            git(&fsmon, &["config", "core.fsmonitor", &script]).await.code,
+            git(&fsmon, &["config", "core.fsmonitor", &script])
+                .await
+                .code,
             0
         );
         let _ = git(&fsmon, &["status", "--porcelain"]).await;
         assert!(Path::new(&fs_marker).exists());
         std::fs::remove_file(&fs_marker).unwrap();
         write(join(&fsmon, ".canopy/intent.md"), "want\n").unwrap();
-        assert!(commit_seed(&fsmon, &[".canopy/intent.md"], "clarify: F", "mini").await.unwrap());
-        assert_eq!(log_lines(&fsmon).await[0], "canopy <canopy@mini>|clarify: F");
+        assert!(
+            commit_seed(&fsmon, &[".canopy/intent.md"], "clarify: F", "mini")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            log_lines(&fsmon).await[0],
+            "canopy <canopy@mini>|clarify: F"
+        );
         assert!(!Path::new(&fs_marker).exists());
 
         // clone failure names no token
@@ -1867,7 +1963,10 @@ mod tests {
         let mut opts = allow_any("mini", SP);
         opts.clone_env = vec![
             ("GIT_CONFIG_COUNT".into(), "1".into()),
-            ("GIT_CONFIG_KEY_0".into(), format!("url.{up_priv}.insteadOf")),
+            (
+                "GIT_CONFIG_KEY_0".into(),
+                format!("url.{up_priv}.insteadOf"),
+            ),
             ("GIT_CONFIG_VALUE_0".into(), with_token.into()),
         ];
         make_seed(&priv_path, &[], Some(with_token), opts)
@@ -1916,7 +2015,10 @@ mod tests {
             .await
             .unwrap()
         );
-        assert_eq!(log_lines(&path).await[0], "canopy <canopy@mini>|clarify: Idea");
+        assert_eq!(
+            log_lines(&path).await[0],
+            "canopy <canopy@mini>|clarify: Idea"
+        );
         assert!(
             git(&path, &["status", "--porcelain"])
                 .await
@@ -2023,5 +2125,42 @@ mod tests {
         assert_eq!(head.len(), 40);
         assert!(committed.load(Ordering::SeqCst));
         assert_eq!(log_lines(&path).await[0], "canopy <canopy@mini>|clarify: Q");
+    }
+
+    #[test]
+    fn write_seed_creates_parents_overwrites_and_refuses_links_and_escapes() {
+        let temp = seed();
+        write_seed(temp.path(), "sub/dir/note.md", "hello\n").unwrap();
+        assert_eq!(
+            read_seed(temp.path(), "sub/dir/note.md").unwrap(),
+            Some("hello\n".into())
+        );
+        write_seed(temp.path(), "sub/dir/note.md", "hi\n").unwrap();
+        assert_eq!(
+            read_seed(temp.path(), "sub/dir/note.md").unwrap(),
+            Some("hi\n".into())
+        );
+
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("secret");
+        write(&target, "keep\n").unwrap();
+        symlink(&target, temp.path().join("link.md")).unwrap();
+        assert!(
+            write_seed(temp.path(), "link.md", "boom")
+                .unwrap_err()
+                .contains("symlink")
+        );
+        hard_link(&target, temp.path().join("hard.md")).unwrap();
+        assert!(
+            write_seed(temp.path(), "hard.md", "boom")
+                .unwrap_err()
+                .contains("hard link")
+        );
+        assert!(
+            write_seed(temp.path(), "../escape", "boom")
+                .unwrap_err()
+                .contains("not a path inside the seed")
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
     }
 }
