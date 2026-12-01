@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::app::AppState;
 use crate::branches::{FixStart, Me, StartError};
-use crate::landing::{JevNotPorted, RunScenario};
+use crate::landing::RunScenario;
 use crate::prscenarios::PrScenarioDeps;
 use crate::prs::{Fut, PrDeps, PrError, PrHub, TICK_EVERY};
 use crate::routes::{BodyRefusal, not_ported, object_body};
@@ -26,9 +26,9 @@ use crate::scenarios::{ScenarioJudge, ScenarioRunner, scenarios_root};
 pub struct ServerPrDeps {
     me: Me,
     config_dir: String,
-    evaluator: bool,
     runner: Arc<dyn ScenarioRunner>,
-    jev: Arc<dyn ScenarioJudge>,
+    /// Jev where a gateway key is set (`jevScenario`), none where it is not
+    jev: Option<Arc<dyn ScenarioJudge>>,
 }
 
 impl ServerPrDeps {
@@ -167,7 +167,7 @@ impl PrDeps for ServerPrDeps {
         PrScenarioDeps {
             root: scenarios_root(&self.config_dir),
             run: self.runner.clone(),
-            judge: self.evaluator.then(|| self.jev.clone()),
+            judge: self.jev.clone(),
             evidence: None,
         }
     }
@@ -199,13 +199,12 @@ impl PrDeps for ServerPrDeps {
     }
 }
 
-pub fn new_hub(config_dir: &str, evaluator: bool, me: Me) -> Arc<PrHub> {
+pub fn new_hub(config_dir: &str, jev: Option<Arc<dyn ScenarioJudge>>, me: Me) -> Arc<PrHub> {
     let deps = Arc::new(ServerPrDeps {
         me,
         config_dir: config_dir.to_string(),
-        evaluator,
         runner: Arc::new(RunScenario),
-        jev: Arc::new(JevNotPorted),
+        jev,
     });
     PrHub::new(deps, join(config_dir, "prs"), Duration::from_millis(TICK_EVERY))
 }

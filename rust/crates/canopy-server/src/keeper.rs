@@ -28,9 +28,8 @@
 //!
 //! Not here, since another part of the port owns each: tailchan's card and
 //! the coordinator's project card (`onSprout`, `onSproutGone`), which hear
-//! nothing from this server, and Jev. With a gateway key set the Bun server
-//! judges a stage's gate, which this port cannot do yet, so queued stages
-//! wait here with `JUDGE_HOLD` as the reason and nothing is written. The
+//! nothing from this server. A stage's judge gate is the flows hub's
+//! (`jev.rs`), with the seed's stored answers as its evidence. The
 //! Bun server also deletes the secrets it read from its own environment;
 //! this one cannot without `unsafe`, and relies on `term.rs` leaving those
 //! names out of every child's environment.
@@ -68,11 +67,6 @@ type Me = Arc<OnceLock<Weak<AppState>>>;
 /// how often a park waiting a day for its retro is looked at again
 const RETRO_TICK: Duration = Duration::from_secs(10 * 60);
 
-/// Why no stage starts here while a gateway key is set: the Bun server
-/// would hand a stage's judge gate to Jev.
-pub const JUDGE_HOLD: &str =
-    "the gateway's judge is not in the Rust port yet, so no stage starts on this server";
-
 /// What the keeper is made of.
 pub struct KeeperSetup {
     pub root: String,
@@ -83,8 +77,6 @@ pub struct KeeperSetup {
     pub me: Me,
     pub stages: Arc<crate::stages::StageRuntime>,
     pub flows: Arc<FlowsHub>,
-    /// whether a gateway key is set (`Gates::evaluator`)
-    pub evaluator: bool,
 }
 
 /// The keeper.
@@ -99,6 +91,9 @@ pub struct Keeper {
     /// back, and the incubator's routes answer 501
     unheld: AtomicBool,
     timers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// the seeds' mirrors, the one keeper of them, so two syncs of a seed
+    /// take their turn
+    mirrors: SeedMirrors,
 }
 
 fn state(me: &Me) -> Option<Arc<AppState>> {
@@ -296,6 +291,13 @@ fn memos(env: &HashMap<String, String>, config_dir: &str) -> Option<Transcriber>
 }
 
 impl Keeper {
+    /// `syncMirror` for a seed whose status a run's or a flow's end just
+    /// read (`freshStatus` in index.ts): its mirror follows, in the
+    /// background. A path that is no seed is left alone.
+    pub fn sync_mirror(&self, path: &str) {
+        sync_mirror(&self.mirrors, &self.places.root, path);
+    }
+
     /// Made inside the tokio runtime, before the server is served. It keeps
     /// nothing until `AppState::keep_flows` takes the flows lock.
     pub fn new(s: KeeperSetup) -> Arc<Keeper> {
@@ -380,7 +382,7 @@ impl Keeper {
         let (me_rescan, me_repo, me_waiting) = (s.me.clone(), s.me.clone(), s.me.clone());
         let (ev_change, ev_gone) = (s.events.clone(), s.events.clone());
         let config_dir = s.config_dir.clone();
-        let (stages_iso, evaluator) = (s.stages.clone(), s.evaluator);
+        let stages_iso = s.stages.clone();
         let fenced = s.stages.has_runner();
         let deps = IncubatorDeps {
             root: s.root.clone(),
@@ -434,11 +436,7 @@ impl Keeper {
                 let _ = ev_gone.send(frame.to_string());
             }),
             autostart: env.get("CANOPY_INCUBATOR_AUTOSTART").map(String::as_str) != Some("0"),
-            isolation: Some(Arc::new(move || {
-                stages_iso
-                    .isolation()
-                    .or_else(|| evaluator.then(|| JUDGE_HOLD.to_string()))
-            })),
+            isolation: Some(Arc::new(move || stages_iso.isolation())),
             // through the runner, a stage's claude signs in with the stages'
             // own login: its refusal names that fix
             fail_hint: fenced.then(|| {
@@ -466,6 +464,7 @@ impl Keeper {
             },
             unheld: AtomicBool::new(false),
             timers: Mutex::new(vec![]),
+            mirrors,
         });
         keeper.start_timers(s.me);
         keeper

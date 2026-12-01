@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 /// a sprout's record as it is on disk
 fn record(config: &str, id: &str) -> Value {
-    let text = std::fs::read_to_string(format!("{config}/incubator/{id}/sprout.json"))
-        .unwrap_or_default();
+    let text =
+        std::fs::read_to_string(format!("{config}/incubator/{id}/sprout.json")).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 

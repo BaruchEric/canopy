@@ -398,7 +398,10 @@ impl Served {
     }
 
     pub fn started(&self) -> Vec<Started> {
-        self.starts.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -515,10 +518,9 @@ pub async fn serve(root: &str, config: &str, opts: Opts) -> Served {
         let _ = state.health.set(health.clone());
         state.trigger_outside.health_ready(&health.hub);
     }
-    let (every, grace) = opts.watch.unwrap_or((
-        crate::stages::STAGE_EVERY_MS,
-        crate::stages::STAGE_GRACE_MS,
-    ));
+    let (every, grace) = opts
+        .watch
+        .unwrap_or((crate::stages::STAGE_EVERY_MS, crate::stages::STAGE_GRACE_MS));
     state.stages.start_watch(state.clone(), every, grace);
     let serving = tokio::spawn(async move {
         let _ = axum::serve(
@@ -588,7 +590,9 @@ pub async fn send(
         head.push_str(&format!("Content-Type: {t}\r\n"));
     }
     head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
-    let mut s = tokio::net::TcpStream::connect(addr).await.expect("the server");
+    let mut s = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("the server");
     // a server that answers before it has read a large body closes the
     // socket on what is left: the answer is still there to read
     let _ = s.write_all(head.as_bytes()).await;
@@ -700,7 +704,10 @@ pub struct Heard {
 
 impl Heard {
     pub fn events(&self) -> Vec<Value> {
-        self.events.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// the first event `matches` takes, waited for
@@ -724,7 +731,9 @@ impl Drop for Heard {
 /// The event stream, open: this returns once the server has said hello on
 /// it, so nothing sent after is missed.
 pub async fn listen(addr: &str) -> Heard {
-    let mut s = tokio::net::TcpStream::connect(addr).await.expect("the server");
+    let mut s = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("the server");
     let open = format!("GET /api/events HTTP/1.1\r\nHost: {addr}\r\n\r\n");
     s.write_all(open.as_bytes()).await.expect("the request");
     let mut buf: Vec<u8> = Vec::new();

@@ -92,6 +92,7 @@ fn comparison(ranking: &[&str]) -> String {
 struct Deferred {
     notify: Arc<Notify>,
     done: Arc<std::sync::atomic::AtomicBool>,
+    waited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Deferred {
@@ -99,6 +100,7 @@ impl Deferred {
         Arc::new(Self {
             notify: Arc::new(Notify::new()),
             done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            waited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     fn release(&self) {
@@ -106,12 +108,25 @@ impl Deferred {
         self.notify.notify_waiters();
     }
     async fn wait(&self) {
+        self.waited.store(true, Ordering::SeqCst);
         loop {
             let notified = self.notify.notified();
             if self.done.load(Ordering::SeqCst) {
                 return;
             }
             notified.await;
+        }
+    }
+    /// Waits until something waits on this, for four seconds at most. The
+    /// TypeScript tests sleep 20 ms at this point, by which time Bun's one
+    /// thread has reached the hook. On a busy machine the writes before the
+    /// hook have taken longer than that.
+    async fn until_waited(&self) {
+        for _ in 0..2000 {
+            if self.waited.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 }
@@ -506,7 +521,7 @@ async fn scores_in_member_start_order_with_one_dry_pass_per_repo_and_one_reviewe
     let deps = w.deps.clone();
     let gate2 = gate.clone();
     let driver = async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        gate2.until_waited().await;
         let info = deps.ws().landing.clone();
         hub.on_landing(info.clone());
         hub.on_landing(info);
@@ -864,7 +879,7 @@ async fn detach_fences_a_delayed_dry_result_remove_and_readopt_cannot_resurrect_
     let hub = w.hub.clone();
     let gate2 = gate.clone();
     let detacher = async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        gate2.until_waited().await;
         hub.detach();
         gate2.release();
     };
@@ -963,7 +978,7 @@ async fn separate_groups_in_one_repo_share_a_serial_dry_pass_loop() {
             .await
             .unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    gate.until_waited().await;
     assert_eq!(*order.lock().unwrap(), vec!["start a"]);
     gate.release();
     w.hub.idle().await;
@@ -1033,7 +1048,7 @@ async fn delayed_reviewer_cannot_resurrect_a_removed_group() {
     let hub = w.hub.clone();
     let gate2 = gate.clone();
     let remover = async move {
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        gate2.until_waited().await;
         let id = field(&hub.info()[0], "id");
         hub.remove(&id).await.unwrap();
         gate2.release();
@@ -1237,7 +1252,7 @@ async fn member_fixing_during_dry_pass_cannot_win_from_old_ready_score() {
     let deps = w.deps.clone();
     let gate2 = gate.clone();
     let fixer = async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        gate2.until_waited().await;
         let mut fix = run_of("fix-a", "working");
         fix["branch"] = json!({
             "name": "run/a", "target": "main", "base": "base", "dir": "/no-tree",

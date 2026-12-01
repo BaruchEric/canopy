@@ -248,7 +248,9 @@ async fn a_zip_a_json_body_an_empty_form_and_an_oversized_file_are_refused() {
     let zip = Form::new().file("file", "a.zip", "application/zip", &[1]);
     assert_eq!(w.idea(zip).await.status, 415);
     assert_eq!(
-        w.post("/api/incubator", json!({ "text": "x" })).await.status,
+        w.post("/api/incubator", json!({ "text": "x" }))
+            .await
+            .status,
         415
     );
     assert_eq!(w.idea(Form::new().text("text", " ")).await.status, 400);
@@ -289,7 +291,10 @@ async fn an_unknown_or_malformed_id_is_a_404_for_the_detail() {
 async fn answers_need_open_questions_an_unknown_id_is_a_404() {
     let w = world().await;
     let s = w.sprout("answers idea").await;
-    let mine = format!("/api/incubator/answer?id={}", s["id"].as_str().unwrap_or(""));
+    let mine = format!(
+        "/api/incubator/answer?id={}",
+        s["id"].as_str().unwrap_or("")
+    );
     assert_eq!(w.post(&mine, json!({ "skip": true })).await.status, 409);
     let unknown = "/api/incubator/answer?id=sp_ffffffffffff";
     assert_eq!(w.post(unknown, json!({ "answers": {} })).await.status, 404);
@@ -367,7 +372,9 @@ async fn stop_then_dismiss_which_keeps_the_inputs_under_dismissed() {
     assert_eq!(delete(&w.s.addr, &mine).await.status, 409);
     let resume = format!("/api/incubator/resume?id={id}");
     assert_eq!(
-        w.post(&resume, json!({ "choice": "sideways" })).await.status,
+        w.post(&resume, json!({ "choice": "sideways" }))
+            .await
+            .status,
         400
     );
     // a hand-off answer needs a yes or no and the head it is for, and a project with one waiting
@@ -377,7 +384,11 @@ async fn stop_then_dismiss_which_keeps_the_inputs_under_dismissed() {
         (json!({ "approve": true }), 400),
         (json!({ "approve": true, "head": "h" }), 409),
     ] {
-        assert_eq!(w.post(&handoff, body.clone()).await.status, status, "{body}");
+        assert_eq!(
+            w.post(&handoff, body.clone()).await.status,
+            status,
+            "{body}"
+        );
     }
     let stopped = w
         .post(&format!("/api/incubator/stop?id={id}"), json!({}))
@@ -455,7 +466,9 @@ async fn lists_what_the_owner_keeps_and_takes_nothing_in() {
     let listed = get(at, "/api/incubator").await.json();
     assert_eq!(ids(listed.as_array().expect("the list")), ids(&mine));
     let one = mine[0]["id"].as_str().expect("an id");
-    let d = get(at, &format!("/api/incubator/one?id={one}")).await.json();
+    let d = get(at, &format!("/api/incubator/one?id={one}"))
+        .await
+        .json();
     assert_eq!(d["sprout"]["id"], one);
     let refused = post_form(at, "/api/incubator", Form::new().text("text", "not here")).await;
     assert_eq!(refused.status, 503);
@@ -513,7 +526,9 @@ async fn more_than_50_links_or_50_files_is_refused() {
 async fn a_long_file_name_is_cut_to_200_characters_with_its_extension_kept() {
     let w = world().await;
     let name = format!("{}.md", "n".repeat(300));
-    let res = w.idea(Form::new().file("file", &name, "", b"# notes\n")).await;
+    let res = w
+        .idea(Form::new().file("file", &name, "", b"# notes\n"))
+        .await;
     assert_eq!(res.status, 201, "{}", res.error());
     let s = res.json();
     assert_eq!(s["inputs"][0]["label"], format!("{}.md", "n".repeat(197)));
@@ -614,7 +629,10 @@ async fn the_stages_route_says_whether_this_server_keeps_the_incubator_starting_
  {
     // a runner that answers behind its fence, as the TypeScript's stand-in says of its stages
     let (dir, root, config) = scratch();
-    let socket = format!("{}/s.sock", std::fs::canonicalize(dir.path()).unwrap().display());
+    let socket = format!(
+        "{}/s.sock",
+        std::fs::canonicalize(dir.path()).unwrap().display()
+    );
     let runner = hello_runner(
         &socket,
         StageFrame::Hello {
@@ -637,9 +655,7 @@ async fn the_stages_route_says_whether_this_server_keeps_the_incubator_starting_
     )
     .await;
     let ask = async || get(&s.addr, "/api/incubator/stages").await.json();
-    let said = |not_keeping: Value| {
-        json!({ "isolated": true, "mode": "runner", "waiting": null, "unfenced": null, "login": null, "notKeeping": not_keeping })
-    };
+    let said = |not_keeping: Value| json!({ "isolated": true, "mode": "runner", "waiting": null, "unfenced": null, "login": null, "notKeeping": not_keeping });
     assert_eq!(ask().await, said(json!(STARTING)));
     *s.state.incubator.write().await = Keeping::ReadOnly { holder: 42 };
     let elsewhere = "this canopy is not keeping the incubator right now: canopy pid 42 keeps it for this config folder";
@@ -682,7 +698,7 @@ async fn the_stages_route_says_whether_this_server_keeps_the_incubator_starting_
 
 #[tokio::test]
 async fn a_server_that_does_not_keep_the_incubator_refuses_in_notkeeping_s_words_starting_or_after()
- {
+{
     let (_dir, s) = bare(Opts {
         keep: false,
         ..Opts::default()
@@ -692,12 +708,16 @@ async fn a_server_that_does_not_keep_the_incubator_refuses_in_notkeeping_s_words
     *s.state.incubator.write().await = Keeping::ReadOnly { holder: 0 };
     assert_eq!(
         takes(&s).await.as_deref(),
-        Some("this canopy is not keeping the incubator right now: it could not lock the flows folder")
+        Some(
+            "this canopy is not keeping the incubator right now: it could not lock the flows folder"
+        )
     );
     *s.state.incubator.write().await = Keeping::ReadOnly { holder: 42 };
     assert_eq!(
         takes(&s).await.as_deref(),
-        Some("this canopy is not keeping the incubator right now: canopy pid 42 keeps it for this config folder")
+        Some(
+            "this canopy is not keeping the incubator right now: canopy pid 42 keeps it for this config folder"
+        )
     );
 }
 
@@ -777,7 +797,10 @@ async fn a_refused_accept_leaves_the_key_on_offer_an_unknown_key_a_decided_one_a
     let drop = json!({ "key": "drop-me", "accept": false });
     w.post(advice, drop.clone()).await;
     assert_eq!(w.post(advice, drop).await.status, 404);
-    assert_eq!(w.post(advice, json!({ "key": "keep-me" })).await.status, 400);
+    assert_eq!(
+        w.post(advice, json!({ "key": "keep-me" })).await.status,
+        400
+    );
 }
 
 #[tokio::test]

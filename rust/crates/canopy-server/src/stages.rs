@@ -76,6 +76,10 @@ pub struct StageRuntime {
     grace_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Seeds whose status read was put off and is asked again, by repo id.
     held: Mutex<std::collections::HashSet<String>>,
+    /// A test's wait for a check's seed to go quiet, in ms (`quietWait` in
+    /// the Bun server's options); 0 leaves `QUIET_WAIT`.
+    #[cfg(test)]
+    quiet_wait: AtomicU64,
 }
 
 /// How often a status read put off by a held seed asks again (`SEED_RETRY`
@@ -117,7 +121,28 @@ impl StageRuntime {
             watch_stop: Mutex::new(None),
             grace_task: Mutex::new(None),
             held: Mutex::new(std::collections::HashSet::new()),
+            #[cfg(test)]
+            quiet_wait: AtomicU64::new(0),
         })
+    }
+
+    /// A test's wait for a check's seed to go quiet. The runner is asked
+    /// once in that time, where the server's own wait asks every 100 ms:
+    /// an ask late in the wait has only what is left of it to be answered
+    /// in, which a loaded machine misses.
+    #[cfg(test)]
+    pub fn set_quiet_wait(&self, ms: u64) {
+        self.quiet_wait.store(ms, Ordering::SeqCst);
+    }
+
+    /// How long a check's seed is asked after before it reads as busy, and
+    /// how often: the server's own, or a test's.
+    fn quiet_wait(&self) -> (u64, Option<u64>) {
+        #[cfg(test)]
+        if let ms @ 1.. = self.quiet_wait.load(Ordering::SeqCst) {
+            return (ms, Some(ms));
+        }
+        (QUIET_WAIT, None)
     }
 
     pub fn has_runner(&self) -> bool {
@@ -152,7 +177,7 @@ impl StageRuntime {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
             if let Some(s) = server.upgrade() {
-                let _ = crate::runs::fresh_status(&s, &id).await;
+                let _ = crate::runs::read_status(&s, &id, false).await;
             }
         });
     }
@@ -414,6 +439,24 @@ impl StageRuntime {
             return;
         };
 
+        // The first scan ran before the first hello, so the runner read no
+        // seed for it. Each card left with that refusal is read again, as
+        // `scanOne` in `src/server/index.ts` asks for any scan's.
+        let (rt_first, s_first) = (self.clone(), state.clone());
+        tokio::spawn(async move {
+            let held: Vec<String> = {
+                let tree = s_first.result.read().await;
+                let refused = tree
+                    .repos
+                    .iter()
+                    .filter(|r| canopy_core::seedgit::seed_held(r.error.as_deref()));
+                refused.map(|r| r.id.clone()).collect()
+            };
+            for id in held {
+                rt_first.read_later(&s_first, &id);
+            }
+        });
+
         let weak_up = Arc::downgrade(&state);
         let rt_up = self.clone();
         let on_up: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -574,7 +617,8 @@ impl StageRuntime {
         .await;
 
         if let Some(c) = client_for_hold {
-            let hold = hold_quiet(c, repo_path, QUIET_WAIT, "check", None, None);
+            let (wait, poll) = self.quiet_wait();
+            let hold = hold_quiet(c, repo_path, wait, "check", poll, None);
             let id = self.next_hold.fetch_add(1, Ordering::SeqCst);
             self.check_holds
                 .lock()
@@ -770,3 +814,7 @@ mod tests {
 #[cfg(test)]
 #[path = "stages_server_tests.rs"]
 mod server_tests;
+
+#[cfg(test)]
+#[path = "stages_seed_tests.rs"]
+mod seed_tests;

@@ -121,7 +121,9 @@ async fn sprouts(s: &Served) -> Vec<Value> {
 /// a sprout off the list; Null when it is not there
 async fn sprout(s: &Served, id: &str) -> Value {
     let all = sprouts(s).await;
-    all.into_iter().find(|x| x["id"] == id).unwrap_or(Value::Null)
+    all.into_iter()
+        .find(|x| x["id"] == id)
+        .unwrap_or(Value::Null)
 }
 
 async fn intake(s: &Served, text: &str) -> Reply {
@@ -142,7 +144,9 @@ pub(crate) async fn flows(s: &Served) -> Vec<Value> {
 /// a flow off the list; Null when it is not there
 pub(crate) async fn flow_of(s: &Served, id: &str) -> Value {
     let all = flows(s).await;
-    all.into_iter().find(|f| f["id"] == id).unwrap_or(Value::Null)
+    all.into_iter()
+        .find(|f| f["id"] == id)
+        .unwrap_or(Value::Null)
 }
 
 /// a flow of `workflow` started on the seed made by hand; its id
@@ -170,7 +174,10 @@ async fn health_of(s: &Served, id: &str) -> Value {
     }
     let page = page.json();
     let checks = list(page["checks"].clone());
-    checks.into_iter().find(|c| c["id"] == id).unwrap_or(Value::Null)
+    checks
+        .into_iter()
+        .find(|c| c["id"] == id)
+        .unwrap_or(Value::Null)
 }
 
 /// `toMatchObject`: every field of `want` is in `have` with that value
@@ -206,7 +213,10 @@ async fn nowhere() -> (World, Served) {
 #[tokio::test]
 async fn stages_are_not_isolated_and_a_new_idea_is_refused_with_why_it_would_wait_here_for_good() {
     let (_w, s) = nowhere().await;
-    like(&stages(&s).await, json!({ "isolated": false, "mode": "off" }));
+    like(
+        &stages(&s).await,
+        json!({ "isolated": false, "mode": "off" }),
+    );
     let res = intake(&s, "a coin counter").await;
     assert_eq!(res.status, 409);
     assert_eq!(res.error(), NO_STAGES);
@@ -267,7 +277,9 @@ async fn a_queued_idea_waits_while_the_runner_is_away_and_starts_on_its_own_when
     assert_eq!(stages(&s).await, said(true, "runner"));
     heard
         .first("the stages event", |e| {
-            e["type"] == "stages" && e["stages"]["isolated"] == true && e["stages"]["waiting"].is_null()
+            e["type"] == "stages"
+                && e["stages"]["isolated"] == true
+                && e["stages"]["waiting"].is_null()
         })
         .await;
     // the runner going away is said too, with nothing queued behind it
@@ -295,7 +307,9 @@ async fn the_canopy_that_keeps_the_incubator_takes_old_leftovers_away_when_it_st
         std::fs::create_dir_all(path).expect("a leftover");
     }
     for path in [&making, &tmp] {
-        let times = std::fs::FileTimes::new().set_accessed(old).set_modified(old);
+        let times = std::fs::FileTimes::new()
+            .set_accessed(old)
+            .set_modified(old);
         let folder = std::fs::File::open(path).expect("the leftover");
         folder.set_times(times).expect("its age");
     }
@@ -336,7 +350,10 @@ async fn the_stage_runner_check_goes_down_with_why_once_the_grace_is_up_never_un
         health_of(&s, "canopy:stages").await["why"],
         "the stage runner has not answered since canopy started: check that the stages container is up (docker compose ps, docker compose logs stages)"
     );
-    like(&stages(&s).await, json!({ "isolated": false, "mode": "runner" }));
+    like(
+        &stages(&s).await,
+        json!({ "isolated": false, "mode": "runner" }),
+    );
     s.stop().await;
 }
 
@@ -458,7 +475,10 @@ async fn an_answering_runner_whose_probe_gets_through_is_unfenced_the_queue_hold
         flow_of(&s, &flow).await["parkedFor"] == "stage"
     })
     .await;
-    assert_eq!(flow_of(&s, &flow).await["steps"][0]["reason"], down.as_str());
+    assert_eq!(
+        flow_of(&s, &flow).await["steps"][0]["reason"],
+        down.as_str()
+    );
     // Good hellos that still say unfenced leave it parked. The TypeScript
     // sleeps 300 ms, six of the server's beats; these are three hellos
     // more, asked for here, each of which the flows hear.
@@ -553,7 +573,10 @@ async fn a_runner_that_says_nothing_of_its_login_holds_nothing_back_and_the_chec
     })
     .await;
     assert_eq!(check().await["why"], "the runner does not say");
-    like(&stages(&s).await, json!({ "isolated": true, "login": null }));
+    like(
+        &stages(&s).await,
+        json!({ "isolated": true, "login": null }),
+    );
     s.stop().await;
     runner.stop().await;
 }
@@ -632,7 +655,7 @@ async fn health_goes_down_with_claude_s_words_a_project_waits_on_them_and_a_new_
     // a fresh login on file is checked at once, and taken
     std::fs::write(&says, "ok\n").expect("its words");
     std::fs::write(&code, "0\n").expect("its code");
-    let month = canopy_core::types::now_ms() + 30 * 24 * 3600_000;
+    let month = canopy_core::types::now_ms() + 30 * 24 * 3_600_000;
     runner.login(json!({ "how": "login", "until": month }));
     until("clarify to start", async || {
         sprout(&s, &id).await["status"] == "clarifying"
@@ -670,11 +693,12 @@ async fn health_goes_down_with_claude_s_words_a_project_waits_on_them_and_a_new_
 /// routing change refreshes the queue with no beat in between.
 #[tokio::test]
 async fn codex_stages_start_and_routing_changes_refresh_the_queue_j() {
-    let claude =
-        json!({ "harness": "claude", "model": "default", "effort": "default", "yolo": true, "extra": "" });
-    let codex =
-        json!({ "harness": "codex", "model": "default", "effort": "default", "yolo": true, "extra": "" });
-    for login in [json!({ "how": "expired", "until": 0 }), json!({ "how": "none" })] {
+    let claude = json!({ "harness": "claude", "model": "default", "effort": "default", "yolo": true, "extra": "" });
+    let codex = json!({ "harness": "codex", "model": "default", "effort": "default", "yolo": true, "extra": "" });
+    for login in [
+        json!({ "how": "expired", "until": 0 }),
+        json!({ "how": "none" }),
+    ] {
         let w = fresh();
         let route = |pick: &Value| {
             let config = json!({ "agentRoles": { "flow": pick } });
@@ -943,6 +967,10 @@ async fn is_over_only_once_the_runner_calls_the_seed_quiet_the_seeds_stay_busy_u
             ..Opts::default()
         })
         .await;
+    // `quietWait: 200` in the TypeScript. Two seconds here, with the runner
+    // asked once in them: the TypeScript's second ask has under 100 ms to
+    // be answered in, and one cut short reads as quiet.
+    s.state.stages.set_quiet_wait(2_000);
     let id = flow_on_coin(&s, "checkonly").await;
     until("the check to pass", async || {
         flow_of(&s, &id).await["status"] == "done"
@@ -952,12 +980,11 @@ async fn is_over_only_once_the_runner_calls_the_seed_quiet_the_seeds_stay_busy_u
     let asked = runner.asked.load(Ordering::SeqCst);
     assert!(asked > 0);
     assert!(seed_busy(&seed));
-    // The TypeScript sleeps 500 ms, past its 200 ms wait for quiet, and
-    // finds the seed busy still. This server's wait for quiet is its own
-    // five seconds, which the flow's end sat out; the seed is asked after
-    // three times more here, and is busy still.
+    // The TypeScript sleeps 500 ms, past its wait for quiet, and finds the
+    // seed busy still. Here the runner is asked after the seed twice more,
+    // and it is busy still.
     until("the runner asked again", async || {
-        runner.asked.load(Ordering::SeqCst) >= asked + 3
+        runner.asked.load(Ordering::SeqCst) >= asked + 2
     })
     .await;
     assert!(seed_busy(&seed));

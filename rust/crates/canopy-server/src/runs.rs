@@ -269,6 +269,17 @@ impl Runs {
 /// `freshStatus`: the repo's status read again, put on its card and sent as
 /// a `repo` frame; None when the repo is gone or will not read.
 pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::types::RepoStatus> {
+    read_status(s, repo_id, true).await
+}
+
+/// The read behind `fresh_status`. `outcome` is off for the read a held
+/// seed asked for later (`scheduleRefresh` in `src/server/index.ts`), which
+/// puts the status on the card and leaves the seed's mirror alone.
+pub async fn read_status(
+    s: &AppState,
+    repo_id: &str,
+    outcome: bool,
+) -> Option<canopy_core::types::RepoStatus> {
     let repo = {
         let result = s.result.read().await;
         result.repos.iter().find(|r| r.id == repo_id).cloned()
@@ -299,6 +310,10 @@ pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::ty
         .send(json!({ "type": "repo", "repo": &next }).to_string());
     s.branches
         .changed(crate::branches::Change::Repo(Box::new(next.clone())));
+    // a run's or a flow's outcome read: the seed's mirror follows it
+    if outcome {
+        s.inc_keeper.sync_mirror(&next.path);
+    }
     next.status
 }
 
@@ -392,7 +407,7 @@ fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Box<Respon
 
 /// `req.json()` read as the routes that take it unchecked read it: a body
 /// that is not JSON is Bun's 500.
-fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
+pub(crate) fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
     serde_json::from_slice::<Value>(body).map_err(|_| Box::new(refuse(500, "Failed to parse JSON")))
 }
 

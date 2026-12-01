@@ -24,9 +24,9 @@
 //! for the outcome, the tree's fingerprint before and after each run and a
 //! branch's state are read here; a done flow on a branch hands its last
 //! step's run to the landing queue (`LandingHub::hand_over`). A step's run
-//! carries the flow's starter (`who`). There is no evaluator and no judge:
-//! Jev is not in the port, so with a gateway key set a start whose
-//! workflow has a verdict or judge gate answers 501. A change also reaches
+//! carries the flow's starter (`who`). The evaluator and the judge are
+//! the server's gateway (`jev.rs`) where a gateway key is set and none
+//! where it is not, as index.ts hands them out. A change also reaches
 //! the incubator (`keeper.rs`), which follows its stages' flows; a seed's
 //! `@pick-check` asks it what it would refuse, and a judge's evidence in a
 //! seed has its answers.md put back from the incubator's own record. Left
@@ -56,9 +56,8 @@
 //!   the repo's committed modes, after the Bun server's refusals. A step
 //!   runs on the harness its route names: Claude Code, codex or
 //!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
-//!   canopy-server does not have: a verdict or judge gate with a gateway
-//!   key set, or a modes file that is not JSON (JavaScriptCore's words are
-//!   not copied).
+//!   canopy-server does not have: a modes file that is not JSON
+//!   (JavaScriptCore's words are not copied).
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
 //!   graph under its committed modes, 501 for a modes file that is not
 //!   JSON.
@@ -299,6 +298,8 @@ pub struct FlowsSetup {
     pub hooks: Arc<crate::branches::HookQueue>,
     /// the branch starts (`branches::ServerStarts`)
     pub branches: Arc<dyn BranchStarts>,
+    /// Jev where a gateway key is set: the verdict and judge gates' answers
+    pub jev: Option<Arc<crate::jev::Gateway>>,
 }
 
 fn words() -> FlowWords {
@@ -444,8 +445,8 @@ impl FlowsHub {
                 let path = repo.path.clone();
                 Some(Box::pin(async move { Ok(gate_tools(&path).await) }))
             })),
-            evaluator: None,
-            judge: None,
+            evaluator: s.jev.as_ref().map(|jev| jev.verdict_hook()),
+            judge: s.jev.as_ref().map(|jev| jev.judge_hook()),
             // a seed's answers.md is canopy's record, built at the gate from
             // its own store; the seed's copy is a summary any stage could
             // have written over
@@ -833,21 +834,6 @@ pub fn harness_refusal(s: &AppState, raw: &Value, harness: &str, path: &str) -> 
     Some(format!("{harness} is not installed on {me}"))
 }
 
-/// Why a workflow cannot start here when the Bun server would start it, or
-/// None: the parts the module header names.
-async fn missing_part(s: &AppState, wf: &Value, _paths: &[String]) -> Option<String> {
-    let gated = steps(wf).iter().any(|st| {
-        matches!(
-            st.get("gate").and_then(Value::as_str),
-            Some("verdict" | "judge")
-        )
-    });
-    if gated && s.gates.evaluator {
-        return Some("the gateway's evaluator and judge".into());
-    }
-    None
-}
-
 /// `needStepHarnesses`: every harness a workflow's steps would start on
 /// for these repos is installed here.
 pub(crate) fn step_harness_refusal(
@@ -1181,9 +1167,6 @@ async fn fleet_route(
         })
         .map(|r| r.path.clone())
         .collect();
-    if let Some(why) = missing_part(&s, &wf, &runnable).await {
-        return part_refusal(&why);
-    }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, &runnable) {
         return refuse(400, why);
     }
@@ -1344,9 +1327,6 @@ async fn start_route(
     };
     if let Some(r) = step_profile_refusal(&raw, &wf) {
         return refuse(400, r);
-    }
-    if let Some(why) = missing_part(&s, &wf, std::slice::from_ref(&repo.path)).await {
-        return part_refusal(&why);
     }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, std::slice::from_ref(&repo.path)) {
         return refuse(400, why);
