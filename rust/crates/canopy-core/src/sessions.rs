@@ -52,6 +52,39 @@ fn home(env: &[(String, String)]) -> String {
         .unwrap_or_else(|| "/".into())
 }
 
+/// Where Claude Code keeps its state: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub fn default_claude_home() -> String {
+    claude_home(&[])
+}
+
+/// Where Codex keeps its state: `$CODEX_HOME`, else `~/.codex`.
+pub fn default_codex_home() -> String {
+    codex_home(&[])
+}
+
+/// The day folders a rollout from the last `days` days is filed under,
+/// newest first, by the local calendar Codex files them by (`codexDayDirs`).
+pub fn codex_day_dirs(now_ms: i64, days: i32) -> Vec<String> {
+    let Ok(timestamp) = Timestamp::from_millisecond(now_ms) else {
+        return Vec::new();
+    };
+    let zone = TimeZone::system();
+    let today = timestamp.to_zoned_datetime(zone).date();
+    let mut out = Vec::with_capacity(days.max(0) as usize);
+    for days_ago in 0..days {
+        let Ok(date) = today.checked_add(Span::new().days(-i64::from(days_ago))) else {
+            break;
+        };
+        out.push(format!(
+            "{:04}/{:02}/{:02}",
+            date.year(),
+            date.month(),
+            date.day()
+        ));
+    }
+    out
+}
+
 fn claude_home(env: &[(String, String)]) -> String {
     env_value(env, "CLAUDE_CONFIG_DIR")
         .filter(|value| !value.is_empty())
@@ -178,16 +211,9 @@ fn codex_meta(text: &str) -> Option<String> {
 }
 
 async fn newest_codex_transcript(path: &str, home: &str, now: i64) -> Option<String> {
-    let timestamp = Timestamp::from_millisecond(now).ok()?;
-    let zone = TimeZone::system();
-    let today = timestamp.to_zoned_datetime(zone).date();
     let root = join(home, "sessions");
     let mut files = Vec::new();
-    for days_ago in 0..CODEX_DAYS {
-        let date = today
-            .checked_add(Span::new().days(-i64::from(days_ago)))
-            .ok()?;
-        let day = format!("{:04}/{:02}/{:02}", date.year(), date.month(), date.day());
+    for day in codex_day_dirs(now, CODEX_DAYS) {
         let dir = join(&root, &day);
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
             continue;

@@ -4,6 +4,7 @@
 
 pub mod acpfold;
 pub mod actions;
+pub mod activity;
 pub mod agent;
 pub mod antigravity;
 pub mod archify;
@@ -87,6 +88,7 @@ pub mod runtools;
 pub mod runtypes;
 pub mod scan;
 pub mod scenario;
+pub mod scope;
 pub mod screenlayouts;
 pub mod secretwire;
 pub mod seed;

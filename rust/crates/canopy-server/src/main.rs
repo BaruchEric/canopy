@@ -22,7 +22,9 @@
 //! It defaults to port 7870, clear of the Bun server's 7850 and of its
 //! preview ports, 7860 to 7869.
 
+mod actor;
 mod app;
+mod body;
 mod capacity;
 mod flows;
 mod gate;

@@ -4,7 +4,7 @@
 //! auth routes. People's folder scopes and the Library are not ported yet.
 
 use axum::Json;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -185,25 +185,30 @@ pub async fn check(
     let mut req = req;
     req.extensions_mut()
         .insert(GateCaller(caller.clone(), keeper.gate.mode));
-    let mut res = if path == "/api/auth" || path.starts_with("/api/auth/") {
-        let (parts, body) = req.into_parts();
-        let Ok(bytes) = to_bytes(body, AUTH_BODY_MAX).await else {
-            return reply(Reply::json(
-                413,
-                json!({ "error": "that body is too large" }),
-            ));
-        };
-        let people = keeper.people.as_deref().map(|p| p as &dyn AuthPeople);
-        match auth_route(&keeper.gate, &areq, &bytes, caller.as_ref(), &addr, people) {
-            Some(r) => reply(r),
-            None => {
-                next.run(Request::from_parts(parts, Body::from(bytes)))
-                    .await
+    let who = crate::actor::Actor::from_caller(caller.as_ref());
+    let mut res = crate::actor::as_actor(who, async move {
+        if path == "/api/auth" || path.starts_with("/api/auth/") {
+            let (parts, body) = req.into_parts();
+            let Some(bytes) = crate::body::body_up_to(&parts.headers, body, AUTH_BODY_MAX).await
+            else {
+                return reply(Reply::json(
+                    413,
+                    json!({ "error": "that body is too large" }),
+                ));
+            };
+            let people = keeper.people.as_deref().map(|p| p as &dyn AuthPeople);
+            match auth_route(&keeper.gate, &areq, &bytes, caller.as_ref(), &addr, people) {
+                Some(r) => reply(r),
+                None => {
+                    next.run(Request::from_parts(parts, Body::from(bytes)))
+                        .await
+                }
             }
+        } else {
+            next.run(req).await
         }
-    } else {
-        next.run(req).await
-    };
+    })
+    .await;
     if let Some(cors) = cors {
         add_headers(&mut res, &cors);
     }

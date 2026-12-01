@@ -1212,6 +1212,7 @@ fn by_whom(c: &Option<Extension<GateCaller>>) -> String {
     c.as_ref()
         .and_then(|Extension(GateCaller(c, _))| c.as_ref())
         .and_then(|c| c.user.clone())
+        .or_else(|| crate::actor::actor().map(|a| a.person))
         .unwrap_or_else(|| canopy_core::people::OWNER_ID.to_string())
 }
 
