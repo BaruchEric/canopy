@@ -81,9 +81,10 @@ fn state(h: &HealthHub) -> HealthState {
     h.get("canopy:x").map_or(HealthState::Unknown, |c| c.state)
 }
 
-/// Waits until `done` holds, for two seconds at most. The TypeScript test
-/// sleeps a fixed 15 ms, which Bun's one thread always meets; under the full
-/// Rust suite at four threads the probe and its heal once took longer.
+/// Waits until `done` holds, for two seconds at most. The TypeScript tests
+/// sleep a fixed few milliseconds, which Bun's one thread always meets; on a
+/// busy machine at four test threads a probe or a heal has taken longer.
+/// A check that something does not happen keeps its fixed sleep.
 async fn until(done: impl Fn() -> bool) {
     for _ in 0..400 {
         if done() {
@@ -133,11 +134,13 @@ async fn a_heal_on_a_fed_check_waits_for_the_next_report() {
         ..def(HealMode::Auto)
     });
     h.report("canopy:x", down("gone"));
+    until(|| heals.load(Ordering::SeqCst) >= 1).await;
+    // no second heal comes on its own
     sleep(20).await;
     assert_eq!(heals.load(Ordering::SeqCst), 1);
     h.report("canopy:x", down("still"));
     assert_eq!(h.get("canopy:x").map(|c| c.fails), Some(1));
-    sleep(30).await;
+    until(|| heals.load(Ordering::SeqCst) >= 2).await;
     assert_eq!(heals.load(Ordering::SeqCst), 2);
     h.report("canopy:x", ok());
     assert_eq!(state(h), HealthState::Ok);
@@ -187,13 +190,13 @@ async fn a_hanging_probe_fails_at_its_timeout_and_the_next_tick_still_runs() {
         }),
         ..def(HealMode::None)
     });
-    sleep(20).await;
+    until(|| state(h) == HealthState::Down).await;
     let c = h.get("canopy:x").expect("the check");
     assert_eq!(
         (c.state, c.why.as_deref()),
         (HealthState::Down, Some("timed out"))
     );
-    sleep(40).await;
+    until(|| calls.load(Ordering::SeqCst) >= 2).await;
     assert!(calls.load(Ordering::SeqCst) >= 2);
 }
 
@@ -205,7 +208,7 @@ async fn a_probe_that_throws_fails_with_its_words() {
         probe: probe_of(|| Box::pin(async { Err("boom".into()) })),
         ..def(HealMode::None)
     });
-    sleep(5).await;
+    until(|| state(h) == HealthState::Down).await;
     let c = h.get("canopy:x").expect("the check");
     assert_eq!(
         (c.state, c.why.as_deref()),
@@ -237,10 +240,10 @@ async fn an_auto_check_heals_and_comes_back() {
         }))),
         ..def(HealMode::Auto)
     });
-    sleep(5).await;
+    until(|| state(h) == HealthState::Healing).await;
     assert_eq!(state(h), HealthState::Healing);
     gate.notify_one();
-    sleep(30).await;
+    until(|| state(h) == HealthState::Ok).await;
     assert_eq!(state(h), HealthState::Ok);
 }
 
@@ -262,7 +265,7 @@ async fn gives_up_after_heal_max_failed_heals_and_tells_once() {
         }))),
         ..def(HealMode::Auto)
     });
-    sleep(200).await;
+    until(|| state(h) == HealthState::GaveUp && told.load(Ordering::SeqCst) >= 1).await;
     assert_eq!(state(h), HealthState::GaveUp);
     assert_eq!(heals.load(Ordering::SeqCst), HEAL_MAX as usize);
     assert_eq!(told.load(Ordering::SeqCst), 1);
@@ -304,7 +307,7 @@ async fn the_button_heals_a_check_that_gave_up() {
         }))),
         ..def(HealMode::Button)
     });
-    sleep(5).await;
+    until(|| state(h) == HealthState::Down).await;
     assert_eq!(state(h), HealthState::Down);
     let after = h.heal("canopy:x").await.expect("a heal");
     assert_eq!(after.state, HealthState::Ok);
