@@ -13,8 +13,7 @@
 //!   (or none is on disk) and still answers, and no PR record is on disk
 //!   (the PR watch says where a PR'd branch went), else 501.
 //!   `/replay` folds a kept wire (`canopy_core::wirereplay`) and redacts it
-//!   again with the current secrets. Fork remains 501: it cuts a kept wire
-//!   (`forkcut.ts`, `wirereplay.ts`).
+//!   again with the current secrets.
 //! - `POST /api/runs/prune` prunes the kept transcripts past the sweep's
 //!   transcript span under the same quiet (the runs it holds are the live
 //!   runs and the transcripts still being written), else 501.
@@ -53,7 +52,8 @@
 //!   starts a side question under the same conditions as a start. `child`
 //!   starts a branch run in the parent's repo at low priority, under a
 //!   start's conditions, holding canopy's tools when its parent does.
-//!   `fork` is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
+//!   `fork` starts the fork of a finished run on a branch of its own
+//!   (`fork.rs`).
 //! - A body that must be an object (`objectBody`, read through
 //!   `routes.rs`'s `object_body` as the landing routes read theirs) answers
 //!   501 where JavaScript reads it and serde cannot hold it: a lone
@@ -120,6 +120,9 @@ pub struct Runs {
     pub tools: Arc<crate::runtools::ToolsHub>,
     /// kit.json's loadouts and this backend's providers (`loadouts.rs`)
     pub loadouts: Arc<crate::loadouts::LoadoutsHub>,
+    /// Claude Code's config folder, where a fork's cut transcript is placed
+    /// (`fork.rs`); a test names its own
+    pub claude_home: std::sync::Mutex<String>,
     /// filled once the server is built (app.rs): the verb of the workflow
     /// going in a checkout, from the flows hub
     pub slots: RunSlots,
@@ -278,6 +281,7 @@ impl Runs {
             remembered,
             tools,
             loadouts,
+            claude_home: std::sync::Mutex::new(canopy_core::sessions::claude_home()),
             slots,
         }
     }
@@ -979,6 +983,24 @@ pub async fn start_run(
     }
 }
 
+/// `POST /api/runs/fork`: the fork of a finished run (`fork.rs`).
+async fn fork(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b = match object_body(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let by = device_name_of(&s, b.get("client"));
+    let who = by_whom(&caller_of(&caller));
+    match crate::fork::start_fork_run(&s, &b, by, who).await {
+        Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
+    }
+}
+
 /// `LOADOUT_NAME`.
 fn loadout_name(v: &str) -> bool {
     let b = v.as_bytes();
@@ -1392,6 +1414,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/name", post(name).fallback(not_ported))
         .route("/api/runs/model", post(model).fallback(not_ported))
         .route("/api/runs/side", post(side).fallback(not_ported))
+        .route("/api/runs/fork", post(fork).fallback(not_ported))
         .route("/api/runs/child", post(child).fallback(not_ported))
         .route("/api/repos/run", post(start_run).fallback(not_ported))
         .merge(crate::remembered::routes())

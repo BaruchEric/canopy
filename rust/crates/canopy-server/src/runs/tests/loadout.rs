@@ -8,7 +8,8 @@
 //! and the loadout's servers, and both files go when it ends or fails to
 //! start.
 //!
-//! Each case has a server of its own. The kit is scanned by hand, as the
+//! Each case has a server of its own, the three that fork a run included
+//! (`fork.rs` has the fork's own cases). The kit is scanned by hand, as the
 //! TypeScript's cases post `/api/kit/scan`, and a route the cases set through
 //! `/api/agents/...` is written into config.json, since this port has no
 //! route that saves one. The home the skills are read under and the env a
@@ -739,5 +740,55 @@ async fn a_landing_fix_checks_the_harness_its_loadout_runs_not_the_job_routes() 
     let (ctx, _) = k.driver_of(id_of(&fix)).await;
     assert_eq!(ctx.agent["harness"], "claude");
     assert_eq!(ctx.agent["model"], "haiku");
+    k.stop().await;
+}
+
+#[tokio::test]
+async fn a_fork_of_a_loadout_run_carries_the_same_equip_and_a_settings_file() {
+    let k = serve_route().await;
+    let original = ended_with(&k, "docs", "fork-a.txt").await;
+    let fork = k
+        .started("/api/runs/fork", json!({ "run": original["id"] }), &k.cli)
+        .await;
+    assert_eq!(fork["equip"], original["equip"]);
+    let (ctx, _) = k.driver_of(id_of(&fork)).await;
+    assert_eq!(ctx.agent["model"], "haiku");
+    assert_eq!(ctx.agent["effort"], "low");
+    assert!(exists(&ctx.spec.settings));
+    k.stop().await;
+}
+
+#[tokio::test]
+async fn a_profile_named_for_the_fork_beats_the_original_runs_loadout() {
+    let k = serve_route().await;
+    k.set_config(json!({ "profiles": { "deep": { "harness": "claude", "model": "opus", "effort": "high", "yolo": false, "extra": "" } } }));
+    let original = ended_with(&k, "docs", "fork-b.txt").await;
+    let fork = k
+        .started(
+            "/api/runs/fork",
+            json!({ "run": original["id"], "profile": "deep" }),
+            &k.cli,
+        )
+        .await;
+    assert!(fork.get("equip").is_none());
+    let (ctx, _) = k.driver_of(id_of(&fork)).await;
+    assert_eq!(ctx.agent["harness"], "claude");
+    assert_eq!(ctx.agent["model"], "opus");
+    assert_eq!(ctx.agent["effort"], "high");
+    assert!(ctx.spec.settings.is_none());
+    k.stop().await;
+}
+
+#[tokio::test]
+async fn a_run_without_equip_restarts_without_a_loadout() {
+    let k = serve_route().await;
+    let plain = k.go(json!({})).await;
+    k.end(id_of(&plain)).await;
+    let fork = k
+        .started("/api/runs/fork", json!({ "run": plain["id"] }), &k.cli)
+        .await;
+    assert!(fork.get("equip").is_none());
+    let (ctx, _) = k.driver_of(id_of(&fork)).await;
+    assert!(ctx.spec.settings.is_none());
     k.stop().await;
 }

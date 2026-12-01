@@ -561,8 +561,11 @@ async fn the_steering_routes_refuse_as_the_bun_server_does() {
         (got, json_of(&text)["error"].as_str()),
         (400, Some("malformed body"))
     );
-    let (got, _) = call(&s.addr, "POST", "/api/runs/fork", "{}").await;
-    assert_eq!(got, 501);
+    let (got, text) = call(&s.addr, "POST", "/api/runs/fork", "{}").await;
+    assert_eq!(
+        (got, json_of(&text)["error"].as_str()),
+        (400, Some("run must be a run id"))
+    );
 }
 
 /// The claude driver against the stand-in, the way the server makes it.
@@ -820,3 +823,4 @@ mod remember;
 mod tools;
 mod loadout;
 mod defaults;
+mod fork;

@@ -1096,7 +1096,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
 /// A runner's refusal as a start's. With `branch`, the runner's own
 /// statuses (409 for full slots or a child refused, 503 away); plain ones
 /// are 400 there.
-fn from_run_error(e: RunError, _branch: bool) -> StartError {
+pub(crate) fn from_run_error(e: RunError, _branch: bool) -> StartError {
     match e {
         RunError::StageAway(m) => StartError::Http(503, m),
         RunError::CapacityHeld { message, until } => StartError::CapacityHeld { message, until },

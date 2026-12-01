@@ -254,7 +254,7 @@ fn from_of(d: Option<&LoadoutDefault>) -> Option<Value> {
 /// why it cannot start. A seed's run goes to a stage, which has neither the
 /// run's files nor this machine's skills. A loadout given whole (a run's own,
 /// rebuilt from its equip) is planned in place of kit.json's of its name.
-async fn plan_loadout(
+pub(crate) async fn plan_loadout(
     s: &AppState,
     repo: &Repo,
     name: &str,
