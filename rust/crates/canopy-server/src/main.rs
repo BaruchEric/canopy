@@ -74,6 +74,7 @@ mod branches;
 mod collisions;
 mod work;
 
+mod cardtrees;
 mod coordinator;
 mod coordrunner;
 mod goalform;

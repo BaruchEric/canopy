@@ -674,12 +674,16 @@ impl Form {
         self.body.extend_from_slice(b"\r\n");
         self
     }
+
+    pub fn finish(self) -> (String, Vec<u8>) {
+        let Form { boundary, mut body } = self;
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        (format!("multipart/form-data; boundary={boundary}"), body)
+    }
 }
 
 pub async fn post_form(addr: &str, path: &str, form: Form) -> Reply {
-    let Form { boundary, mut body } = form;
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let (content_type, body) = form.finish();
     send(addr, "POST", path, Some(&content_type), &body).await
 }
 

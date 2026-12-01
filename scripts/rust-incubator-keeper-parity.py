@@ -1000,13 +1000,21 @@ def advice():
     call("a method it does not take", "DELETE", "/api/incubator/advice")
     call("no, to one on offer", "POST", "/api/incubator/advice", body={"key": "weigh-first", "accept": False}, expect=200)
     call("the offers after", "GET", "/api/incubator/advice")
-    # KNOWN: a yes to advice on offer opens a chat or a workflow file's
-    # editor on the Bun server; canopy-server answers 501 (incubator.rs's
-    # header). The 501 is asserted here and the Bun server is not asked.
-    rs = sides[1]
-    code, text = ask(rs.port, "POST", "/api/incubator/advice", json.dumps({"key": "read-the-readme", "accept": True}).encode(), JSON)
-    if code != 501:
-        problems.append(f"canopy-server answered a yes to advice on offer with {code}, not its 501: {text[:300]}")
+    call("accept without a canopy checkout", "POST", "/api/incubator/advice", body={"key": "read-the-readme", "accept": True}, expect=409)
+    call("the refused key stays on offer", "GET", "/api/incubator/advice")
+    for side in sides:
+        os.makedirs(f"{side.cfg}/workflows", exist_ok=True)
+        shutil.copyfile(f"{here}/lib/workflows/scout.md", f"{side.cfg}/workflows/scout.md")
+    try:
+        replies = call("accept the user workflow", "POST", "/api/incubator/advice",
+                       body={"key": "read-the-readme", "accept": True}, expect=200)
+        for side, (_, reply) in zip(sides, replies):
+            expected = {"kind": "file", "path": f"{side.cfg}/workflows/scout.md", "opened": False}
+            if reply.get("accepted") != expected:
+                problems.append(f"{side.name} did not return its user workflow: {reply}")
+    finally:
+        for side in sides:
+            os.remove(f"{side.cfg}/workflows/scout.md")
 
 
 step("advice: the offers, a no, and the refusals", advice)

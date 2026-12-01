@@ -84,6 +84,8 @@ pub struct Keeper {
     pub inc: Incubator,
     /// the improvements list, which the advice routes read and decide on
     pub advice: Arc<AdviceFiles>,
+    /// Serialize the side effect of accepting an offer with its decision.
+    pub advice_decision: tokio::sync::Mutex<()>,
     /// the record files, which a server without the flows lock lists
     pub sprouts: Arc<SproutFiles>,
     places: LeftoverPlaces,
@@ -117,14 +119,15 @@ fn env_now() -> HashMap<String, String> {
 /// whatever the routes say. Yolo is off, and a route's extra flags are
 /// dropped, since they could carry a bypass of their own.
 pub fn stage_agent(agent: StepAgent) -> StepAgent {
-    Arc::new(move |profile, workflow, role| {
-        let mut a = agent(profile, workflow, role)?;
-        if let Some(m) = a.as_object_mut() {
-            m.insert("yolo".into(), json!(false));
-            m.insert("extra".into(), json!(""));
-        }
-        Ok(a)
-    })
+    Arc::new(move |profile, workflow, role| agent(profile, workflow, role).map(restricted_agent))
+}
+
+pub(crate) fn restricted_agent(mut settings: Value) -> Value {
+    if let Some(fields) = settings.as_object_mut() {
+        fields.insert("yolo".into(), json!(false));
+        fields.insert("extra".into(), json!(""));
+    }
+    settings
 }
 
 /// The `stages` event, from where the caller cannot wait for the keeping
@@ -379,7 +382,13 @@ impl Keeper {
             now: None,
         });
 
-        let (me_rescan, me_repo, me_waiting) = (s.me.clone(), s.me.clone(), s.me.clone());
+        let (me_rescan, me_repo, me_waiting, me_coord_change, me_coord_gone) = (
+            s.me.clone(),
+            s.me.clone(),
+            s.me.clone(),
+            s.me.clone(),
+            s.me.clone(),
+        );
         let (ev_change, ev_gone) = (s.events.clone(), s.events.clone());
         let config_dir = s.config_dir.clone();
         let stages_iso = s.stages.clone();
@@ -430,10 +439,16 @@ impl Keeper {
             on_change: Arc::new(move |sprout| {
                 let frame = json!({ "type": "incubator", "sprout": sprout });
                 let _ = ev_change.send(canopy_core::jsjson::stringify_compact(&frame));
+                if let Some(st) = state(&me_coord_change) {
+                    st.coordinator.hub.on_sprout(sprout);
+                }
             }),
             on_gone: Arc::new(move |id| {
                 let frame = json!({ "type": "incubator-gone", "id": id });
                 let _ = ev_gone.send(frame.to_string());
+                if let Some(st) = state(&me_coord_gone) {
+                    st.coordinator.hub.on_sprout_gone(id);
+                }
             }),
             autostart: env.get("CANOPY_INCUBATOR_AUTOSTART").map(String::as_str) != Some("0"),
             isolation: Some(Arc::new(move || stages_iso.isolation())),
@@ -457,6 +472,7 @@ impl Keeper {
         let keeper = Arc::new(Keeper {
             inc: Incubator::new(deps),
             advice,
+            advice_decision: Default::default(),
             sprouts,
             places: LeftoverPlaces {
                 root: s.root,

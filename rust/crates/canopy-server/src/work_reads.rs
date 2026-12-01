@@ -291,7 +291,7 @@ fn trees_on_disk(root: &str, repos: Vec<Repo>) -> Option<Vec<RepoTrees>> {
 
 /// Whether the keeper's adopt would take this repo's record as it stands,
 /// and its follow pass would leave every tree where it is.
-async fn settled(rt: &RepoTrees) -> bool {
+async fn settled(s: &AppState, rt: &RepoTrees, waits: &mut HashMap<String, String>) -> bool {
     let list = git(&rt.repo.path, &["worktree", "list", "--porcelain"]).await;
     let mut listed: HashMap<String, Option<String>> = HashMap::new();
     if list.code == 0 {
@@ -306,7 +306,7 @@ async fn settled(rt: &RepoTrees) -> bool {
         if !rt.dirs.contains(&dir) || !listed.contains_key(&real(&dir)) {
             return false;
         }
-        if t.state == "merging" || t.state == "preparing" {
+        if t.state == "merging" || (t.state == "preparing" && !s.card_trees.preparing(&dir)) {
             return false;
         }
     }
@@ -330,7 +330,11 @@ async fn settled(rt: &RepoTrees) -> bool {
             && let Some(at) = rev_of(&rt.repo.path, &t.base).await
             && t.synced_to.as_deref() != Some(at.as_str())
         {
-            return false;
+            if let Some(work) = crate::cardtrees::working(s, &dir).await {
+                waits.insert(dir, work);
+            } else {
+                return false;
+            }
         }
     }
     true
@@ -372,7 +376,7 @@ pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
     }
     let mut out = vec![];
     for rt in &on_disk {
-        if !settled(rt).await {
+        if !settled(s, rt, &mut HashMap::new()).await {
             return None;
         }
         for t in &rt.trees {
@@ -388,7 +392,7 @@ pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
     Some(out)
 }
 
-async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+pub(crate) async fn tree_info(s: &AppState) -> Option<Value> {
     let root = resolve(&join(&s.config_dir, "trees"));
     let ports = std::env::var("CANOPY_TREE_PORTS").unwrap_or_else(|_| TREE_PORTS_DEFAULT.into());
     let local: Vec<Repo> = s
@@ -405,18 +409,17 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
         .await
         .ok()
         .flatten();
-    let Some(on_disk) = on_disk else {
-        return not_ported(method, uri).await;
-    };
+    let on_disk = on_disk?;
     // the shells in a tree are the shell routes' to count (`terms.rs`)
     let uncounted = s.gates.tmux && s.shells.get().is_none();
     if !on_disk.is_empty() && (lock_elsewhere(&s.config_dir) || uncounted) {
-        return not_ported(method, uri).await;
+        return None;
     }
     let mut repos = vec![];
     for rt in &on_disk {
-        if !settled(rt).await {
-            return not_ported(method, uri).await;
+        let mut waits = HashMap::new();
+        if !settled(s, rt, &mut waits).await {
+            return None;
         }
         if rt.trees.is_empty() {
             continue;
@@ -442,11 +445,18 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
                 None => 0,
             };
             tree.insert("shells".into(), json!(shells));
+            if let Some(work) = waits.get(&dir) {
+                tree.insert("waiting".into(), json!(work));
+            }
             trees.push(Value::Object(tree));
         }
         repos.push(json!({ "repoId": rt.repo.id, "repoPath": rt.repo.path, "trees": trees }));
     }
-    Json(json!({ "root": root, "ports": ports, "repos": repos })).into_response()
+    Some(json!({ "root": root, "ports": ports, "repos": repos }))
+}
+
+async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+    answer(tree_info(&s).await, method, uri).await
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -454,6 +464,22 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/work", axum::routing::any(crate::work::route))
         .route("/api/work/{*rest}", axum::routing::any(crate::work::route))
         .route("/api/trees", read(trees))
+        .route(
+            "/api/trees/add",
+            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+        )
+        .route(
+            "/api/trees/remove",
+            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+        )
+        .route(
+            "/api/trees/merge",
+            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+        )
+        .route(
+            "/api/trees/clean",
+            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+        )
 }
 
 #[cfg(test)]

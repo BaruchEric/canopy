@@ -9,11 +9,13 @@
 //! it joins under the same lock the pump writes the scrollback under, so a
 //! socket misses nothing and reads nothing twice.
 
-use super::{Live, Sink, Socket, TermInfo, Terms, close, lock};
+use super::{Actor, Live, Sink, Socket, TermInfo, Terms, close, lock};
 use crate::app::AppState;
 use crate::pty::{PtyCommand, PtyEvent, PtyProcess, spawn_on_pty};
 use axum::extract::ws::{Message, WebSocket};
+use canopy_auth::CallerKind;
 use canopy_core::host::parse_locator;
+use canopy_core::people::OWNER_ID;
 use canopy_core::term::{
     SCROLLBACK_CAP, Scrollback, TermSize, is_keystroke, parse_term_message, shell_args,
     shell_handle, term_env,
@@ -142,6 +144,47 @@ fn open(
     t.tell_terms(s);
     t.note_shell(s, Some(&ctx.actor), &ctx.repo_id, &ctx.repo_name);
     Ok((held, input, shared))
+}
+
+/// Starts a plain-pty shell for a server-side resume.  There is no browser
+/// socket to supply the first output receiver, but the regular `open` path is
+/// still used so environment, token and shell bookkeeping stay identical to
+/// a browser's first connection.  The output receiver is intentionally
+/// dropped: the live shell's scrollback and the next browser socket own its
+/// subsequent output.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_resume(
+    s: &Arc<AppState>,
+    t: &Arc<Terms>,
+    repo_id: &str,
+    repo_name: &str,
+    path: &str,
+    id: &str,
+    place: &str,
+    size: TermSize,
+) -> std::io::Result<mpsc::UnboundedSender<PtyIn>> {
+    let (out, _rx) = mpsc::unbounded_channel();
+    let ctx = Socket {
+        repo_id: repo_id.to_string(),
+        repo_name: repo_name.to_string(),
+        path: path.to_string(),
+        id: id.to_string(),
+        place: place.to_string(),
+        attach: false,
+        start: None,
+        refused: None,
+        prompt: String::new(),
+        label: None,
+        size,
+        device: None,
+        actor: Actor {
+            person: OWNER_ID.to_string(),
+            kind: CallerKind::None,
+        },
+        tree_env: vec![],
+    };
+    let (_, input, _) = open(s, t, &ctx, (0, out))?;
+    Ok(input)
 }
 
 /// The shell's output to its scrollback and every socket on it, what they

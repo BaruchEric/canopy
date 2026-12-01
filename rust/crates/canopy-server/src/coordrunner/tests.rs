@@ -8,13 +8,8 @@
 //! on a scratch root and config dir, with this module's variables set for
 //! the test's thread alone (`TEST_ENV`).
 //!
-//! Not here: the groups that need a part this port does not have yet (a
-//! card with a loadout, cards in kept worktrees) and those whose harness
-//! is not written (a card whose child hit the plan's usage limit, a goal
-//! from the top). `scripts/rust-coordinator-parity.sh` covers a goal from
-//! the top, its files and a card that lists them against the Bun server.
-//! In the lane's second test `/api/loadouts` is left out: it answers 501
-//! until loadouts are ported.
+//! The sibling modules exercise the runner through its HTTP routes with
+//! scratch repositories, workflow files and recorded drivers.
 
 use super::*;
 use crate::app::{Setup, about, router};
@@ -119,28 +114,35 @@ const ANY: Port = Port::Option(0);
 /// a runner, the coordinator's socket and address are set as compose sets
 /// them.
 async fn up(runner: Option<Fake>, callers: &str, port: Port) -> Up {
-    let root = tempfile::tempdir().unwrap();
+    up_in(tempfile::tempdir().unwrap(), runner, callers, port).await
+}
+
+async fn up_in(root: tempfile::TempDir, runner: Option<Fake>, callers: &str, port: Port) -> Up {
     let at = |name: &str| root.path().join(name).to_str().unwrap().to_string();
     let repo = at("root/app");
+    let fresh = !std::path::Path::new(&repo).join(".git").exists();
     std::fs::create_dir_all(&repo).unwrap();
-    canopy_core::exec::git(&repo, &["init", "-q", "-b", "main"]).await;
-    // one commit on main, so a card's branch run has a tip to cut from
-    canopy_core::exec::git(
-        &repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "one",
-        ],
-    )
-    .await;
-    let (config_dir, seeds, home, sock) = (at("config"), at("seeds"), at("home"), at("s"));
+    if fresh {
+        canopy_core::exec::git(&repo, &["init", "-q", "-b", "main"]).await;
+        // one commit on main, so a card's branch run has a tip to cut from
+        canopy_core::exec::git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        )
+        .await;
+    }
+    let sock = if fresh { at("s") } else { at("r") };
+    let (config_dir, seeds, home) = (at("config"), at("seeds"), at("home"));
     for dir in [&config_dir, &seeds, &home] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -168,7 +170,18 @@ async fn up(runner: Option<Fake>, callers: &str, port: Port) -> Up {
             root: at("root"),
             config_dir: config_dir.clone(),
             about: about("/r"),
-            config: Box::new(|| Ok(CanopyConfig::default())),
+            config: Box::new({
+                let file = root.path().join("config/config.json");
+                move || match std::fs::read(&file) {
+                    Ok(bytes) => serde_json::from_slice(&bytes)
+                        .map(canopy_core::store::normalize)
+                        .map_err(|e| e.to_string()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        Ok(CanopyConfig::default())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }),
             harnesses: Box::new(|| vec!["claude"]),
             people: Arc::new(People::new(&config_dir)),
             gates: Gates {
@@ -359,7 +372,10 @@ async fn call(
     let mut answer = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
-        let read = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await;
+        // Starting several branch runs may run Git and workflow setup before
+        // sending headers. Only an open event stream needs the short idle limit.
+        let seconds = if path == "/api/events" && !answer.is_empty() { 5 } else { 30 };
+        let read = tokio::time::timeout(Duration::from_secs(seconds), s.read(&mut buf)).await;
         match read {
             Ok(Ok(n)) if n > 0 => answer.extend_from_slice(&buf[..n]),
             _ => break,
@@ -810,3 +826,14 @@ mod the_coordinators_lane_on_its_own_listener {
         assert_eq!(answer.get(9..12), Some("403"), "{answer}");
     }
 }
+
+mod goals;
+mod tree_project;
+
+mod card_flows;
+
+mod loadouts;
+
+mod limited;
+
+mod tree_holds;

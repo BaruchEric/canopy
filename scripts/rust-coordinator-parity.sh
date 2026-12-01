@@ -95,9 +95,13 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 put() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" >"$1"; }
 mkdir -p "$S/home/.claude"
 printf 'Land nothing on a Friday.\nAsk before a card touches billing.\n' >"$S/home/.claude/manager.md"
+cat >"$S/kit.json" <<JSON
+{"version":1,"machines":{"here":{"backend":"scratch"}},"targets":[{"agent":"claude","skills":"$S/store/skills","mode":"store"}],"skills":{},"loadouts":{"quick":{"model":"haiku","effort":"low","canopyTools":true}}}
+JSON
 for side in bun rs; do
   app="$S/$side/root/app"
   mkdir -p "$S/$side/bin" "$S/$side/tok" "$S/$side/fake" "$S/$side/seeds" "$S/config-$side"
+  echo '{"self":"scratch"}' >"$S/config-$side/config.json"
   git init -q -b main "$app"
   put "$app/base.txt" 'base\n'
   put "$app/.canopy/gates.json" '{"setup": "sh .canopy/work.sh", "gates": [{"name": "test", "run": "test ! -f bad.txt"}]}\n'
@@ -179,7 +183,7 @@ side_env() {
   local side=$1
   printf '%s\n' HOME="$S/home" PATH="$S/$side/bin:/usr/bin:/bin" SHELL=/bin/sh LANG=C.UTF-8 TZ="${TZ:-UTC}" \
     "${pin[@]}" CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 \
-    CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0 CANOPY_RUN_NAMES=0 CANOPY_CALLERS="$callers" \
+    CANOPY_TAILCHAN_URL=off CANOPY_KIT="$S/kit.json" CANOPY_INCUBATOR_AUTOSTART=0 CANOPY_TMUX=0 CANOPY_RUN_NAMES=0 CANOPY_CALLERS="$callers" \
     CANOPY_CONFIG_DIR="$S/config-$side" CANOPY_COORD_SOCKET="$S/$side.sock" CANOPY_COORD_ROOT="$S/$side/seeds" \
     CANOPY_COORD_PORT="$(lane_of "$side")" CANOPY_COORD_API="http://127.0.0.1:$(lane_of "$side")"
 }
@@ -565,13 +569,33 @@ if round_ == "one":
     ttok = token_of(top)
     # a card of the goal from the top that lists the goal's file
     step("top-plan-no-such-file", "POST", "/api/coordinator/plan", {"tasks": [card("x", "n", files=["nope.txt"])]}, on_lane=True, token=ttok)
-    step("top-plan", "POST", "/api/coordinator/plan", {"tasks": [card("Notes", "read the notes", files=["notes.txt"])]}, on_lane=True, token=ttok)
+    step("top-plan", "POST", "/api/coordinator/plan", {"tasks": [card("Notes", "read the notes", files=["notes.txt"], equip={"loadout": "quick"})]}, on_lane=True, token=ttok)
     canopy("cli-top-cards", top)
     canopy("cli-start", "start", top, "t1")
     wait("the top goal's card landed", lambda: cards(top)["t1"].get("outcome") == "landed", 60)
     quiet(top)
     snap("top-landed", top)
     canopy("cli-top-cards-after", top)
+    child_id = cards(top)["t1"]["run"]
+    with open(f"{S}/config-{side}/runs/{child_id}/run.json") as file:
+        child = json.load(file)
+    assert child.get("equip", {}).get("loadout") == "quick", child
+    # A kept-tree card reuses its tree on follow-up. A project card creates a queued sprout.
+    step("top-tree-plan", "POST", "/api/coordinator/plan", {"run": top, "tasks": [card("Tree", "read the notes", tree="feat/notes", files=["notes.txt"])]})
+    step("top-tree-start", "POST", "/api/coordinator/start", {"run": top, "ids": ["t2"]})
+    wait("tree card finished", lambda: cards(top)["t2"].get("outcome") == "done in tree feat/notes")
+    tree_repo = cards(top)["t2"]["treeRepo"]
+    step("top-tree-followup", "POST", "/api/coordinator/followup", {"run": top, "id": "t2", "text": "check the notes again"})
+    wait("follow-up finished in the same tree", lambda: cards(top)["t2"].get("outcome") == "done in tree feat/notes" and cards(top)["t2"].get("treeRepo") == tree_repo)
+    project = {"title": "Workshop", "action": "project", "note": "build a workshop", "files": ["notes.txt"]}
+    step("top-project-plan", "POST", "/api/coordinator/plan", {"run": top, "tasks": [project]})
+    step("top-project-start", "POST", "/api/coordinator/start", {"run": top, "ids": ["t3"]})
+    wait("queued project", lambda: cards(top)["t3"].get("outcome") == "in the incubator: queued")
+    sprout = cards(top)["t3"]["sprout"]
+    step("top-project-stop", "POST", "/api/incubator/stop?id=" + sprout, {})
+    wait("stopped project settled its card", lambda: cards(top)["t3"].get("outcome") == "the project was stopped")
+    quiet(top)
+    snap("top-project-stopped", top)
     # the first coordinator stopped with a card still proposed
     step("plan-last", "POST", "/api/coordinator/plan", {"run": g, "tasks": [card("Later", "never starts")]})
     quiet(g)
@@ -726,6 +750,7 @@ def ordered(pattern, label, text):
         return seen.setdefault(m.group(0), f"<{label}{len(seen) + 1}>")
     return re.sub(pattern, rep, text)
 text = ordered(r"\b[0-9a-f]{40}\b", "sha", text)
+text = ordered(r"sp_[0-9a-f]{12}", "sprout", text)
 # a run's log has every 0 taken out (the module header says why), an id's too
 ZERO = "<redacted:CANOPY_RUN_NAMES>"
 for label in ("run", "id", "work"):

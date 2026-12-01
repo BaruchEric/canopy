@@ -21,6 +21,8 @@ bash scripts/rust-incubator-reader-parity.sh  # incubator reads and write refusa
 bash scripts/rust-stage-parity.sh        # stage runner integration (/api/incubator/stages, canopy:stages/stage-login health, seed git, stage runs & flows) against startStageRunner
 bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fires, polls, stop, dismiss) on both servers, step by step
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
+python3 scripts/rust-move-parity.py    # moves a shell between scratch peers on Bun and Rust (needs tmux)
+CANOPY_RUST_MOVE_IT=1 bun test src/server/move.test.ts  # the same 35 HTTP cases against the built Rust server
 bash scripts/rust-run-parity.sh        # runs on the stand-in claude, codex and agy through each server: answers, frames, run logs
 bash scripts/rust-landing-parity.sh    # the landing queue on scratch repos, then branch runs that land, go red and collide
 bash scripts/rust-pr-parity.sh         # PR watch lifecycle (open, poll, set, rebase, screen, auto-merge, close, restart) using scratch git and a stand-in gh

@@ -1,0 +1,701 @@
+//! Kept worktrees used by coordinator cards. The record is shared with Bun;
+//! allocation and record changes are serialized across cards and the HTTP routes.
+use crate::app::AppState;
+use canopy_core::branchtrees::{TREE_PORTS_DEFAULT, TREES_RECORD};
+use canopy_core::exec::{ExecOptions, exec, git};
+use canopy_core::pathx::{dirname, join};
+use canopy_core::types::Repo;
+use canopy_core::worktree::{default_branch, repo_key, rev_of, why};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::fs;
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+pub struct CardTrees {
+    pub(crate) writes: Mutex<()>,
+    preparing: std::sync::Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
+}
+
+impl CardTrees {
+    pub fn preparing(&self, dir: &str) -> bool {
+        self.preparing.lock().unwrap().contains_key(dir)
+    }
+}
+
+fn root(s: &AppState, repo: &Repo) -> String {
+    join(&join(&s.config_dir, "trees"), &repo_key(&repo.path))
+}
+
+fn slug(branch: &str) -> String {
+    let mut name = String::new();
+    let mut dash = false;
+    for c in branch.to_lowercase().chars() {
+        let valid = c.is_ascii_alphanumeric() || matches!(c, '.' | '_');
+        if name.is_empty() && (!valid || c == '.') {
+            continue;
+        }
+        if valid {
+            name.push(c);
+            dash = false;
+        } else if !dash {
+            name.push('-');
+            dash = true;
+        }
+        if name.len() == 48 {
+            break;
+        }
+    }
+    let name = name.trim_end_matches(['-', '.']);
+    if name == TREES_RECORD || name.contains("..") {
+        String::new()
+    } else {
+        name.into()
+    }
+}
+
+async fn records(root: &str) -> Result<Vec<Value>, String> {
+    let path = join(root, TREES_RECORD);
+    let text = match fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{path}: {e}")),
+    };
+    let mut value: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    value
+        .get_mut("trees")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .ok_or_else(|| format!("{path}: expected a trees list"))
+}
+
+async fn save(root: &str, rows: &[Value]) -> Result<(), String> {
+    let file = join(root, TREES_RECORD);
+    let tmp = join(root, &format!(".trees-{:016x}.tmp", rand::random::<u64>()));
+    let text = canopy_core::jsjson::stringify_pretty(&json!({"trees":rows})) + "\n";
+    let result = async {
+        fs::write(&tmp, text).await?;
+        fs::rename(&tmp, &file).await
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp).await;
+        return Err(format!("{file}: {e}"));
+    }
+    Ok(())
+}
+
+fn port_range(spec: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for part in spec.split(',') {
+        let (lo, hi) = part.split_once('-').unwrap_or((part, part));
+        let (Ok(lo), Ok(hi)) = (lo.trim().parse::<u32>(), hi.trim().parse::<u32>()) else {
+            continue;
+        };
+        for p in lo.min(hi).max(1)..=lo.max(hi).min(65535) {
+            if !ports.contains(&(p as u16)) {
+                ports.push(p as u16);
+            }
+            if ports.len() == 64 {
+                return ports;
+            }
+        }
+    }
+    ports
+}
+
+async fn allot(s: &AppState, branch: &str) -> Result<Option<u16>, String> {
+    let spec = std::env::var("CANOPY_TREE_PORTS").unwrap_or_else(|_| TREE_PORTS_DEFAULT.into());
+    let ports = port_range(&spec);
+    if ports.is_empty() {
+        return Ok(None);
+    }
+    let mut taken = HashSet::new();
+    let mut dirs = fs::read_dir(join(&s.config_dir, "trees"))
+        .await
+        .map_err(|e| e.to_string())?;
+    while let Some(entry) = dirs.next_entry().await.map_err(|e| e.to_string())? {
+        if entry.file_type().await.map_err(|e| e.to_string())?.is_dir() {
+            for row in records(&entry.path().to_string_lossy()).await? {
+                if let Some(p) = row["port"].as_u64() {
+                    taken.insert(p);
+                }
+            }
+        }
+    }
+    let hash = branch.bytes().fold(0x811c9dc5u32, |h, c| {
+        (h ^ u32::from(c)).wrapping_mul(0x01000193)
+    });
+    for offset in 0..ports.len() {
+        let port = ports[(hash as usize % ports.len() + offset) % ports.len()];
+        if !taken.contains(&u64::from(port))
+            && tokio::net::TcpListener::bind(("0.0.0.0", port))
+                .await
+                .is_ok()
+        {
+            return Ok(Some(port));
+        }
+    }
+    Ok(None)
+}
+
+async fn prepare(repo: &str, dir: &str, caches: bool) -> Result<(), String> {
+    let mut failures = Vec::new();
+    if caches {
+        let ignored = git(
+            repo,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+        )
+        .await;
+        if ignored.code != 0 {
+            return Err(why(&ignored, "git ls-files"));
+        }
+        for entry in ignored
+            .stdout
+            .split('\0')
+            .map(|s| s.trim_end_matches('/'))
+            .filter(|s| !s.is_empty() && *s != ".git" && !s.starts_with(".git/"))
+        {
+            let from = join(repo, entry);
+            let to = join(dir, entry);
+            if !fs::try_exists(&from).await.unwrap_or(false)
+                || fs::symlink_metadata(&to).await.is_ok()
+            {
+                continue;
+            }
+            fs::create_dir_all(dirname(&to))
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut args = vec!["cp", "-R"];
+            if cfg!(target_os = "macos") {
+                args.push("-c");
+            } else if cfg!(target_os = "linux") {
+                args.push("--reflink=auto");
+            }
+            args.extend([from.as_str(), to.as_str()]);
+            let result = exec(
+                &args,
+                &ExecOptions {
+                    timeout_ms: Some(600_000),
+                    ..Default::default()
+                },
+            )
+            .await;
+            if result.code != 0 {
+                failures.push(format!("{entry}: {}", why(&result, "cp")));
+            }
+        }
+    }
+    let repo = repo.to_owned();
+    let gates = tokio::task::spawn_blocking(move || canopy_core::gates::read_gates(&repo))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.message)?;
+    if let Some(cmd) = gates["setup"].as_str().filter(|s| !s.is_empty()) {
+        let result = crate::landing::run_gate(dir, cmd).await;
+        if result.exit != Some(0) {
+            failures.push(format!(
+                "setup exited {}",
+                result
+                    .exit
+                    .map_or_else(|| "by signal".into(), |code| code.to_string())
+            ));
+            if !result.output.is_empty() {
+                failures.push(result.output);
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+pub async fn add(s: &Arc<AppState>, repo: &Repo, branch: &str) -> Result<(), String> {
+    create(s, repo, branch, None, true, true)
+        .await
+        .map(|_| ())
+        .map_err(|(_, why)| why)
+}
+
+async fn create(
+    s: &Arc<AppState>,
+    repo: &Repo,
+    branch: &str,
+    base: Option<&str>,
+    caches: bool,
+    sync: bool,
+) -> Result<Value, (u16, String)> {
+    if repo.source.rsplit(canopy_core::backendid::SEP).next() == Some(crate::tree::TREES_SOURCE) {
+        return Err((
+            400,
+            format!(
+                "{} is a worktree; make trees from its repo's card",
+                repo.name
+            ),
+        ));
+    }
+    if !canopy_core::treewords::is_branch_name(branch) {
+        return Err((400, format!("{branch} is not a branch name git accepts")));
+    }
+    let slug = slug(branch);
+    if slug.is_empty() {
+        return Err((400, format!("{branch} leaves nothing to name a folder by")));
+    }
+    let _guard = s.card_trees.writes.lock().await;
+    if canopy_core::flowslock::held_elsewhere(&s.config_dir) {
+        return Err((409, "another canopy holds the flows lock".into()));
+    }
+    let root = root(s, repo);
+    fs::create_dir_all(&root)
+        .await
+        .map_err(|e| (500, e.to_string()))?;
+    let mut rows = records(&root).await.map_err(|e| (500, e))?;
+    if let Some(t) = rows
+        .iter()
+        .find(|t| t["slug"] == slug || t["branch"] == branch)
+    {
+        return Err((
+            409,
+            format!(
+                "{} already has a tree in {}",
+                t["branch"].as_str().unwrap_or(branch),
+                repo.name
+            ),
+        ));
+    }
+    let dir = join(&root, &slug);
+    if fs::symlink_metadata(&dir).await.is_ok() {
+        return Err((409, format!("{dir} already exists")));
+    }
+    let from = match base {
+        Some(b) => b.into(),
+        None => default_branch(&repo.path).await.ok_or_else(|| {
+            (
+                400,
+                format!(
+                    "{} has no default branch to start from; say a base",
+                    repo.name
+                ),
+            )
+        })?,
+    };
+    let at = rev_of(&repo.path, &from)
+        .await
+        .ok_or_else(|| (400, format!("{from} is not a ref in {}", repo.name)))?;
+    let port = allot(s, branch).await.map_err(|e| (500, e))?;
+    let _ = git(&repo.path, &["worktree", "prune"]).await;
+    let existing = rev_of(&repo.path, &format!("refs/heads/{branch}")).await;
+    let result = if existing.is_some() {
+        git(&repo.path, &["worktree", "add", &dir, branch]).await
+    } else {
+        git(&repo.path, &["worktree", "add", "-b", branch, &dir, &from]).await
+    };
+    if result.code != 0 {
+        return Err((409, why(&result, "git worktree add")));
+    }
+    let mut entry = json!({"slug":slug,"branch":branch,"base":from,"port":port,"madeAt":canopy_core::types::now_ms(),"caches":caches,"state":"preparing","sync":sync});
+    if existing.as_ref().is_none_or(|tip| tip == &at) {
+        entry["syncedTo"] = json!(at);
+    }
+    rows.push(entry.clone());
+    if let Err(error) = save(&root, &rows).await {
+        let removed = git(&repo.path, &["worktree", "remove", &dir]).await;
+        if removed.code == 0 && existing.is_none() {
+            let _ = git(&repo.path, &["branch", "-d", branch]).await;
+        }
+        return Err((500, error));
+    }
+    let prepared_dir = dir.clone();
+    let repo = repo.clone();
+    let state = s.clone();
+    let started = entry["madeAt"].clone();
+    let (prepared, done) = tokio::sync::watch::channel(false);
+    s.card_trees
+        .preparing
+        .lock()
+        .unwrap()
+        .insert(dir.clone(), done.clone());
+    tokio::spawn(async move {
+        let result = prepare(&repo.path, &prepared_dir, caches).await;
+        prepared.send_replace(true);
+        let guard = state.card_trees.writes.lock().await;
+        let saved = async {
+            let mut rows = records(&root).await?;
+            let Some(t) = rows
+                .iter_mut()
+                .find(|r| r["slug"] == slug && r["madeAt"] == started && r["state"] == "preparing")
+            else {
+                return Ok::<_, String>(false);
+            };
+            // Reinsert state after sync/syncedTo, as the shared settled record does.
+            t.as_object_mut().unwrap().shift_remove("state");
+            match result {
+                Ok(()) => t["state"] = json!("ready"),
+                Err(msg) => {
+                    t["state"] = json!("failed");
+                    let len = canopy_core::pathx::js_len(&msg);
+                    t["why"] = json!(if len > 2000 {
+                        format!("…{}", canopy_core::js::slice_units(&msg, len - 2000, None))
+                    } else {
+                        msg
+                    });
+                }
+            }
+            save(&root, &rows).await?;
+            Ok(true)
+        }
+        .await;
+        // A forced removal followed by a new add can have another job in this folder.
+        {
+            let mut jobs = state.card_trees.preparing.lock().unwrap();
+            if jobs
+                .get(&prepared_dir)
+                .is_some_and(|job| job.same_channel(&done))
+            {
+                jobs.remove(&prepared_dir);
+            }
+        }
+        drop(guard);
+        match saved {
+            Ok(true) => {
+                let _ = state.rescan().await;
+                publish(&state).await;
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("canopy-server: preparing tree {prepared_dir}: {e}"),
+        }
+    });
+    entry["dir"] = json!(dir);
+    if let Some(t) = entry.as_object_mut() {
+        t.extend(canopy_core::branchtrees::tree_status(&dir, &from).await);
+    }
+    entry["shells"] = json!(0);
+    Ok(entry)
+}
+
+async fn publish(s: &AppState) {
+    s.coordinator.hub.on_trees();
+    if s.events.receiver_count() > 0
+        && let Some(info) = crate::work_reads::tree_info(s).await
+    {
+        let _ = s
+            .events
+            .send(json!({"type":"trees","trees":info}).to_string());
+    }
+}
+
+pub(crate) async fn working(s: &AppState, dir: &str) -> Option<String> {
+    let repos = s.result.read().await;
+    let repo = repos.repos.iter().find(|r| r.path == dir)?;
+    if let Some(flow) = s.flows.flows.active_for(&repo.id) {
+        return Some(format!(
+            "workflow {} ({})",
+            flow.get("id")?.as_str()?,
+            flow.get("verb")?.as_str()?
+        ));
+    }
+    s.runs
+        .runner
+        .active_for(&repo.id)
+        .map(|run| format!("run {} ({})", run.id, run.verb))
+}
+
+type TreeError = (u16, String);
+
+fn field<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Only remove the linked checkout for this record. Never fall back to
+/// deleting a directory Git no longer associates with the recorded branch.
+async fn remove(s: &AppState, repo: &Repo, row: &Value, force: bool) -> Result<(), TreeError> {
+    let branch = field(row, "branch");
+    let name = field(row, "slug");
+    if name.is_empty()
+        || Path::new(name).components().count() != 1
+        || !matches!(
+            Path::new(name).components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+        || !canopy_core::treewords::is_branch_name(branch)
+    {
+        return Err((409, "invalid kept tree record".into()));
+    }
+    let root = root(s, repo);
+    let dir = join(&root, name);
+    let refuse_work = async || {
+        if !force && let Some(work) = working(s, &dir).await {
+            return Err((
+                409,
+                format!("{work} is at work in tree {branch}; stop it first"),
+            ));
+        }
+        Ok(())
+    };
+    refuse_work().await?;
+    if !force {
+        let state = field(row, "state");
+        if state == "preparing" || state == "merging" {
+            let activity = if state == "preparing" {
+                "still being prepared"
+            } else {
+                "being merged"
+            };
+            return Err((
+                409,
+                format!("the tree is {activity}; wait, or remove it with force"),
+            ));
+        }
+    }
+    if force {
+        let job = s.card_trees.preparing.lock().unwrap().get(&dir).cloned();
+        if let Some(mut job) = job {
+            // Setup owns the checkout until its process exits. It signals before
+            // acquiring the record lock, so it cannot write into a replacement.
+            let _ = job.wait_for(|finished| *finished).await;
+        }
+    }
+    let git_dir = fs::canonicalize(&dir)
+        .await
+        .map_err(|e| (409, e.to_string()))?;
+    let parent = fs::canonicalize(&root)
+        .await
+        .map_err(|e| (409, e.to_string()))?;
+    if git_dir.parent() != Some(&parent)
+        || fs::symlink_metadata(&dir)
+            .await
+            .is_ok_and(|m| m.is_symlink())
+    {
+        return Err((
+            409,
+            format!("{dir} is not a checkout in this repo's trees folder"),
+        ));
+    }
+    let listing = git(&repo.path, &["worktree", "list", "--porcelain"]).await;
+    if listing.code != 0
+        || !canopy_core::git::parse_worktree_list(&listing.stdout)
+            .into_iter()
+            .skip(1)
+            .any(|w| {
+                !w.bare
+                    && !w.prunable
+                    && w.branch.as_deref() == Some(branch)
+                    && std::fs::canonicalize(w.path).ok().as_ref() == Some(&git_dir)
+            })
+    {
+        return Err((409, format!("git no longer lists {branch} at {dir}")));
+    }
+    if !force {
+        let base = field(row, "base");
+        let (status, ahead) =
+            tokio::join!(git(&dir, &["status", "--porcelain=v2", "-uall"]), async {
+                git(&dir, &["rev-list", "--count", &format!("{base}..HEAD")]).await
+            });
+        if status.code != 0 || ahead.code != 0 {
+            return Err((
+                409,
+                "cannot read the tree's changes against its base".into(),
+            ));
+        }
+        let files = canopy_core::git::count_status_entries(&status.stdout) as u64;
+        let ahead = ahead
+            .stdout
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| (409, e.to_string()))?;
+        let shells = match s.shells.get() {
+            Some(terms) => terms.shells_in(&dir).await as u64,
+            None => 0,
+        };
+        let parts = [
+            (files, "changed file", ""),
+            (ahead, "commit", " its base lacks"),
+            (shells, "shell", " open in it"),
+        ]
+        .into_iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, what, suffix)| format!("{n} {what}{}{suffix}", if n == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>();
+        if !parts.is_empty() {
+            return Err((
+                409,
+                format!(
+                    "the tree holds {}; remove it with force to lose that",
+                    parts.join(", ")
+                ),
+            ));
+        }
+    }
+    refuse_work().await?;
+    let removed = if force {
+        git(&repo.path, &["worktree", "remove", "--force", &dir]).await
+    } else {
+        git(&repo.path, &["worktree", "remove", &dir]).await
+    };
+    if removed.code != 0 {
+        return Err((409, why(&removed, "git worktree remove")));
+    }
+    Ok(())
+}
+
+/// Git refuses a branch that is checked out by another worktree. Its
+/// deletion follows the removal of the checkout from the shared record.
+async fn drop_branch(repo: &Repo, branch: &str) -> Result<(), TreeError> {
+    let dropped = git(&repo.path, &["branch", "-D", branch]).await;
+    if dropped.code == 0 {
+        Ok(())
+    } else {
+        Err((409, why(&dropped, "git branch")))
+    }
+}
+
+async fn mutate(s: &Arc<AppState>, path: &str, body: &Value) -> Result<(u16, Value), TreeError> {
+    if !body.is_object() {
+        return Err((400, "malformed body".into()));
+    }
+    if canopy_core::flowslock::held_elsewhere(&s.config_dir) {
+        return Err((409, "another canopy holds the flows lock".into()));
+    }
+    let all = path == "/api/trees/clean" && body.get("repo").is_none();
+    let repos: Vec<_> = s
+        .result
+        .read()
+        .await
+        .repos
+        .iter()
+        .filter(|r| {
+            if all {
+                r.host.is_none() && Path::new(&r.path).is_absolute()
+            } else {
+                body["repo"] == r.id
+            }
+        })
+        .cloned()
+        .collect();
+    if !all && repos.is_empty() {
+        return Err((404, "no repo by that id".into()));
+    }
+    let mut removed = Vec::new();
+    for repo in repos {
+        if repo.host.is_some() || !Path::new(&repo.path).is_absolute() {
+            return Err((
+                400,
+                "a tree is kept only for a repo on this backend's own disk".into(),
+            ));
+        }
+        if path == "/api/trees/add" {
+            let branch = field(body, "branch").trim();
+            if branch.is_empty() {
+                return Err((400, "branch must be a name".into()));
+            }
+            let base = body.get("base").map(|v| v.as_str().unwrap_or("").trim());
+            if base == Some("") {
+                return Err((400, "base must be a ref".into()));
+            }
+            let row = create(
+                s,
+                &repo,
+                branch,
+                base,
+                body["caches"] != false,
+                body["sync"] != false,
+            )
+            .await?;
+            return Ok((201, json!({"tree":row})));
+        }
+        let guard = s.card_trees.writes.lock().await;
+        let root = root(s, &repo);
+        let mut rows = records(&root).await.map_err(|e| (500, e))?;
+        if path == "/api/trees/clean" {
+            let mut remaining = Vec::new();
+            let mut branches = Vec::new();
+            for row in rows {
+                if row["state"] == "ready" && remove(s, &repo, &row, false).await.is_ok() {
+                    branches.push(field(&row, "branch").to_owned());
+                    removed
+                        .push(json!({"repoId":repo.id,"slug":row["slug"],"branch":row["branch"]}));
+                } else {
+                    remaining.push(row);
+                }
+            }
+            if !branches.is_empty() {
+                save(&root, &remaining).await.map_err(|e| (500, e))?;
+                for branch in branches {
+                    let _ = drop_branch(&repo, &branch).await;
+                }
+            }
+            continue;
+        }
+        let name = field(body, "tree").trim();
+        if name.is_empty() {
+            return Err((400, "tree must be a tree's slug or branch".into()));
+        }
+        let index = rows
+            .iter()
+            .position(|r| r["slug"] == name || r["branch"] == name)
+            .ok_or_else(|| (404, format!("{} keeps no tree named {name}", repo.name)))?;
+        let row = &rows[index];
+        if path == "/api/trees/merge" {
+            let branch = field(row, "branch");
+            if let Some(work) = working(s, &join(&root, field(row, "slug"))).await {
+                return Err((
+                    409,
+                    format!("{work} is at work in tree {branch}; stop it first"),
+                ));
+            }
+            return Err((501, "tree merge is not ported".into()));
+        }
+        remove(s, &repo, row, body["force"] == true).await?;
+        let branch = field(row, "branch").to_owned();
+        let slug = rows.remove(index)["slug"].clone();
+        save(&root, &rows).await.map_err(|e| (500, e))?;
+        let deleted = if body["deleteBranch"] == true {
+            drop_branch(&repo, &branch).await
+        } else {
+            Ok(())
+        };
+        drop(guard);
+        let _ = s.rescan().await;
+        publish(s).await;
+        deleted?;
+        return Ok((200, json!({"removed":slug})));
+    }
+    if !removed.is_empty() {
+        let _ = s.rescan().await;
+        publish(s).await;
+    }
+    Ok((200, json!({"removed":removed})))
+}
+
+pub(crate) async fn route(
+    axum::extract::State(s): axum::extract::State<Arc<AppState>>,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let (status, reply) = mutate(&s, uri.path(), &body)
+        .await
+        .unwrap_or_else(|(status, msg)| (status, json!({"error":msg})));
+    if status == 501 {
+        return crate::routes::not_ported(axum::http::Method::POST, uri).await;
+    }
+    (
+        axum::http::StatusCode::from_u16(status).unwrap(),
+        axum::Json(reply),
+    )
+        .into_response()
+}

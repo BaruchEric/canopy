@@ -18,9 +18,6 @@
 //! - `GET /api/incubator/advice` and its `POST {key, accept}`.
 //!
 //! What still answers 501:
-//! - `POST /api/incubator/advice` with `accept: true` for a key on offer.
-//!   Accepting opens a file on the desktop or starts a chat on canopy's own
-//!   checkout, and neither is in this port.
 //! - any route while a sprout record or the improvements list holds JSON
 //!   that JavaScript reads and serde cannot hold (`Keeper::unheld`), and a
 //!   JSON body of that kind.
@@ -96,7 +93,6 @@ pub fn sprout_flow(flow_id: &str, repo_id: &str, owns: impl Fn(&str) -> bool) ->
 
 /// `githubSlug` (core/github.ts): a GitHub remote's `owner/name`, in lower
 /// case.
-#[allow(dead_code)] // `canopy_repo_of` is its caller
 fn github_slug(url: &str) -> Option<String> {
     let remote = canopy_core::remote::parse_remote(url)?;
     canopy_core::remote::is_github(&remote.host)
@@ -108,7 +104,6 @@ fn github_slug(url: &str) -> Option<String> {
 /// remote naming canopy's homepage repo. A repo on another host is never
 /// it: a chat runs here. `real` is `realpath`, and a path it cannot read
 /// stands as written.
-#[allow(dead_code)] // accepting advice is its caller, and is not in this port yet
 pub async fn canopy_repo_of<F, Fut>(
     repos: &[canopy_core::types::Repo],
     own: &str,
@@ -235,6 +230,87 @@ async fn object_body(headers: &HeaderMap, body: Body) -> Result<Option<Map<Strin
     })
 }
 
+/// Accepting returns either a user workflow file or an idle chat with a draft.
+/// The lesson stays in the response until the person chooses to send it.
+async fn accept_advice(
+    s: &AppState,
+    entry: &canopy_core::retro::AdviceEntry,
+) -> Result<Value, Box<Response>> {
+    use canopy_core::pathx::{basename, dirname, relative};
+    use canopy_core::workflows::{bundled_dir, find_workflow, load_workflows};
+    let workflow = if let Some(name) = entry.file.clone() {
+        let config = s.config_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            find_workflow(&load_workflows(&bundled_dir(), &config, None), &name).cloned()
+        })
+        .await
+        .map_err(|e| Box::new(thrown(&e.to_string())))?
+    } else {
+        None
+    };
+    let file = workflow.as_ref().and_then(|w| w["file"].as_str());
+    if let Some(path) = file
+        && workflow.as_ref().is_some_and(|w| w["source"] == "user")
+    {
+        let opened = crate::harnesses::host_openers()
+            && canopy_core::openers::open_file(
+                &canopy_core::desk::Here,
+                &dirname(path),
+                &basename(path),
+                1,
+            )
+            .await
+            .is_ok();
+        let mut reply = json!({ "kind": "file", "path": path, "opened": opened });
+        if let Some(edit) = entry.edit.as_ref().filter(|e| !e.is_empty()) {
+            reply["edit"] = json!(edit);
+        }
+        return Ok(reply);
+    }
+    let repos = s.result.read().await.repos.clone();
+    let repo = canopy_repo_of(&repos, &canopy_core::version::canopy_dir(), s.about["homepage"].as_str(), |path| async move {
+        tokio::fs::canonicalize(path).await.map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+    }).await.ok_or_else(|| Box::new(refuse(409, "canopy's own checkout is not in this backend's scan, so there is no repo to open the chat on")))?;
+    if let Some(full) = s.runs.runner.checkout_refusal(&repo, None) {
+        return Err(Box::new(refuse(409, &full)));
+    }
+    let raw = crate::routes::config(s)
+        .await
+        .map_err(|e| Box::new(e.into_response()))?;
+    let routing = canopy_core::route::Routing::from_config(&raw);
+    let agent = crate::keeper::restricted_agent(
+        canopy_core::route::resolve_agent(&routing, &repo.path, "chat", None, None).settings,
+    );
+    if let Some(why) = crate::flows::harness_refusal(
+        s,
+        &raw,
+        agent["harness"].as_str().unwrap_or("claude"),
+        &repo.path,
+    ) {
+        return Err(Box::new(
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response(),
+        ));
+    }
+    let mut args = canopy_core::runner::StartArgs::new(
+        repo,
+        "chat",
+        canopy_core::actions::action_spec("chat").expect("chat action"),
+        "",
+        agent,
+    );
+    args.extras.who = Some(crate::runs::by_whom(&None));
+    let run = s
+        .runs
+        .runner
+        .start(args)
+        .map_err(|e| Box::new(thrown(&e.message())))?;
+    s.branches.queue().drained().await;
+    let file = file.map(|p| join("lib/workflows", &relative(&bundled_dir(), p)));
+    Ok(
+        json!({ "kind": "chat", "runId": run.id, "repoId": run.repo_id, "run": run, "draft": canopy_core::retro::advice_message_for(entry, file.as_deref()) }),
+    )
+}
+
 /// `adviceRoute`: `GET` the keys on offer; `POST {key, accept}` answers one.
 async fn advice_route(
     s: &AppState,
@@ -264,20 +340,26 @@ async fn advice_route(
     ) else {
         return refuse(400, "send {key, accept}");
     };
-    if files.offer(key).await.is_none() {
+    let _decision = s.inc_keeper.advice_decision.lock().await;
+    let Some(entry) = files.offer(key).await else {
         return refuse(404, "no such advice on offer");
-    }
-    if accept {
-        // a file opened on the desktop, or a chat on canopy's own checkout
-        return not_ported(method.clone(), uri.clone()).await;
-    }
-    if let Err(err) = files.decide(key, false).await {
+    };
+    let accepted = if accept {
+        match accept_advice(s, &entry).await {
+            Ok(value) => Some(value),
+            Err(response) => return *response,
+        }
+    } else {
+        None
+    };
+    if let Err(err) = files.decide(key, accept).await {
         return thrown(&err);
     }
-    answer(
-        StatusCode::OK,
-        &json!({ "advice": offers(files.offers().await) }),
-    )
+    let mut reply = json!({ "advice": offers(files.offers().await) });
+    if let Some(value) = accepted {
+        reply["accepted"] = value;
+    }
+    answer(StatusCode::OK, &reply)
 }
 
 /// an error thrown with no status: the Bun server's 500

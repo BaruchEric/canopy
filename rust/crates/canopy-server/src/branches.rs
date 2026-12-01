@@ -888,6 +888,11 @@ pub struct GroupStartArgs {
     /// keeps the note as written: no GitHub issue is read for it
     pub parent: Option<String>,
     pub work: Option<WorkStart>,
+    /// a coordinator card's loadout, applied to every member instead of a
+    /// profile and never holding canopy's own tools
+    pub loadout: Option<canopy_core::loadout::Loadout>,
+    /// where an inherited coordinator loadout came from
+    pub loadout_from: Option<Value>,
 }
 
 pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, StartError> {
@@ -905,6 +910,8 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         reviewers,
         parent,
         work: card_work,
+        loadout,
+        loadout_from,
     } = args;
     with_branch_start(s, &repo.id, async {
         if action == "compare" || action == "coordinate" {
@@ -977,12 +984,17 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             }
             let pick = profile.as_deref().map(|p| LaunchPick::Profile(p.to_string()));
             let route = resolve_agent(&routing, &repo.path, "job", pick.as_ref(), Some(&scope));
-            let harness = route
-                .settings
-                .get("harness")
-                .and_then(Value::as_str)
-                .unwrap_or("claude")
-                .to_string();
+            let harness = loadout
+                .as_ref()
+                .map(|l| l.harness.clone())
+                .unwrap_or_else(|| {
+                    route
+                        .settings
+                        .get("harness")
+                        .and_then(Value::as_str)
+                        .unwrap_or("claude")
+                        .to_string()
+                });
             if action == "propose" && harness != "claude" {
                 return Err(StartError::Http(
                     400,
@@ -1023,6 +1035,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         let mut cut_branches: Vec<RunBranch> = Vec::new();
         let mut items: Vec<String> = Vec::new();
         let mut runs: Vec<Run> = Vec::new();
+        let mut held: Vec<crate::runstart::Held> = Vec::new();
         let res: Result<Value, StartError> = async {
             let mut cuts: Vec<BranchStart> = Vec::with_capacity(times);
             for _ in 0..times {
@@ -1054,13 +1067,32 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                     StartArgs::new(repo.clone(), &action, spec.clone(), &note, agent.clone());
                 start_args.by = by.clone();
                 start_args.branch = Some(cut);
-                start_args.extras = StartExtras {
+                let base = StartExtras {
                     group: Some(group_id.clone()),
                     priority: Some(priority.clone()),
                     who: who.clone(),
                     parent: parent.clone(),
                     ..Default::default()
                 };
+                if let Some(loadout) = loadout.as_ref() {
+                    let (selected, equipped) = crate::runstart::with_loadout(
+                        s,
+                        &repo,
+                        &loadout.name,
+                        Some(loadout),
+                        agent,
+                        base,
+                        false,
+                        loadout_from.clone(),
+                    )
+                    .await?;
+                    start_args.agent = selected;
+                    let (extras, h) = equipped.take();
+                    start_args.extras = extras;
+                    held.push(h);
+                } else {
+                    start_args.extras = base;
+                }
                 let run = s
                     .runs
                     .runner
@@ -1087,6 +1119,9 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         match res {
             Ok(g) => Ok(g),
             Err(err) => {
+                for h in &held {
+                    h.release(s);
+                }
                 // Stop every member before removing any tree. Their final state events
                 // must settle before records are forgotten, or they could resurrect one.
                 let stops: Vec<_> = runs

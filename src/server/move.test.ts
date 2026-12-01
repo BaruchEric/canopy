@@ -5,7 +5,7 @@
  * clone standing in for the source machine. A perl `claude` stub reads lines until /exit, so
  * tmux sees an agent the way it sees the real one (by its script name).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,15 +13,18 @@ import { join } from "node:path";
 import { projectFolder } from "../core/sessions";
 import { SEED_AGENT_REFUSAL, SEEDS_DIR } from "../core/sprout";
 import { killServer, tmuxBase } from "../core/tmux";
-import type { MoveCheck, MoveOut, MovePlan } from "../core/types";
+import type { MoveCheck, MoveOut, MovePlan, ScanResult } from "../core/types";
 import { startServer } from "./index";
+import { rustMoveServer, setMovePeers, useRustMoveServer } from "../core/testdata/rust-move-server";
+
+if (useRustMoveServer) setDefaultTimeout(90_000);
 
 const S = "0f5e2c1a-1111-4222-8333-444455556666";
 const TERM = "abcdef0123456789abcdef0123456789";
 const tmux = Bun.which("tmux") !== null;
 let scratch = "";
 let root = "";
-let server: { port: number; stop: () => void };
+let server: { port: number; stop: () => void | Promise<void> };
 const saved: Record<string, string | undefined> = {};
 const url = (p: string) => `http://127.0.0.1:${server.port}${p}`;
 const git = (cwd: string, ...args: string[]) => Bun.$`git -C ${cwd} ${args}`.quiet().text();
@@ -85,7 +88,7 @@ beforeAll(async () => {
   // the shell canopy starts as `$SHELL -l -i`: this one drops the -l and
   // puts the stub first itself, since neither a tmux session nor a Bun
   // child sees what this process set in its environment after it started
-  await writeFile(join(bin, "shell"), `#!/bin/sh\nPATH=${bin}:$PATH exec /bin/sh -i\n`);
+  await writeFile(join(bin, "shell"), `#!/bin/sh\n[ "$1" = -l ] && shift\nPATH=${bin}:$PATH exec /bin/sh -i "$@"\n`);
   await chmod(join(bin, "shell"), 0o755);
   process.env["SHELL"] = join(bin, "shell");
   root = join(scratch, "root");
@@ -105,13 +108,13 @@ beforeAll(async () => {
   const dir = join(scratch, "claude", "projects", projectFolder(join(root, "app")));
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, `${S}.jsonl`), `${JSON.stringify({ type: "user", cwd: join(root, "app"), message: { content: "fix the login" } })}\n`);
-  process.env["CANOPY_PEERS_JSON"] = JSON.stringify({ self: "mac", peerSync: "on", seed: [], peers: [{ name: "mini", alias: null, root: join(scratch, "other"), role: "git" }] });
+  await setMovePeers(scratch, JSON.stringify({ self: "mac", peerSync: "on", seed: [], peers: [{ name: "mini", alias: null, root: join(scratch, "other"), role: "git" }] }));
   // codex left out, so a target without the harness can be tested
-  server = await startServer({ root, port: 0, harnesses: ["claude"] });
+  server = useRustMoveServer ? await rustMoveServer(scratch, root) : await startServer({ root, port: 0, harnesses: ["claude"] });
 });
 
 afterAll(async () => {
-  server.stop();
+  await server.stop();
   const base = tmuxBase();
   if (base) await killServer(base);
   delete process.env["CANOPY_PEERS_JSON"];
@@ -425,12 +428,9 @@ describe("the target half of a move", () => {
     await git(join(other, "app"), "config", "user.email", "t@t");
     await git(join(other, "app"), "config", "user.name", "t");
     before = process.env["CANOPY_PEERS_JSON"];
-    process.env["CANOPY_PEERS_JSON"] = JSON.stringify({ self: "mini", peerSync: "on", seed: [], peers: [{ name: SRC, alias: null, root: other, role: "git" }] });
+    await setMovePeers(scratch, JSON.stringify({ self: "mini", peerSync: "on", seed: [], peers: [{ name: SRC, alias: null, root: other, role: "git" }] }));
   });
-  afterAll(() => {
-    if (before === undefined) delete process.env["CANOPY_PEERS_JSON"];
-    else process.env["CANOPY_PEERS_JSON"] = before;
-  });
+  afterAll(async () => { await setMovePeers(scratch, before); });
   // both copies back on main at HEAD with nothing uncommitted before every
   // test, so one that fails halfway (or the source half before them) never
   // leaves the next a dirty tree or another branch
@@ -487,13 +487,13 @@ describe("the target half of a move", () => {
   test("check refuses when the peer's copy cannot be fetched (filed elsewhere, or offline)", async () => {
     const { out } = await sourceOut(true);
     const kept = process.env["CANOPY_PEERS_JSON"]!;
-    process.env["CANOPY_PEERS_JSON"] = JSON.stringify({ self: "mini", peerSync: "on", seed: [], peers: [{ name: SRC, alias: null, root: join(scratch, "nowhere"), role: "git" }] });
+    await setMovePeers(scratch, JSON.stringify({ self: "mini", peerSync: "on", seed: [], peers: [{ name: SRC, alias: null, root: join(scratch, "nowhere"), role: "git" }] }));
     try {
       const r = (await (await check({ from: SRC, branch: "main", head: out.head, transcriptBytes: 10, session: T, harness: "claude" })).json()) as MoveCheck;
       expect(r.ok).toBe(false);
       expect(r.reason).toMatch(/could not be reached.*same folder on both machines/);
     } finally {
-      process.env["CANOPY_PEERS_JSON"] = kept;
+      await setMovePeers(scratch, kept);
     }
   });
 
@@ -624,18 +624,24 @@ describe("the target half of a move", () => {
 
   test("a target without the harness: check says so, load refuses before the work lands", async () => {
     const { out, text } = await sourceOut(true);
-    const c = (await (await check({ from: SRC, branch: "main", head: out.head, transcriptBytes: 10, session: T, harness: "codex" })).json()) as MoveCheck;
+    const { backend } = await (await fetch(url("/api/tree"))).json() as ScanResult;
+    const installed = backend.harnesses;
+    if (!installed) throw new Error("The target did not report its harnesses");
+    const missing = (["codex", "antigravity"] as const).find(h => !installed.includes(h));
+    if (!missing) throw new Error("The missing-harness case needs a backend with one harness unavailable");
+    const c = (await (await check({ from: SRC, branch: "main", head: out.head, transcriptBytes: 10, session: T, harness: missing })).json()) as MoveCheck;
     expect(c.ok).toBe(false);
-    expect(c.reason).toMatch(/codex/i);
-    const r = await load({ ...out, harness: "codex" }, text, "6666666666666666666666666666abcd");
+    expect(c.reason).toStartWith(`${missing} is not installed on `);
+    const r = await load({ ...out, harness: missing }, text, "6666666666666666666666666666abcd");
     expect(r.status).toBe(400);
+    expect(await r.json()).toEqual({ error: c.reason });
     await untouched();
   });
 
   test("peer sync in dry mode: check says so, load refuses", async () => {
     const { out, text } = await sourceOut(true);
     const kept = process.env["CANOPY_PEERS_JSON"]!;
-    process.env["CANOPY_PEERS_JSON"] = JSON.stringify({ self: "mini", peerSync: "dry", seed: [], peers: [{ name: SRC, alias: null, root: other, role: "git" }] });
+    await setMovePeers(scratch, JSON.stringify({ self: "mini", peerSync: "dry", seed: [], peers: [{ name: SRC, alias: null, root: other, role: "git" }] }));
     try {
       const c = (await (await check({ from: SRC, branch: "main", head: out.head, transcriptBytes: 10, session: T, harness: "claude" })).json()) as MoveCheck;
       expect(c).toMatchObject({ ok: false, reason: "peer sync is in dry mode; a move needs it on" });
@@ -643,7 +649,7 @@ describe("the target half of a move", () => {
       expect(r.status).toBe(409);
       expect(((await r.json()) as { error: string }).error).toBe("peer sync is in dry mode; a move needs it on");
     } finally {
-      process.env["CANOPY_PEERS_JSON"] = kept;
+      await setMovePeers(scratch, kept);
     }
     await untouched();
   });

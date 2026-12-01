@@ -20,9 +20,7 @@
 //! - `POST /api/coordinator/{plan, tasks, start, hold, followup}` go to the
 //!   hub. A card that needs a part canopy-server does not have answers 501
 //!   on plan, tasks and start, naming the part (`card_part`, the one seam):
-//!   a kept tree's card, a project card, a loadout other than `none` or
-//!   kit.json where the card does not say `none` (the coordinator does not
-//!   hand a card's loadout to `runstart.rs` yet), what a branch start
+//!   what a branch start
 //!   refuses here (the warm pool, a gates file that is not JSON), and a
 //!   group where the group hub is unsure. `start_child` asks
 //!   again, and a card whose part went missing since fails with the same
@@ -38,9 +36,8 @@
 //! A coordinate run runs with its permissions bypassed and takes no loadout,
 //! so remembered rules and kit.json do not hold its start back.
 //!
-//! `coordrunner/tests.rs` holds the first four groups of
-//! `src/server/coordrunner.test.ts`, 18 of its 72 tests, and says which are
-//! left. A test sets the variables this module reads for its own thread
+//! The tests in `coordrunner/tests` exercise the card and runner routes.
+//! A test sets the variables this module reads for its own thread
 //! (`TEST_ENV`, `TEST_PORT`), since the process's cannot be changed safely.
 
 use axum::extract::{Path, Request, State};
@@ -53,15 +50,15 @@ use canopy_auth::gate::CoordPort;
 use canopy_auth::{CallerBook, CallerKind, CallersMode, coordinator_refusal};
 use canopy_core::actions::action_spec;
 use canopy_core::coordinator::{
-    GOAL_LIMITS, NO_LOADOUT, PlanWorkflow, RepoLocation, card_files_line, coord_workflows,
-    goal_anchor, goal_file_names, goal_repo_line, goal_top_line, is_goal_anchor, is_project_card,
-    with_standing_rules,
+    GOAL_LIMITS, NO_LOADOUT, PlanWorkflow, RepoLocation, TreeStep, card_files_line,
+    coord_workflows, goal_anchor, goal_file_names, goal_repo_line, goal_top_line, is_goal_anchor,
+    is_project_card, tree_busy_words, tree_making_words, tree_step, with_standing_rules,
 };
 use canopy_core::flow::StartOpts;
 use canopy_core::harness::{takes_effort, takes_model};
 use canopy_core::health::{HealMode, HealthScope};
 use canopy_core::js::{list_at, str_at, truthy, truthy_at};
-use canopy_core::loadout::LoadoutsInfo;
+use canopy_core::loadout::{self, CardEquip, Loadout, LoadoutsInfo};
 use canopy_core::pathx::{dirname, join, js_trim, resolve};
 use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent};
 use canopy_core::runner::{BRANCH_RUNS_PER_REPO, StartArgs, StartExtras, mint_run_id};
@@ -97,10 +94,6 @@ const CARD_FLOW_CLAUDE: &str = "a card's flow needs Claude Code";
 const CARRY_ON: &str = "Carry on with the task from where you stopped.";
 /// how often the coordinator's runner is asked whether it answers
 const COORD_EVERY_MS: u64 = 15_000;
-/// a kept tree's card and a project card, as a 501 names them
-const TREE_PART: &str = "a kept tree's card";
-const PROJECT_PART: &str = "a project card";
-const LOADOUT_PART: &str = "a run's loadout";
 
 /// `AFTER_LIMIT`: what a card's child that hit the plan's usage limit
 /// carries on with.
@@ -974,32 +967,11 @@ async fn new_goal(
 
 /* ---------- a card's start ---------- */
 
-/// The one seam between a card and the parts of a run's start this port
-/// does not have: the part of `card`'s work canopy-server cannot do as the
-/// Bun server would, named as a 501 names it, or None. `repo` is the card's
-/// repo when the tree holds it.
-///
-/// A card that names a loadout other than `none` needs its loadout laid on
-/// its run or flow (index.ts's `cardLoadoutFor` and `loadoutFiles`), and so
-/// does one that names none where kit.json may hand it a default.
-/// `runstart.rs` has the parts (`plan_loadout`, `with_loadout`); this is
-/// where a card's loadout is let through once the coordinator calls them.
+/// The one seam between a card and the parts of a run's start this port does
+/// not have.  Loadouts, projects and trees are handled by the coordinator
+/// below; this remains for the small set of server-only starts that still
+/// cannot be represented by the Rust port.
 pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -> Option<String> {
-    if card.get("tree").is_some_and(|t| !t.is_null()) {
-        return Some(TREE_PART.into());
-    }
-    if is_project_card(card) {
-        return Some(PROJECT_PART.into());
-    }
-    let named = card.get("equip").and_then(|e| e.get("loadout"));
-    let none = named.and_then(Value::as_str) == Some(NO_LOADOUT);
-    if named.is_some() && !none {
-        return Some(LOADOUT_PART.into());
-    }
-    // kit.json's defaults may hand a card that names none a loadout
-    if !none && std::path::Path::new(&*lock(&s.runs.kit)).exists() {
-        return Some(LOADOUT_PART.into());
-    }
     if let Some(repo) = repo
         && let Some(what) = crate::branches::branch_refusal(raw, repo, "", false)
     {
@@ -1063,6 +1035,483 @@ async fn card_files(
     }
     let folder = goal_folder_with(s, coord_id, &names).await?;
     Ok((Some(card_files_line(&folder.dir, &names)), vec![folder.dir]))
+}
+
+/// `cardLoadoutFor`: resolve the card's explicit loadout (including its
+/// per-card model, effort, skills, servers and provider overrides), or the
+/// repo/machine/default loadout when the card leaves `equip.loadout` out.
+/// Manager workers never inherit a group's default: profiles are the point of
+/// a group, so `no_inherit` is true for that path.
+async fn card_loadout_for(
+    s: &Arc<AppState>,
+    raw: &Value,
+    task: &Value,
+    repo: &Repo,
+    claude_only: Option<&str>,
+    no_inherit: bool,
+) -> Result<(Option<Loadout>, Option<Value>), String> {
+    let info = s.runs.loadouts.info();
+    let equip = task.get("equip").filter(|e| e.is_object());
+    let name = equip.and_then(|e| str_at(e, "loadout"));
+    if name == Some(NO_LOADOUT) {
+        return Ok((None, None));
+    }
+    if let Some(name) = name {
+        let card: CardEquip = serde_json::from_value(equip.cloned().unwrap_or(Value::Null))
+            .map_err(|_| format!("no loadout {name} in kit.json"))?;
+        return loadout::card_loadout(&card, &info)
+            .map(|l| (Some(l), None))
+            .map_err(|e| e.to_string());
+    }
+    if no_inherit || repo.host.is_some() || repo.forge.is_some() {
+        return Ok((None, None));
+    }
+    let routing = Routing::from_config(raw);
+    let scope = AgentScope {
+        kind: if truthy(task.get("workflow")) {
+            "workflow"
+        } else {
+            "task"
+        }
+        .into(),
+        name: if truthy(task.get("workflow")) {
+            str_at(task, "workflow").unwrap_or("")
+        } else {
+            str_at(task, "action").unwrap_or("")
+        }
+        .into(),
+    };
+    let route = resolve_agent(&routing, &repo.path, "job", None, Some(&scope));
+    let d =
+        crate::runstart::inherited_loadout(s, raw, repo, claude_only, Some(route.from.as_str()))
+            .await;
+    let Some(name) = d.name else {
+        return Ok((None, None));
+    };
+    let Some(mut loadout) = info.loadouts.into_iter().find(|l| l.name == name) else {
+        return Ok((None, None));
+    };
+    loadout.canopy_tools = false;
+    let from = d.from.map(|from| {
+        let mut out = serde_json::Map::new();
+        out.insert("from".into(), json!(from));
+        if let Some(key) = d.key.filter(|key| !key.is_empty()) {
+            out.insert("key".into(), json!(key));
+        }
+        Value::Object(out)
+    });
+    Ok((Some(loadout), from))
+}
+
+/// `startCoordProject`: turn a coordinator card into the incubator's normal
+/// intake.  Read and type-check every goal file before calling `create`, so a
+/// missing, unsupported or over-sized file leaves no sprout behind.
+async fn start_coord_project(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+) -> Result<Value, String> {
+    if let Some(why) = project_refusal_async(s).await {
+        return Err(why);
+    }
+    let names: Vec<String> = list_at(task, "files")
+        .iter()
+        .filter_map(|f| f.as_str().map(String::from))
+        .collect();
+    let mut files = Vec::new();
+    if !names.is_empty() {
+        let Some(seeds) = coord_seeds() else {
+            return Err("the goal's files folder is gone".into());
+        };
+        // Validate all media types before opening any file.  This mirrors the
+        // incubator route's inputType check and keeps the operation atomic.
+        let mut typed = Vec::with_capacity(names.len());
+        for name in &names {
+            let Some(media_type) = canopy_core::sprout::input_type("", name) else {
+                return Err(format!(
+                    "the incubator takes audio, images, pdf, text and markdown; {name} is none of them"
+                ));
+            };
+            typed.push((name.clone(), media_type));
+        }
+        let read = crate::goalfiles::read_goal_files(
+            &seeds,
+            coord_id,
+            typed,
+            |(name, _)| name.as_str(),
+            canopy_core::sprout::INPUT_FILE_MAX as u64,
+            canopy_core::sprout::INPUT_TOTAL_MAX as u64,
+        )
+        .await?;
+        files = read
+            .into_iter()
+            .map(
+                |((name, media_type), data)| canopy_core::incubator::IntakeFile {
+                    label: name,
+                    media_type,
+                    data,
+                },
+            )
+            .collect();
+    }
+    let intake = canopy_core::incubator::Intake {
+        text: format!(
+            "{}\n\n{}",
+            str_at(task, "title").unwrap_or(""),
+            str_at(task, "note").unwrap_or("")
+        ),
+        urls: vec![],
+        files,
+        repo: None,
+        via: "coordinator".into(),
+    };
+    s.inc_keeper.inc.create(intake).await.map_err(|e| e.message)
+}
+
+async fn project_refusal_async(s: &AppState) -> Option<String> {
+    let keeping = s.incubator.read().await;
+    let mode = s.stages.stages_now(None, None)["mode"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    crate::incubator::takes_projects(&keeping, &mode, s.inc_keeper.inc.starts())
+}
+
+fn project_refusal(s: &AppState) -> Option<String> {
+    let keeping = match s.incubator.try_read() {
+        Ok(keeping) => keeping,
+        // Planning is synchronous in `CoordDeps`; ownership is unknown while
+        // another request holds this lock, so fail closed like a starting
+        // keeper instead of admitting a project card.
+        Err(_) => return Some(crate::incubator::Keeping::Starting.why().unwrap()),
+    };
+    let mode = s.stages.stages_now(None, None)["mode"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    crate::incubator::takes_projects(&keeping, &mode, s.inc_keeper.inc.starts())
+}
+
+fn tree_root(s: &AppState, repo: &Repo) -> String {
+    join(
+        &join(&s.config_dir, "trees"),
+        &crate::tree::repo_key(&repo.path),
+    )
+}
+
+/// A tree record and its checkout folder, read from the same files the tree
+/// source scans.  `None` means the branch has not been kept yet.
+fn coord_tree(s: &AppState, repo: &Repo, branch: &str) -> Option<(Value, String)> {
+    let root = tree_root(s, repo);
+    let file = join(&root, canopy_core::branchtrees::TREES_RECORD);
+    let text = std::fs::read_to_string(file).ok()?;
+    let records = canopy_core::branchtrees::parse_trees_record(&text).ok()?;
+    let record = records.into_iter().find(|t| t.branch == branch)?;
+    Some((record.json, join(&root, &record.slug)))
+}
+
+fn tree_card_in(s: &AppState, dir: &str) -> Option<Repo> {
+    s.result
+        .try_read()
+        .ok()?
+        .repos
+        .iter()
+        .find(|r| {
+            (r.source == crate::tree::TREES_SOURCE
+                || r.source.ends_with(&format!(
+                    "{}{}",
+                    canopy_core::backendid::SEP,
+                    crate::tree::TREES_SOURCE
+                )))
+                && r.path == dir
+        })
+        .cloned()
+}
+
+fn tree_checkout_busy(s: &AppState, repo_id: &str) -> bool {
+    s.flows.flows.active_for(repo_id).is_some() || s.runs.runner.active_for(repo_id).is_some()
+}
+
+/// A coordinator task keeps the previous child by id. Follow-up starts need
+/// the runner's full record, especially its harness and Claude session, so a
+/// string from the task is not passed as if it were a run object.
+fn coord_child_run(s: &AppState, task: &Value) -> Option<Value> {
+    let id = str_at(task, "run")?;
+    serde_json::to_value(s.runs.runner.get(id)?).ok()
+}
+
+async fn start_tree_run(s: &Arc<AppState>, args: TreeRunArgs<'_>) -> Result<ChildResume, String> {
+    let TreeRunArgs {
+        coord_id,
+        task,
+        source_repo,
+        action,
+        message,
+        priority,
+        after,
+        loadout,
+        loadout_from,
+    } = args;
+    // Tree HTTP mutations take this same lock. Re-read the record and scan
+    // after taking it: a queued card can race a remove/clean or another card
+    // that just claimed the tree while the first check was in flight.
+    let _tree_guard = s.card_trees.writes.lock().await;
+    let branch = str_at(task, "tree").unwrap_or("");
+    let Some((record, dir)) = coord_tree(s, source_repo, branch) else {
+        return Err(format!(
+            "tree {branch} is no longer kept in {}",
+            source_repo.name
+        ));
+    };
+    let in_use = tree_card_in(s, &dir).is_none_or(|r| tree_checkout_busy(s, &r.id));
+    match tree_step(branch, Some(&record), in_use) {
+        TreeStep::Wait(words) => return Ok(ChildResume::Busy(words)),
+        TreeStep::Fail(words) => return Err(words),
+        TreeStep::Add => {
+            return Err(format!(
+                "tree {branch} is no longer kept in {}",
+                source_repo.name
+            ));
+        }
+        TreeStep::Start => {}
+    }
+    let Some(tree_repo) = tree_card_in(s, &dir) else {
+        return Err(format!(
+            "tree {branch} is ready, but canopy's scan does not list {dir}"
+        ));
+    };
+    let raw = (s.config)().map_err(|e| e.to_string())?.raw;
+    let routing = Routing::from_config(&raw);
+    let scope = AgentScope {
+        kind: "task".into(),
+        name: str_at(task, "action").unwrap_or(action).into(),
+    };
+    let routed = resolve_agent(&routing, &source_repo.path, "job", None, Some(&scope)).settings;
+    let harness = loadout
+        .as_ref()
+        .map(|l| l.harness.clone())
+        .unwrap_or_else(|| harness_of(&routed));
+    if action == "propose" && harness != "claude" {
+        return Err("plan, then build needs Claude Code".into());
+    }
+    if let Some(why) = crate::flows::harness_refusal(s, &raw, &harness, &tree_repo.path) {
+        return Err(why);
+    }
+    let (line, dirs) = card_files(s, coord_id, task).await?;
+    let resume = after
+        .filter(|child| harness == "claude" && str_at(child, "harness") == Some("claude"))
+        .and_then(|child| str_at(child, "session"))
+        .filter(|id| !id.is_empty())
+        .map(String::from);
+    let mut note = if after.is_some() && resume.is_none() {
+        format!("{}\n\n{message}", str_at(task, "note").unwrap_or(""))
+    } else {
+        message.to_string()
+    };
+    if resume.is_none() && let Some(line) = line {
+        note.push_str("\n\n");
+        note.push_str(&line);
+    }
+    let base = StartExtras {
+        parent: Some(coord_id.to_string()),
+        priority: (priority != "interactive").then(|| priority.to_string()),
+        add_dirs: (!dirs.is_empty()).then_some(dirs),
+        resume,
+        ..Default::default()
+    };
+    crate::branches::need_capacity(s, &harness, priority).map_err(|e| e.message())?;
+    let (agent, equipped) = match loadout {
+        Some(loadout) => crate::runstart::with_loadout(
+            s,
+            &tree_repo,
+            &loadout.name,
+            Some(&loadout),
+            &routed,
+            base,
+            false,
+            loadout_from,
+        )
+        .await
+        .map_err(|e| e.message())?,
+        None => (routed, crate::runstart::Equipped::plain(base)),
+    };
+    let (extras, held) = equipped.take();
+    let spec = action_spec(action).ok_or_else(|| format!("unknown action: {action}"))?;
+    let mut args = StartArgs::new(tree_repo.clone(), action, spec, &note, agent);
+    args.by = Some("coordinator".into());
+    args.extras = extras;
+    match s.runs.runner.start(args) {
+        Ok(run) => Ok(ChildResume::Run(
+            serde_json::to_value(run).unwrap_or(Value::Null),
+        )),
+        Err(e) => {
+            held.release(s);
+            match e {
+                canopy_core::runner::RunError::CapacityHeld { message, .. }
+                | canopy_core::runner::RunError::BranchCap(message) => {
+                    Ok(ChildResume::Busy(message))
+                }
+                other => Err(other.message()),
+            }
+        }
+    }
+}
+
+struct TreeRunArgs<'a> {
+    coord_id: &'a str,
+    task: &'a Value,
+    source_repo: &'a Repo,
+    action: &'a str,
+    message: &'a str,
+    priority: &'a str,
+    after: Option<&'a Value>,
+    loadout: Option<Loadout>,
+    loadout_from: Option<Value>,
+}
+
+async fn start_coord_tree(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+    repo: &Repo,
+    priority: &str,
+    loadout: Option<Loadout>,
+    loadout_from: Option<Value>,
+) -> Result<ChildStart, CardStop> {
+    let branch = str_at(task, "tree").unwrap_or("");
+    let Some((record, dir)) = coord_tree(s, repo, branch) else {
+        crate::cardtrees::add(s, repo, branch)
+            .await
+            .map_err(CardStop::Fail)?;
+        return Ok(ChildStart::Busy(tree_making_words(branch)));
+    };
+    let in_use = tree_card_in(s, &dir).is_none_or(|r| tree_checkout_busy(s, &r.id));
+    match tree_step(branch, Some(&record), in_use) {
+        TreeStep::Add => Ok(ChildStart::Busy(tree_making_words(branch))),
+        TreeStep::Wait(words) => Ok(ChildStart::Busy(words)),
+        TreeStep::Fail(words) => Err(CardStop::Fail(words)),
+        TreeStep::Start => {
+            if tree_card_in(s, &dir).is_none() {
+                return Err(CardStop::Fail(format!(
+                    "tree {branch} is ready, but canopy's scan does not list {dir}"
+                )));
+            }
+            start_tree_run(
+                s,
+                TreeRunArgs {
+                    coord_id,
+                    task,
+                    source_repo: repo,
+                    action: str_at(task, "action").unwrap_or("ask"),
+                    message: str_at(task, "note").unwrap_or(""),
+                    priority,
+                    after: None,
+                    loadout,
+                    loadout_from,
+                },
+            )
+            .await
+            .map(|out| match out {
+                ChildResume::Run(run) => ChildStart::Run(run),
+                ChildResume::Busy(words) => ChildStart::Busy(words),
+            })
+            .map_err(CardStop::Fail)
+        }
+    }
+}
+
+async fn follow_coord_tree(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+    message: &str,
+    priority: &str,
+) -> Result<ChildResume, String> {
+    let repo_id = str_at(task, "repo").unwrap_or("");
+    let repo = s
+        .result
+        .read()
+        .await
+        .repos
+        .iter()
+        .find(|r| r.id == repo_id)
+        .cloned()
+        .ok_or_else(|| format!("{repo_id} is no longer in the tree"))?;
+    let branch = str_at(task, "tree").unwrap_or("");
+    let Some((_, dir)) = coord_tree(s, &repo, branch) else {
+        return Err(format!("tree {branch} is no longer kept in {}", repo.name));
+    };
+    let Some(tree_repo) = tree_card_in(s, &dir) else {
+        return Err(format!("tree {branch} is no longer kept in {}", repo.name));
+    };
+    if tree_checkout_busy(s, &tree_repo.id) {
+        return Ok(ChildResume::Busy(tree_busy_words(branch)));
+    }
+    let previous = coord_child_run(s, task);
+    let raw = (s.config)().map_err(|e| e.to_string())?.raw;
+    let (loadout, from) = card_loadout_for(s, &raw, task, &repo, None, false).await?;
+    start_tree_run(
+        s,
+        TreeRunArgs {
+            coord_id,
+            task,
+            source_repo: &repo,
+            action: "ask",
+            message,
+            priority,
+            after: previous.as_ref(),
+            loadout,
+            loadout_from: from,
+        },
+    )
+    .await
+}
+
+async fn resume_coord_tree(
+    s: &Arc<AppState>,
+    coord_id: &str,
+    task: &Value,
+    child: &Value,
+    priority: &str,
+) -> Result<ChildResume, String> {
+    let repo_id = str_at(task, "repo").unwrap_or("");
+    let repo = s
+        .result
+        .read()
+        .await
+        .repos
+        .iter()
+        .find(|r| r.id == repo_id)
+        .cloned()
+        .ok_or_else(|| format!("{repo_id} is no longer in the tree"))?;
+    let branch = str_at(task, "tree").unwrap_or("");
+    let Some((_, dir)) = coord_tree(s, &repo, branch) else {
+        return Err(format!("tree {branch} is no longer kept in {}", repo.name));
+    };
+    let Some(tree_repo) = tree_card_in(s, &dir) else {
+        return Err(format!("tree {branch} is no longer kept in {}", repo.name));
+    };
+    if tree_checkout_busy(s, &tree_repo.id) {
+        return Ok(ChildResume::Busy(tree_busy_words(branch)));
+    }
+    let raw = (s.config)().map_err(|e| e.to_string())?.raw;
+    let (loadout, from) = card_loadout_for(s, &raw, task, &repo, None, false).await?;
+    let message = after_limit();
+    start_tree_run(
+        s,
+        TreeRunArgs {
+            coord_id,
+            task,
+            source_repo: &repo,
+            action: "ask",
+            message: &message,
+            priority,
+            after: Some(child),
+            loadout,
+            loadout_from: from,
+        },
+    )
+    .await
 }
 
 /// `startCoordChild()`: a coordinator's card as a branch run: the repo's
@@ -1140,12 +1589,44 @@ async fn coord_child(
     };
     let action = str_at(task, "action").unwrap_or("").to_string();
     let note = str_at(task, "note").unwrap_or("").to_string();
+    if task.get("tree").is_some_and(|tree| !tree.is_null()) {
+        let (loadout, from) = card_loadout_for(
+            s,
+            &raw,
+            task,
+            &repo,
+            (action == "propose").then_some("plan, then build needs Claude Code"),
+            false,
+        )
+        .await
+        .map_err(CardStop::Fail)?;
+        return start_coord_tree(s, coord_id, task, &repo, priority, loadout, from).await;
+    }
     if truthy(task.get("workflow")) {
-        return coord_workflow(s, coord_id, task, &repo, work, priority, &raw).await;
+        let (loadout, from) = card_loadout_for(s, &raw, task, &repo, Some(CARD_FLOW_CLAUDE), false)
+            .await
+            .map_err(CardStop::Fail)?;
+        return coord_workflow(
+            s,
+            CoordWorkflowArgs {
+                coord_id,
+                task,
+                repo: &repo,
+                work,
+                priority,
+                raw: &raw,
+                loadout,
+                loadout_from: from,
+            },
+        )
+        .await;
     }
     if times > 1 {
         // a group's members are low unless "start anyway" let the card go,
         // and it lands by Eric's hand: a fan-out is a choice to compare
+        let (loadout, from) = card_loadout_for(s, &raw, task, &repo, None, true)
+            .await
+            .map_err(CardStop::Fail)?;
         let started = crate::branches::start_group(
             s,
             crate::branches::GroupStartArgs {
@@ -1166,6 +1647,8 @@ async fn coord_child(
                 reviewers: None,
                 parent: Some(coord_id.to_string()),
                 work: Some(work),
+                loadout,
+                loadout_from: from,
             },
         )
         .await;
@@ -1181,7 +1664,20 @@ async fn coord_child(
         name: action.clone(),
     };
     let routed = resolve_agent(&routing, &repo.path, "job", None, Some(&scope)).settings;
-    let harness = harness_of(&routed);
+    let (loadout, from) = card_loadout_for(
+        s,
+        &raw,
+        task,
+        &repo,
+        (action == "propose").then_some("plan, then build needs Claude Code"),
+        false,
+    )
+    .await
+    .map_err(CardStop::Fail)?;
+    let harness = loadout
+        .as_ref()
+        .map(|l| l.harness.clone())
+        .unwrap_or_else(|| harness_of(&routed));
     if action == "propose" && harness != "claude" {
         return Err(CardStop::Fail("plan, then build needs Claude Code".into()));
     }
@@ -1207,12 +1703,28 @@ async fn coord_child(
     let Some(spec) = action_spec(&action) else {
         return Err(CardStop::Fail(format!("unknown action: {action}")));
     };
-    let run = crate::branches::start_branch_run(
+    let (agent, equipped) = match loadout {
+        Some(loadout) => crate::runstart::with_loadout(
+            s,
+            &repo,
+            &loadout.name,
+            Some(&loadout),
+            &routed,
+            extras,
+            false,
+            from,
+        )
+        .await
+        .map_err(|e| CardStop::Fail(e.message()))?,
+        None => (routed, crate::runstart::Equipped::plain(extras)),
+    };
+    let (extras, held) = equipped.take();
+    let run = match crate::branches::start_branch_run(
         s,
         &repo,
         &action,
         &note,
-        routed,
+        agent,
         Some("coordinator".into()),
         false,
         spec,
@@ -1220,7 +1732,14 @@ async fn coord_child(
         work,
         None,
     )
-    .await?;
+    .await
+    {
+        Ok(run) => run,
+        Err(e) => {
+            held.release(s);
+            return Err(e.into());
+        }
+    };
     Ok(ChildStart::Run(
         serde_json::to_value(run).unwrap_or(Value::Null),
     ))
@@ -1236,13 +1755,18 @@ async fn coord_child(
 /// refusal comes before anything is written.
 async fn coord_workflow(
     s: &Arc<AppState>,
-    coord_id: &str,
-    task: &Value,
-    repo: &Repo,
-    work: WorkStart,
-    priority: &str,
-    raw: &Value,
+    args: CoordWorkflowArgs<'_>,
 ) -> Result<ChildStart, CardStop> {
+    let CoordWorkflowArgs {
+        coord_id,
+        task,
+        repo,
+        work,
+        priority,
+        raw,
+        loadout,
+        loadout_from,
+    } = args;
     let name = str_at(task, "workflow").unwrap_or("").to_string();
     let own = task.get("workflowRepo") == Some(&Value::Bool(true));
     let entries = {
@@ -1288,8 +1812,34 @@ async fn coord_workflow(
         kind: "workflow".into(),
         name: wf_name.clone(),
     };
-    let base =
+    let routed_base =
         crate::flows::claude_step_agent(&routing, &repo.path, None, Some(&scope), CARD_FLOW_CLAUDE);
+    if let Some(loadout) = loadout.as_ref()
+        && loadout.harness != "claude"
+    {
+        return Err(CardStop::Fail(format!(
+            "loadout {} runs {}; a card's flow needs Claude Code",
+            loadout.name, loadout.harness
+        )));
+    }
+    let base = loadout
+        .as_ref()
+        .map(|l| {
+            // `with_loadout` performs the same merge at the actual start.  A
+            // planned loadout is Claude's route with its model/effort laid on
+            // it; this value is only used to validate every profile below.
+            let mut out = routed_base.clone();
+            if let Some(m) = out.as_object_mut() {
+                m.insert("harness".into(), json!("claude"));
+                m.insert("model".into(), json!(l.model));
+                m.insert("effort".into(), json!(l.effort));
+                if let Some(provider) = &l.provider {
+                    m.insert("provider".into(), json!(provider));
+                }
+            }
+            out
+        })
+        .unwrap_or_else(|| routed_base.clone());
     let select = {
         let (routing, path, scope, base) = (
             routing.clone(),
@@ -1344,8 +1894,24 @@ async fn coord_workflow(
             priority: (priority != "interactive").then(|| priority.to_string()),
             ..Default::default()
         };
-        let agent = select(steps.first().and_then(|st| str_at(st, "agent")));
-        let run = crate::branches::start_branch_run(
+        let routed = select(steps.first().and_then(|st| str_at(st, "agent")));
+        let (agent, equipped) = match loadout {
+            Some(loadout) => crate::runstart::with_loadout(
+                s,
+                repo,
+                &loadout.name,
+                Some(&loadout),
+                &routed,
+                extras,
+                false,
+                loadout_from,
+            )
+            .await
+            .map_err(|e| CardStop::Fail(e.message()))?,
+            None => (routed, crate::runstart::Equipped::plain(extras)),
+        };
+        let (extras, held) = equipped.take();
+        let run = match crate::branches::start_branch_run(
             s,
             repo,
             "ask",
@@ -1358,7 +1924,14 @@ async fn coord_workflow(
             work,
             None,
         )
-        .await?;
+        .await
+        {
+            Ok(run) => run,
+            Err(e) => {
+                held.release(s);
+                return Err(e.into());
+            }
+        };
         return Ok(ChildStart::Run(
             serde_json::to_value(run).unwrap_or(Value::Null),
         ));
@@ -1416,6 +1989,42 @@ async fn coord_workflow(
         }
         let agent: canopy_core::flow::StepAgent =
             Arc::new(move |profile, _workflow, _role| Ok(select(profile)));
+        let mut held = None;
+        let equip = if let Some(loadout) = loadout {
+            let base = StartExtras {
+                id: Some(crate::runtools::flow_tools_id(&id)),
+                ..Default::default()
+            };
+            let selected = crate::flows::claude_step_agent(
+                &Routing::from_config(raw),
+                &repo.path,
+                None,
+                Some(&AgentScope {
+                    kind: "workflow".into(),
+                    name: wf_name.clone(),
+                }),
+                CARD_FLOW_CLAUDE,
+            );
+            let (_, equipped) = crate::runstart::with_loadout(
+                s,
+                repo,
+                &loadout.name,
+                Some(&loadout),
+                &selected,
+                base,
+                false,
+                loadout_from,
+            )
+            .await
+            .map_err(|e| CardStop::Fail(e.message()))?;
+            let (extras, h) = equipped.take();
+            held = Some(h);
+            extras
+                .equip
+                .and_then(|equip| serde_json::to_value(equip).ok())
+        } else {
+            None
+        };
         let started = s.flows.flows.start(
             repo.clone(),
             job,
@@ -1425,12 +2034,16 @@ async fn coord_workflow(
                 branch: Some(cut),
                 priority: Some(priority.to_string()),
                 id: Some(id),
+                equip,
                 ..StartOpts::default()
             },
         );
         match started {
             Ok(flow) => Ok(ChildStart::Flow(Value::Object(flow))),
             Err(e) => {
+                if let Some(held) = &held {
+                    held.release(s);
+                }
                 dropped(&e);
                 let _ =
                     canopy_core::worktree::remove_run_tree(&repo.path, &dir, Some(&branch), None)
@@ -1440,6 +2053,17 @@ async fn coord_workflow(
         }
     })
     .await
+}
+
+struct CoordWorkflowArgs<'a> {
+    coord_id: &'a str,
+    task: &'a Value,
+    repo: &'a Repo,
+    work: WorkStart,
+    priority: &'a str,
+    raw: &'a Value,
+    loadout: Option<Loadout>,
+    loadout_from: Option<Value>,
 }
 
 /// `resumeCoordChild()`: a card's child that ended on the plan's limit,
@@ -1666,7 +2290,8 @@ impl CoordDeps for ServerCoord {
         Some(Box::pin(async move {
             // a tree card's child carries on in its tree, never on a branch
             if task.get("tree").is_some_and(|t| !t.is_null()) {
-                return Err(not_ported(TREE_PART));
+                let s = self.state().ok_or(STOPPING)?;
+                return resume_coord_tree(&s, coord_id, task, child, priority).await;
             }
             let s = self.state().ok_or(STOPPING)?;
             resume_coord_child(&s, coord_id, child, priority).await
@@ -1677,16 +2302,55 @@ impl CoordDeps for ServerCoord {
         true
     }
 
-    /// The Bun server follows a card up in its kept tree. No card here
-    /// names one (`card_part`), so this is reached by none.
+    /// A blank follow-up carries on from the previous run in the kept tree.
     fn follow_tree<'a>(
         &'a self,
-        _coord_id: &'a str,
-        _task: &'a Value,
-        _note: Option<&'a str>,
-        _priority: &'a str,
+        coord_id: &'a str,
+        task: &'a Value,
+        note: Option<&'a str>,
+        priority: &'a str,
     ) -> Option<Fut<'a, Result<ChildResume, String>>> {
-        Some(Box::pin(async { Err(not_ported(TREE_PART)) }))
+        Some(Box::pin(async move {
+            let s = self.state().ok_or(STOPPING)?;
+            let message = note.map(js_trim).filter(|note| !note.is_empty()).unwrap_or(CARRY_ON);
+            follow_coord_tree(&s, coord_id, task, message, priority).await
+        }))
+    }
+
+    fn start_project<'a>(
+        &'a self,
+        coord_id: &'a str,
+        task: &'a Value,
+    ) -> Option<Fut<'a, Result<Value, String>>> {
+        Some(Box::pin(async move {
+            let s = self.state().ok_or(STOPPING)?;
+            start_coord_project(&s, coord_id, task).await
+        }))
+    }
+
+    fn reads_sprouts(&self) -> bool {
+        self.state().is_some_and(|s| {
+            s.incubator
+                .try_read()
+                .is_ok_and(|keeping| *keeping == crate::incubator::Keeping::Owner)
+        })
+    }
+
+    fn sprout(&self, id: &str) -> Option<Value> {
+        let s = self.state()?;
+        if !s
+            .incubator
+            .try_read()
+            .is_ok_and(|keeping| *keeping == crate::incubator::Keeping::Owner)
+        {
+            return None;
+        }
+        s.inc_keeper.inc.get(id)
+    }
+
+    fn projects(&self) -> Option<String> {
+        let s = self.state()?;
+        project_refusal(&s)
     }
 
     fn say(&self, run_id: &str, text: &str) -> Result<(), String> {
@@ -1740,10 +2404,11 @@ impl CoordDeps for ServerCoord {
         self.state()?.flows.seen.get(id).map(Value::Object)
     }
 
-    /// kit.json's loadouts. A card that would need them is refused by
-    /// `card_part` before the plan is checked against them, so none is read.
+    /// kit.json's loadouts, as the coordinator caller is allowed to see them.
     fn loadouts(&self) -> LoadoutsInfo {
-        canopy_core::loadout::parse_loadouts(&Value::Null, None)
+        self.state()
+            .map(|s| s.runs.loadouts.info())
+            .unwrap_or_default()
     }
 
     fn workflows<'a>(&'a self, repo: &'a str, with_repo: bool) -> Fut<'a, Vec<PlanWorkflow>> {

@@ -756,19 +756,52 @@ async fn dismissing_takes_a_key_off_offer_and_tells_the_page_accepting_answers_w
         .first("the advice event", |e| e["type"] == "advice")
         .await;
     assert_eq!(keys(&ev["advice"]), ["keep-me", "refuse-me"]);
-    // Accepting opens a chat on canopy's own checkout or a file on the
-    // desktop, and neither is in this port (`incubator.rs`'s header). The
-    // TypeScript answers 200 with what it opened (`accepted`) and the key
-    // off offer; this server answers 501 and leaves the key where it was.
-    let res = w
-        .post(advice, json!({ "key": "keep-me", "accept": true }))
-        .await;
-    assert_eq!(res.status, 501);
-    assert_eq!(
-        res.error(),
-        "POST /api/incubator/advice is not in the Rust port yet"
+    let repo_path = format!("{}/app", w.root);
+    std::fs::write(
+        format!("{}/config.json", w.config),
+        json!({"agents": {repo_path: {"harness": "claude", "yolo": true, "extra": "--verbose"}}})
+            .to_string(),
+    )
+    .unwrap();
+    let homepage = w.s.state.about["homepage"].as_str().unwrap().to_owned();
+    w.s.state
+        .result
+        .write()
+        .await
+        .repos
+        .iter_mut()
+        .find(|r| r.id == "app")
+        .unwrap()
+        .remotes = Some(vec![homepage]);
+    let replies = tokio::join!(
+        w.post(advice, json!({ "key": "keep-me", "accept": true })),
+        w.post(advice, json!({ "key": "keep-me", "accept": true }))
     );
-    assert_eq!(w.advice_keys().await, ["keep-me", "refuse-me"]);
+    let (accepted, retry) = if replies.0.status == 200 {
+        replies
+    } else {
+        (replies.1, replies.0)
+    };
+    assert_eq!(accepted.status, 200, "{}", accepted.error());
+    assert_eq!(retry.status, 404);
+    let reply = accepted.json();
+    let chat = &reply["accepted"];
+    assert_eq!(chat["kind"], "chat");
+    assert_eq!(chat["repoId"], "app");
+    assert_eq!(chat["runId"], chat["run"]["id"]);
+    assert!(chat["draft"].as_str().unwrap().contains("Lesson keep-me."));
+    assert_eq!(chat["run"]["action"], "chat");
+    assert_eq!(chat["run"]["status"], "idle");
+    assert_eq!(chat["run"]["note"], "");
+    let ctx =
+        w.s.state
+            .runs
+            .runner
+            .ctx(chat["runId"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(ctx.agent["yolo"], false);
+    assert_eq!(ctx.agent["extra"], "");
+    assert_eq!(keys(&reply["advice"]), ["refuse-me"]);
 }
 
 #[tokio::test]
@@ -777,15 +810,13 @@ async fn a_refused_accept_leaves_the_key_on_offer_an_unknown_key_a_decided_one_a
     let w = world().await;
     w.seed_list();
     let advice = "/api/incubator/advice";
-    // The TypeScript's stand-in refuses this key's accept with a 409. Here
-    // every accept of a key on offer is refused, with 501 (the test above).
     let refused = w
         .post(advice, json!({ "key": "refuse-me", "accept": true }))
         .await;
-    assert_eq!(refused.status, 501);
+    assert_eq!(refused.status, 409);
     assert_eq!(
         refused.error(),
-        "POST /api/incubator/advice is not in the Rust port yet"
+        "canopy's own checkout is not in this backend's scan, so there is no repo to open the chat on"
     );
     assert!(w.advice_keys().await.contains(&"refuse-me".to_string()));
     assert_eq!(

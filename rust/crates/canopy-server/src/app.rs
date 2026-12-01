@@ -53,6 +53,7 @@ pub struct Setup {
 pub struct AppState {
     pub root: String,
     pub config_dir: String,
+    pub card_trees: crate::cardtrees::CardTrees,
     pub hostname: String,
     pub config: Box<ConfigFn>,
     harnesses: Box<HarnessesFn>,
@@ -332,6 +333,7 @@ impl AppState {
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
+            card_trees: Default::default(),
             hostname: hostname(),
             config: s.config,
             harnesses: s.harnesses,

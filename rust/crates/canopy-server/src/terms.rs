@@ -65,10 +65,9 @@
 //!   question is the registry's cards and the asks to say, and neither is
 //!   ported. A steer and Escape reach the ranger's session by its name when
 //!   tmux holds one.
-//! - The moves answer 501 through the fallback: `/api/terms/move/plan`,
-//!   `/out`, `/transcript`, `/finish` and `/undo` on the machine a shell
-//!   leaves, and `/api/repos/movecheck`, `/movein` and `POST
-//!   /api/repos/resume` on the one it arrives at.
+//! - The moves (`terms/move.rs`) carry an agent session between peer checkouts:
+//!   plan, stop and snapshot the source shell, serve its transcript, clean up
+//!   after the target lands it, and resume it in a target shell.
 //!
 //! Every JSON answer carries the Bun server's content type,
 //! `application/json;charset=utf-8` (`Json` below).
@@ -82,9 +81,8 @@
 //! The sweep's end of a shell is here (`sweep_shell`) with nothing to call
 //! it yet: the sweep's hub is not ported.
 //!
-//! Left out: a shell's move to another machine (`src/core/move.ts`'s calls
-//! in the server), and with a broker set the keep pass and a steer, which
-//! read the registry. The tmux client's
+//! Left out: with a broker set the keep pass and a steer, which read the
+//! registry. The tmux client's
 //! environment also goes without `TMUX` and `TMUX_PANE`, where the Bun
 //! server passes its own on: a server started inside a tmux pane would
 //! otherwise find every attach refused as nested.
@@ -92,6 +90,7 @@
 use axum::Router;
 mod images;
 mod keeping;
+mod move_routes;
 mod plain;
 mod trees;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -309,6 +308,39 @@ pub struct Terms {
     kept: Mutex<Option<Vec<canopy_core::keep::KeptShell>>>,
     /// held by the keep pass while it runs (`state.keeping`)
     keeping: tokio::sync::Mutex<()>,
+    /// source-side move records, by shell id.  The route keeps the record
+    /// through stop/snapshot so a lost page can still finish or undo it.
+    pub(crate) moving: Mutex<HashMap<String, MoveRecord>>,
+    /// one peer-changing move action at a time on this server.  The core
+    /// peer pass has its own per-repo coalescing, but taking/resetting a WIP
+    /// must also be serialized against another move route here.
+    pub(crate) move_peer: tokio::sync::Mutex<()>,
+    /// in-flight target loads, by shell id.  A retry after a lost response
+    /// joins the first load instead of landing the work twice.
+    pub(crate) move_loads:
+        tokio::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The stage a source move has reached (`moving` in the Bun server).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveStage {
+    Stopping,
+    Stopped,
+    Saved,
+    /// finish/undo has claimed the record while it awaits tmux or git;
+    /// another `out` cannot replace it underneath the destructive action.
+    Finishing,
+    Undoing,
+}
+
+/// A source move record.  The move module owns the wire-shaped `MoveOut`; the
+/// terms table keeps it as JSON so ending a shell can drop the record without
+/// coupling the shell core to route payload types.
+#[derive(Debug, Clone)]
+pub(crate) struct MoveRecord {
+    pub stage: MoveStage,
+    pub move_id: String,
+    pub out: Option<Value>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -362,6 +394,9 @@ impl Terms {
             loaded: OnceCell::new(),
             kept: Mutex::new(None),
             keeping: tokio::sync::Mutex::new(()),
+            moving: Mutex::new(HashMap::new()),
+            move_peer: tokio::sync::Mutex::new(()),
+            move_loads: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -660,6 +695,7 @@ impl Terms {
         if same {
             live.remove(id);
             drop(live);
+            lock(&self.moving).remove(id);
             let _ = self.book.drop_term(id);
         }
         same
@@ -1784,6 +1820,38 @@ pub fn routes_with(t: Arc<Terms>) -> Router<Arc<AppState>> {
         .route("/api/terms/keys", post(keys).fallback(not_ported))
         .route("/api/terms/say", post(say).fallback(not_ported))
         .route("/api/repos/clip", post(images::clip).fallback(not_ported))
+        .route(
+            "/api/terms/move/plan",
+            get(move_routes::plan).fallback(not_ported),
+        )
+        .route(
+            "/api/terms/move/out",
+            post(move_routes::out).fallback(not_ported),
+        )
+        .route(
+            "/api/terms/move/transcript",
+            get(move_routes::transcript).fallback(not_ported),
+        )
+        .route(
+            "/api/terms/move/finish",
+            post(move_routes::finish).fallback(not_ported),
+        )
+        .route(
+            "/api/terms/move/undo",
+            post(move_routes::undo).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/movecheck",
+            post(move_routes::movecheck).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/movein",
+            post(move_routes::movein).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/resume",
+            post(move_routes::resume).fallback(not_ported),
+        )
         .layer(Extension(t))
 }
 
@@ -2416,23 +2484,8 @@ mod tests {
 
     mod images;
     mod keeping;
+    mod move_tests;
     mod trees;
-
-    #[tokio::test]
-    async fn shell_routes_that_are_not_ported_yet_still_use_the_fallback() {
-        let root = Root::new();
-        let s = serve(&root, None);
-        for (method, path) in [
-            ("GET", "/api/terms/move/plan?term=x"),
-            ("POST", "/api/terms/move/out"),
-            ("GET", "/api/terms/move/transcript?term=x"),
-            ("POST", "/api/terms/move/finish"),
-            ("POST", "/api/terms/move/undo"),
-        ] {
-            let (status, body) = http(&s.addr, method, path, "{}").await;
-            assert_eq!(status, 501, "{method} {path}: {body}");
-        }
-    }
 
     #[tokio::test]
     async fn draws_on_the_normal_screen_and_hands_a_new_socket_what_scrolled_off() {

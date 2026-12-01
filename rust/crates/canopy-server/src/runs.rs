@@ -931,6 +931,8 @@ pub async fn start_run(
                 reviewers,
                 parent: None,
                 work: None,
+                loadout: None,
+                loadout_from: None,
             },
         )
         .await

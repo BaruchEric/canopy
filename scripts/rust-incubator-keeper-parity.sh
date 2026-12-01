@@ -25,8 +25,7 @@
 #
 # What is left out of a compare on purpose is marked KNOWN in the driver,
 # scripts/rust-incubator-keeper-parity.py, with the reason: a scan frame's
-# key order, repeats and card statuses, a flow record's `before`, and a yes
-# to advice, which canopy-server answers 501.
+# key order, repeats and card statuses, and a flow record's `before`.
 #
 # Each server gets a launch root of its own (one git repo, app), a config
 # dir of its own and a stage runner of its own: the TypeScript
