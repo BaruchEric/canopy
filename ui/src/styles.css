@@ -9404,21 +9404,28 @@ a.sweep-title:hover {
     }
   }
   /* words for an agent at work ("thinking…", Shimmer.tsx): a light runs
-     along them. The band is half the words' width and fades in and out to
-     ink at its middle; it slides from a quarter width before them to a
-     quarter past, and the ink copy inside slides back as far, so the words
-     hold still. Both are transforms the compositor runs. */
+     along them. The band covers the words and clips what moves inside it,
+     so the light never widens a scrolling box around them. The light is
+     half the words' width and fades in and out to ink at its middle; it
+     slides from a quarter width before them to a quarter past, and the ink
+     copy inside slides back as far, so the words hold still. Both are
+     transforms the compositor runs. */
   .shimmer-band {
     display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+  }
+  .shimmer-light {
     position: absolute;
     top: 0;
     left: 0;
     width: 50%;
     height: 100%;
     mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
-    pointer-events: none;
-    user-select: none;
-    animation: shimmer-band 1.8s linear infinite;
+    animation: shimmer-light 1.8s linear infinite;
   }
   .shimmer-ink {
     position: absolute;
@@ -9431,7 +9438,7 @@ a.sweep-title:hover {
     color: var(--ink);
     animation: shimmer-ink 1.8s linear infinite;
   }
-  @keyframes shimmer-band {
+  @keyframes shimmer-light {
     from {
       transform: translateX(-100%);
     }
