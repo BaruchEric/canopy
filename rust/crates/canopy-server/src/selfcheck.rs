@@ -35,7 +35,8 @@
 //!   `canopy:remote` (every five minutes) and `canopy:keep` (every minute)
 //!   appear with their first pass, as there. canopy-server's passes are
 //!   the Bun server's only where those have nothing to do, and say so when
-//!   they would.
+//!   they would. `canopy:keep` is the exception: its pass is the shells'
+//!   own (`terms/keeping.rs`), which snapshots what they hold.
 //!
 //! `GET /api/health` and the heal answer 501, naming why, where a check
 //! would say something canopy-server cannot know (`unknown_why`): a broker
@@ -46,8 +47,7 @@
 //! ok until its first poll, which needs gh or Forgejo), a
 //! repo with a remote or a seed (the fetch and pull request pass would work
 //! on it) or peer sync on, a source on another host or forge, anything
-//! held in the worktrees (`GET /api/worktrees`'s own condition),
-//! `keepShells` where tmux runs (the keep pass snapshots shells), a PR watch
+//! held in the worktrees (`GET /api/worktrees`'s own condition), a PR watch
 //! when this server does not keep it (`!prs.keeps()` or `prs.unsure()`), a local source that
 //! does not scan, or a repo check on a task (the task hub is not ported).
 //! `/api/repos/health` answers 501 for a repo with a remote, whose checks
@@ -264,8 +264,6 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         .any(|x| !matches!(x.source.place, SourcePlace::Local { .. }))
     {
         "the remote repos refresh is not in the Rust port yet"
-    } else if flag(&raw, "keepShells", false) && s.gates.tmux {
-        "the keep pass is not in the Rust port yet"
     } else if s.landing.unsure()
         || s.prs.unsure()
         || (!s.prs.keeps() && !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()))
@@ -757,7 +755,7 @@ fn follow_scans(state: &Arc<AppState>, server: &Arc<HealthServer>) {
 }
 
 /// `passReport()`: a timed pass's check appears with its first pass.
-fn pass_report(hub: &HealthHub, id: &str, label: &str, r: ProbeResult) {
+pub(crate) fn pass_report(hub: &HealthHub, id: &str, label: &str, r: ProbeResult) {
     if !hub.has(id) {
         hub.add(CheckDef::fed(
             id,
@@ -820,14 +818,18 @@ fn passes(state: &Arc<AppState>, hub: &Arc<HealthHub>) {
             let Some(s) = w.upgrade() else {
                 return;
             };
+            // the shells' own pass (`terms/keeping.rs`), which snapshots
+            // what they hold and reports itself; a server with no shell
+            // routes has nothing to snapshot
+            if let Some(shells) = s.shells.get() {
+                shells.keep_pass(&s).await;
+                continue;
+            }
             let raw = config_raw(&s).unwrap_or(Value::Null);
-            let r = match (flag(&raw, "keepShells", false), s.gates.tmux) {
-                (false, _) => ProbeResult::off(),
-                (true, false) => ProbeResult::Ok { detail: None },
-                (true, true) => ProbeResult::Down {
-                    why: "the keep pass is not in the Rust port yet".into(),
-                    detail: None,
-                },
+            let r = if flag(&raw, "keepShells", false) {
+                ProbeResult::Ok { detail: None }
+            } else {
+                ProbeResult::off()
             };
             pass_report(&h, "canopy:keep", "kept shells", r);
         }

@@ -76,7 +76,8 @@ fn shell_env(s: &AppState, t: &Terms, ctx: &Socket, handle: Option<&str>) -> Vec
     if let Some(h) = handle {
         put("TAILCHAN_AS".into(), h.to_string());
     }
-    for (k, v) in t.session_env(s, &ctx.repo_id, &ctx.path, &ctx.id, &ctx.actor.person) {
+    let user = Some(ctx.actor.person.as_str());
+    for (k, v) in t.session_env(s, &ctx.repo_id, &ctx.path, &ctx.id, user) {
         put(k, v);
     }
     for (k, v) in &ctx.tree_env {

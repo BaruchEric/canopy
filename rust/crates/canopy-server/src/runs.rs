@@ -380,7 +380,7 @@ fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Box<Respon
 
 /// `req.json()` read as the routes that take it unchecked read it: a body
 /// that is not JSON is Bun's 500.
-fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
+pub(crate) fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
     serde_json::from_slice::<Value>(body).map_err(|_| Box::new(refuse(500, "Failed to parse JSON")))
 }
 
