@@ -15268,8 +15268,14 @@ span.effective-flag:not(:first-child) {
       border-color 120ms ease;
     animation: card-in 280ms var(--ease) min(calc(var(--i, 0) * 30ms), 240ms) backwards;
   }
-  /* sap runs along the top edge while a stage or the retro is under way */
+  /* sap runs along the top edge while a stage or the retro is under way:
+     the edge becomes a band half the card wide that slides from just off
+     its left to just off its right, a transform the compositor runs (a
+     sliding background repainted the view every frame); the card's own
+     overflow clips it */
   .sprout-card.working::before {
+    right: auto;
+    width: 50%;
     background: linear-gradient(
       90deg,
       transparent 0%,
@@ -15278,16 +15284,14 @@ span.effective-flag:not(:first-child) {
       color-mix(in srgb, var(--sky) 25%, transparent) 80%,
       transparent 100%
     );
-    background-size: 50% 100%;
-    background-repeat: no-repeat;
     animation: sprout-sap 1.8s ease-in-out infinite;
   }
   @keyframes sprout-sap {
     from {
-      background-position: -100% 0;
+      transform: translateX(-100%);
     }
     to {
-      background-position: 200% 0;
+      transform: translateX(200%);
     }
   }
   /* and the stage under way fades in and out, on the card and its sheet */
