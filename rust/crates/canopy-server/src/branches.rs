@@ -55,8 +55,10 @@
 //! item (`ServerStarts::unported`, without the note's issue, which a
 //! trigger's start does not read). A branch that opens a PR once ready
 //! opens through the PR hub (`prs.rs`), leaving a notice on failure. A fix or
-//! follow-up on a branch that held canopy's tools or a loadout answers 501
-//! for those parts.
+//! follow-up on a branch that held canopy's tools gets a fresh token and
+//! `mcp.json` (`runstart::run_tools`), and a session that starts fresh reads
+//! the tools' brief again; one on a branch that ran with a loadout answers
+//! 501 for that part.
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -1161,9 +1163,6 @@ pub async fn start_branch_fix(
         .to_string()
     });
     need_capacity(s, &harness, &priority)?;
-    if truthy_at(rec, "canopyTools") {
-        return Err(StartError::NotPorted("canopy's tools for a run".into()));
-    }
     let work = str_at(rec, "work")
         .filter(|w| !w.is_empty())
         .map(String::from);
@@ -1213,6 +1212,13 @@ pub async fn start_branch_fix(
         reason.to_string()
     };
     let spec = action_spec("ask").expect("ask is an action");
+    // a resumed session read the brief when it began; a fresh one needs it again
+    let holds_tools = rec.get("canopyTools").and_then(Value::as_bool) == Some(true)
+        && crate::runstart::tools_refusal(s, &repo).is_none();
+    let mut ask_spec = spec.clone();
+    if holds_tools && resume.is_none() {
+        ask_spec.brief = Some(crate::runtools::tools_brief(&s.config_dir));
+    }
     let message = if resume.is_some() {
         if fence.is_empty() {
             resumed
@@ -1222,7 +1228,7 @@ pub async fn start_branch_fix(
     } else {
         branch_prompt_with_notes(
             &repo,
-            &spec,
+            &ask_spec,
             &format!("{}\n\n{reason}", field(rec, "note")),
             &b,
             &notes,
@@ -1246,9 +1252,16 @@ pub async fn start_branch_fix(
         parent,
         depth,
         add_dirs: (!add_dirs.is_empty()).then_some(add_dirs),
-        who: who_now(),
         ..Default::default()
     };
+    // a run that held tools gets a fresh token and mcp.json
+    let tools = if holds_tools {
+        crate::runstart::run_tools(s, &repo, extras, &serde_json::Map::new())?
+    } else {
+        crate::runstart::Equipped::plain(extras)
+    };
+    let (mut extras, held) = tools.take();
+    extras.who = who_now();
     let mut args = StartArgs::new(repo, "ask", spec, note, agent);
     args.branch = Some(BranchStart {
         branch: Some(b),
@@ -1257,13 +1270,18 @@ pub async fn start_branch_fix(
         ..Default::default()
     });
     args.extras = extras;
-    let run = s.runs.runner.start(args).map_err(|e| match e {
-        RunError::StageAway(m) => StartError::Http(503, m),
-        RunError::CapacityHeld { message, until } => StartError::CapacityHeld { message, until },
-        // full branch slots clear on their own: a 409 to a route, a wait to
-        // a trigger
-        RunError::BranchCap(m) => StartError::SlotsFull(m),
-        other => StartError::Http(400, other.message()),
+    let run = s.runs.runner.start(args).map_err(|e| {
+        held.release(s);
+        match e {
+            RunError::StageAway(m) => StartError::Http(503, m),
+            RunError::CapacityHeld { message, until } => {
+                StartError::CapacityHeld { message, until }
+            }
+            // full branch slots clear on their own: a 409 to a route, a wait to
+            // a trigger
+            RunError::BranchCap(m) => StartError::SlotsFull(m),
+            other => StartError::Http(400, other.message()),
+        }
     })?;
     s.branches.changes.drained().await;
     Ok(run)

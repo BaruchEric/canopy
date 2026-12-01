@@ -657,6 +657,89 @@ async fn a_chat_in_the_checkout_has_no_work_item_and_says_so() {
 }
 
 #[tokio::test]
+async fn a_fix_of_a_child_stays_a_child_with_a_fresh_token_and_the_old_one_dead() {
+    let t = serve_tools().await;
+    let parent = t.start_tools(json!({})).await;
+    let pid = parent["id"].as_str().unwrap();
+    let child = t
+        .started(
+            "/api/runs/child",
+            json!({ "note": "a part" }),
+            &t.token_of(pid),
+        )
+        .await;
+    let kid = child["id"].as_str().unwrap();
+    let old_token = t.token_of(kid);
+    let dir = child["branch"]["dir"].as_str().unwrap().to_string();
+    t.driver_of(kid).await;
+    let commit = async |dir: &str, message: &str| {
+        canopy_core::exec::git(dir, &["add", "-A"]).await;
+        canopy_core::exec::git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+        .await;
+    };
+    std::fs::write(format!("{dir}/b.txt"), "two\n").unwrap();
+    commit(&dir, "a part").await;
+    t.end(kid).await;
+    let repo = format!("{}/app", t.s.state.root);
+    std::fs::create_dir_all(format!("{repo}/.canopy")).unwrap();
+    std::fs::write(
+        format!("{repo}/.canopy/gates.json"),
+        json!({ "gates": [{ "name": "test", "run": "false" }] }).to_string(),
+    )
+    .unwrap();
+    commit(&repo, "red gate").await;
+    let origin = child["branch"]["origin"].as_str().unwrap().to_string();
+    let landed = t
+        .post("/api/landing/land", json!({ "run": origin }), &t.cli)
+        .await;
+    assert_eq!(landed.0, 200, "{}", landed.1);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, text) = t.get("/api/landing", &t.cli).await;
+        let red = json_of(&text)["entries"]
+            .as_array()
+            .is_some_and(|es| es.iter().any(|e| e["id"] == origin && e["state"] == "red"));
+        if red {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "gave up waiting for the red gate"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let fix = t
+        .started("/api/landing/fix", json!({ "id": origin }), &t.cli)
+        .await;
+    let fid = fix["id"].as_str().unwrap();
+    assert_eq!(fix["parent"], pid);
+    assert_eq!(fix["depth"], 1);
+    assert_eq!(fix["canopyTools"], true);
+    let fresh = t.token_of(fid);
+    assert_ne!(fresh, old_token);
+    let refused = t
+        .post("/api/runs/child", json!({ "note": "a grandchild" }), &fresh)
+        .await;
+    assert_eq!(refused.0, 409, "{}", refused.1);
+    let (_, dead) = t.get("/api/auth", &old_token).await;
+    assert_eq!(json_of(&dead)["you"], "none");
+    t.end(fid).await;
+    t.end(pid).await;
+}
+
+#[tokio::test]
 async fn a_persons_token_names_the_parent_and_keeps_the_routes_it_had() {
     let t = serve_tools().await;
     assert_eq!(
