@@ -424,6 +424,11 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
             500,
             "write what the agent should do first",
         ),
+        (
+            json!({"action": "ask", "note": "x", "loadout": "docs"}),
+            400,
+            "no loadout named docs; kit.json has none",
+        ),
     ];
     for (body, status, error) in cases {
         let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
@@ -435,7 +440,6 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
     }
     for body in [
         json!({"action": "coordinate", "note": "x"}),
-        json!({"action": "ask", "note": "x", "loadout": "docs"}),
         json!({"action": "ask", "note": "x", "branch": true, "devTask": true}),
         json!({"action": "ask", "note": "#12 fix it", "branch": true}),
     ] {
@@ -557,8 +561,11 @@ async fn the_steering_routes_refuse_as_the_bun_server_does() {
         (got, json_of(&text)["error"].as_str()),
         (400, Some("malformed body"))
     );
-    let (got, _) = call(&s.addr, "POST", "/api/runs/fork", "{}").await;
-    assert_eq!(got, 501);
+    let (got, text) = call(&s.addr, "POST", "/api/runs/fork", "{}").await;
+    assert_eq!(
+        (got, json_of(&text)["error"].as_str()),
+        (400, Some("run must be a run id"))
+    );
 }
 
 /// The claude driver against the stand-in, the way the server makes it.
@@ -811,3 +818,9 @@ async fn saved_wire_replay_redacts_current_secrets_and_refuses_missing_wire() {
         (404, Some("no wire is kept for that run"))
     );
 }
+
+mod remember;
+mod tools;
+mod loadout;
+mod defaults;
+mod fork;

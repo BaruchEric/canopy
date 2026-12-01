@@ -36,7 +36,8 @@
 //! Stage processes run through the configured runner. Their checkout stays
 //! busy until the process exits and the stage runner reports it quiet.
 //! Coordinator processes use a separate client when supplied. Server-side
-//! coordinator wiring and the scope check for remembered rules are pending.
+//! coordinator wiring is pending. `remember_scope` is the scope check a
+//! remembered rule goes through before the server keeps it.
 
 use crate::actions::{
     ActionMode, ActionSpec, branch_prompt, build_prompt, busy_with, checkout_full, sharing_note,
@@ -1636,6 +1637,46 @@ impl Runner {
         for live in self.lives() {
             live.ctx.recheck();
         }
+    }
+
+    /// `rememberScope`: what a remember on a waiting permission needs, the
+    /// run's scope and the prompt's title, after checking that `rule` is one
+    /// the page offered for that very prompt (`remember_offer`) and covers
+    /// it. A stage's run, a prompt id that is no longer the one waiting, and
+    /// any other rule are refused, in the words the route answers with.
+    pub fn remember_scope(
+        &self,
+        id: &str,
+        prompt_id: &str,
+        rule: &str,
+    ) -> Result<(crate::remember::RunScope, String), String> {
+        let Some(live) = self.live(id) else {
+            return Err(format!("unknown run: {id}"));
+        };
+        if live.stage {
+            return Err("an incubator stage's run keeps no rule".into());
+        }
+        let Some((prompt, facts)) = live.ctx.waiting_permission(prompt_id) else {
+            return Err("that permission is no longer waiting".into());
+        };
+        let offered = crate::offer::remember_offer(&prompt, Some(&live.repo.path))
+            .is_some_and(|o| o.rules.iter().any(|r| r == rule));
+        if !offered {
+            return Err(format!("canopy does not offer {rule} for this request"));
+        }
+        if !crate::remember::rule_covers(rule, &prompt, &facts, &live.repo.path) {
+            return Err(format!(
+                "{rule} does not cover this request, so remembering it would not stop it asking"
+            ));
+        }
+        let run = live.ctx.run();
+        Ok((
+            crate::remember::RunScope {
+                path: live.repo.path.clone(),
+                flow_step: run.flow_step,
+            },
+            prompt.title,
+        ))
     }
 
     /// `asked`.

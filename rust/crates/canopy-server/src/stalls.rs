@@ -18,7 +18,8 @@
 //! reaches goes through `StallDeps`; canopy-server's (`ServerStalls`) is
 //! the runner, the landing queue's records, the trigger engine, the fix
 //! run branches.rs's `start_branch_fix` starts (a resume that needs a part
-//! this port does not have, a loadout or canopy's tools, does not start
+//! this port does not have, a provider's settings file that is not JSON
+//! under a loadout, does not start
 //! and is left for Eric with that why), and the work ledger, which gets a
 //! "stalled" note on the branch's item for a run left.
 

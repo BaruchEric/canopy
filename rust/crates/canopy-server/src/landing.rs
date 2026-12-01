@@ -42,7 +42,8 @@
 //! keepers would leave the queue alone and no lock says another canopy
 //! keeps them: no
 //! flows lock, no record of a card's flow on a branch (flows.rs leaves
-//! those on disk; every other flow is canopy-server's own and hands its
+//! those on disk, and finds none while no coordinator is live; every other
+//! flow, one with a loadout included, is canopy-server's own and hands its
 //! branch over here), no group awaiting work or cleanup, no push
 //! subscription, and a `notices.json` the Bun
 //! server's start reads. A queued trigger event starts here as there.
@@ -66,7 +67,8 @@
 //! - `POST /api/landing/fix` and `/api/landing/followup`: every refusal
 //!   as the Bun server makes it, then the run on the branch, in the name
 //!   of who asked (`branches::WHO`), or 501 for a part a fix needs that
-//!   this port does not have (a loadout, canopy's tools).
+//!   this port does not have (a provider's settings file that is not JSON,
+//!   under a loadout).
 //! - any other method or path under `/api/landing`: the Bun server's 404.
 //!
 //! The hub also stops answering (501 on every route) once it meets what it
