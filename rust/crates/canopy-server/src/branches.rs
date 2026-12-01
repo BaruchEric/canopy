@@ -31,9 +31,17 @@
 //! and to the capacity hub at once, then to one task that hears them in
 //! order: the flows (unless the change came inside the flow engine's own
 //! start of a step's run, which it does not hear), the landing hub, the
-//! live collisions, the trigger engine, the work ledger and the repos'
-//! checks, as index.ts calls them. The landing hub's frames and a repo's
-//! fresh status reach the collisions through the same task. The runner
+//! live collisions, the trigger engine, the coordinator hub, the work
+//! ledger and the repos' checks, as index.ts calls them, and last what an
+//! ended coordinate run leaves behind (`coordrunner.rs`'s `run_ended`). The
+//! landing hub's frames and a repo's fresh status reach the collisions
+//! through the same task, and so does a flow's change reach the coordinator
+//! hub (`Change::Flow`, which the flow engine sends with its own lock
+//! held). The landing queue's, the PR watch's and the groups' changes the
+//! coordinator hub hears inside their broadcast, ahead of the work ledger
+//! as in index.ts (`CoordinatorHub::recheck_now`), and through this task
+//! (`Change::Recheck`) only when another thread is in the hub's turn. The
+//! runner
 //! calls its hooks under the run's own lock, and the flow engine starts and
 //! stops runs with its own held, so the hooks cannot run in place as the
 //! TypeScript's do; instead a start waits until that task has heard what
@@ -43,8 +51,8 @@
 //! TypeScript puts them. A run's rate-limit reading reaches the capacity
 //! hub (`on_heard`, for a run on the plan's own provider), and the
 //! governor's answer is the capacity hub's (`may`). The capacity hub's held
-//! starts, wake and "start anyway" cover the flows, the landing queue and
-//! the trigger engine (`wire_capacity`).
+//! starts, wake and "start anyway" cover the flows, the landing queue, the
+//! trigger engine and the coordinator's cards (`wire_capacity`).
 //!
 //! What a branch start needs that this port does not have answers 501
 //! before anything is written (`branch_refusal`): a dev task in the
@@ -227,6 +235,10 @@ pub enum Change {
     Run(Value, bool),
     Landing(Value),
     Repo(Box<Repo>),
+    /// a flow as it is now, for the coordinator hub's cards
+    Flow(Value),
+    /// the PR watch or a group changed what a card's state reads
+    Recheck,
 }
 
 /// What a branch start reads of the stall watchdog (the stall hub answers
@@ -346,6 +358,7 @@ async fn hear_one(me: &Me, c: Change) {
             s.branches.collisions.on_run(&run).await;
             s.prs.on_run(&run);
             s.triggers.on_run(&run);
+            s.coordinator.hub.on_run(&run);
             s.branches.work.on_run(&run);
             if let Some(h) = s.health.get() {
                 h.repos.on_run(
@@ -354,9 +367,12 @@ async fn hear_one(me: &Me, c: Change) {
                     str_at(&run, "status").unwrap_or(""),
                 );
             }
+            s.coordinator.run_ended(&run).await;
         }
         Change::Landing(info) => s.branches.collisions.on_landing(&info).await,
         Change::Repo(repo) => s.branches.collisions.on_repo(&repo),
+        Change::Flow(flow) => s.coordinator.hub.on_flow(&flow),
+        Change::Recheck => s.coordinator.hub.recheck(),
     }
 }
 
@@ -867,6 +883,11 @@ pub struct GroupStartArgs {
     pub pr: bool,
     pub priority: String,
     pub reviewers: Option<u8>,
+    /// a coordinator's card names itself as each member's parent, and the
+    /// work item every member's is minted from (`GroupStart`), which also
+    /// keeps the note as written: no GitHub issue is read for it
+    pub parent: Option<String>,
+    pub work: Option<WorkStart>,
 }
 
 pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, StartError> {
@@ -882,6 +903,8 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         pr,
         priority,
         reviewers,
+        parent,
+        work: card_work,
     } = args;
     with_branch_start(s, &repo.id, async {
         if action == "compare" || action == "coordinate" {
@@ -929,7 +952,8 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                 "a group record serde cannot hold".into(),
             ));
         }
-        if let Some(what) = branch_refusal(&raw, &repo, &note, false) {
+        let issue_note = if card_work.is_some() { "" } else { note.as_str() };
+        if let Some(what) = branch_refusal(&raw, &repo, issue_note, false) {
             return Err(StartError::NotPorted(what.into()));
         }
         let routing = Routing::from_config(&raw);
@@ -1002,7 +1026,9 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         let res: Result<Value, StartError> = async {
             let mut cuts: Vec<BranchStart> = Vec::with_capacity(times);
             for _ in 0..times {
-                let work = WorkStart::of_note(&note);
+                let work = card_work
+                    .clone()
+                    .unwrap_or_else(|| WorkStart::of_note(&note));
                 let item = s
                     .branches
                     .work
@@ -1032,6 +1058,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                     group: Some(group_id.clone()),
                     priority: Some(priority.clone()),
                     who: who.clone(),
+                    parent: parent.clone(),
                     ..Default::default()
                 };
                 let run = s
@@ -1454,12 +1481,12 @@ fn work_facts(s: &AppState, item: &Value) -> WorkFacts {
 }
 
 /// `heldStarts()`: the starts the pumps hold for capacity, oldest first:
-/// the trigger engine's events, the flows' parked steps, the PR watch's
-/// fixes and the landing queue's fixes. The coordinator's cards are not in
-/// the port.
+/// the trigger engine's events, the flows' parked steps, the coordinator's
+/// cards, the PR watch's fixes and the landing queue's fixes.
 pub fn held_starts(s: &AppState) -> Vec<Value> {
     let mut all = s.triggers.held_starts();
     all.extend(s.flows.flows.held_starts());
+    all.extend(s.coordinator.hub.held_starts());
     all.extend(s.prs.held_starts());
     all.extend(s.landing.held_starts());
     let since = |v: &Value| v.get("since").and_then(Value::as_f64).unwrap_or(0.0);
@@ -1478,6 +1505,7 @@ pub fn wake_for_capacity(s: &AppState) {
     };
     s.flows.flows.resume_capacity_parks(go);
     s.triggers.wake(&|| go("claude", "low"));
+    s.coordinator.hub.wake(&|| go("claude", "normal"));
     s.prs.wake();
     s.landing.wake(&|| go("claude", "normal"));
 }
@@ -1518,6 +1546,15 @@ pub fn wire_capacity(s: &Arc<AppState>, deps: &mut crate::capacity::CapacityDeps
                         .resume(key, canopy_core::flow::FlowChoice::Continue)
                         .map(|_| ())
                 }
+                "card" => {
+                    let mut parts = key.split(':');
+                    let (coord, card) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    s.coordinator
+                        .hub
+                        .release(coord, card)
+                        .await
+                        .map_err(|e| e.message)
+                }
                 "pr" => s.prs.release(key).await,
                 "fix" => s
                     .landing
@@ -1538,6 +1575,10 @@ pub fn landing_heard(s: &AppState, info: &Value) {
     let notices = canopy_core::js::list_at(info, "notices").to_vec();
     let entries = canopy_core::js::list_at(info, "entries").to_vec();
     s.triggers.on_landing(&notices, &entries);
+    // the coordinator hub ahead of the work ledger, as index.ts tells them
+    if !s.coordinator.hub.recheck_now() {
+        s.branches.changed(Change::Recheck);
+    }
     s.branches.work.recheck();
     s.branches.changed(Change::Landing(info.clone()));
     if let Some(c) = s.capacity.get() {

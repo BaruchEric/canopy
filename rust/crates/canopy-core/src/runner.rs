@@ -296,6 +296,11 @@ pub struct RunnerOptions {
     pub coord_exec: Option<CoordExecFn>,
     /// why a coordinate run cannot start when `coord_exec` gives None
     pub coord_away: Option<AwayReasonFn>,
+    /// resolves once the hooks have heard every change sent so far. An
+    /// ended run's log is settled after it: runner.ts's `onChange` runs its
+    /// hooks inside the change, so what they write on the run at its end (a
+    /// coordinator's cards dropped) is in the run.json the log keeps.
+    pub heard: Option<crate::driver::DrainFn>,
     /// how long a stage run's end waits for the runner to call its seed quiet
     pub quiet_wait_ms: Option<u64>,
     /// the remembered rules' say over one run's permissions
@@ -1362,6 +1367,29 @@ impl Runner {
         Ok(run)
     }
 
+    /// A coordinator's cards set on its run, as the TypeScript hub sets
+    /// `coord.tasks` (and `coord.nextCard`, when given) on the runner's own
+    /// object: the run as it is now, and no hook, since the hub sends the
+    /// frame itself. None for a run the runner no longer holds.
+    pub fn set_cards(&self, id: &str, tasks: Vec<Value>, next_card: Option<i64>) -> Option<Run> {
+        let live = self.live(id)?;
+        let mut st = live.ctx.lock();
+        st.run.tasks = Some(tasks);
+        if next_card.is_some() {
+            st.run.next_card = next_card;
+        }
+        Some(st.run.clone())
+    }
+
+    /// A coordinator's hold set or lifted on its run (`coord.held`), the
+    /// same way.
+    pub fn set_held(&self, id: &str, held: bool) -> Option<Run> {
+        let live = self.live(id)?;
+        let mut st = live.ctx.lock();
+        st.run.held = held;
+        Some(st.run.clone())
+    }
+
     /// `side`: a side question beside a live run, a chat forked from its
     /// session in the folder it works in.
     pub fn side(
@@ -2119,6 +2147,9 @@ impl Runner {
         }
         self.settle(live).await;
         if let Some(log) = live.log.clone() {
+            if let Some(heard) = &self.me.opts.heard {
+                heard().await;
+            }
             let run = live.ctx.run();
             let _ = tokio::task::spawn_blocking(move || log.settle(&run)).await;
         }

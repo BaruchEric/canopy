@@ -2076,6 +2076,11 @@ impl GroupDeps for ServerGroupDeps {
         let Some(s) = self.state() else { return };
         let frame = jsjson::to_js(&json!({ "type": "landing", "landing": landing })).to_string();
         let _ = s.events.send(frame);
+        // a group's change never passes the landing hub's broadcast, and a
+        // coordinator's card waits on it
+        if !s.coordinator.hub.recheck_now() {
+            s.branches.changed(crate::branches::Change::Recheck);
+        }
     }
 
     fn run(&self, id: &str) -> Option<Value> {

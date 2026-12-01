@@ -32,7 +32,11 @@
 //! where a gateway key is set and none where it is not, as index.ts hands
 //! them out. Left out of a change,
 //! since none of them runs here: the groups' recheck, tailchan's card, the
-//! incubator and the coordinator.
+//! incubator, and a card flow's files. The coordinator's hub hears a flow's
+//! change from the ordered hook task (`branches.rs`, `Change::Flow`), where
+//! `on_change` queues it, since the engine calls `on_change` with its lock
+//! held and a turn of the hub may be waiting for that lock (the hub starts
+//! a card's flow inside one). The hub reads a flow from `seen`.
 //!
 //! Records are written through `FlowFiles` only while this server holds
 //! the flows lock (`keep`, called from `AppState::keep_flows` once the lock
@@ -45,9 +49,9 @@
 //! brings it back: a step that names no profile runs on Claude Code with
 //! the loadout's model, effort and provider (`equip_agent`). The record on
 //! disk does not say whose flow it was: the Bun server knows a card's flow
-//! only by a live coordinator whose task names it, no coordinator outlives
-//! a restart, and none starts in this port yet, so `card_flow` finds none
-//! at a start and every flow with a loadout comes back. A stop lets go of
+//! only by a live coordinator whose task names it, and no coordinator
+//! outlives a restart, so `card_flow` finds none at a start and every flow
+//! with a loadout comes back. A stop lets go of
 //! the records first (`detach`), then stops every flow, as index.ts's stop
 //! does.
 //!
@@ -267,6 +271,13 @@ impl Seen {
             })
             .and_then(|f| f.get("verb").and_then(Value::as_str).map(String::from))
     }
+    /// one flow as its last frame left it, for the coordinator hub's cards
+    pub fn get(&self, id: &str) -> Option<Flow> {
+        self.lock()
+            .iter()
+            .find(|f| f.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
+    }
     pub fn known(&self, id: &str) -> bool {
         self.lock()
             .iter()
@@ -410,6 +421,7 @@ impl FlowsHub {
         let runner_for_end = s.runner.clone();
         let tools = crate::runtools::tools_dir(&s.config_dir);
         let (ended_tools, gone_tools, step_tools) = (tools.clone(), tools.clone(), tools);
+        let coord_hooks = s.hooks.clone();
         let hooks = FlowHooks {
             on_change: Box::new(move |flow| {
                 seen1.put(flow);
@@ -434,6 +446,9 @@ impl FlowsHub {
                     }
                 }
                 triggers.on_flow(&Value::Object(flow.clone()));
+                // the coordinator hub's cards, on the ordered task: this
+                // hook runs with the engine's lock held
+                coord_hooks.send(crate::branches::Change::Flow(Value::Object(flow.clone())));
             }),
             on_gone: Box::new(move |id| {
                 seen2.drop_id(id);
@@ -718,8 +733,7 @@ impl FlowsHub {
 /// coordinator whose task names the flow (`CoordinatorHub.followFlow` reads
 /// `tasks[].flow` off the coordinate run); the flow's record carries the
 /// same `equip` as any other flow with a loadout and no word of its card.
-/// No coordinator starts in this port and none outlives a restart, so this
-/// answers false at a start.
+/// No coordinator outlives a restart, so this answers false at a start.
 pub fn card_flow(runs: &[canopy_core::runtypes::Run], flow_id: &str) -> bool {
     runs.iter().any(|r| {
         r.action == "coordinate"
@@ -913,7 +927,7 @@ pub fn has_profile(raw: &Value, name: &str) -> bool {
 }
 
 /// `stepProfileRefusal`: a step naming a profile this backend has not got.
-fn step_profile_refusal(raw: &Value, wf: &Value) -> Option<String> {
+pub(crate) fn step_profile_refusal(raw: &Value, wf: &Value) -> Option<String> {
     let step = steps(wf).iter().find(|s| {
         s.get("agent")
             .and_then(Value::as_str)
@@ -958,7 +972,11 @@ const PICK_KEEPER: &str = "the incubator keeper's deployment and source checks";
 
 /// Why a workflow cannot start here when the Bun server would start it, or
 /// None: the parts the module header names.
-async fn missing_part(s: &AppState, wf: &Value, paths: &[String]) -> Option<String> {
+pub(crate) async fn missing_part(
+    s: &AppState,
+    wf: &Value,
+    paths: &[String],
+) -> Option<String> {
     if steps(wf).iter().any(|st| st["check"] == "@pick-check") {
         let keeping = s.incubator.read().await;
         if paths.iter().any(|p| keeping.needs_pick_keeper(p)) {

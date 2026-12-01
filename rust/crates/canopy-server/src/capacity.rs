@@ -10,11 +10,11 @@
 //! - `GET /api/capacity`, `POST /api/capacity/read` and `POST
 //!   /api/capacity/release` answer as the Bun server's while canopy-server
 //!   can say what it holds: the held list (`held`, wired in `branches.rs`)
-//!   is the flows' parked steps, the landing queue's fixes and the trigger
-//!   engine's events, so no record on disk may bring back a start another
-//!   pump holds (no PR record, and no landing record the landing hub here
-//!   does not keep; coordinator cards come only from live coordinate runs,
-//!   which this port does not run), and the ledger's estimate is not asked
+//!   is the flows' parked steps, the landing queue's fixes, the trigger
+//!   engine's events and the coordinator's cards, so no record on disk may
+//!   bring back a start another pump holds (no PR record, and no landing
+//!   record the landing hub here does not keep; a coordinator's cards come
+//!   only from live coordinate runs), and the ledger's estimate is not asked
 //!   for (no `observedFiveHourUsd`, or no month file under `costs/`, whose
 //!   rows this port does not read yet). Otherwise they answer 501.
 //! - `POST /api/capacity` checks the patch as the Bun server does (400 with
@@ -22,8 +22,9 @@
 //!   not ported byte for byte: with none wired it answers 501.
 //! - A release refuses as the Bun server does (400 with no id, 404 for one
 //!   not held); the start it makes goes through `release`
-//!   (`branches::wire_capacity`: a trigger event, a flow's parked step or a
-//!   landing fix), and answers 501 where none is wired.
+//!   (`branches::wire_capacity`: a trigger event, a flow's parked step, a
+//!   coordinator's card or a landing fix), and answers 501 where none is
+//!   wired.
 //! - Every other method on these paths answers 405, as there.
 //!
 //! The Bun server watches the statusline cache's folder; this port looks
