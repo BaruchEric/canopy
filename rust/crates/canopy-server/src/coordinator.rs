@@ -239,6 +239,14 @@ pub trait CoordDeps: Send + Sync {
     fn set_cards(&self, coord_id: &str, tasks: Vec<Value>, next_card: Option<i64>);
     /// `coord.held = true` or `delete coord.held`, then `broadcast(coord)`
     fn set_held(&self, coord_id: &str, held: bool);
+    /// A part of this card's work that canopy-server does not have yet (a
+    /// kept tree, a project, a loadout), named as a 501 names it. The plan,
+    /// tasks and start routes answer 501 with it once the Bun server's own
+    /// refusals have passed, before anything is written. None where the card
+    /// can run here, and in the TypeScript, which has every part.
+    fn unported(&self, _card: &Value) -> Option<String> {
+        None
+    }
     /// the work item's settle line
     fn work_note(&self, _id: &str, _text: &str) {}
     /// a work item's state, which outlives the landing queue's pruned entry
@@ -772,6 +780,17 @@ impl CoordinatorHub {
         })
     }
 
+    /// The 501 for the first card that needs a part this port lacks.
+    fn ported<'c>(&self, cards: impl IntoIterator<Item = &'c Value>) -> Result<(), CoordError> {
+        match cards.into_iter().find_map(|t| self.deps.unported(t)) {
+            Some(part) => Err(CoordError::new(
+                format!("{part} is not in the Rust port yet"),
+                501,
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// `POST /api/coordinator/plan {run, tasks}`: the coordinator's proposal,
     /// added as `proposed` cards numbered t1, t2, ... per coordinator, and the
     /// run's `nextCard` says the number the next plan starts at.
@@ -799,6 +818,7 @@ impl CoordinatorHub {
                 validate_plan(&input, ctx)
             })
             .map_err(|e| CoordError::new(e, 400))?;
+        self.ported(&got)?;
         let added: Vec<Value> = got
             .iter()
             .map(|t| {
@@ -934,6 +954,7 @@ impl CoordinatorHub {
                     };
                     CoordError::new(e, status)
                 })?;
+            self.ported([&got])?;
             self.set_tasks(
                 &coord_id,
                 tasks
@@ -985,6 +1006,7 @@ impl CoordinatorHub {
                     if !tasks.iter().any(|t| state_of(t) == "proposed") {
                         return Err(CoordError::conflict("no proposed cards to start"));
                     }
+                    self.ported(tasks.iter().filter(|t| state_of(t) == "proposed"))?;
                     self.set_tasks(
                         &coord_id,
                         tasks
@@ -1023,6 +1045,7 @@ impl CoordinatorHub {
                             )));
                         }
                     }
+                    self.ported(tasks.iter().filter(|t| want.iter().any(|w| w == id_of(t))))?;
                     self.set_tasks(
                         &coord_id,
                         tasks
@@ -1622,8 +1645,11 @@ impl CoordinatorHub {
                     }
                     with_outcome(&Value::Object(m), None)
                 });
-                // a child can end inside its own start, before its card knew its id
-                self.follow(&child);
+                // a child can end inside its own start, before its card knew its
+                // id. The TypeScript follows the live run it was handed; here the
+                // run is read again, since `child` is what it was at its start.
+                let now = self.deps.run(id_of(&child)).unwrap_or(child);
+                self.follow(&now);
             }
         }
         true
@@ -2332,7 +2358,9 @@ impl CoordinatorHub {
                         }
                         Value::Object(m)
                     });
-                    me.follow(&next);
+                    // the live run, as above
+                    let now = me.deps.run(id_of(&next)).unwrap_or(next);
+                    me.follow(&now);
                     None
                 }
             }
