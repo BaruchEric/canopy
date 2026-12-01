@@ -26,10 +26,14 @@
 //!   driver hearing canopy's version from package.json in its handshake. A
 //!   priority other than interactive asks the capacity hub's governor. It
 //!   answers 501 where the start needs a part canopy-server does not have
-//!   yet: a group (`times` over 1), a coordinator, an incubator seed's
-//!   stage, a loadout (named, or inherited while kit.json exists), and on a
+//!   yet: a coordinator, an incubator seed's stage, a kit.json or a
+//!   provider's settings file it cannot
+//!   read as the Bun server does (`runstart.rs`), and on a
 //!   branch what `branch_refusal` names (a dev task, the warm pool, a gates
-//!   file that is not JSON, a note naming a GitHub issue). A start that asks
+//!   file that is not JSON, a note naming a GitHub issue). A group (`times`
+//!   over 1) starts through `branches.rs`. A start takes the loadout it
+//!   names, or the one kit.json's defaults hand it (`runstart.rs`,
+//!   `loadouts.rs`). A start that asks
 //!   for canopy's tools, or whose route's settings do, holds them
 //!   (`runstart.rs`: a run token and its mcp.json, which codex takes as `-c`
 //!   lines and agy through session setup); the token and the file go when
@@ -114,6 +118,8 @@ pub struct Runs {
     /// what a run's own token and files need of the served process
     /// (`runtools.rs`)
     pub tools: Arc<crate::runtools::ToolsHub>,
+    /// kit.json's loadouts and this backend's providers (`loadouts.rs`)
+    pub loadouts: Arc<crate::loadouts::LoadoutsHub>,
     /// filled once the server is built (app.rs): the verb of the workflow
     /// going in a checkout, from the flows hub
     pub slots: RunSlots,
@@ -191,6 +197,7 @@ impl Runs {
         let drained = crate::branches::HookQueue::drain_fn(&queue);
         let change_me = me.clone();
         let tools = Arc::new(crate::runtools::ToolsHub::new(config_dir));
+        let loadouts = Arc::new(crate::loadouts::LoadoutsHub::new(config_dir, &backend));
         let (ended_tools, gone_tools) = (tools.clone(), tools.clone());
         let hooks = RunnerHooks {
             on_change: Arc::new(move |run: &Run| {
@@ -270,6 +277,7 @@ impl Runs {
             kit: std::sync::Mutex::new(crate::settings_reads::kit_path()),
             remembered,
             tools,
+            loadouts,
             slots,
         }
     }

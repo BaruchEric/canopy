@@ -48,6 +48,7 @@ mod pty;
 mod repohealth;
 mod routes;
 mod runs;
+mod loadouts;
 mod runstart;
 mod runtools;
 mod scenarios;
@@ -208,6 +209,9 @@ async fn main() -> std::process::ExitCode {
         ),
     );
     state.runs.tools.sweep();
+    // kit.json's loadouts and providers, read before the first start
+    loadouts::rescan(&state).await;
+    loadouts::start(state.clone());
     // the records the last server left, only now that the port is ours: a
     // second canopy that fails to bind must not take them. The hooks the
     // flows and trigger events reach come back to the state, so it is

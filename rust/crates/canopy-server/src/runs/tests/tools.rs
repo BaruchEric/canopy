@@ -17,14 +17,15 @@ use std::os::unix::fs::PermissionsExt;
 
 /// What the stand-in drivers saw, by run id.
 #[derive(Default)]
-struct Seen {
-    starts: std::sync::Mutex<HashMap<String, (Arc<RunCtx>, String)>>,
+pub(super) struct Seen {
+    pub(super) starts: std::sync::Mutex<HashMap<String, (Arc<RunCtx>, String)>>,
     steered: std::sync::Mutex<HashMap<String, Vec<String>>>,
     interrupts: std::sync::Mutex<HashMap<String, u32>>,
 }
 
 /// Holds a run open until `end` finishes it.
 struct Held {
+    harness: &'static str,
     seen: Arc<Seen>,
     ctx: std::sync::Mutex<Option<Arc<RunCtx>>>,
 }
@@ -42,7 +43,7 @@ impl Held {
 
 impl RunDriver for Held {
     fn harness(&self) -> &'static str {
-        "claude"
+        self.harness
     }
     fn label(&self) -> &'static str {
         "fake"
@@ -85,18 +86,23 @@ impl RunDriver for Held {
     }
 }
 
-struct Tooled {
-    s: Served,
-    seen: Arc<Seen>,
-    cli: String,
-    page: String,
+pub(super) struct Tooled {
+    pub(super) s: Served,
+    pub(super) seen: Arc<Seen>,
+    pub(super) cli: String,
+    pub(super) page: String,
     ranger: String,
 }
 
 /// A server whose gate enforces, with a token for the CLI, the page and the
 /// ranger, and what a restart must clear: a token and a file a run left.
 async fn serve_tools() -> Tooled {
-    let Prepared { root, state, .. } = prepared().await;
+    serve_with(prepared().await).await
+}
+
+/// `serve_tools` on a server a case prepared itself.
+pub(super) async fn serve_with(prepared: Prepared) -> Tooled {
+    let Prepared { root, state, .. } = prepared;
     let book = Arc::new(CallerBook::open(root.path().join("callers.json")));
     let cli = book
         .mint(CallerKind::Cli, MintOpts::label("cli test"))
@@ -139,8 +145,13 @@ async fn serve_tools() -> Tooled {
     });
     let seen: Arc<Seen> = Arc::default();
     let given = seen.clone();
-    *state.runs.driver.lock().unwrap() = Some(Arc::new(move |_h: &str| -> Arc<dyn RunDriver> {
+    *state.runs.driver.lock().unwrap() = Some(Arc::new(move |h: &str| -> Arc<dyn RunDriver> {
         Arc::new(Held {
+            harness: match h {
+                "codex" => "codex",
+                "agy" => "agy",
+                _ => "claude",
+            },
             seen: given.clone(),
             ctx: std::sync::Mutex::new(None),
         })
@@ -159,7 +170,7 @@ async fn serve_tools() -> Tooled {
 }
 
 /// One request with a caller's token, or with none.
-async fn req(
+pub(super) async fn req(
     addr: &str,
     method: &str,
     path: &str,
@@ -183,16 +194,16 @@ async fn req(
 }
 
 impl Tooled {
-    async fn post(&self, path: &str, body: Value, token: &str) -> (u16, String) {
+    pub(super) async fn post(&self, path: &str, body: Value, token: &str) -> (u16, String) {
         req(&self.s.addr, "POST", path, &body.to_string(), Some(token)).await
     }
 
-    async fn get(&self, path: &str, token: &str) -> (u16, String) {
+    pub(super) async fn get(&self, path: &str, token: &str) -> (u16, String) {
         req(&self.s.addr, "GET", path, "", Some(token)).await
     }
 
     /// A start that must go through, as the CLI.
-    async fn started(&self, path: &str, body: Value, token: &str) -> Value {
+    pub(super) async fn started(&self, path: &str, body: Value, token: &str) -> Value {
         let (status, text) = self.post(path, body, token).await;
         assert_eq!(status, 201, "start: {text}");
         json_of(&text)
@@ -207,7 +218,7 @@ impl Tooled {
         self.started("/api/repos/run?id=app", body, &self.cli).await
     }
 
-    fn file_of(&self, id: &str) -> String {
+    pub(super) fn file_of(&self, id: &str) -> String {
         format!("{}/run-tools/{id}.mcp.json", self.s.state.config_dir)
     }
 
@@ -219,7 +230,7 @@ impl Tooled {
             .to_string()
     }
 
-    async fn run_of(&self, id: &str) -> Value {
+    pub(super) async fn run_of(&self, id: &str) -> Value {
         let (_, text) = self.get("/api/runs", &self.cli).await;
         json_of(&text)
             .as_array()
@@ -227,7 +238,7 @@ impl Tooled {
             .unwrap_or(Value::Null)
     }
 
-    async fn driver_of(&self, id: &str) -> (Arc<RunCtx>, String) {
+    pub(super) async fn driver_of(&self, id: &str) -> (Arc<RunCtx>, String) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(got) = self.seen.starts.lock().unwrap().get(id).cloned() {
@@ -242,7 +253,7 @@ impl Tooled {
     }
 
     /// Ends a held run and waits for canopy to see it.
-    async fn end(&self, id: &str) {
+    pub(super) async fn end(&self, id: &str) {
         let (ctx, _) = self.driver_of(id).await;
         ctx.result(
             RunResult {
@@ -271,7 +282,7 @@ impl Tooled {
         }
     }
 
-    async fn gone(&self, file: &str) {
+    pub(super) async fn gone(&self, file: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while std::path::Path::new(file).exists() {
             assert!(
@@ -282,7 +293,7 @@ impl Tooled {
         }
     }
 
-    async fn run_callers(&self) -> Vec<Value> {
+    pub(super) async fn run_callers(&self) -> Vec<Value> {
         let (_, text) = self.get("/api/auth", &self.cli).await;
         json_of(&text)["callers"]
             .as_array()
@@ -293,7 +304,7 @@ impl Tooled {
             .collect()
     }
 
-    async fn stop(&self) {
+    pub(super) async fn stop(&self) {
         for r in self
             .s
             .state

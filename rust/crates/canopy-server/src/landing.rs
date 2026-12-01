@@ -67,7 +67,8 @@
 //! - `POST /api/landing/fix` and `/api/landing/followup`: every refusal
 //!   as the Bun server makes it, then the run on the branch, in the name
 //!   of who asked (`branches::WHO`), or 501 for a part a fix needs that
-//!   this port does not have (a loadout, canopy's tools).
+//!   this port does not have (a provider's settings file that is not JSON,
+//!   under a loadout).
 //! - any other method or path under `/api/landing`: the Bun server's 404.
 //!
 //! The hub also stops answering (501 on every route) once it meets what it

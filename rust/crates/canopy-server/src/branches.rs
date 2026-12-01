@@ -57,8 +57,8 @@
 //! opens through the PR hub (`prs.rs`), leaving a notice on failure. A fix or
 //! follow-up on a branch that held canopy's tools gets a fresh token and
 //! `mcp.json` (`runstart::run_tools`), and a session that starts fresh reads
-//! the tools' brief again; one on a branch that ran with a loadout answers
-//! 501 for that part.
+//! the tools' brief again; one on a branch that ran with a loadout is fixed
+//! with it, rebuilt from the run's equip (`runstart::with_loadout`).
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -1141,19 +1141,38 @@ pub async fn start_branch_fix(
     let raw = (s.config)()
         .map(|c| c.raw)
         .map_err(|e| StartError::Http(500, e))?;
-    if truthy_at(rec, "equip") {
-        return Err(StartError::NotPorted("a run's loadout".into()));
-    }
+    // a run that started with a loadout is fixed with it, rebuilt from its
+    // equip, and runs the loadout's harness, which may not be the route's:
+    // the harness and the governor are asked of that one
+    let fix_loadout = match rec.get("equip").filter(|e| canopy_core::js::truthy(Some(e))) {
+        None => None,
+        Some(e) => match serde_json::from_value::<canopy_core::runtypes::RunEquip>(e.clone()) {
+            Ok(equip) => Some(canopy_core::loadout::loadout_of_equip(
+                &equip,
+                &field(rec, "harness"),
+            )),
+            Err(_) => return Err(StartError::NotPorted("a run's loadout".into())),
+        },
+    };
     let profile = s
         .groups
         .member_profile(rec)
         .filter(|p| crate::flows::has_profile(&raw, p));
-    let agent = job_agent(s, &repo, &raw, profile.as_deref())?;
-    let harness = agent
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_string();
+    let agent = job_agent(
+        s,
+        &repo,
+        &raw,
+        profile.as_deref(),
+        fix_loadout.as_ref().map(|l| l.harness.as_str()),
+    )?;
+    let harness = match &fix_loadout {
+        Some(l) => l.harness.clone(),
+        None => agent
+            .get("harness")
+            .and_then(Value::as_str)
+            .unwrap_or("claude")
+            .to_string(),
+    };
     let priority = how.priority.clone().unwrap_or_else(|| {
         if truthy_at(rec, "group") {
             "low"
@@ -1255,10 +1274,25 @@ pub async fn start_branch_fix(
         ..Default::default()
     };
     // a run that held tools gets a fresh token and mcp.json
-    let tools = if holds_tools {
-        crate::runstart::run_tools(s, &repo, extras, &serde_json::Map::new())?
-    } else {
-        crate::runstart::Equipped::plain(extras)
+    let (agent, tools) = match &fix_loadout {
+        Some(l) => {
+            crate::runstart::with_loadout(
+                s,
+                &repo,
+                &l.name,
+                Some(l),
+                &agent,
+                extras,
+                holds_tools,
+                None,
+            )
+            .await?
+        }
+        None if holds_tools => (
+            agent,
+            crate::runstart::run_tools(s, &repo, extras, &serde_json::Map::new())?,
+        ),
+        None => (agent, crate::runstart::Equipped::plain(extras)),
     };
     let (mut extras, held) = tools.take();
     extras.who = who_now();
@@ -1288,12 +1322,14 @@ pub async fn start_branch_fix(
 }
 
 /// The job route's agent for a fix (`agentFor(cfg, path, "job", ..., ask)`),
-/// with `needHarness`'s refusal.
+/// with `needHarness`'s refusal, asked of `runs` when the fix runs another
+/// harness than the route's (a loadout's).
 fn job_agent(
     s: &AppState,
     repo: &Repo,
     raw: &Value,
     profile: Option<&str>,
+    runs: Option<&str>,
 ) -> Result<Value, StartError> {
     let routing = Routing::from_config(raw);
     let scope = AgentScope {
@@ -1308,6 +1344,7 @@ fn job_agent(
         .and_then(Value::as_str)
         .unwrap_or("claude")
         .to_string();
+    let harness = runs.map_or(harness, String::from);
     if let Some(why) = crate::flows::harness_refusal(s, raw, &harness, &repo.path) {
         return Err(StartError::Http(400, why));
     }

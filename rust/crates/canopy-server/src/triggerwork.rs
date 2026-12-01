@@ -20,8 +20,8 @@
 //!   the pickup's refusals, or carries the event's branch on with a fix
 //!   run through `BranchStarts::start_branch_fix`, after the branch-gone,
 //!   busy and PR-held refusals; the fix answers 501 for a part it needs
-//!   that this port does not have (a loadout, canopy's tools, remembered
-//!   rules).
+//!   that this port does not have (a provider's settings file that is not
+//!   JSON, under a loadout).
 //! - `follow_up` does the same with the session's message.
 //! - `stop_run` and `stop_flow` are the runner's and the engine's own
 //!   stops; `run_known` and `flow_known` read what they hold.

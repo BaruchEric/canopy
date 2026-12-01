@@ -129,7 +129,6 @@ pub fn write_mcp_config(id: &str, servers: &Map<String, Value>, dir: &str) -> io
 
 /// `writeRunSettings`: a run's own settings file, the one `--settings` its
 /// claude gets. Same guarantees as `write_mcp_config`.
-#[allow(dead_code)]
 pub fn write_run_settings(id: &str, settings: &Value, dir: &str) -> io::Result<String> {
     let text = format!("{}\n", canopy_core::jsjson::stringify_pretty(settings));
     write_private(&settings_path(id, dir), &text, dir)

@@ -424,6 +424,11 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
             500,
             "write what the agent should do first",
         ),
+        (
+            json!({"action": "ask", "note": "x", "loadout": "docs"}),
+            400,
+            "no loadout named docs; kit.json has none",
+        ),
     ];
     for (body, status, error) in cases {
         let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
@@ -435,7 +440,6 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
     }
     for body in [
         json!({"action": "coordinate", "note": "x"}),
-        json!({"action": "ask", "note": "x", "loadout": "docs"}),
         json!({"action": "ask", "note": "x", "branch": true, "devTask": true}),
         json!({"action": "ask", "note": "#12 fix it", "branch": true}),
     ] {
@@ -814,3 +818,5 @@ async fn saved_wire_replay_redacts_current_secrets_and_refuses_missing_wire() {
 
 mod remember;
 mod tools;
+mod loadout;
+mod defaults;
