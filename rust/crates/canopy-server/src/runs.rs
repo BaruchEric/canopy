@@ -188,6 +188,7 @@ impl Runs {
         } = wire;
         let coord_away = coord.clone();
         let drained = crate::branches::HookQueue::drain_fn(&queue);
+        let drained_end = drained.clone();
         let change_me = me.clone();
         let hooks = RunnerHooks {
             on_change: Arc::new(move |run: &Run| {
@@ -244,6 +245,7 @@ impl Runs {
                 stage_away: Some(Arc::new(move || stages_away.stage_away())),
                 coord_exec: Some(Arc::new(move || coord.exec())),
                 coord_away: Some(Arc::new(move || coord_away.away())),
+                heard: Some(drained_end),
                 quiet_wait_ms: None,
                 remembered: None,
                 may: Some(crate::branches::may(me)),

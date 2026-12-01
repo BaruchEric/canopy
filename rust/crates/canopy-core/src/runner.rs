@@ -295,6 +295,11 @@ pub struct RunnerOptions {
     pub coord_exec: Option<CoordExecFn>,
     /// why a coordinate run cannot start when `coord_exec` gives None
     pub coord_away: Option<AwayReasonFn>,
+    /// resolves once the hooks have heard every change sent so far. An
+    /// ended run's log is settled after it: runner.ts's `onChange` runs its
+    /// hooks inside the change, so what they write on the run at its end (a
+    /// coordinator's cards dropped) is in the run.json the log keeps.
+    pub heard: Option<crate::driver::DrainFn>,
     /// how long a stage run's end waits for the runner to call its seed quiet
     pub quiet_wait_ms: Option<u64>,
     /// the remembered rules' say over one run's permissions
@@ -2101,6 +2106,9 @@ impl Runner {
         }
         self.settle(live).await;
         if let Some(log) = live.log.clone() {
+            if let Some(heard) = &self.me.opts.heard {
+                heard().await;
+            }
             let run = live.ctx.run();
             let _ = tokio::task::spawn_blocking(move || log.settle(&run)).await;
         }
