@@ -37,6 +37,11 @@
 //! own on a body (the hub's 256 KiB is the only POST its lane lets through).
 //! A coordinate run runs with its permissions bypassed and takes no loadout,
 //! so remembered rules and kit.json do not hold its start back.
+//!
+//! `coordrunner/tests.rs` holds the first four groups of
+//! `src/server/coordrunner.test.ts`, 18 of its 72 tests, and says which are
+//! left. A test sets the variables this module reads for its own thread
+//! (`TEST_ENV`, `TEST_PORT`), since the process's cannot be changed safely.
 
 use axum::extract::{Path, Request, State};
 use axum::http::{Method, StatusCode, Uri};
@@ -115,9 +120,33 @@ fn goal_too_big() -> String {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own environment for the variables this module reads: while
+    /// one is set on the test's thread, the process's is not read there.
+    static TEST_ENV: std::cell::RefCell<Option<std::collections::HashMap<String, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `startServer`'s `coordinator.port` option, which a test passes in
+    /// place of `CANOPY_COORD_PORT`: 0 takes any free port.
+    static TEST_PORT: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+/// A variable of the environment as it is now, as index.ts reads
+/// `process.env` at each call.
+fn env_raw(key: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(v) = TEST_ENV.with(|e| e.borrow().as_ref().map(|m| m.get(key).cloned())) {
+        return v;
+    }
+    std::env::var(key).ok()
+}
+
 fn env_trim(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
+    env_raw(key)
         .map(|v| js_trim(&v).to_string())
         .filter(|v| !v.is_empty())
 }
@@ -175,6 +204,8 @@ pub struct CoordServer {
     listen: CoordPort,
     /// why the coordinator's listener is not up, None once it is
     down: Mutex<Option<String>>,
+    /// the port the listener took, once it is up
+    bound: Mutex<Option<u16>>,
     /// set by `main` once the gate is built
     book: OnceLock<Arc<CallerBook>>,
     /// the repos as the last request found them, for the hub's reads that
@@ -188,14 +219,20 @@ impl CoordServer {
     /// As the environment sets it: `CANOPY_COORD_SOCKET`, `CANOPY_CALLERS`
     /// and `CANOPY_COORD_PORT`.
     pub fn from_env(me: Me) -> Arc<CoordServer> {
-        let socket = std::env::var("CANOPY_COORD_SOCKET")
-            .ok()
-            .filter(|v| !v.is_empty());
+        let socket = env_raw("CANOPY_COORD_SOCKET").filter(|v| !v.is_empty());
+        let listen = canopy_auth::coord_port(&env_raw);
+        #[cfg(test)]
+        let listen = TEST_PORT
+            .with(|p| p.take())
+            .map_or(listen, |port| CoordPort {
+                port: Some(port),
+                error: None,
+            });
         Self::new(
             me,
             socket.map(StageClient::new),
-            canopy_auth::callers_mode_env(),
-            canopy_auth::coord_port_env(),
+            canopy_auth::callers_mode(&env_raw),
+            listen,
         )
     }
 
@@ -219,6 +256,7 @@ impl CoordServer {
             mode,
             listen,
             down: Mutex::new(Some(down)),
+            bound: Mutex::new(None),
             book: OnceLock::new(),
             repos,
             watch: Mutex::new(None),
@@ -228,6 +266,13 @@ impl CoordServer {
 
     pub fn set_book(&self, book: Arc<CallerBook>) {
         let _ = self.book.set(book);
+    }
+
+    /// `startServer`'s `coordPort`: the port the coordinator's own listener
+    /// took, or None while it is not up.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn lane_port(&self) -> Option<u16> {
+        *lock(&self.bound)
     }
 
     /// `coordRefusal()`: no coordinator outside enforce or without its
@@ -320,7 +365,7 @@ impl CoordServer {
         if self.client.is_none() {
             return vec![];
         }
-        canopy_auth::coord_api_host(std::env::var("CANOPY_COORD_API").ok().as_deref())
+        canopy_auth::coord_api_host(env_raw("CANOPY_COORD_API").as_deref())
             .into_iter()
             .collect()
     }
@@ -436,6 +481,7 @@ pub async fn listen(state: &Arc<AppState>, app: Router, host: &str, main_port: u
     let port = listener.local_addr().map_or(want, |a| a.port());
     let app = app.layer(Extension(crate::gate::OnLane(coord.lane_hosts())));
     *lock(&coord.down) = None;
+    *lock(&coord.bound) = Some(port);
     eprintln!("coordinator: its listener is on {host}:{port}");
     tokio::spawn(async move {
         let served = axum::serve(
@@ -1852,3 +1898,6 @@ pub async fn start_route(
         Err(e) => e.response(),
     }
 }
+
+#[cfg(test)]
+mod tests;
