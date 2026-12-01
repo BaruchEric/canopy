@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Repo } from "../../../src/core/types";
 import { takesNotes } from "../reviewnotes";
 import { useStore } from "../store";
+import { Shimmer } from "./Shimmer";
 
 /** what a send did, in words for the panel's note */
 const SENT: Record<"said" | "pasted" | "started", string> = {
@@ -41,7 +42,7 @@ export function ReviewNotesStrip({ repo, onNote }: { repo: Repo; onNote: (kind: 
         title={agent ? "Send every note to this repo's agent in one message" : "This repo has no agent here to take them"}
         onClick={send}
       >
-        {busy ? <span className="shimmer">sending…</span> : "send to agent"}
+        {busy ? <Shimmer>sending…</Shimmer> : "send to agent"}
       </button>
       <button type="button" className="mini" disabled={busy} title="Drop every note on this repo" onClick={() => clearNotes(repo.id)}>
         clear

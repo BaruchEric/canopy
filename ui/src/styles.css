@@ -6303,6 +6303,34 @@ button.dl-gut.has {
 .card.run-waiting::before {
   background: var(--lichen);
 }
+/* the light on words at work sits over them (Shimmer.tsx); the motion
+   block shows it */
+.shimmer {
+  position: relative;
+}
+.shimmer-band {
+  display: none;
+}
+/* the leaf edge's box once more, for the sap the motion block runs in it:
+   it clips the strip that slides inside */
+.card-sap {
+  display: none;
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.card[data-ws-color] > .card-sap {
+  left: 3px;
+}
+/* as faint as the edge it stands in for, which a card with changes wears at 0.9 */
+.card:not(.s-clean):not(.s-forge) > .card-sap {
+  opacity: 0.9;
+}
 /* a run: its dot and its word in its tone, washed under the pointer */
 .run-chip {
   display: inline-flex;
@@ -9322,7 +9350,20 @@ a.sweep-title:hover {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* the sap is a strip twice the edge's length that the compositor slides
+     up one length inside the edge's box (.card-sap), so a working card
+     costs the page no paint a frame; the edge's own sky gives way to it */
   .card.run-working::before {
+    background: none;
+  }
+  .card.run-working > .card-sap {
+    display: block;
+  }
+  .card-sap::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 200%;
     background: linear-gradient(
       180deg,
       var(--sky) 0 28%,
@@ -9330,15 +9371,11 @@ a.sweep-title:hover {
       var(--sky) 50% 78%,
       color-mix(in srgb, var(--sky) 25%, transparent) 78% 100%
     );
-    background-size: 100% 200%;
     animation: sap 1.5s linear infinite;
   }
   @keyframes sap {
-    from {
-      background-position: 0 0;
-    }
     to {
-      background-position: 0 100%;
+      transform: translateY(-50%);
     }
   }
   .card.run-waiting::before,
@@ -9366,19 +9403,48 @@ a.sweep-title:hover {
       opacity: 0.7;
     }
   }
-  /* words for an agent at work ("thinking…"): a light runs along them.
-     The text fill goes clear rather than the colour, so currentColor in
-     the gradient is still the text's own. */
-  .shimmer {
-    background: linear-gradient(90deg, currentColor 40%, var(--ink) 50%, currentColor 60%) 100% 0 / 250% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: shimmer 1.8s linear infinite;
+  /* words for an agent at work ("thinking…", Shimmer.tsx): a light runs
+     along them. The band is half the words' width and fades in and out to
+     ink at its middle; it slides from a quarter width before them to a
+     quarter past, and the ink copy inside slides back as far, so the words
+     hold still. Both are transforms the compositor runs. */
+  .shimmer-band {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 50%;
+    height: 100%;
+    mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+    pointer-events: none;
+    user-select: none;
+    animation: shimmer-band 1.8s linear infinite;
   }
-  @keyframes shimmer {
+  .shimmer-ink {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 200%;
+    height: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--ink);
+    animation: shimmer-ink 1.8s linear infinite;
+  }
+  @keyframes shimmer-band {
+    from {
+      transform: translateX(-100%);
+    }
     to {
-      background-position: 0 0;
+      transform: translateX(200%);
+    }
+  }
+  @keyframes shimmer-ink {
+    from {
+      transform: translateX(50%);
+    }
+    to {
+      transform: translateX(-100%);
     }
   }
   /* a step rises in as it arrives; the ones already there when the console
@@ -18938,12 +19004,22 @@ button.card-live-trace:hover {
   /* sap along the branch line: each run of it swells toward its head and
      the next follows after a gap, so it reads as moving the way it moves */
   .card-live.flow .card-live-line {
+    position: relative;
+    overflow: hidden;
+    background: none;
+  }
+  /* one period longer than the line and slid one period by the compositor,
+     so the line costs the page no paint a frame */
+  .card-live.flow .card-live-line::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 -40px;
     background: linear-gradient(90deg, var(--sap-low) 0%, var(--sky) 62%, var(--sap-low) 62%) 0 0 / 40px 100% repeat-x;
     animation: live-sap 1.5s linear infinite;
   }
   @keyframes live-sap {
     to {
-      background-position: 40px 0;
+      transform: translateX(40px);
     }
   }
 }

@@ -524,9 +524,20 @@ export function replaceCards(
   return out;
 }
 
+/** A folder and every folder it sits in, itself first: the paths `under`
+ *  matches it to ("/a/b" for "/a/b/c" and for "/a/b/"). */
+function folders(cwd: string): string[] {
+  const out = [cwd];
+  for (let i = cwd.lastIndexOf("/"); i > 0; i = cwd.lastIndexOf("/", i - 1)) out.push(cwd.slice(0, i));
+  return out;
+}
+
 /** Every repo card's agents at once, by the repo card's key, the way
  *  `cardsFor` finds them one card at a time: the url keys looked up in one
- *  map, the folder match only for cards that name no repo. */
+ *  map, and a card that names no repo by its folder and the ones above it
+ *  looked up in a map of the local checkouts. The registry keeps every
+ *  ended session (1,330 cards with no repo on 2026-12-01), so testing each
+ *  of them against each checkout cost the board ~180 ms a repo event. */
 export function cardsByRepoCard(repoCards: readonly RepoCard[], cards: readonly AgentCard[], backendOf: (id: string) => string = () => ""): Map<string, AgentCard[]> {
   const byKey = new Map<string, AgentCard[]>();
   const loose: AgentCard[] = [];
@@ -540,14 +551,52 @@ export function cardsByRepoCard(repoCards: readonly RepoCard[], cards: readonly 
     if (list) list.push(c);
     else byKey.set(k, [c]);
   }
+  // the checkouts `cardOnRepo` matches by folder: local ones, by path
+  const byPath = new Map<string, { repo: Repo; backend: string }[]>();
+  for (const rc of repoCards) {
+    for (const r of rc.checkouts) {
+      const p = r.path.replace(/\/+$/, "");
+      if (r.host || r.forge || p === "") continue;
+      const at = { repo: r, backend: backendOf(r.id) };
+      const list = byPath.get(p);
+      if (list) list.push(at);
+      else byPath.set(p, [at]);
+    }
+  }
+  const looseOn = new Map<Repo, AgentCard[]>();
+  for (const c of loose) {
+    if (!c.cwd) continue;
+    const on = c.where.canopy?.backend;
+    for (const p of folders(c.cwd)) {
+      for (const { repo, backend } of byPath.get(p) ?? []) {
+        if (on && backend && on !== backend) continue;
+        const list = looseOn.get(repo);
+        if (list) list.push(c);
+        else looseOn.set(repo, [c]);
+      }
+    }
+  }
   const out = new Map<string, AgentCard[]>();
   for (const rc of repoCards) {
     const found = new Set<AgentCard>();
     for (const r of rc.checkouts) {
       for (const k of repoKeys(r)) for (const c of byKey.get(k) ?? []) found.add(c);
-      for (const c of loose) if (cardOnRepo(c, r, backendOf(r.id))) found.add(c);
+      for (const c of looseOn.get(r) ?? []) found.add(c);
     }
     if (found.size) out.set(rc.key, orderCards([...found]));
   }
   return out;
+}
+
+/** What `cardsByRepoCard` reads of the repo cards, as one string: each
+ *  card's key and its checkouts' ids, folders, links, remotes and whether
+ *  each lives on another host or a forge. A repo event that only moves a
+ *  checkout's git status leaves it the same, so the join need not run. */
+export function joinKey(repoCards: readonly RepoCard[]): string {
+  const parts: string[] = [];
+  for (const rc of repoCards) {
+    parts.push(`#${rc.key}`);
+    for (const r of rc.checkouts) parts.push(r.id, r.path, r.link ?? "", (r.remotes ?? []).join(" "), r.host ? `h:${r.host}` : "", r.forge ? "f" : "");
+  }
+  return parts.join("\n");
 }

@@ -72,6 +72,7 @@ import { GROUP_MAX } from "../../../src/core/group";
 import { runRepoId, runRepoName } from "../goals";
 import { ByWho } from "./PeopleChip";
 import { isGoalAnchor } from "../../../src/core/coordinator";
+import { Shimmer } from "./Shimmer";
 
 const STATUS_WORD: Record<Run["status"], string> = {
   working: "working",
@@ -684,13 +685,15 @@ export function Timeline({
         {run.status === "working" && run.steps.length === 0 && (
           <li className="step k-note thinking">
             <span className="node" />
-            <span className="step-text shimmer">starting {AGENT_NAME[harness]} {repo ? `in ${repo.path}` : isGoalAnchor(run.repoId) ? "for the goal" : `in ${idText(run.repoId)}`}…</span>
+            <Shimmer className="step-text">
+              starting {AGENT_NAME[harness]} {repo ? `in ${repo.path}` : isGoalAnchor(run.repoId) ? "for the goal" : `in ${idText(run.repoId)}`}…
+            </Shimmer>
           </li>
         )}
         {run.status === "working" && run.steps.length > 0 && (
           <li className="step k-note thinking">
             <span className="node" />
-            <span className="step-text shimmer">thinking…</span>
+            <Shimmer className="step-text">thinking…</Shimmer>
           </li>
         )}
         {chat && run.status === "idle" && run.steps.length === 0 && (

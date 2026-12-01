@@ -25,6 +25,7 @@ import { backendOf, plainOf } from "../registry";
 import { agentsOn, statusFacts, useStore } from "../store";
 import { keepKeys } from "../surface";
 import { useNow } from "./Registry";
+import { Shimmer } from "./Shimmer";
 
 const split = (id: string): [string, string] => [backendOf(id), plainOf(id)];
 
@@ -225,7 +226,12 @@ function Row({ name, marks, gone, trace, selecting }: { name: string; marks: rea
         );
       })}
       {live && <span className="card-live-line" aria-hidden="true" />}
-      {head && <span className={`card-live-head h-${head.tone}${head.tone === "work" ? " shimmer" : ""}`}>{head.text}</span>}
+      {head &&
+        (head.tone === "work" ? (
+          <Shimmer className="card-live-head h-work">{head.text}</Shimmer>
+        ) : (
+          <span className={`card-live-head h-${head.tone}`}>{head.text}</span>
+        ))}
       {/* keyed by what it speaks of, so a new one comes in afresh */}
       {trace && <Trace key={trace.id} trace={trace} name={name} now={now} selecting={selecting} />}
     </div>

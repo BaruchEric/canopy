@@ -135,6 +135,7 @@ import { SPEC_TONE, SPEC_WORDS } from "../../../src/core/treelines";
 import { isTreeCard } from "../../../src/core/treewords";
 import { runRepoName } from "../goals";
 import { runPanelLabel } from "../runs";
+import { Shimmer } from "./Shimmer";
 
 /** the tool each opener shows as along a panel's action row */
 const OPENER_ICON: Record<OpenerId, IconName> = {
@@ -1193,7 +1194,7 @@ function ChangesSection({ repo }: { repo: Repo }) {
               disabled={busy !== null}
               onClick={() => void suggest()}
             >
-              {busy === "suggest" ? <span className="shimmer">thinking…</span> : "suggest"}
+              {busy === "suggest" ? <Shimmer>thinking…</Shimmer> : "suggest"}
             </button>
             <label className="toggle">
               <input
@@ -1219,7 +1220,7 @@ function ChangesSection({ repo }: { repo: Repo }) {
               title="Suggests a message and stages everything if you left either blank"
               onClick={() => void doCommit(true)}
             >
-              {busy === "commit+push" ? <span className="shimmer">working…</span> : "commit + push"}
+              {busy === "commit+push" ? <Shimmer>working…</Shimmer> : "commit + push"}
             </button>
           </div>
         </div>

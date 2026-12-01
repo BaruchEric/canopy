@@ -83,7 +83,7 @@ import { isSeedId } from "../../src/core/sprout";
 import { mergePrs } from "./prs";
 import { HARNESS_SAID_KEY, harnessNotice, mergeAsks, mergeInbox, replaceAsks, toAskAnswer, toRunAnswer, type HarnessNotice, type InboxAnswer, type InboxItem } from "./inbox";
 import { replaceSprouts, staleSprout, stagesRetryIn } from "./sprouts";
-import { cardsByRepoCard, markTrail, mergeCards, replaceCards, type TrailMark } from "./agentcards";
+import { cardsByRepoCard, joinKey, markTrail, mergeCards, replaceCards, type TrailMark } from "./agentcards";
 import { factsFrom, mergePulses, statusFrom, type FactsOf, type StatusOf } from "./agentstatus";
 import { headingRuns, type Ids } from "./allagents";
 import { clientCaps } from "../../src/core/client";
@@ -6390,17 +6390,21 @@ function everyCard(s: CanopyState): RepoCard[] {
   return everyOut;
 }
 
-let agentsIn: { registry: Record<string, AgentCard>; cards: RepoCard[] } | null = null;
+let agentsIn: { registry: Record<string, AgentCard>; cards: RepoCard[]; key: string } | null = null;
 let agentsOut = new Map<string, AgentCard[]>();
 const NO_AGENTS: AgentCard[] = [];
 
 /** Every repo card's agents from the registry, by card key, running first;
- *  worked out once per registry or repo change, over every repo rather
- *  than the board's scoped cards. */
+ *  worked out once per registry change or change to what the join reads
+ *  (`joinKey`), over every repo rather than the board's scoped cards. A
+ *  repo event that only moves a checkout's git status keeps the map. */
 export function agentsByCard(s: CanopyState): Map<string, AgentCard[]> {
   const cards = everyCard(s);
-  if (agentsIn && agentsIn.registry === s.registry && agentsIn.cards === cards) return agentsOut;
-  agentsIn = { registry: s.registry, cards };
+  const a = agentsIn;
+  if (a && a.registry === s.registry && a.cards === cards) return agentsOut;
+  const key = a && a.cards === cards ? a.key : joinKey(cards);
+  agentsIn = { registry: s.registry, cards, key };
+  if (a && a.registry === s.registry && a.key === key) return agentsOut;
   agentsOut = cardsByRepoCard(cards, Object.values(s.registry), backendOf);
   return agentsOut;
 }
@@ -6433,7 +6437,7 @@ export function agentsOn(s: CanopyState, repoId: string): AgentCard[] {
 /** the page's own reading of a qualified id, for the made cards below */
 const storeIds: Ids = { split: (id) => [backendOf(id), plainOf(id)], qual };
 
-let headingIn: { by: Map<string, AgentCard[]>; runs: Record<string, Run> } | null = null;
+let headingIn: { by: Map<string, AgentCard[]>; runs: Record<string, Run>; repos: Repo[] } | null = null;
 let headingOut = new Map<string, AgentCard[]>();
 
 /** Every repo card's agents as a section heading counts them: the
@@ -6443,9 +6447,10 @@ let headingOut = new Map<string, AgentCard[]>();
  *  repo or run change. */
 export function headingAgentsByCard(s: CanopyState): Map<string, AgentCard[]> {
   const by = agentsByCard(s);
-  // `by` is new whenever the registry or the repos change
-  if (headingIn && headingIn.by === by && headingIn.runs === s.runs) return headingOut;
-  headingIn = { by, runs: s.runs };
+  // `by` is new whenever the registry or the join's checkouts change; a run's
+  // card reads its repo's branch, so a repo event redoes these too
+  if (headingIn && headingIn.by === by && headingIn.runs === s.runs && headingIn.repos === s.repos) return headingOut;
+  headingIn = { by, runs: s.runs, repos: s.repos };
   const { runs, echoes } = headingRuns(Object.values(s.registry), Object.values(s.runs), s.repos, storeIds);
   if (runs.length === 0 && echoes.size === 0) {
     headingOut = by;

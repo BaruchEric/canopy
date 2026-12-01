@@ -12,6 +12,7 @@ import {
   durationWord,
   groupCards,
   isSession,
+  joinKey,
   joinTarget,
   liveCount,
   markTrail,
@@ -108,6 +109,69 @@ describe("joining cards to repo cards", () => {
     const map = cardsByRepoCard([appCard!, notesCard!], all, backendOf);
     expect(map.get(appCard!.key)).toEqual([byUrl]);
     expect(map.get(notesCard!.key)).toEqual([byFolder]);
+  });
+
+  test("all at once gives what one card at a time gives, on nested, slashed, remote and forge checkouts", () => {
+    // a seeded mix: nested folders, trailing slashes, a prefix that is no
+    // parent (notes, notes-old), ssh and forge repos, cards pinned to a backend
+    let seed = 7;
+    const rnd = (k: number): number => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % k;
+    };
+    const pick = <T,>(xs: readonly T[]): T => xs[rnd(xs.length)]!;
+    const roots = ["/home/bun/dev", "/Users/e/dev"];
+    const names = ["app", "app/sub", "app/sub/deep", "notes", "notes-old", "tools", "tools/"];
+    const repos: Repo[] = [];
+    for (const [i, nm] of names.entries()) {
+      const remotes = i % 3 === 0 ? [`git@github.com:me/${nm.replace(/\W/g, "")}.git`] : [];
+      repos.push(repo(`r${i}`, `${roots[0]}/${nm}`, remotes));
+      repos.push(repo(`mac|r${i}`, `${roots[1]}/${nm}`, remotes));
+    }
+    repos.push(repo("far", "/home/bun/dev/app", [], { host: "gpd" }));
+    repos.push(repo("forged", "/home/bun/dev/tools", [], { forge: { kind: "forgejo", slug: "e/tools", clone: "git@forge.lan:e/tools.git", branch: "main", updated: 0, private: false, empty: false } }));
+    const rcs = joinRepos(repos, reg.names, sp);
+    const cwds = [...roots.flatMap((r) => names.map((nm) => `${r}/${nm}`)), "/home/bun/dev/app/sub/deep/x", "/home/bun/dev/notes-old/y", "/Users/e/dev/app/", "/elsewhere", "", "/"];
+    const urls = [null, null, null, "https://github.com/me/app", "https://github.com/me/notes", "https://github.com/me/none"];
+    const wheres = [card().where, canopy("mini", "t"), canopy("mac", "t"), canopy("gone", "t")];
+    const cards = Array.from({ length: 400 }, (_, i) => card({ repo: pick(urls), cwd: pick(cwds), where: pick(wheres), startedAt: rnd(5), state: pick(["idle", "working", "ended"] as const), id: `claude:x${i}` }));
+    const map = cardsByRepoCard(rcs, cards, backendOf);
+    let matched = 0;
+    for (const rc of rcs) {
+      const one = cardsFor(rc, cards, backendOf);
+      matched += one.length;
+      expect(map.get(rc.key) ?? []).toEqual(one);
+    }
+    // the mix exercises the folder rule, not just empty answers
+    expect(matched).toBeGreaterThan(100);
+  });
+
+  test("a card that names no repo costs a folder lookup, not a look at every checkout", () => {
+    const repos = Array.from({ length: 300 }, (_, i) => repo(`r${i}`, `/home/bun/dev/p${i}`));
+    const rcs = joinRepos(repos, reg.names, sp);
+    const cards = Array.from({ length: 1000 }, (_, i) => card({ repo: null, cwd: `/home/bun/dev/p${i % 400}/src`, id: `claude:y${i}` }));
+    let asked = 0;
+    const counting = (id: string): string => {
+      asked++;
+      return backendOf(id);
+    };
+    const map = cardsByRepoCard(rcs, cards, counting);
+    expect(map.get(rcs[5]!.key)?.length).toBe(3);
+    // once per checkout; the old join asked once per card per checkout
+    expect(asked).toBeLessThanOrEqual(repos.length);
+  });
+
+  test("the join's key moves with what the join reads, not with a checkout's status", () => {
+    const a = repo("app", "/home/bun/dev/app", ["git@github.com:me/app.git"], { link: "https://github.com/me/app" });
+    const b = repo("notes", "/home/bun/dev/notes");
+    const key = joinKey(joinRepos([a, b], reg.names, sp));
+    const status: Repo["status"] = { branch: "main", upstream: null, ahead: 2, behind: 0, files: [], lastCommit: null, user: null };
+    expect(joinKey(joinRepos([{ ...a, status }, b], reg.names, sp))).toBe(key);
+    expect(joinKey(joinRepos([a, { ...b, path: "/home/bun/dev/notes2" }], reg.names, sp))).not.toBe(key);
+    expect(joinKey(joinRepos([a, { ...b, remotes: ["git@github.com:me/notes.git"] }], reg.names, sp))).not.toBe(key);
+    expect(joinKey(joinRepos([{ ...a, link: "https://github.com/me/app2" }, b], reg.names, sp))).not.toBe(key);
+    expect(joinKey(joinRepos([a, { ...b, host: "gpd" }], reg.names, sp))).not.toBe(key);
+    expect(joinKey(joinRepos([a], reg.names, sp))).not.toBe(key);
   });
 });
 

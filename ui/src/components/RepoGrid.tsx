@@ -254,6 +254,7 @@ const RepoCard = memo(function RepoCard({ repo, i }: { repo: Repo; i: number }) 
             : `Open ${repo.name}`
       }
     >
+      {live === " run-working" && <span className="card-sap" aria-hidden="true" />}
       <div className="card-top">
         {selecting && (
           <span className={`tick${picked ? " on" : ""}`} aria-hidden="true">
