@@ -42,7 +42,8 @@
 //! keepers would leave the queue alone and no lock says another canopy
 //! keeps them: no
 //! flows lock, no record of a card's flow on a branch (flows.rs leaves
-//! those on disk; every other flow is canopy-server's own and hands its
+//! those on disk, and finds none while no coordinator is live; every other
+//! flow, one with a loadout included, is canopy-server's own and hands its
 //! branch over here), no group awaiting work or cleanup, no push
 //! subscription, and a `notices.json` the Bun
 //! server's start reads. A queued trigger event starts here as there.

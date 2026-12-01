@@ -24,21 +24,32 @@
 //! for the outcome, the tree's fingerprint before and after each run and a
 //! branch's state are read here; a done flow on a branch hands its last
 //! step's run to the landing queue (`LandingHub::hand_over`). A step's run
-//! carries the flow's starter (`who`). There is no evaluator and no judge:
+//! carries the flow's starter (`who`), and a flow with a loadout (`equip`)
+//! gives each step its settings file, its `mcp.json` and servers and the
+//! equip (`step_extras`, index.ts's `flowStepExtras`); those files, kept
+//! under `flow-<id>` in `run-tools`, go once the flow is done, failed or
+//! let go. There is no evaluator and no judge:
 //! Jev is not in the port, so with a gateway key set a start whose
 //! workflow has a verdict or judge gate answers 501. Left out of a change,
 //! since none of them runs here: the groups' recheck, tailchan's card, the
-//! incubator, the coordinator, and a card flow's files.
+//! incubator and the coordinator.
 //!
 //! Records are written through `FlowFiles` only while this server holds
 //! the flows lock (`keep`, called from `AppState::keep_flows` once the lock
 //! is taken), and the flows the last server left come back there, before
 //! the trigger engine takes its events. A record this port cannot run as
 //! the Bun server would stays on disk untouched and is not taken back: an
-//! incubator seed's flow (a stage) and a coordinator card's flow (one with
-//! a loadout, `equip`); while one is left, `GET /api/flows`
-//! answers 501. A stop lets go of the records first (`detach`), then stops
-//! every flow, as index.ts's stop does.
+//! incubator seed's flow (a stage) and a coordinator card's flow
+//! (`card_flow`); while one is left, `GET /api/flows` answers 501. A flow
+//! with a loadout that is no live card's comes back as the Bun server
+//! brings it back: a step that names no profile runs on Claude Code with
+//! the loadout's model, effort and provider (`equip_agent`). The record on
+//! disk does not say whose flow it was: the Bun server knows a card's flow
+//! only by a live coordinator whose task names it, no coordinator outlives
+//! a restart, and none starts in this port yet, so `card_flow` finds none
+//! at a start and every flow with a loadout comes back. A stop lets go of
+//! the records first (`detach`), then stops every flow, as index.ts's stop
+//! does.
 //!
 //! Each route, and which way it goes:
 //! - `GET /api/flows` and `/api/fleets`: the engine's lists (501 while a
@@ -392,10 +403,23 @@ impl FlowsHub {
         let (save_files, forget_files) = (files.clone(), files.clone());
         let landing = s.landing.clone();
         let runner_for_end = s.runner.clone();
+        let tools = crate::runtools::tools_dir(&s.config_dir);
+        let (ended_tools, gone_tools, step_tools) = (tools.clone(), tools.clone(), tools);
         let hooks = FlowHooks {
             on_change: Box::new(move |flow| {
                 seen1.put(flow);
                 send(&ev1, json!({ "type": "flow", "flow": flow }));
+                // a flow's loadout files live until it ends for good; a
+                // stopped one may be picked up
+                if flow.get("equip").is_some()
+                    && matches!(
+                        flow.get("status").and_then(Value::as_str),
+                        Some("done" | "failed")
+                    )
+                    && let Some(id) = flow.get("id").and_then(Value::as_str)
+                {
+                    drop_flow_tools(&ended_tools, id);
+                }
                 if let Some(st) = me_touch.get().and_then(Weak::upgrade) {
                     if let Some(cap) = st.capacity.get() {
                         cap.touch();
@@ -409,6 +433,7 @@ impl FlowsHub {
             on_gone: Box::new(move |id| {
                 seen2.drop_id(id);
                 send(&ev2, json!({ "type": "flow-gone", "id": id }));
+                drop_flow_tools(&gone_tools, id);
             }),
             on_fleet: Box::new(move |fleet| send(&ev3, json!({ "type": "fleet", "fleet": fleet }))),
             on_fleet_gone: Box::new(move |id| {
@@ -522,11 +547,8 @@ impl FlowsHub {
                 let landing = landing.clone();
                 tokio::spawn(async move { landing.hand_over(&run).await });
             })),
-            step_extras: Some(Box::new(|flow, _step, _agent| {
-                let who = flow.get("who").and_then(Value::as_str)?;
-                let mut m = Map::new();
-                m.insert("who".into(), json!(who));
-                Some(m)
+            step_extras: Some(Box::new(move |flow, step, agent| {
+                flow_step_extras(&step_tools, flow, step, agent)
             })),
         };
         let runner_dyn: Arc<dyn canopy_core::flow::FlowRunner> = Arc::new(s.runner.clone());
@@ -563,7 +585,7 @@ impl FlowsHub {
             let seed = rec["repoPath"]
                 .as_str()
                 .is_some_and(|p| canopy_core::scan::is_seed_path(&self.root, p));
-            if seed || rec["flow"].get("equip").is_some() {
+            if seed || card_flow(&self.runner.list(), &id) {
                 left.push(id);
             } else {
                 back.push(rec);
@@ -577,7 +599,7 @@ impl FlowsHub {
         self.flows.restore(
             back,
             &|path| repos.iter().find(|r| r.path == path).cloned(),
-            &|repo, _flow| step_agent_for(&raw, &repo.path),
+            &|repo, flow| restored_step_agent(&raw, &repo.path, flow.get("equip")),
         );
         self.flows.when_started(None).await;
         for f in self.flows.list() {
@@ -682,6 +704,137 @@ impl FlowsHub {
             self.branches.prs_holds(&origin),
         )
     }
+}
+
+/* ---------- a flow with a loadout ---------- */
+
+/// Whether a flow is a coordinator card's, which this port leaves on disk
+/// for the coordinator's own port. The Bun server tells one only by a live
+/// coordinator whose task names the flow (`CoordinatorHub.followFlow` reads
+/// `tasks[].flow` off the coordinate run); the flow's record carries the
+/// same `equip` as any other flow with a loadout and no word of its card.
+/// No coordinator starts in this port and none outlives a restart, so this
+/// answers false at a start.
+pub fn card_flow(runs: &[canopy_core::runtypes::Run], flow_id: &str) -> bool {
+    runs.iter().any(|r| {
+        r.action == "coordinate"
+            && r.tasks.as_ref().is_some_and(|tasks| {
+                tasks
+                    .iter()
+                    .any(|t| t.get("flow").and_then(Value::as_str) == Some(flow_id))
+            })
+    })
+}
+
+/// `dropFlowTools`: removes a flow's settings file and `mcp.json`, kept
+/// under `flow-<id>`; nothing for a flow that has none.
+fn drop_flow_tools(dir: &str, flow_id: &str) {
+    let id = crate::runtools::flow_tools_id(flow_id);
+    let _ = crate::runtools::remove_mcp_config(&id, dir);
+    let _ = crate::runtools::remove_run_settings(&id, dir);
+}
+
+/// `flowStepExtras`: what every step of a flow with a loadout starts with
+/// (FR-065): the flow's own settings file, its `mcp.json` and servers when
+/// the loadout has any, and the equip. A step that names a profile runs on
+/// that profile's model and effort, so its equip reads them. Each step's
+/// run is its flow's starter's (FR-074). Read off the flow and the step's
+/// agent alone, so a restart's step and a pick-up's get them too.
+pub fn flow_step_extras(
+    dir: &str,
+    flow: &Map<String, Value>,
+    step: &Map<String, Value>,
+    agent: &Value,
+) -> Option<Map<String, Value>> {
+    let mut m = Map::new();
+    if let Some(who) = flow.get("who").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+        m.insert("who".into(), json!(who));
+    }
+    let Some(equip) = flow.get("equip").filter(|e| e.is_object()) else {
+        return (!m.is_empty()).then_some(m);
+    };
+    let id = crate::runtools::flow_tools_id(flow.get("id").and_then(Value::as_str).unwrap_or(""));
+    m.insert(
+        "settings".into(),
+        json!(crate::runtools::settings_path(&id, dir)),
+    );
+    let mut own = equip.clone();
+    if canopy_core::js::truthy(step.get("profile")) {
+        for key in ["model", "effort"] {
+            match agent.get(key) {
+                Some(v) => own[key] = v.clone(),
+                None => {
+                    own.as_object_mut().map(|o| o.remove(key));
+                }
+            }
+        }
+    }
+    m.insert("equip".into(), own);
+    let servers = equip.get("mcp").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !servers.is_empty() {
+        m.insert(
+            "mcpConfig".into(),
+            json!(crate::runtools::mcp_config_path(&id, dir)),
+        );
+        m.insert("servers".into(), Value::Array(servers));
+    }
+    Some(m)
+}
+
+/// `equipAgent`: a step that names no profile in a flow with a loadout,
+/// after a restart: the route's agent with the loadout's model and effort on
+/// Claude Code, as the loadout's plan made it at the flow's start (the
+/// route's provider dropped, and its extra flags when the route is on
+/// another harness). The loadout's provider beats the route's (FR-069).
+pub fn equip_agent(routed: &Value, equip: &Value) -> Value {
+    let mut out = routed.as_object().cloned().unwrap_or_default();
+    let claude = out.get("harness").and_then(Value::as_str) == Some("claude");
+    if !claude {
+        out.remove("provider");
+        out.insert("extra".into(), json!(""));
+    }
+    out.insert("harness".into(), json!("claude"));
+    for key in ["model", "effort"] {
+        match equip.get(key) {
+            Some(v) => out.insert(key.into(), v.clone()),
+            None => out.remove(key),
+        };
+    }
+    if let Some(p) = equip.get("provider").filter(|p| canopy_core::js::truthy(Some(p))) {
+        out.insert("provider".into(), p.clone());
+    }
+    Value::Object(out)
+}
+
+/// Why a card's flow is Claude Code's, listed with a route layer it passes over.
+const CARD_FLOW_CLAUDE: &str = "a card's flow needs Claude Code";
+
+/// The step agent of a flow taken back at a start: `step_agent_for`, and for
+/// a flow with a loadout the loadout's model on a step that names no
+/// profile.
+fn restored_step_agent(raw: &Value, path: &str, equip: Option<&Value>) -> StepAgent {
+    let plain = step_agent_for(raw, path);
+    let Some(equip) = equip.filter(|e| e.is_object()).cloned() else {
+        return plain;
+    };
+    let routing = Routing::from_config(raw);
+    let path = path.to_string();
+    Arc::new(move |profile, workflow, role| {
+        if profile.is_some_and(|p| !p.is_empty()) {
+            return plain(profile, workflow, role);
+        }
+        let scope = (!workflow.is_empty()).then(|| AgentScope {
+            kind: "workflow".into(),
+            name: workflow.to_string(),
+        });
+        let routed = if role == "job" {
+            claude_step_agent(&routing, &path, None, scope.as_ref(), CARD_FLOW_CLAUDE)
+        } else {
+            let role = if role.is_empty() { "flow" } else { role };
+            resolve_agent(&routing, &path, role, None, scope.as_ref()).settings
+        };
+        Ok(equip_agent(&routed, &equip))
+    })
 }
 
 /* ---------- step agents and starts ---------- */

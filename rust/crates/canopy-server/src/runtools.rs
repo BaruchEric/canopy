@@ -36,7 +36,6 @@ pub fn tools_dir(config_dir: &str) -> String {
 
 /// `flowToolsId`: the id a coordinator's card's flow keeps its settings file
 /// and `mcp.json` under, which no run's id can be.
-#[allow(dead_code)]
 pub fn flow_tools_id(flow_id: &str) -> String {
     format!("{FLOW_PREFIX}{flow_id}")
 }
@@ -224,16 +223,6 @@ impl ToolsHub {
         }
         let _ = remove_mcp_config(id, &self.dir);
         let _ = remove_run_settings(id, &self.dir);
-    }
-
-    /// `dropFlowTools`: removes a card flow's settings file and `mcp.json`,
-    /// kept under `flow_tools_id`. Safe for a flow that has none. A step's
-    /// run going never takes them, since its files are named by its own id.
-    #[allow(dead_code)]
-    pub fn drop_flow(&self, flow_id: &str) {
-        let id = flow_tools_id(flow_id);
-        let _ = remove_mcp_config(&id, &self.dir);
-        let _ = remove_run_settings(&id, &self.dir);
     }
 }
 

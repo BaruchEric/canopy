@@ -802,3 +802,5 @@ async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
     .await;
     s.state.flows.detach().await;
 }
+
+mod equip;
