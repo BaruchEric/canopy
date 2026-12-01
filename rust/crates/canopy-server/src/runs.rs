@@ -27,11 +27,14 @@
 //!   priority other than interactive asks the capacity hub's governor. It
 //!   answers 501 where the start needs a part canopy-server does not have
 //!   yet: a group (`times` over 1), a coordinator, an incubator seed's
-//!   stage, a loadout (named, or inherited while kit.json exists), canopy's
-//!   tools for the run (a run token and its mcp.json, which codex takes as
-//!   `-c` lines and agy through session setup), and on a branch
-//!   what `branch_refusal` names (a dev task, the warm pool, a gates file
-//!   that is not JSON, a note naming a GitHub issue). A branch that opens a
+//!   stage, a loadout (named, or inherited while kit.json exists), and on a
+//!   branch what `branch_refusal` names (a dev task, the warm pool, a gates
+//!   file that is not JSON, a note naming a GitHub issue). A start that asks
+//!   for canopy's tools, or whose route's settings do, holds them
+//!   (`runstart.rs`: a run token and its mcp.json, which codex takes as `-c`
+//!   lines and agy through session setup); the token and the file go when
+//!   the run ends or is let go, and at the next start of the server. A
+//!   branch that opens a
 //!   PR once ready starts. Local open refusals reach the landing queue as
 //!   held notices; a branch eligible for GitHub still needs the live watch.
 //!   The remembered rules (`remembered.rs`) answer a run's permissions.
@@ -45,8 +48,8 @@
 //!   the runner's, with the Bun server's refusals and statuses. `side`
 //!   starts a side question under the same conditions as a start. `child`
 //!   starts a branch run in the parent's repo at low priority, under a
-//!   start's conditions (501 for a parent holding canopy's tools). `fork`
-//!   is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
+//!   start's conditions, holding canopy's tools when its parent does.
+//!   `fork` is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
 //! - A body that must be an object (`objectBody`, read through
 //!   `routes.rs`'s `object_body` as the landing routes read theirs) answers
 //!   501 where JavaScript reads it and serde cannot hold it: a lone
@@ -74,7 +77,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use canopy_auth::rights::CallerKind;
-use canopy_core::actions::action_spec;
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
 use canopy_core::redact::redact_line;
 use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent, resolve_claude};
@@ -83,7 +85,7 @@ use canopy_core::runlog::{
     read_wire,
 };
 use canopy_core::runnamer::{Namer, NamerOpts};
-use canopy_core::runner::{RunError, Runner, RunnerHooks, RunnerOptions, StartArgs, StartExtras};
+use canopy_core::runner::{RunError, Runner, RunnerHooks, RunnerOptions};
 use canopy_core::runtypes::{Run, RunAnswer, parse_answer};
 use canopy_core::types::Repo;
 use canopy_core::wirereplay::{ReplayOptions, redact_replay, replay_wire};
@@ -109,6 +111,9 @@ pub struct Runs {
     /// the rules an allow said to remember, answering runs' permissions
     /// (`remembered.rs`)
     pub remembered: Arc<canopy_core::remember::RememberedRules>,
+    /// what a run's own token and files need of the served process
+    /// (`runtools.rs`)
+    pub tools: Arc<crate::runtools::ToolsHub>,
     /// filled once the server is built (app.rs): the verb of the workflow
     /// going in a checkout, from the flows hub
     pub slots: RunSlots,
@@ -185,12 +190,21 @@ impl Runs {
         let RunWire { me, hooks: queue } = wire;
         let drained = crate::branches::HookQueue::drain_fn(&queue);
         let change_me = me.clone();
+        let tools = Arc::new(crate::runtools::ToolsHub::new(config_dir));
+        let (ended_tools, gone_tools) = (tools.clone(), tools.clone());
         let hooks = RunnerHooks {
             on_change: Arc::new(move |run: &Run| {
                 crate::branches::on_run_change(&change_me, &changes, &queue, run);
+                // a run's token and its mcp.json live exactly as long as it
+                // does (FR-038), and a loadout run's settings file with them
+                // (FR-065)
+                if (run.canopy_tools || run.equip.is_some()) && !run.active() {
+                    ended_tools.drop_run(&run.id);
+                }
             }),
             on_gone: Arc::new(move |id: &str| {
                 let _ = gone.send(json!({ "type": "run-gone", "id": id }).to_string());
+                gone_tools.drop_run(id);
             }),
             on_heard: Some(crate::branches::on_heard(me.clone())),
             status: Some(status),
@@ -255,6 +269,7 @@ impl Runs {
             driver,
             kit: std::sync::Mutex::new(crate::settings_reads::kit_path()),
             remembered,
+            tools,
             slots,
         }
     }
@@ -651,16 +666,6 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
     }
 }
 
-/// Why this port does not take a start that the Bun server would: the
-/// parts named in the header. None when it takes it.
-fn missing_part(s: &AppState, raw: &Value) -> Option<&'static str> {
-    if std::path::Path::new(&*s.runs.kit.lock().unwrap_or_else(|e| e.into_inner())).exists() {
-        return Some("a run's loadout");
-    }
-    let _ = raw;
-    None
-}
-
 fn part_refusal(what: &str) -> Response {
     refuse(501, format!("{what} is not in the Rust port yet"))
 }
@@ -690,10 +695,6 @@ async fn route_for(
         None => resolve_agent(&routing, &repo.path, role, None, Some(&scope)),
     };
     let _ = resolve_claude;
-    let seed = canopy_core::scan::is_seed_path(&s.root, &repo.path);
-    if !seed && route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
-        return Err(Box::new(part_refusal("canopy's tools for a run")));
-    }
     let harness = route
         .settings
         .get("harness")
@@ -940,81 +941,33 @@ pub async fn start_run(
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    if loadout.as_deref().is_some_and(|l| l != none) {
-        if seed {
-            return refuse(400, "an incubator seed's run takes no loadout");
-        }
-        return part_refusal("a run's loadout");
-    }
-    if let Some(what) = missing_part(&s, &raw)
-        && !(what == "a run's loadout" && loadout.as_deref() == Some(none))
-    {
-        return part_refusal(what);
-    }
-    if b.get("canopyTools") == Some(&Value::Bool(true)) {
-        if seed {
-            return refuse(400, "an incubator seed's run holds no canopy tools");
-        }
-        return part_refusal("canopy's tools for a run");
-    }
-    let routed = match route_for(&s, &repo, action, &raw, None).await {
-        Ok(r) => r,
-        Err(r) => return *r,
-    };
     let caller = caller_of(&caller);
-    let by = device_name_of(&s, b.get("client"));
-    let harness = routed
-        .agent
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_string();
-    let priority = priority.unwrap_or_else(|| "interactive".into());
-    if let Err(e) = crate::branches::need_capacity(&s, &harness, &priority) {
-        return e.response();
-    }
-    let spec = action_spec(action).expect("a run action");
-    let extras = StartExtras {
-        who: Some(by_whom(&caller)),
-        name,
-        priority: (priority != "interactive").then_some(priority),
-        ..Default::default()
-    };
-    if on_branch {
-        if let Some(what) = crate::branches::branch_refusal(&raw, &repo, &note, dev_task) {
-            return part_refusal(what);
-        }
-        let work = crate::branches::WorkStart::of_note(&note);
-        return match crate::branches::start_branch_run(
-            &s,
-            &repo,
+    let tools = b.get("canopyTools").and_then(Value::as_bool);
+    let started = crate::runstart::start_repo_run(
+        &s,
+        crate::runstart::RepoStart {
+            repo: &repo,
             action,
-            &note,
-            routed.agent,
-            by,
+            note: &note,
+            raw: &raw,
+            on_branch,
             pr,
-            spec,
-            extras,
-            work,
-            None,
-        )
-        .await
-        {
-            Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
-            Err(e) => e.response(),
-        };
-    }
-    let mut args = StartArgs::new(repo, action, spec, &note, routed.agent);
-    args.by = by;
-    args.extras = extras;
-    match s.runs.runner.start(args) {
-        Ok(run) => {
-            // the hooks hear the start's change before the answer, as the
-            // TypeScript calls them inside the start
-            s.branches.queue().drained().await;
-            created(serde_json::to_value(run).unwrap_or(Value::Null))
-        }
-        Err(e) => run_error(e, false),
+            priority: priority.as_deref().unwrap_or("interactive"),
+            device: device_name_of(&s, b.get("client")),
+            who: by_whom(&caller),
+            how: crate::runstart::How {
+                tools,
+                dev_task,
+                loadout,
+                name,
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    match started {
+        Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
     }
 }
 
@@ -1276,9 +1229,6 @@ async fn side(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respon
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    if let Some(what) = missing_part(&s, &raw) {
-        return part_refusal(what);
-    }
     let pick = LaunchPick::Harness(parent.harness.clone());
     let routed = match route_for(&s, &repo, "chat", &raw, Some(&pick)).await {
         Ok(r) => r,
@@ -1361,9 +1311,6 @@ async fn child(
     let Some(repo) = repo else {
         return refuse(404, format!("{} is not in the tree", parent.repo_id));
     };
-    if parent.canopy_tools {
-        return part_refusal("canopy's tools for a run");
-    }
     // startRepoRun, on a branch at low priority, in the parent's name
     if let Some(host) = &repo.host {
         return refuse(
@@ -1396,49 +1343,30 @@ async fn child(
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    if let Some(what) = missing_part(&s, &raw) {
-        return part_refusal(what);
-    }
     let picked = action.as_str().unwrap_or("ask").to_string();
-    let routed = match route_for(&s, &repo, &picked, &raw, None).await {
-        Ok(r) => r,
-        Err(r) => return *r,
-    };
-    let harness = routed
-        .agent
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_string();
-    if let Err(e) = crate::branches::need_capacity(&s, &harness, "low") {
-        return e.response();
-    }
-    if let Some(what) = crate::branches::branch_refusal(&raw, &repo, note, false) {
-        return part_refusal(what);
-    }
-    let spec = action_spec(&picked).expect("a child's action");
-    let extras = StartExtras {
-        priority: Some("low".into()),
-        parent: Some(parent_id.clone()),
-        child: true,
-        ..Default::default()
-    };
-    let work = crate::branches::WorkStart::of_note(note);
-    match crate::branches::start_branch_run(
+    // a child holds canopy's tools when its parent does, with a token of its own
+    let started = crate::runstart::start_repo_run(
         &s,
-        &repo,
-        &picked,
-        note,
-        routed.agent,
-        Some("run".into()),
-        false,
-        spec,
-        extras,
-        work,
-        None,
+        crate::runstart::RepoStart {
+            repo: &repo,
+            action: &picked,
+            note,
+            raw: &raw,
+            on_branch: true,
+            pr: false,
+            priority: "low",
+            device: None,
+            who: by_whom(&caller),
+            how: crate::runstart::How {
+                tools: parent.canopy_tools.then_some(true),
+                parent: Some(parent_id.clone()),
+                by: Some("run".into()),
+                ..Default::default()
+            },
+        },
     )
-    .await
-    {
+    .await;
+    match started {
         Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
         Err(e) => e.response(),
     }

@@ -48,6 +48,8 @@ mod pty;
 mod repohealth;
 mod routes;
 mod runs;
+mod runstart;
+mod runtools;
 mod scenarios;
 mod scope;
 mod scope_refs;
@@ -195,6 +197,17 @@ async fn main() -> std::process::ExitCode {
         &args.host,
         people,
     ));
+    // a run's tools (`runtools.rs`): the book its token is minted in and the
+    // address its MCP server calls back, then every run's token and file the
+    // last server left, since no run outlives a restart
+    state.runs.tools.attach(
+        keeper.gate.book.clone(),
+        &terms::api_url_for(
+            &args.host,
+            listener.local_addr().map_or(args.port, |a| a.port()),
+        ),
+    );
+    state.runs.tools.sweep();
     // the records the last server left, only now that the port is ours: a
     // second canopy that fails to bind must not take them. The hooks the
     // flows and trigger events reach come back to the state, so it is

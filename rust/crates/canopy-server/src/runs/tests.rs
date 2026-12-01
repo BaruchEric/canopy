@@ -813,3 +813,4 @@ async fn saved_wire_replay_redacts_current_secrets_and_refuses_missing_wire() {
 }
 
 mod remember;
+mod tools;

@@ -951,9 +951,6 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             }
             let pick = profile.as_deref().map(|p| LaunchPick::Profile(p.to_string()));
             let route = resolve_agent(&routing, &repo.path, "job", pick.as_ref(), Some(&scope));
-            if route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
-                return Err(StartError::NotPorted("canopy's tools for a run".into()));
-            }
             let harness = route
                 .settings
                 .get("harness")
