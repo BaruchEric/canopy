@@ -23,7 +23,8 @@
 # scratch HOME,
 # CANOPY_TMUX=0 and CANOPY_TAILCHAN_URL=off, so neither reads
 # ~/.config/canopy, starts a shell or dials a broker, and neither takes
-# port 7850.
+# port 7850. Both have a gateway key and a stand-in gateway of their own,
+# so /api/verdict answers ready and nothing reaches the real gateway.
 #
 # Answers are compared as JSON with keys sorted, millisecond clocks masked,
 # the runtime field of /api/about masked, a volume's free bytes masked (the
@@ -271,13 +272,39 @@ health_seed
 # containers' Etc/UTC file holds Los Angeles's rules, so TZ=UTC there
 # would part the two for no fault of either.
 zone=Asia/Tokyo
+# Both servers have a gateway key, so /api/verdict says the flows have an
+# evaluator. Neither can reach the real gateway: each has a stand-in of its
+# own (src/core/testdata/fake-gateway.ts), canopy-server through
+# CANOPY_GATEWAY_URL and the Bun server through the preload
+# gateway-redirect.ts. Nothing in this script has a gate to ask, so both
+# stand-ins' logs stay empty, and they are compared at the end.
+gbp=$(free)
+grp=$(free)
+for side in bun rs; do
+  port=$gbp
+  [ $side = rs ] && port=$grp
+  : >"$S/$side.gateway"
+  env -i HOME="$S/home" PATH="$health_path" FAKE_GATEWAY_PORT="$port" FAKE_GATEWAY_LOG="$S/$side.gateway" \
+    "$bun" "$here/src/core/testdata/fake-gateway.ts" >"$S/gateway-$side.out" 2>&1 &
+  pids+=($!)
+done
+for _ in $(seq 1 100); do
+  [ -s "$S/gateway-bun.out" ] && [ -s "$S/gateway-rs.out" ] && break
+  sleep 0.1
+done
+if [ "$(head -1 "$S/gateway-bun.out")" != "http://127.0.0.1:$gbp/v4/ai" ] || [ "$(head -1 "$S/gateway-rs.out")" != "http://127.0.0.1:$grp/v4/ai" ]; then
+  echo "a stand-in gateway did not come up" >&2
+  cat "$S/gateway-bun.out" "$S/gateway-rs.out" >&2
+  exit 1
+fi
 common=(HOME="$S/home" PATH="$health_path" SHELL=/bin/bash LANG=C.UTF-8 TZ=$zone
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0
-  CANOPY_TRIGGER_SHOP_SECRET=s3cret CANOPY_TRIGGER_FJ_SECRET=" ")
-env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" \
-  "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
+  CANOPY_TRIGGER_SHOP_SECRET=s3cret CANOPY_TRIGGER_FJ_SECRET=" " AI_GATEWAY_API_KEY=parity-key)
+env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" CANOPY_GATEWAY_URL="http://127.0.0.1:$gbp/v4/ai" \
+  "$bun" --preload "$here/src/core/testdata/gateway-redirect.ts" \
+  "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
 pids+=($!)
-env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" \
+env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" CANOPY_GATEWAY_URL="http://127.0.0.1:$grp/v4/ai" \
   "$server" "$S/root" --port "$rp" --web "$here/dist/web" >"$S/rs.log" 2>&1 &
 pids+=($!)
 up=0
@@ -430,6 +457,13 @@ PY
   fi
 done
 set +f
+# a gateway key is set, so both say the flows have an evaluator to ask; a
+# shared "not ready" must not pass
+for side in bun rs; do
+  if ! grep -q '"ready": true' "$S/$side.verdict"; then
+    differ+=("verdict ($side is not ready with a gateway key set)")
+  fi
+done
 
 # nstep <name> <method> <path> [body] [slot] - the same call to both
 # servers, the status and the answer compared under mask.py. @A to @D in
@@ -582,6 +616,10 @@ ccheck delete note delete @id
 ccheck unknown note done n-zzzzzzzz
 ccheck norepo note add "x" --repo nosuch
 ccheck sometime note add "x" --at someday
+
+# what each server asked its stand-in gateway, as logged: nothing here has
+# a gate to ask, and neither log may hold a request the other lacks
+compare gateway
 
 hs0=$nsteps
 hsame0=$nsame

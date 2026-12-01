@@ -3,13 +3,13 @@
 //! the main checkout, the copy a pass hands each line as `SCENARIO_DIR`,
 //! and the pass itself (`runScenarioSet`). The `/api/scenarios` routes
 //! expose the same set files, mutations and on-demand pass as the Bun
-//! server; Jev-dependent passes remain explicitly gated below.
+//! server.
 //!
-//! A judge scenario is judged by Jev through the AI gateway in the Bun
-//! server. That client is not ported: canopy-server's judge (`ScenarioJudge`
-//! in landing.rs) is none where no gateway key is set, as the Bun server's
-//! is, and says `NotPorted` where one is, which stops the pass with that
-//! reason rather than judging differently.
+//! A judge scenario is judged by Jev through the AI gateway. The judge
+//! (`ScenarioJudge`) is none where no gateway key is set, as the Bun
+//! server's is, and the server's one gateway (`jev.rs`) where one is. A
+//! judge that fails, whatever the reason, leaves its scenario unjudged
+//! with "the judge did not answer", as `runScenarioSet` does.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -45,8 +45,6 @@ pub const OUT_OF_TIME: &str = "the set's time ran out";
 pub const NO_JUDGE_KEY: &str = "no gateway key";
 /// `JUDGE_OFF`
 pub const JUDGE_OFF: &str = "the judge is off in .canopy/scenarios.json";
-/// The stable public refusal for a configured Jev evaluator in this backend.
-pub const JUDGE_NOT_PORTED: &str = "the judge is not in the Rust port yet";
 const BAD_NAME: &str = "name must be a short name of letters, digits, dots, dashes or underscores";
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -91,8 +89,6 @@ pub trait ScenarioRunner: Send + Sync {
 pub enum JudgeError {
     /// the judge was asked and failed: "the judge did not answer"
     Failed,
-    /// this backend has a judge the port cannot call
-    NotPorted,
 }
 
 /// `ScenarioJudge`: the judge's answers to the state it reads.
@@ -453,7 +449,6 @@ impl ScenarioRoutes {
         .await;
         match result {
             Ok(result) => Ok((200, result)),
-            Err(error) if error == JUDGE_NOT_PORTED => Err(ScenarioFailure::NotPorted),
             Err(error) => Err(ScenarioFailure::Internal(error)),
         }
     }
@@ -513,10 +508,7 @@ impl ScenarioRoutes {
             }
             record.get("dir").and_then(Value::as_str).map(str::to_owned)
         });
-        let judge: Option<Arc<dyn ScenarioJudge>> = state
-            .gates
-            .evaluator
-            .then(|| Arc::new(crate::landing::JevNotPorted) as Arc<dyn ScenarioJudge>);
+        let judge = crate::jev::scenario_judge(&state.jev);
         Self::with_deps(
             scenarios_root(&state.config_dir),
             state.result.clone(),
@@ -674,7 +666,7 @@ fn result(name: &str, kind: &str, ok: bool) -> Map<String, Value> {
 /// listed first, and nothing runs after it. The whole set runs under
 /// `MAX_TIMEOUT` seconds. `on_done` hears each result with the next
 /// scenario's name. Err where the TypeScript's pass throws (a runner that
-/// throws, a copy that fails), or with `JudgeError::NotPorted`'s reason.
+/// throws, a copy that fails).
 pub async fn run_scenario_set(
     p: ScenarioPass<'_>,
     on_done: &mut (dyn FnMut(&Value, Option<&str>) + Send),
@@ -804,9 +796,6 @@ pub async fn run_scenario_set(
                     };
                     let out_of_time = (p.clock)() >= deadline;
                     match answer {
-                        Err(JudgeError::NotPorted) => {
-                            return Err(JUDGE_NOT_PORTED.into());
-                        }
                         Ok(a) if !out_of_time => {
                             let j = decide_scenario(&a);
                             r.insert("ok".into(), json!(j.ok));
@@ -871,14 +860,6 @@ mod tests {
                     output: String::new(),
                 })
             })
-        }
-    }
-
-    struct NotPortedJudge;
-
-    impl ScenarioJudge for NotPortedJudge {
-        fn judge<'a>(&'a self, _state: &'a str) -> Fut<'a, Result<Value, JudgeError>> {
-            Box::pin(async { Err(JudgeError::NotPorted) })
         }
     }
 
@@ -1150,7 +1131,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn judge_runs_are_explicitly_gated_and_no_key_is_publicly_stable() {
+    async fn a_judge_scenario_asks_the_gateway_and_is_unjudged_without_a_key() {
+        use crate::jev::standin::{StandIn, scenario};
         let temp = tempdir().unwrap();
         let repo_path = temp.path().join("checkout");
         std::fs::create_dir(&repo_path).unwrap();
@@ -1160,21 +1142,53 @@ mod tests {
             &Path::new(&set_dir).join("visual.md"),
             "---\nname: visual\nkind: judge\n---\nThe screen is usable.\n",
         );
-        let (gated, _) = handler(
-            &root,
-            vec![repo("repo", repo_path.to_str().unwrap())],
-            Some(Arc::new(NotPortedJudge)),
+        let run = |routes: ScenarioRoutes| async move {
+            let body = br#"{"repo":"repo"}"#;
+            let (status, result) = routes
+                .handle("POST", "/api/scenarios/run", Some("repo"), None, Some(body))
+                .await
+                .unwrap();
+            assert_eq!(status, 200);
+            result
+        };
+        let repos = || vec![repo("repo", repo_path.to_str().unwrap())];
+
+        // a gateway that says yes: the scenario passes with its probability
+        let yes = StandIn::agreeing().await;
+        let (judged, _) = handler(&root, repos(), Some(yes.gateway()));
+        let result = run(judged).await;
+        assert_eq!(result["results"][0]["ok"], json!(true), "{result}");
+        assert_eq!(result["results"][0]["p"], json!(0.9));
+        assert_eq!(result["passed"], json!(1));
+        let asked = yes.seen();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].questions(), ["satisfied", "evidence"]);
+        assert_eq!(
+            asked[0].state(),
+            scenario_state("The screen is usable.", None, &[])
         );
-        let gated_result = gated
-            .handle(
-                "POST",
-                "/api/scenarios/run",
-                Some("repo"),
-                None,
-                Some(br#"{"repo":"repo"}"#),
-            )
-            .await;
-        assert!(matches!(gated_result, Err(ScenarioFailure::NotPorted)));
+
+        // one that says no: red, with the judge's reason
+        let no = StandIn::start(|_| (200, scenario("no", 0.9))).await;
+        let (judged, _) = handler(&root, repos(), Some(no.gateway()));
+        let result = run(judged).await;
+        assert_eq!(result["results"][0]["ok"], json!(false), "{result}");
+        assert_eq!(
+            result["results"][0]["why"],
+            json!("the judge says what was observed does not satisfy the story")
+        );
+        assert_eq!(result["results"][0]["p"], json!(0.05));
+
+        // one that fails: three requests, then unjudged in the pass's words
+        let down = StandIn::start(|_| (500, "{}".into())).await;
+        let (judged, _) = handler(&root, repos(), Some(down.gateway()));
+        let result = run(judged).await;
+        assert_eq!(
+            result["results"][0]["unjudged"],
+            json!("the judge did not answer"),
+            "{result}"
+        );
+        assert_eq!(down.seen().len(), 3);
 
         let (without_key, _) =
             handler(&root, vec![repo("repo", repo_path.to_str().unwrap())], None);

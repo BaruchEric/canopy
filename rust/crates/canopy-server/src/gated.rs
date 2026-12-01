@@ -102,7 +102,8 @@ pub struct Gates {
     pub tmux: bool,
     pub chan: bool,
     pub voice: bool,
-    /// a gateway key for the flows' evaluator (`hasGatewayKey` in core/jev.ts)
+    /// a gateway key for Jev (`hasGatewayKey` in core/jev.ts), which a
+    /// server started on these gates then asks (`jev.rs`)
     pub evaluator: bool,
 }
 
@@ -116,7 +117,7 @@ impl Gates {
             voice: set("CANOPY_VOICE_KEY")
                 || set("CANOPY_LIVE_KEY")
                 || set("CANOPY_TRANSCRIBE_URL"),
-            evaluator: set("AI_GATEWAY_API_KEY") || set("VERCEL_AI_GATEWAY_API_KEY"),
+            evaluator: canopy_core::jev::has_gateway_key(),
         }
     }
 }

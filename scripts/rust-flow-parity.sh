@@ -19,14 +19,30 @@
 # checks that `which -a` finds only that claude, and no codex or agy, before
 # either server starts. Neither touches ~/.config/canopy or port 7850.
 #
+# Both servers have a gateway key, so a verdict gate and a judge gate ask
+# Jev. Neither asks the real gateway: each has a stand-in of its own
+# (src/core/testdata/fake-gateway.ts on a free port), which canopy-server
+# reaches through CANOPY_GATEWAY_URL and the Bun server through the preload
+# src/core/testdata/gateway-redirect.ts. A stand-in answers yes unless the
+# state it is sent carries a directive ([jev:partial], [jev:down], ...),
+# which a workflow here puts in a check's output or a step's words, and it
+# logs every request it gets. The two logs are compared byte for byte.
+#
 # The same steps run on the Bun server first, then on canopy-server: the
 # lists and the repo's workflows, every route's refusals, a flow whose first
 # step's check passes and whose second step's check fails, a flow whose
 # second step the modes file holds for a go (and the go), a stop of a flow
 # whose step is mid-turn, the pickup of the seeded stopped flow on its
-# branch, a resume that stops a gated flow and its dismiss, and a flow whose
-# step is mid-turn when both servers are stopped. Both are then started
-# again on the same config dirs, and the kept flow comes back and finishes.
+# branch, a resume that stops a gated flow and its dismiss, the gateway's
+# gates (a verdict and a judge that both say yes, with a step that runs
+# when the verdict is done; a verdict of partly done and a judge's partly,
+# each sent round once more before it parks; a judge that turns the work
+# down, and the go that passes it; a verdict the gateway fails to give and
+# a judgment it garbles; each of the others stopped where it parked), and a
+# flow whose step is mid-turn when both servers are stopped. Both are then
+# started again on the same config dirs, and the kept flow comes back and
+# finishes beside the ended ones. The streams of that second start open
+# once it has, since what a stream hears of it depends on when it opens.
 #
 # Flow ids are masked in order of their start, run ids in order of their
 # first frame, clocks this run made are masked, and so are a flow's working
@@ -138,6 +154,80 @@ after: First
 
 Do the second.
 MD
+  cat >"$app/.canopy/workflows/gates.md" <<'MD'
+---
+blurb: a verdict gate, then a judge
+---
+
+## Build
+gate: verdict
+
+Build it.
+
+## Review
+after: Build
+when: verdict done
+gate: judge
+evidence: notes.md gone.md
+
+Judge the build against the notes.
+MD
+  cat >"$app/.canopy/workflows/partial.md" <<'MD'
+---
+blurb: a verdict of partly done
+---
+
+## Build
+check: echo "[jev:partial] the tests were left"
+gate: verdict
+retries: 1
+
+Build it.
+MD
+  cat >"$app/.canopy/workflows/partly.md" <<'MD'
+---
+blurb: a judge that says partly
+---
+
+## Review
+gate: judge
+retries: 1
+evidence: notes.md
+
+Judge it. [jev:partly]
+MD
+  cat >"$app/.canopy/workflows/misses.md" <<'MD'
+---
+blurb: a judge that turns the work down
+---
+
+## Review
+gate: judge
+
+Judge it. [jev:misses]
+MD
+  cat >"$app/.canopy/workflows/down.md" <<'MD'
+---
+blurb: a verdict the gateway does not give
+---
+
+## Build
+check: echo "[jev:down]"
+gate: verdict
+
+Build it.
+MD
+  cat >"$app/.canopy/workflows/garbage.md" <<'MD'
+---
+blurb: a judgment the gateway garbles
+---
+
+## Review
+gate: judge
+
+Judge it. [jev:garbage]
+MD
+  printf 'What the build must do:\n- add the page\n- keep the tests green\n' >"$app/notes.md"
   printf '{"modes": {"hold": {"Second": "manual"}}}\n' >"$app/.canopy/workflows.json"
   git -C "$app" add -A
   git -C "$app" commit -q -m first
@@ -181,24 +271,62 @@ fi
 free() { "$bun" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);'; }
 bp=$(free)
 rp=$(free)
-if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
-  echo "a free port came back as 7850" >&2
+gbp=$(free)
+grp=$(free)
+for p in "$bp" "$rp" "$gbp" "$grp"; do
+  if [ "$p" = 7850 ]; then
+    echo "a free port came back as 7850" >&2
+    exit 1
+  fi
+done
+# each server's stand-in gateway, up for both rounds; its log is what that
+# server asked it
+for side in bun rs; do
+  port=$gbp
+  [ $side = rs ] && port=$grp
+  : >"$S/$side.gateway"
+  env -i HOME="$S/home" PATH="$path" FAKE_GATEWAY_PORT="$port" FAKE_GATEWAY_LOG="$S/$side.gateway" \
+    "$bun" "$here/src/core/testdata/fake-gateway.ts" >"$S/gateway-$side.out" 2>&1 &
+  pids+=($!)
+done
+for _ in $(seq 1 100); do
+  [ -s "$S/gateway-bun.out" ] && [ -s "$S/gateway-rs.out" ] && break
+  sleep 0.1
+done
+if [ "$(head -1 "$S/gateway-bun.out")" != "http://127.0.0.1:$gbp/v4/ai" ] || [ "$(head -1 "$S/gateway-rs.out")" != "http://127.0.0.1:$grp/v4/ai" ]; then
+  echo "a stand-in gateway did not come up" >&2
+  cat "$S/gateway-bun.out" "$S/gateway-rs.out" >&2
   exit 1
 fi
 common=(HOME="$S/home" PATH="$path" SHELL=/bin/sh LANG=C.UTF-8 TZ="${TZ:-UTC}"
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0
-  CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0 CANOPY_RUN_NAMES=0)
+  CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0 CANOPY_RUN_NAMES=0 AI_GATEWAY_API_KEY=parity-key)
 bun_pid=""
 rs_pid=""
 streams=()
+# kept_over <side> <port>: the flow that side started last, the one left
+# mid-turn at the stop, is over
+kept_over() {
+  curl -s "http://127.0.0.1:$2/api/flows" | python3 -c '
+import json, sys
+try:
+    flows = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+over = ("done", "failed", "stopped")
+sys.exit(0 if any(f.get("id") == sys.argv[1] and f.get("status") in over for f in flows) else 1)' "$(tail -1 "$S/$1/flows")"
+}
 # start <round>: both servers on their own config dir and root, each stream
 # read into <side>/events.<round>
 start() {
   env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" FAKE_CLAUDE_LOG="$S/bun/fake.log" \
-    "$bun" "$here/bin/canopy.ts" ui "$S/bun/root" --port "$bp" --no-open >>"$S/bun.log" 2>&1 &
+    CANOPY_GATEWAY_URL="http://127.0.0.1:$gbp/v4/ai" \
+    "$bun" --preload "$here/src/core/testdata/gateway-redirect.ts" \
+    "$here/bin/canopy.ts" ui "$S/bun/root" --port "$bp" --no-open >>"$S/bun.log" 2>&1 &
   bun_pid=$!
   pids+=($!)
   env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" FAKE_CLAUDE_LOG="$S/rs/fake.log" \
+    CANOPY_GATEWAY_URL="http://127.0.0.1:$grp/v4/ai" \
     "$server" "$S/rs/root" --port "$rp" --web "$here/dist/web" >>"$S/rs.log" 2>&1 &
   rs_pid=$!
   pids+=($!)
@@ -214,6 +342,23 @@ start() {
     echo "a server did not come up; logs in $S" >&2
     tail -5 "$S/bun.log" "$S/rs.log" >&2
     exit 1
+  fi
+  # After the restart the kept step runs again the moment each server takes
+  # its records back, and how much of that a stream hears depends on when
+  # the stream opens: canopy-server is up long before the Bun server, and a
+  # busy machine moves both. So neither stream opens before that flow is
+  # over on both servers. Its answers, its record and its run logs say how
+  # it went.
+  if [ "$1" = two ]; then
+    for side in bun rs; do
+      local port=$bp
+      [ $side = rs ] && port=$rp
+      for _ in $(seq 1 240); do
+        kept_over "$side" "$port" && break
+        sleep 0.25
+      done
+    done
+    sleep 1
   fi
   for side in bun rs; do
     local port=$bp
@@ -309,6 +454,10 @@ def ended(fid):
     f = flow(fid)
     return f if f and f["status"] in ("done", "failed", "stopped") else None
 
+def parked(fid):
+    f = flow(fid)
+    return f if f and f["status"] in ("done", "failed", "stopped", "gated") else None
+
 def snap(name, fid):
     f = flow(fid)
     with open(os.path.join(out, name), "w") as fh:
@@ -392,6 +541,30 @@ if round_ == "one":
     step("asks-dismiss-again", "DELETE", f"/api/flows?id={asks}")
     step("dismiss-working", "DELETE", f"/api/flows?id={checks}")
 
+    # the gateway's gates: a verdict and a judge that say yes, and the step
+    # that runs when the verdict is done
+    step("verdict-ready", "GET", "/api/verdict")
+    gates = start("gates-start", {"workflow": "gates", "note": "gate it"}, "chat")
+    wait(lambda: parked(gates), "the gated flow's end")
+    time.sleep(0.5)
+    snap("gates-done", gates)
+    # each no: a verdict of partly done and a judge's partly, sent round
+    # once more before they park; a judge that turns the work down; a
+    # verdict the gateway fails to give; a judgment it garbles. A parked
+    # flow holds the repo, so each is stopped before the next starts, but
+    # for the judge's no, which the person's go passes all the same. None
+    # is dismissed: their records, answers and all, stay for the restart.
+    for name in ("partial", "partly", "misses", "down", "garbage"):
+        fid = start(f"{name}-start", {"workflow": name, "note": f"say {name}"}, "chat")
+        wait(lambda: parked(fid), f"the {name} flow to park")
+        time.sleep(0.5)
+        snap(f"{name}-parked", fid)
+        choice = "continue" if name == "misses" else "stop"
+        step(f"{name}-{choice}", "POST", "/api/flows/resume", {"id": fid, "choice": choice})
+        wait(lambda: ended(fid), f"the {name} flow's end")
+        time.sleep(0.5)
+        snap(f"{name}-ended", fid)
+
     # a flow mid-turn when the server stops
     kept = start("kept-start", {"workflow": "slow", "note": "outlive it"}, "hang")
     wait(lambda: said(kept, 0), "the kept step's first word")
@@ -471,6 +644,11 @@ if text.startswith("status "):
     except Exception:
         pass
 text = text.replace("/config-rs", "/config-bun").replace(f"{S}/rs/", f"{S}/bun/")
+# a run log spells the scratch folder as its redactor left it: CANOPY_RUN_NAMES
+# is "0" on both servers, so each 0 of the path reads as that name's word (a
+# Mac's TMPDIR has a few)
+red = S.replace("0", "<redacted:CANOPY_RUN_NAMES>")
+text = text.replace(f"{red}/rs/", f"{red}/bun/")
 for n, i in enumerate(flows, 1):
     text = text.replace(i, f"<flow{n}>")
 for n, i in enumerate(runs, 1):
@@ -540,7 +718,13 @@ if sys.argv[2] == "run":
         rid = f.get("run", {}).get("id") or f.get("id")
         if rid not in order:
             order.append(rid)
-    frames = [f for rid in order for f in frames if (f.get("run", {}).get("id") or f.get("id")) == rid]
+    # A step sent round again drops its run while the runner is still reading
+    # git status for that run's outcome, and the runner says the outcome
+    # when it has it, gone or not. Both servers have that race (runner.ts's
+    # settle and runner.rs's), so the frame that says a run is gone goes
+    # last among the run's own.
+    frames = [f for rid in order for gone in (False, True) for f in frames
+              if (f.get("run", {}).get("id") or f.get("id")) == rid and (f.get("type") == "run-gone") == gone]
 for f in frames:
     print(json.dumps(f, sort_keys=True))
 PY
@@ -596,6 +780,13 @@ for side in bun rs; do
   mask $side "$S/$side/fake.log" >"$S/$side.fake"
 done
 compare fake
+
+# what each server asked its stand-in gateway: every request's method, path,
+# headers and body, as logged, with no mask
+if [ ! -s "$S/bun.gateway" ]; then
+  differ+=("gateway (the Bun server asked its stand-in nothing)")
+fi
+compare gateway
 
 for side in bun rs; do
   if [ -s "$S/$side/timeouts" ]; then
