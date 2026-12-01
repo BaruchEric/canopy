@@ -78,6 +78,7 @@ pub mod loadout;
 pub mod mentions;
 pub mod meta;
 pub mod notes;
+pub mod passkeeper;
 pub mod paste;
 pub mod offer;
 pub mod pathx;
