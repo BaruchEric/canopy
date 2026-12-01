@@ -535,6 +535,25 @@ impl CoordinatorHub {
         }
     }
 
+    /// A turn when no other thread is in one, and never a wait for it.
+    fn try_turn(&self) -> Option<Turn<'_>> {
+        let me = std::thread::current().id();
+        let mut o = self.owner();
+        match o.thread {
+            Some(t) if t == me => o.depth += 1,
+            Some(_) => return None,
+            None => {
+                o.thread = Some(me);
+                o.depth = 1;
+            }
+        }
+        Some(Turn {
+            hub: self,
+            drain: true,
+            _not_send: PhantomData,
+        })
+    }
+
     /// One stretch between two awaits; the notes waiting are said when the
     /// outermost one ends. A caller that makes several changes the
     /// TypeScript makes in one synchronous stretch holds one around them.
@@ -2393,6 +2412,25 @@ impl CoordinatorHub {
     /// Eric, and a running project card, read off its sprout.
     pub fn recheck(&self) {
         let _t = self.turn();
+        self.recheck_in_turn();
+    }
+
+    /// `recheck()` inside the broadcast that tells of the change, where
+    /// index.ts calls it: the landing queue's, the PR watch's and the
+    /// groups'. It runs at once unless another thread is in a turn, and
+    /// then answers false and leaves it to the caller's ordered task: the
+    /// teller may hold a lock that turn is waiting for (the flow engine's,
+    /// which starts a card's flow inside a turn and tells the groups of a
+    /// flow's change with its lock held).
+    pub fn recheck_now(&self) -> bool {
+        let Some(_t) = self.try_turn() else {
+            return false;
+        };
+        self.recheck_in_turn();
+        true
+    }
+
+    fn recheck_in_turn(&self) {
         for coord in self.deps.runs() {
             if !is_coord(&coord) {
                 continue;

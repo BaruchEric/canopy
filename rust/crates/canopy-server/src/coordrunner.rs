@@ -1695,8 +1695,11 @@ impl CoordDeps for ServerCoord {
         Some(branch_facts(&*self.state()?, origin))
     }
 
+    /// A flow as its last frame left it, never the engine's own copy: the
+    /// hub's recheck runs inside the landing queue's and the groups'
+    /// broadcast, which the flow engine reaches with its lock held.
     fn flow(&self, id: &str) -> Option<Value> {
-        self.state()?.flows.flows.get(id).map(Value::Object)
+        self.state()?.flows.seen.get(id).map(Value::Object)
     }
 
     /// kit.json's loadouts. A card that would need them is refused by

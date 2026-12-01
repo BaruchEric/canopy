@@ -31,7 +31,8 @@
 //! incubator, and a card flow's files. The coordinator's hub hears a flow's
 //! change from the ordered hook task (`branches.rs`, `Change::Flow`), where
 //! `on_change` queues it, since the engine calls `on_change` with its lock
-//! held and the hub asks the engine for a flow.
+//! held and a turn of the hub may be waiting for that lock (the hub starts
+//! a card's flow inside one). The hub reads a flow from `seen`.
 //!
 //! Records are written through `FlowFiles` only while this server holds
 //! the flows lock (`keep`, called from `AppState::keep_flows` once the lock
@@ -255,6 +256,13 @@ impl Seen {
                     && is_flow_active(f)
             })
             .and_then(|f| f.get("verb").and_then(Value::as_str).map(String::from))
+    }
+    /// one flow as its last frame left it, for the coordinator hub's cards
+    pub fn get(&self, id: &str) -> Option<Flow> {
+        self.lock()
+            .iter()
+            .find(|f| f.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
     }
     pub fn known(&self, id: &str) -> bool {
         self.lock()

@@ -47,7 +47,10 @@ impl PrDeps for ServerPrDeps {
             .send(json!({ "type": "prs", "prs": &prs }).to_string());
         s.groups.on_prs(prs.clone());
         s.triggers.on_prs(&prs);
-        s.branches.changed(crate::branches::Change::Recheck);
+        // the coordinator hub ahead of the work ledger, as index.ts tells them
+        if !s.coordinator.hub.recheck_now() {
+            s.branches.changed(crate::branches::Change::Recheck);
+        }
         s.branches.work.recheck();
         if let Some(capacity) = s.capacity.get() {
             capacity.touch();

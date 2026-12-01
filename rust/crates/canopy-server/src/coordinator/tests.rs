@@ -725,3 +725,32 @@ impl CoordDeps for Fake {
         self.over.ready_wait.unwrap_or(1000.0)
     }
 }
+
+/// Not in coordinator.test.ts: `recheck_now`, which the landing queue's, the
+/// PR watch's and the groups' broadcast call where index.ts calls
+/// `recheck()`.
+#[tokio::test]
+async fn recheck_now_runs_in_place_and_stands_back_while_another_thread_is_in_a_turn() {
+    let fx = Fx::new();
+    let h = hub(&fx, Over::default());
+    assert!(h.recheck_now());
+    {
+        // inside a turn of this thread's own
+        let _t = h.turn();
+        assert!(h.recheck_now());
+    }
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
+    let other = h.clone();
+    let t = std::thread::spawn(move || {
+        let _t = other.turn();
+        held_tx.send(()).unwrap();
+        free_rx.recv().unwrap();
+    });
+    held_rx.recv().unwrap();
+    // no wait for the other thread's turn: the caller's ordered task has it
+    assert!(!h.recheck_now());
+    free_tx.send(()).unwrap();
+    t.join().unwrap();
+    assert!(h.recheck_now());
+}

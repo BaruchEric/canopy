@@ -2078,7 +2078,9 @@ impl GroupDeps for ServerGroupDeps {
         let _ = s.events.send(frame);
         // a group's change never passes the landing hub's broadcast, and a
         // coordinator's card waits on it
-        s.branches.changed(crate::branches::Change::Recheck);
+        if !s.coordinator.hub.recheck_now() {
+            s.branches.changed(crate::branches::Change::Recheck);
+        }
     }
 
     fn run(&self, id: &str) -> Option<Value> {

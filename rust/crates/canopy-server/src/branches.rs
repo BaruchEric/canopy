@@ -35,11 +35,13 @@
 //! ledger and the repos' checks, as index.ts calls them, and last what an
 //! ended coordinate run leaves behind (`coordrunner.rs`'s `run_ended`). The
 //! landing hub's frames and a repo's fresh status reach the collisions
-//! through the same task, and so does everything else the coordinator hub
-//! hears: a flow's change (`Change::Flow`, which the flow engine sends with
-//! its own lock held) and the landing queue's, the PR watch's and the
-//! groups' (`Change::Landing`, `Change::Recheck`). It hears those after the
-//! work ledger has, where index.ts tells it first. The runner
+//! through the same task, and so does a flow's change reach the coordinator
+//! hub (`Change::Flow`, which the flow engine sends with its own lock
+//! held). The landing queue's, the PR watch's and the groups' changes the
+//! coordinator hub hears inside their broadcast, ahead of the work ledger
+//! as in index.ts (`CoordinatorHub::recheck_now`), and through this task
+//! (`Change::Recheck`) only when another thread is in the hub's turn. The
+//! runner
 //! calls its hooks under the run's own lock, and the flow engine starts and
 //! stops runs with its own held, so the hooks cannot run in place as the
 //! TypeScript's do; instead a start waits until that task has heard what
@@ -365,10 +367,7 @@ async fn hear_one(me: &Me, c: Change) {
             }
             s.coordinator.run_ended(&run).await;
         }
-        Change::Landing(info) => {
-            s.coordinator.hub.recheck();
-            s.branches.collisions.on_landing(&info).await
-        }
+        Change::Landing(info) => s.branches.collisions.on_landing(&info).await,
         Change::Repo(repo) => s.branches.collisions.on_repo(&repo),
         Change::Flow(flow) => s.coordinator.hub.on_flow(&flow),
         Change::Recheck => s.coordinator.hub.recheck(),
@@ -1534,6 +1533,10 @@ pub fn landing_heard(s: &AppState, info: &Value) {
     let notices = canopy_core::js::list_at(info, "notices").to_vec();
     let entries = canopy_core::js::list_at(info, "entries").to_vec();
     s.triggers.on_landing(&notices, &entries);
+    // the coordinator hub ahead of the work ledger, as index.ts tells them
+    if !s.coordinator.hub.recheck_now() {
+        s.branches.changed(Change::Recheck);
+    }
     s.branches.work.recheck();
     s.branches.changed(Change::Landing(info.clone()));
     if let Some(c) = s.capacity.get() {
