@@ -74,9 +74,7 @@
 //! The hub also stops answering (501 on every route) once it meets what it
 //! cannot word as the Bun server does: a gates, scenarios or review file
 //! that is not JSON (whose reason the Bun server words in
-//! JavaScriptCore's words, serde here), a judge scenario on a backend
-//! with a gateway key (Jev is not ported), which holds its entry with
-//! "scenarios could not run: the judge is not in the Rust port yet", or
+//! JavaScriptCore's words, serde here), or
 //! a trigger event whose start waits on a
 //! part this port does not have (`triggerwork.rs`: the Bun server's queue
 //! would hold its run).
@@ -127,8 +125,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::app::AppState;
 use crate::routes::not_ported;
 use crate::scenarios::{
-    CheckOutcome, EvidenceReader, JudgeError, ScenarioJudge, ScenarioPass, ScenarioRunner,
-    read_scenario_set, read_scenario_settings, run_scenario_set, scenarios_root, set_dir_of,
+    CheckOutcome, EvidenceReader, ScenarioJudge, ScenarioPass, ScenarioRunner, read_scenario_set,
+    read_scenario_settings, run_scenario_set, scenarios_root, set_dir_of,
 };
 
 /// `RETRY_EVERY`: how often entries waiting on a busy checkout look again.
@@ -2572,9 +2570,6 @@ impl LandingHub {
                 let pass = match pass {
                     Ok(p) => p,
                     Err(err) => {
-                        if err == "the judge is not in the Rust port yet" {
-                            self.mark_unsure("a judge scenario met a gateway key");
-                        }
                         self.step(
                             &e,
                             LandEvent::Hold(format!("scenarios could not run: {err}")),
@@ -2958,15 +2953,6 @@ impl ScenarioRunner for RunScenario {
     }
 }
 
-/// The judge of a backend with a gateway key, which the port cannot call.
-pub(crate) struct JevNotPorted;
-
-impl ScenarioJudge for JevNotPorted {
-    fn judge<'a>(&'a self, _state: &'a str) -> Fut<'a, Result<Value, JudgeError>> {
-        Box::pin(async { Err(JudgeError::NotPorted) })
-    }
-}
-
 /// canopy-server's deps: the scan's repos, the event stream, gates and
 /// scenario lines run here, and once served (`me`) the runner, the work
 /// ledger and the live collisions (`branches.rs`). Nothing of the flows,
@@ -2974,27 +2960,25 @@ impl ScenarioJudge for JevNotPorted {
 pub struct ServerDeps {
     pub repos: Arc<tokio::sync::RwLock<canopy_core::types::ScanResult>>,
     pub events: tokio::sync::broadcast::Sender<String>,
-    /// a gateway key is set, so the Bun server would judge with Jev
-    pub evaluator: bool,
     /// the served state, for the runner's parts
     pub me: crate::branches::Me,
     runner: RunScenario,
-    jev: JevNotPorted,
+    /// Jev where a gateway key is set (`jevScenario`), none where it is not
+    jev: Option<Arc<dyn ScenarioJudge>>,
 }
 
 impl ServerDeps {
     pub fn new(
         repos: Arc<tokio::sync::RwLock<canopy_core::types::ScanResult>>,
         events: tokio::sync::broadcast::Sender<String>,
-        evaluator: bool,
+        jev: Option<Arc<dyn ScenarioJudge>>,
     ) -> Self {
         Self {
             repos,
             events,
-            evaluator,
             me: Arc::default(),
             runner: RunScenario,
-            jev: JevNotPorted,
+            jev,
         }
     }
 
@@ -3164,7 +3148,7 @@ impl LandingDeps for ServerDeps {
     }
 
     fn judge(&self) -> Option<&dyn ScenarioJudge> {
-        self.evaluator.then_some(&self.jev as &dyn ScenarioJudge)
+        self.jev.as_deref()
     }
 }
 
@@ -3254,10 +3238,10 @@ pub fn new_hub(
     config_dir: &str,
     repos: Arc<tokio::sync::RwLock<canopy_core::types::ScanResult>>,
     events: tokio::sync::broadcast::Sender<String>,
-    evaluator: bool,
+    jev: Option<Arc<dyn ScenarioJudge>>,
     me: crate::branches::Me,
 ) -> Arc<LandingHub> {
-    let mut deps = ServerDeps::new(repos, events, evaluator);
+    let mut deps = ServerDeps::new(repos, events, jev);
     deps.me = me;
     let deps = Arc::new(deps);
     LandingHub::new(

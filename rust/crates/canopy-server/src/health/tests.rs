@@ -81,6 +81,18 @@ fn state(h: &HealthHub) -> HealthState {
     h.get("canopy:x").map_or(HealthState::Unknown, |c| c.state)
 }
 
+/// Waits until `done` holds, for two seconds at most. The TypeScript test
+/// sleeps a fixed 15 ms, which Bun's one thread always meets; under the full
+/// Rust suite at four threads the probe and its heal once took longer.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if done() {
+            return;
+        }
+        sleep(5).await;
+    }
+}
+
 #[tokio::test]
 async fn a_report_shows_in_the_list() {
     let Hub { h, .. } = &hub();
@@ -269,7 +281,7 @@ async fn a_heal_that_throws_counts_as_a_failed_heal() {
         }))),
         ..def(HealMode::Auto)
     });
-    sleep(15).await;
+    until(|| h.get("canopy:x").is_some_and(|c| c.fails >= 1)).await;
     let c = h.get("canopy:x").expect("the check");
     assert!(c.fails >= 1);
     assert!(c.why.unwrap_or_default().contains("no luck"));

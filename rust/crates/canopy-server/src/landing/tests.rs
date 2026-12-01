@@ -5,6 +5,7 @@
 //! half of it.
 
 use super::*;
+use crate::scenarios::JudgeError;
 use canopy_core::exec::{ExecOptions, exec};
 use canopy_core::pathx::dirname;
 use canopy_core::touch::touched_of;
@@ -2582,14 +2583,8 @@ async fn judge_off_permits_drop_land_anyway_and_route_types_are_strictly_checked
 }
 
 #[tokio::test]
-async fn a_judge_this_port_cannot_call_holds_the_entry_and_the_routes_stop_answering() {
-    // canopy-server's own judge where a gateway key is set
-    struct NotPorted;
-    impl ScenarioJudge for NotPorted {
-        fn judge<'a>(&'a self, _state: &'a str) -> Fut<'a, Result<Value, JudgeError>> {
-            Box::pin(async { Err(JudgeError::NotPorted) })
-        }
-    }
+async fn the_servers_judge_is_the_gateway_where_a_key_is_set() {
+    use crate::jev::standin::{StandIn, scenario};
     let w = world_with(Opts {
         no_package: true,
         ..Opts::default()
@@ -2597,25 +2592,60 @@ async fn a_judge_this_port_cannot_call_holds_the_entry_and_the_routes_stop_answe
     .await;
     add_scenario(&w, "refund", None, Some(&judge_story("refund", None)));
     let set = read_scenario_set(&w.scen_root, &w.repo.path).await.unwrap();
-    let clock = || canopy_core::types::now_ms() as f64;
-    let got = run_scenario_set(
-        ScenarioPass {
-            dir: &w.repo.path,
-            set_dir: &set_dir_of(&w.scen_root, &w.repo.path),
-            set: &set,
-            settings: &ScenarioSettings::default(),
-            run: &RunAllOk,
-            judge: Some(&NotPorted),
-            evidence: None,
-            skip_judge: false,
-            head: "h",
-            now: 1.0,
-            clock: &clock,
-        },
-        &mut |_, _| {},
-    )
-    .await;
-    assert_eq!(got.unwrap_err(), "the judge is not in the Rust port yet");
+    let set_dir = set_dir_of(&w.scen_root, &w.repo.path);
+    // canopy-server's own deps, as `new_hub` builds them around a gateway
+    let pass = |gateway: &StandIn| {
+        let (tx, _) = tokio::sync::broadcast::channel(8);
+        let scan = Arc::new(tokio::sync::RwLock::new(empty_scan()));
+        let deps = ServerDeps::new(scan, tx, Some(gateway.gateway()));
+        let (set, set_dir, dir) = (set.clone(), set_dir.clone(), w.repo.path.clone());
+        async move {
+            let clock = || canopy_core::types::now_ms() as f64;
+            run_scenario_set(
+                ScenarioPass {
+                    dir: &dir,
+                    set_dir: &set_dir,
+                    set: &set,
+                    settings: &ScenarioSettings::default(),
+                    run: &RunAllOk,
+                    judge: deps.judge(),
+                    evidence: None,
+                    skip_judge: false,
+                    head: "h",
+                    now: 1.0,
+                    clock: &clock,
+                },
+                &mut |_, _| {},
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let yes = StandIn::agreeing().await;
+    let got = pass(&yes).await;
+    assert_eq!(got["passed"], json!(1), "{got}");
+    assert_eq!(got["results"][0]["p"], json!(0.9));
+    let asked = yes.seen();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].questions(), ["satisfied", "evidence"]);
+    let state = asked[0].state();
+    assert!(state.contains("SECRET STORY refund"), "{state}");
+
+    let partly = StandIn::start(|_| (200, scenario("partly", 0.9))).await;
+    let got = pass(&partly).await;
+    assert_eq!(got["passed"], json!(0), "{got}");
+    assert_eq!(
+        got["results"][0]["why"],
+        json!("the judge says what was observed only partly satisfies the story")
+    );
+
+    // a gateway that fails is asked three times and leaves the scenario unjudged
+    let down = StandIn::start(|_| (503, "busy".into())).await;
+    let got = pass(&down).await;
+    let unjudged = &got["results"][0]["unjudged"];
+    assert_eq!(unjudged, &json!("the judge did not answer"), "{got}");
+    assert_eq!(down.seen().len(), 3);
 }
 
 /* ---------- best-of-N dry gates ---------- */
@@ -3539,7 +3569,7 @@ async fn a_branch_in_the_landing_queue_answers_409_and_starts_nothing() {
 #[tokio::test]
 async fn a_frame_carries_the_info_with_its_groups() {
     let (tx, mut rx) = tokio::sync::broadcast::channel(8);
-    let d = ServerDeps::new(Arc::new(tokio::sync::RwLock::new(empty_scan())), tx, false);
+    let d = ServerDeps::new(Arc::new(tokio::sync::RwLock::new(empty_scan())), tx, None);
     d.broadcast(
         json!({ "runs": [], "entries": [], "orphans": [], "notices": [], "collisions": [] }),
     );
@@ -3549,7 +3579,10 @@ async fn a_frame_carries_the_info_with_its_groups() {
     );
     assert!(d.judge().is_none());
     let (tx, _) = tokio::sync::broadcast::channel(8);
-    let keyed = ServerDeps::new(Arc::new(tokio::sync::RwLock::new(empty_scan())), tx, true);
+    // a gateway from a test's environment asks an address nothing listens on
+    let jev: Arc<dyn ScenarioJudge> = crate::jev::Gateway::from_env();
+    let scan = Arc::new(tokio::sync::RwLock::new(empty_scan()));
+    let keyed = ServerDeps::new(scan, tx, Some(jev));
     assert!(keyed.judge().is_some());
     // with no server behind it, a fix is refused as the server stopping
     let fix = keyed

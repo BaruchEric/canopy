@@ -65,6 +65,10 @@ pub struct AppState {
     /// client as its address (Linux only)
     pub gateway: Option<String>,
     pub gates: Gates,
+    /// Jev through the AI gateway where a key is set (`jev.rs`): the flows'
+    /// evaluator and judge, and the scenario judge of the landing queue,
+    /// the scenario routes and the PR watch
+    pub jev: Option<Arc<crate::jev::Gateway>>,
     /// the pages' event streams and the browsers they say they are
     pub presence: Presence,
     pub history: crate::settings_reads::HistoryCache,
@@ -181,6 +185,18 @@ impl AppState {
     /// `start`; a test's own period). The engine keeps nothing until
     /// `keep_flows` takes the flows lock.
     pub async fn start_with_tick(s: Setup, tick: std::time::Duration) -> Result<Self, String> {
+        // `hasGatewayKey()`, read once as index.ts reads it for its hooks
+        let jev = s.gates.evaluator.then(crate::jev::Gateway::from_env);
+        Self::start_with_jev(s, tick, jev).await
+    }
+
+    /// `start_with_tick` with the gateway handed in: a test's stand-in, or
+    /// none for a server with no key.
+    pub async fn start_with_jev(
+        s: Setup,
+        tick: std::time::Duration,
+        jev: Option<Arc<crate::jev::Gateway>>,
+    ) -> Result<Self, String> {
         let stages = crate::stages::StageRuntime::from_env();
         let cfg = (s.config)()?;
         stages.install_git_hooks(&s.root);
@@ -234,10 +250,10 @@ impl AppState {
             &s.config_dir,
             result.clone(),
             events.clone(),
-            s.gates.evaluator,
+            crate::jev::scenario_judge(&jev),
             me.clone(),
         );
-        let prs = crate::prs::new_hub(&s.config_dir, s.gates.evaluator, me.clone());
+        let prs = crate::prs::new_hub(&s.config_dir, crate::jev::scenario_judge(&jev), me.clone());
         let (groups, group_deps) = crate::groups::new_hub(&s.config_dir, me.clone());
         #[cfg(not(test))]
         let _ = group_deps;
@@ -278,6 +294,7 @@ impl AppState {
             me: me.clone(),
             hooks: branches.queue(),
             branches: Arc::new(crate::branches::ServerStarts { me: me.clone() }),
+            jev: jev.clone(),
         });
         // every change of the runner's reaches the flows first on the one
         // ordered hook task (`branches.rs`); the branch starts read the flows
@@ -303,6 +320,7 @@ impl AppState {
             people: s.people,
             gateway: default_gateway(),
             gates: s.gates,
+            jev,
             presence: Presence::default(),
             history: Default::default(),
             notes,
@@ -1046,10 +1064,13 @@ mod tests {
         };
         let s = serve_with(CallersMode::Log, &[], tmux).await;
         let addr = s.addr.as_str();
-        for path in ["/api/verdict", "/api/agents/pulse"] {
-            let r = get(addr, path, 1 << 14).await;
-            assert!(r.starts_with("HTTP/1.1 501"), "{path}: {r}");
-        }
+        let r = get(addr, "/api/agents/pulse", 1 << 14).await;
+        assert!(r.starts_with("HTTP/1.1 501"), "{r}");
+        // a gateway key is an evaluator the flows can ask (jev.rs)
+        assert_eq!(
+            body(&get(addr, "/api/verdict", 1 << 14).await),
+            json!({ "ready": true })
+        );
         // the shells under tmux are read (terms.rs): a tmux server on the
         // scratch config dir that has not started holds none
         for path in ["/api/terms", "/api/terms/kept"] {
