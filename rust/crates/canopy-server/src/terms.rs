@@ -65,7 +65,13 @@
 //!   question is the registry's cards and the asks to say, and neither is
 //!   ported. A steer and Escape reach the ranger's session by its name when
 //!   tmux holds one.
-//! - The moves (`/api/terms/move/*`) answer 501 through the fallback.
+//! - The moves answer 501 through the fallback: `/api/terms/move/plan`,
+//!   `/out`, `/transcript`, `/finish` and `/undo` on the machine a shell
+//!   leaves, and `/api/repos/movecheck`, `/movein` and `POST
+//!   /api/repos/resume` on the one it arrives at.
+//!
+//! Every JSON answer carries the Bun server's content type,
+//! `application/json;charset=utf-8` (`Json` below).
 //!
 //! Health's tmux check reads the tmux server and the shells held here
 //! through `tmux_base` and `held` (`AppState::shells`).
@@ -76,12 +82,13 @@
 //! The sweep's end of a shell is here (`sweep_shell`) with nothing to call
 //! it yet: the sweep's hub is not ported.
 //!
-//! Left out: moves. The tmux client's
+//! Left out: a shell's move to another machine (`src/core/move.ts`'s calls
+//! in the server), and with a broker set the keep pass and a steer, which
+//! read the registry. The tmux client's
 //! environment also goes without `TMUX` and `TMUX_PANE`, where the Bun
 //! server passes its own on: a server started inside a tmux pane would
 //! otherwise find every attach refused as nested.
 
-use axum::Json;
 use axum::Router;
 mod images;
 mod keeping;
@@ -309,6 +316,26 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// a JSON error with a status
+/// A JSON answer with the content type the Bun server gives one
+/// (`Response.json`): axum's own `Json` leaves the charset out.
+struct Json<T>(T);
+
+impl<T: serde::Serialize> IntoResponse for Json<T> {
+    fn into_response(self) -> Response {
+        match serde_json::to_string(&self.0) {
+            Ok(body) => (
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    "application/json;charset=utf-8",
+                )],
+                body,
+            )
+                .into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
+}
+
 fn refuse(status: u16, error: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(json!({ "error": error }))).into_response()
