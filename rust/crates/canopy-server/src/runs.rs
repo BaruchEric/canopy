@@ -13,8 +13,7 @@
 //!   (or none is on disk) and still answers, and no PR record is on disk
 //!   (the PR watch says where a PR'd branch went), else 501.
 //!   `/replay` folds a kept wire (`canopy_core::wirereplay`) and redacts it
-//!   again with the current secrets. Fork remains 501: it cuts a kept wire
-//!   (`forkcut.ts`, `wirereplay.ts`).
+//!   again with the current secrets.
 //! - `POST /api/runs/prune` prunes the kept transcripts past the sweep's
 //!   transcript span under the same quiet (the runs it holds are the live
 //!   runs and the transcripts still being written), else 501.
@@ -26,22 +25,35 @@
 //!   driver hearing canopy's version from package.json in its handshake. A
 //!   priority other than interactive asks the capacity hub's governor. It
 //!   answers 501 where the start needs a part canopy-server does not have
-//!   yet: a group (`times` over 1), a coordinator, an incubator seed's
-//!   stage, a loadout (named, or inherited while kit.json exists), canopy's
-//!   tools for the run (a run token and its mcp.json, which codex takes as
-//!   `-c` lines and agy through session setup), remembered rules on file
-//!   (`remembered.json`, which would answer some prompts), and on a branch
-//!   what `branch_refusal` names (a dev task, the warm pool, a gates file
-//!   that is not JSON, a note naming a GitHub issue). A branch that opens a
+//!   yet: an incubator seed's stage, a kit.json or a provider's settings
+//!   file it cannot read as the Bun server does (`runstart.rs`), and on a
+//!   branch what `branch_refusal` names (a dev task, the warm pool, a gates
+//!   file that is not JSON, a note naming a GitHub issue). A group (`times`
+//!   over 1) starts through `branches.rs`. A start takes the loadout it
+//!   names, or the one kit.json's defaults hand it (`runstart.rs`,
+//!   `loadouts.rs`). A start that asks for canopy's tools, or whose route's
+//!   settings do, holds them (`runstart.rs`: a run token and its mcp.json,
+//!   which codex takes as `-c` lines and agy through session setup); the
+//!   token and the file go when the run ends or is let go, and at the next
+//!   start of the server. A `coordinate` start is `coordrunner.rs`'s
+//!   `start_coordinator`, through the coordinator's own runner, with the Bun
+//!   server's refusals. A branch that opens a
 //!   PR once ready starts. Local open refusals reach the landing queue as
 //!   held notices; a branch eligible for GitHub still needs the live watch.
-//! - `POST /api/runs/answer` settles a prompt; an allow that remembers a
-//!   rule answers 501. `stop`, `say`, `interrupt`, `name` and `model` are
+//!   The remembered rules (`remembered.rs`) answer a run's permissions.
+//! - `POST /api/runs/answer` settles a prompt; an allow that remembers
+//!   keeps its rule first, refused as the Bun server refuses it (409 for a
+//!   rule the page did not offer or that does not cover the prompt, 400 for
+//!   a scope the run has not), tells the pages, and lets every run's
+//!   waiting permission the new rule covers through. It answers 501 only
+//!   for an answer key a broker would have to take (`remembered.rs`).
+//!   `stop`, `say`, `interrupt`, `name` and `model` are
 //!   the runner's, with the Bun server's refusals and statuses. `side`
 //!   starts a side question under the same conditions as a start. `child`
 //!   starts a branch run in the parent's repo at low priority, under a
-//!   start's conditions (501 for a parent holding canopy's tools). `fork`
-//!   is 501: it cuts a kept wire (forkcut.ts, wirereplay.ts).
+//!   start's conditions, holding canopy's tools when its parent does.
+//!   `fork` starts the fork of a finished run on a branch of its own
+//!   (`fork.rs`).
 //! - A body that must be an object (`objectBody`, read through
 //!   `routes.rs`'s `object_body` as the landing routes read theirs) answers
 //!   501 where JavaScript reads it and serde cannot hold it: a lone
@@ -53,11 +65,14 @@
 //!
 //! A run's change goes to the hubs as the Bun server's `onChange` sends it
 //! (`branches.rs`): the capacity hub at once, then, on one ordered task,
-//! the flows, the landing queue, the live collisions, the trigger engine,
-//! the work ledger and the repos' checks. A run's own count of the plan's
-//! windows reaches the capacity hub (`on_heard`), on any harness. Left out:
-//! the cost ledger's row per result, keep-awake's count, the groups, PR
-//! and coordinator hubs, and tailchan's card, none of which runs here.
+//! the flows, the landing queue, the groups, the live collisions, the PR
+//! watch, the trigger engine, the coordinator hub, the work ledger and the
+//! repos' checks, and for a coordinate run that ended its token, its folder
+//! and, where it failed before it planned a card, its goal's files
+//! (`coordrunner.rs`). A run let go takes its coordinator's folder too. A
+//! run's own count of the plan's windows reaches the capacity hub
+//! (`on_heard`), on any harness. Left out: the cost ledger's row per
+//! result, keep-awake's count and tailchan's card, none of which runs here.
 //! A run's end reads its repo's status again and sends the card as a
 //! `repo` frame, as `freshStatus` does, without the own remotes' tips; the
 //! live collisions hear the fresh status.
@@ -69,7 +84,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use canopy_auth::rights::CallerKind;
-use canopy_core::actions::action_spec;
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
 use canopy_core::redact::redact_line;
 use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent, resolve_claude};
@@ -78,7 +92,7 @@ use canopy_core::runlog::{
     read_wire,
 };
 use canopy_core::runnamer::{Namer, NamerOpts};
-use canopy_core::runner::{RunError, Runner, RunnerHooks, RunnerOptions, StartArgs, StartExtras};
+use canopy_core::runner::{RunError, Runner, RunnerHooks, RunnerOptions};
 use canopy_core::runtypes::{Run, RunAnswer, parse_answer};
 use canopy_core::types::Repo;
 use canopy_core::wirereplay::{ReplayOptions, redact_replay, replay_wire};
@@ -101,6 +115,17 @@ pub struct Runs {
     pub driver: DriverSlot,
     /// kit.json, whose defaults may hand a start a loadout (`kit_path`)
     pub kit: std::sync::Mutex<String>,
+    /// the rules an allow said to remember, answering runs' permissions
+    /// (`remembered.rs`)
+    pub remembered: Arc<canopy_core::remember::RememberedRules>,
+    /// what a run's own token and files need of the served process
+    /// (`runtools.rs`)
+    pub tools: Arc<crate::runtools::ToolsHub>,
+    /// kit.json's loadouts and this backend's providers (`loadouts.rs`)
+    pub loadouts: Arc<crate::loadouts::LoadoutsHub>,
+    /// Claude Code's config folder, where a fork's cut transcript is placed
+    /// (`fork.rs`); a test names its own
+    pub claude_home: std::sync::Mutex<String>,
     /// filled once the server is built (app.rs): the verb of the workflow
     /// going in a checkout, from the flows hub
     pub slots: RunSlots,
@@ -120,6 +145,8 @@ pub type DriverSlot = Arc<std::sync::Mutex<Option<canopy_core::runner::DriverFac
 pub struct RunWire {
     pub me: crate::branches::Me,
     pub hooks: Arc<crate::branches::HookQueue>,
+    /// the coordinator's runner, which a coordinate run starts through
+    pub coord: Arc<crate::coordrunner::CoordServer>,
 }
 
 fn refuse(status: u16, error: impl Into<String>) -> Response {
@@ -174,15 +201,36 @@ impl Runs {
         }));
         let (changes, gone) = (events.clone(), events);
         let slots = RunSlots::default();
-        let RunWire { me, hooks: queue } = wire;
+        let RunWire {
+            me,
+            hooks: queue,
+            coord,
+        } = wire;
+        let coord_away = coord.clone();
         let drained = crate::branches::HookQueue::drain_fn(&queue);
+        let drained_end = drained.clone();
         let change_me = me.clone();
+        let tools = Arc::new(crate::runtools::ToolsHub::new(config_dir));
+        let loadouts = Arc::new(crate::loadouts::LoadoutsHub::new(config_dir, &backend));
+        let (ended_tools, gone_tools) = (tools.clone(), tools.clone());
         let hooks = RunnerHooks {
             on_change: Arc::new(move |run: &Run| {
                 crate::branches::on_run_change(&change_me, &changes, &queue, run);
+                // a run's token and its mcp.json live exactly as long as it
+                // does (FR-038), and a loadout run's settings file with them
+                // (FR-065)
+                if (run.canopy_tools || run.equip.is_some()) && !run.active() {
+                    ended_tools.drop_run(&run.id);
+                }
             }),
             on_gone: Arc::new(move |id: &str| {
                 let _ = gone.send(json!({ "type": "run-gone", "id": id }).to_string());
+                gone_tools.drop_run(id);
+                // a coordinator's folder goes with its run
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let id = id.to_string();
+                    rt.spawn(async move { crate::coordrunner::drop_coord_folder(&id).await });
+                }
             }),
             on_heard: Some(crate::branches::on_heard(me.clone())),
             status: Some(status),
@@ -203,6 +251,9 @@ impl Runs {
             .unwrap_or_else(|| "0".into());
         let at = version.clone();
         let root_stage = root.to_string();
+        let remembered = Arc::new(canopy_core::remember::RememberedRules::new(
+            &canopy_core::pathx::join(config_dir, "remembered.json"),
+        ));
         let stages_exec = stages.clone();
         let stages_away = stages;
         let runner = Runner::new(
@@ -225,10 +276,11 @@ impl Runs {
                 })),
                 stage_exec: Some(Arc::new(move || stages_exec.stage_for())),
                 stage_away: Some(Arc::new(move || stages_away.stage_away())),
-                coord_exec: None,
-                coord_away: None,
+                coord_exec: Some(Arc::new(move || coord.exec())),
+                coord_away: Some(Arc::new(move || coord_away.away())),
+                heard: Some(drained_end),
                 quiet_wait_ms: None,
-                remembered: None,
+                remembered: Some(crate::remembered::factory(remembered.clone())),
                 may: Some(crate::branches::may(me)),
                 namer,
                 workflow: Some({
@@ -243,6 +295,10 @@ impl Runs {
             dir,
             driver,
             kit: std::sync::Mutex::new(crate::settings_reads::kit_path()),
+            remembered,
+            tools,
+            loadouts,
+            claude_home: std::sync::Mutex::new(canopy_core::sessions::claude_home()),
             slots,
         }
     }
@@ -429,7 +485,7 @@ pub(crate) fn by_whom(c: &Option<canopy_auth::Caller>) -> String {
 }
 
 /// `deviceNameOf`: the device a browser said it is, while it is on the stream.
-fn device_name_of(s: &AppState, client: Option<&Value>) -> Option<String> {
+pub(crate) fn device_name_of(s: &AppState, client: Option<&Value>) -> Option<String> {
     let id = client.and_then(Value::as_str)?;
     s.presence
         .devices()
@@ -666,33 +722,6 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
     }
 }
 
-/// Why this port does not take a start that the Bun server would: the
-/// parts named in the header. None when it takes it.
-fn missing_part(s: &AppState, raw: &Value) -> Option<&'static str> {
-    if remembered_rules(&s.config_dir) {
-        return Some("remembered rules answering a run's prompts");
-    }
-    if std::path::Path::new(&*s.runs.kit.lock().unwrap_or_else(|e| e.into_inner())).exists() {
-        return Some("a run's loadout");
-    }
-    let _ = raw;
-    None
-}
-
-/// Whether `remembered.json` holds a rule.
-pub(crate) fn remembered_rules(config_dir: &str) -> bool {
-    let file = canopy_core::pathx::join(config_dir, "remembered.json");
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| {
-            v.get("rules")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty())
-                || v.as_array().is_some_and(|a| !a.is_empty())
-        })
-}
-
 fn part_refusal(what: &str) -> Response {
     refuse(501, format!("{what} is not in the Rust port yet"))
 }
@@ -722,10 +751,6 @@ async fn route_for(
         None => resolve_agent(&routing, &repo.path, role, None, Some(&scope)),
     };
     let _ = resolve_claude;
-    let seed = canopy_core::scan::is_seed_path(&s.root, &repo.path);
-    if !seed && route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
-        return Err(Box::new(part_refusal("canopy's tools for a run")));
-    }
     let harness = route
         .settings
         .get("harness")
@@ -904,6 +929,8 @@ pub async fn start_run(
                 pr,
                 priority: priority.unwrap_or_else(|| "low".into()),
                 reviewers,
+                parent: None,
+                work: None,
             },
         )
         .await
@@ -919,7 +946,8 @@ pub async fn start_run(
                 "a coordinator works on no branch; each of its tasks gets one",
             );
         }
-        return part_refusal("the coordinator");
+        let who = by_whom(&caller_of(&caller));
+        return crate::coordrunner::start_route(&s, repo, &note, b.get("client"), who).await;
     }
     // startRepoRun
     if let Some(host) = &repo.host {
@@ -972,81 +1000,51 @@ pub async fn start_run(
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    if loadout.as_deref().is_some_and(|l| l != none) {
-        if seed {
-            return refuse(400, "an incubator seed's run takes no loadout");
-        }
-        return part_refusal("a run's loadout");
+    let caller = caller_of(&caller);
+    let tools = b.get("canopyTools").and_then(Value::as_bool);
+    let started = crate::runstart::start_repo_run(
+        &s,
+        crate::runstart::RepoStart {
+            repo: &repo,
+            action,
+            note: &note,
+            raw: &raw,
+            on_branch,
+            pr,
+            priority: priority.as_deref().unwrap_or("interactive"),
+            device: device_name_of(&s, b.get("client")),
+            who: by_whom(&caller),
+            how: crate::runstart::How {
+                tools,
+                dev_task,
+                loadout,
+                name,
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    match started {
+        Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
     }
-    if let Some(what) = missing_part(&s, &raw)
-        && !(what == "a run's loadout" && loadout.as_deref() == Some(none))
-    {
-        return part_refusal(what);
-    }
-    if b.get("canopyTools") == Some(&Value::Bool(true)) {
-        if seed {
-            return refuse(400, "an incubator seed's run holds no canopy tools");
-        }
-        return part_refusal("canopy's tools for a run");
-    }
-    let routed = match route_for(&s, &repo, action, &raw, None).await {
-        Ok(r) => r,
+}
+
+/// `POST /api/runs/fork`: the fork of a finished run (`fork.rs`).
+async fn fork(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b = match object_body(&body) {
+        Ok(b) => b,
         Err(r) => return *r,
     };
-    let caller = caller_of(&caller);
     let by = device_name_of(&s, b.get("client"));
-    let harness = routed
-        .agent
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_string();
-    let priority = priority.unwrap_or_else(|| "interactive".into());
-    if let Err(e) = crate::branches::need_capacity(&s, &harness, &priority) {
-        return e.response();
-    }
-    let spec = action_spec(action).expect("a run action");
-    let extras = StartExtras {
-        who: Some(by_whom(&caller)),
-        name,
-        priority: (priority != "interactive").then_some(priority),
-        ..Default::default()
-    };
-    if on_branch {
-        if let Some(what) = crate::branches::branch_refusal(&raw, &repo, &note, dev_task) {
-            return part_refusal(what);
-        }
-        let work = crate::branches::WorkStart::of_note(&note);
-        return match crate::branches::start_branch_run(
-            &s,
-            &repo,
-            action,
-            &note,
-            routed.agent,
-            by,
-            pr,
-            spec,
-            extras,
-            work,
-            None,
-        )
-        .await
-        {
-            Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
-            Err(e) => e.response(),
-        };
-    }
-    let mut args = StartArgs::new(repo, action, spec, &note, routed.agent);
-    args.by = by;
-    args.extras = extras;
-    match s.runs.runner.start(args) {
-        Ok(run) => {
-            // the hooks hear the start's change before the answer, as the
-            // TypeScript calls them inside the start
-            s.branches.queue().drained().await;
-            created(serde_json::to_value(run).unwrap_or(Value::Null))
-        }
-        Err(e) => run_error(e, false),
+    let who = by_whom(&caller_of(&caller));
+    match crate::fork::start_fork_run(&s, &b, by, who).await {
+        Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
+        Err(e) => e.response(),
     }
 }
 
@@ -1063,8 +1061,7 @@ fn loadout_name(v: &str) -> bool {
 /// `POST /api/runs/answer`.
 async fn answer(
     State(s): State<Arc<AppState>>,
-    method: Method,
-    uri: Uri,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
     let b = match json_body(&body) {
@@ -1092,22 +1089,61 @@ async fn answer(
     if let Some(m) = runner.misfit(id, prompt, &answer) {
         return refuse(400, m);
     }
-    if matches!(answer, RunAnswer::Allow { remember: Some(_) }) {
-        return not_ported(method, uri).await;
-    }
+    // an allow that remembers keeps its rule first: one that would not
+    // cover this very prompt, or a scope the run does not have, is refused
+    // and nothing is answered
+    let remembers = if let RunAnswer::Allow { remember: Some(ask) } = &answer {
+        let (held, title) = match runner.remember_scope(id, prompt, &ask.rule) {
+            Ok(held) => held,
+            Err(why) => return refuse(409, why),
+        };
+        let Some(scope) = canopy_core::remember::scope_of(&ask.scope, &held) else {
+            return refuse(
+                400,
+                "only a workflow's step run can be remembered for its step or its workflow",
+            );
+        };
+        // an answer key the broker takes makes the rule good for terminal
+        // sessions too; trying one needs tailchan, which this port has not
+        let repo = matches!(scope, canopy_core::remember::RememberScope::Repo { .. });
+        if repo
+            && matches!(
+                crate::remembered::key_holds(s.gates.chan, &headers),
+                crate::remembered::KeyHolds::Unported
+            )
+        {
+            return part_refusal("an answer key on a remembered rule");
+        }
+        let extra = canopy_core::remember::RememberExtra {
+            by: device_name_of(&s, b.get("client")),
+            from: Some(title),
+            keyed: false,
+        };
+        if let Err(why) = s.runs.remembered.add(&ask.rule, scope, extra).await {
+            return refuse(500, why);
+        }
+        crate::remembered::broadcast(&s);
+        true
+    } else {
+        false
+    };
     // the questions as they were asked, before the answer settles them
     let asked = crate::keeper::asked_now(runner, id, prompt, &answer);
-    match runner.answer(id, prompt, answer) {
-        Ok(run) => {
-            // an answer inside an incubator stage is one of the sprout's inputs
-            if let Some((questions, answers)) = asked {
-                s.inc_keeper.inc.run_answered(id, &questions, &answers);
-            }
-            ok(serde_json::to_value(run).unwrap_or(Value::Null))
-        }
-        Err(AnswerError::NotWaiting) => refuse(409, canopy_core::driver::NOT_WAITING),
-        Err(AnswerError::Misfit(m)) => refuse(500, m),
+    let run = match runner.answer(id, prompt, answer) {
+        Ok(run) => run,
+        // settled by someone else while the rule above was being kept
+        Err(AnswerError::NotWaiting) => return refuse(409, canopy_core::driver::NOT_WAITING),
+        Err(AnswerError::Misfit(m)) => return refuse(500, m),
+    };
+    // the new rule may cover what other runs are waiting on
+    if remembers {
+        runner.recheck();
     }
+    // an answer inside an incubator stage is one of the sprout's inputs
+    if let Some((questions, answers)) = asked {
+        s.inc_keeper.inc.run_answered(id, &questions, &answers);
+    }
+    ok(serde_json::to_value(run).unwrap_or(Value::Null))
 }
 
 /// `POST /api/runs/stop`.
@@ -1276,9 +1312,6 @@ async fn side(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respon
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    if let Some(what) = missing_part(&s, &raw) {
-        return part_refusal(what);
-    }
     let pick = LaunchPick::Harness(parent.harness.clone());
     let routed = match route_for(&s, &repo, "chat", &raw, Some(&pick)).await {
         Ok(r) => r,
@@ -1361,9 +1394,6 @@ async fn child(
     let Some(repo) = repo else {
         return refuse(404, format!("{} is not in the tree", parent.repo_id));
     };
-    if parent.canopy_tools {
-        return part_refusal("canopy's tools for a run");
-    }
     // startRepoRun, on a branch at low priority, in the parent's name
     if let Some(host) = &repo.host {
         return refuse(
@@ -1396,49 +1426,30 @@ async fn child(
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
-    if let Some(what) = missing_part(&s, &raw) {
-        return part_refusal(what);
-    }
     let picked = action.as_str().unwrap_or("ask").to_string();
-    let routed = match route_for(&s, &repo, &picked, &raw, None).await {
-        Ok(r) => r,
-        Err(r) => return *r,
-    };
-    let harness = routed
-        .agent
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_string();
-    if let Err(e) = crate::branches::need_capacity(&s, &harness, "low") {
-        return e.response();
-    }
-    if let Some(what) = crate::branches::branch_refusal(&raw, &repo, note, false) {
-        return part_refusal(what);
-    }
-    let spec = action_spec(&picked).expect("a child's action");
-    let extras = StartExtras {
-        priority: Some("low".into()),
-        parent: Some(parent_id.clone()),
-        child: true,
-        ..Default::default()
-    };
-    let work = crate::branches::WorkStart::of_note(note);
-    match crate::branches::start_branch_run(
+    // a child holds canopy's tools when its parent does, with a token of its own
+    let started = crate::runstart::start_repo_run(
         &s,
-        &repo,
-        &picked,
-        note,
-        routed.agent,
-        Some("run".into()),
-        false,
-        spec,
-        extras,
-        work,
-        None,
+        crate::runstart::RepoStart {
+            repo: &repo,
+            action: &picked,
+            note,
+            raw: &raw,
+            on_branch: true,
+            pr: false,
+            priority: "low",
+            device: None,
+            who: by_whom(&caller),
+            how: crate::runstart::How {
+                tools: parent.canopy_tools.then_some(true),
+                parent: Some(parent_id.clone()),
+                by: Some("run".into()),
+                ..Default::default()
+            },
+        },
     )
-    .await
-    {
+    .await;
+    match started {
         Ok(run) => created(serde_json::to_value(run).unwrap_or(Value::Null)),
         Err(e) => e.response(),
     }
@@ -1456,8 +1467,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/name", post(name).fallback(not_ported))
         .route("/api/runs/model", post(model).fallback(not_ported))
         .route("/api/runs/side", post(side).fallback(not_ported))
+        .route("/api/runs/fork", post(fork).fallback(not_ported))
         .route("/api/runs/child", post(child).fallback(not_ported))
         .route("/api/repos/run", post(start_run).fallback(not_ported))
+        .merge(crate::remembered::routes())
 }
 
 #[cfg(test)]

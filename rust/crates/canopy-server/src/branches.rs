@@ -31,9 +31,17 @@
 //! and to the capacity hub at once, then to one task that hears them in
 //! order: the flows (unless the change came inside the flow engine's own
 //! start of a step's run, which it does not hear), the landing hub, the
-//! live collisions, the trigger engine, the work ledger and the repos'
-//! checks, as index.ts calls them. The landing hub's frames and a repo's
-//! fresh status reach the collisions through the same task. The runner
+//! live collisions, the trigger engine, the coordinator hub, the work
+//! ledger and the repos' checks, as index.ts calls them, and last what an
+//! ended coordinate run leaves behind (`coordrunner.rs`'s `run_ended`). The
+//! landing hub's frames and a repo's fresh status reach the collisions
+//! through the same task, and so does a flow's change reach the coordinator
+//! hub (`Change::Flow`, which the flow engine sends with its own lock
+//! held). The landing queue's, the PR watch's and the groups' changes the
+//! coordinator hub hears inside their broadcast, ahead of the work ledger
+//! as in index.ts (`CoordinatorHub::recheck_now`), and through this task
+//! (`Change::Recheck`) only when another thread is in the hub's turn. The
+//! runner
 //! calls its hooks under the run's own lock, and the flow engine starts and
 //! stops runs with its own held, so the hooks cannot run in place as the
 //! TypeScript's do; instead a start waits until that task has heard what
@@ -43,8 +51,8 @@
 //! TypeScript puts them. A run's rate-limit reading reaches the capacity
 //! hub (`on_heard`, for a run on the plan's own provider), and the
 //! governor's answer is the capacity hub's (`may`). The capacity hub's held
-//! starts, wake and "start anyway" cover the flows, the landing queue and
-//! the trigger engine (`wire_capacity`).
+//! starts, wake and "start anyway" cover the flows, the landing queue, the
+//! trigger engine and the coordinator's cards (`wire_capacity`).
 //!
 //! What a branch start needs that this port does not have answers 501
 //! before anything is written (`branch_refusal`): a dev task in the
@@ -55,8 +63,10 @@
 //! item (`ServerStarts::unported`, without the note's issue, which a
 //! trigger's start does not read). A branch that opens a PR once ready
 //! opens through the PR hub (`prs.rs`), leaving a notice on failure. A fix or
-//! follow-up on a branch that held canopy's tools or a loadout answers 501
-//! for those parts.
+//! follow-up on a branch that held canopy's tools gets a fresh token and
+//! `mcp.json` (`runstart::run_tools`), and a session that starts fresh reads
+//! the tools' brief again; one on a branch that ran with a loadout is fixed
+//! with it, rebuilt from the run's equip (`runstart::with_loadout`).
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -225,6 +235,10 @@ pub enum Change {
     Run(Value, bool),
     Landing(Value),
     Repo(Box<Repo>),
+    /// a flow as it is now, for the coordinator hub's cards
+    Flow(Value),
+    /// the PR watch or a group changed what a card's state reads
+    Recheck,
 }
 
 /// What a branch start reads of the stall watchdog (the stall hub answers
@@ -344,6 +358,7 @@ async fn hear_one(me: &Me, c: Change) {
             s.branches.collisions.on_run(&run).await;
             s.prs.on_run(&run);
             s.triggers.on_run(&run);
+            s.coordinator.hub.on_run(&run);
             s.branches.work.on_run(&run);
             if let Some(h) = s.health.get() {
                 h.repos.on_run(
@@ -352,9 +367,12 @@ async fn hear_one(me: &Me, c: Change) {
                     str_at(&run, "status").unwrap_or(""),
                 );
             }
+            s.coordinator.run_ended(&run).await;
         }
         Change::Landing(info) => s.branches.collisions.on_landing(&info).await,
         Change::Repo(repo) => s.branches.collisions.on_repo(&repo),
+        Change::Flow(flow) => s.coordinator.hub.on_flow(&flow),
+        Change::Recheck => s.coordinator.hub.recheck(),
     }
 }
 
@@ -865,6 +883,11 @@ pub struct GroupStartArgs {
     pub pr: bool,
     pub priority: String,
     pub reviewers: Option<u8>,
+    /// a coordinator's card names itself as each member's parent, and the
+    /// work item every member's is minted from (`GroupStart`), which also
+    /// keeps the note as written: no GitHub issue is read for it
+    pub parent: Option<String>,
+    pub work: Option<WorkStart>,
 }
 
 pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, StartError> {
@@ -880,6 +903,8 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         pr,
         priority,
         reviewers,
+        parent,
+        work: card_work,
     } = args;
     with_branch_start(s, &repo.id, async {
         if action == "compare" || action == "coordinate" {
@@ -927,12 +952,8 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                 "a group record serde cannot hold".into(),
             ));
         }
-        if crate::runs::remembered_rules(&s.config_dir) {
-            return Err(StartError::NotPorted(
-                "remembered rules answering a run's prompts".into(),
-            ));
-        }
-        if let Some(what) = branch_refusal(&raw, &repo, &note, false) {
+        let issue_note = if card_work.is_some() { "" } else { note.as_str() };
+        if let Some(what) = branch_refusal(&raw, &repo, issue_note, false) {
             return Err(StartError::NotPorted(what.into()));
         }
         let routing = Routing::from_config(&raw);
@@ -956,9 +977,6 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             }
             let pick = profile.as_deref().map(|p| LaunchPick::Profile(p.to_string()));
             let route = resolve_agent(&routing, &repo.path, "job", pick.as_ref(), Some(&scope));
-            if route.settings.get("canopyTools").and_then(Value::as_bool) == Some(true) {
-                return Err(StartError::NotPorted("canopy's tools for a run".into()));
-            }
             let harness = route
                 .settings
                 .get("harness")
@@ -1008,7 +1026,9 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         let res: Result<Value, StartError> = async {
             let mut cuts: Vec<BranchStart> = Vec::with_capacity(times);
             for _ in 0..times {
-                let work = WorkStart::of_note(&note);
+                let work = card_work
+                    .clone()
+                    .unwrap_or_else(|| WorkStart::of_note(&note));
                 let item = s
                     .branches
                     .work
@@ -1038,6 +1058,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                     group: Some(group_id.clone()),
                     priority: Some(priority.clone()),
                     who: who.clone(),
+                    parent: parent.clone(),
                     ..Default::default()
                 };
                 let run = s
@@ -1102,7 +1123,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
 /// A runner's refusal as a start's. With `branch`, the runner's own
 /// statuses (409 for full slots or a child refused, 503 away); plain ones
 /// are 400 there.
-fn from_run_error(e: RunError, _branch: bool) -> StartError {
+pub(crate) fn from_run_error(e: RunError, _branch: bool) -> StartError {
     match e {
         RunError::StageAway(m) => StartError::Http(503, m),
         RunError::CapacityHeld { message, until } => StartError::CapacityHeld { message, until },
@@ -1147,24 +1168,38 @@ pub async fn start_branch_fix(
     let raw = (s.config)()
         .map(|c| c.raw)
         .map_err(|e| StartError::Http(500, e))?;
-    if truthy_at(rec, "equip") {
-        return Err(StartError::NotPorted("a run's loadout".into()));
-    }
-    if crate::runs::remembered_rules(&s.config_dir) {
-        return Err(StartError::NotPorted(
-            "remembered rules answering a run's prompts".into(),
-        ));
-    }
+    // a run that started with a loadout is fixed with it, rebuilt from its
+    // equip, and runs the loadout's harness, which may not be the route's:
+    // the harness and the governor are asked of that one
+    let fix_loadout = match rec.get("equip").filter(|e| canopy_core::js::truthy(Some(e))) {
+        None => None,
+        Some(e) => match serde_json::from_value::<canopy_core::runtypes::RunEquip>(e.clone()) {
+            Ok(equip) => Some(canopy_core::loadout::loadout_of_equip(
+                &equip,
+                &field(rec, "harness"),
+            )),
+            Err(_) => return Err(StartError::NotPorted("a run's loadout".into())),
+        },
+    };
     let profile = s
         .groups
         .member_profile(rec)
         .filter(|p| crate::flows::has_profile(&raw, p));
-    let agent = job_agent(s, &repo, &raw, profile.as_deref())?;
-    let harness = agent
-        .get("harness")
-        .and_then(Value::as_str)
-        .unwrap_or("claude")
-        .to_string();
+    let agent = job_agent(
+        s,
+        &repo,
+        &raw,
+        profile.as_deref(),
+        fix_loadout.as_ref().map(|l| l.harness.as_str()),
+    )?;
+    let harness = match &fix_loadout {
+        Some(l) => l.harness.clone(),
+        None => agent
+            .get("harness")
+            .and_then(Value::as_str)
+            .unwrap_or("claude")
+            .to_string(),
+    };
     let priority = how.priority.clone().unwrap_or_else(|| {
         if truthy_at(rec, "group") {
             "low"
@@ -1174,9 +1209,6 @@ pub async fn start_branch_fix(
         .to_string()
     });
     need_capacity(s, &harness, &priority)?;
-    if truthy_at(rec, "canopyTools") {
-        return Err(StartError::NotPorted("canopy's tools for a run".into()));
-    }
     let work = str_at(rec, "work")
         .filter(|w| !w.is_empty())
         .map(String::from);
@@ -1226,6 +1258,13 @@ pub async fn start_branch_fix(
         reason.to_string()
     };
     let spec = action_spec("ask").expect("ask is an action");
+    // a resumed session read the brief when it began; a fresh one needs it again
+    let holds_tools = rec.get("canopyTools").and_then(Value::as_bool) == Some(true)
+        && crate::runstart::tools_refusal(s, &repo).is_none();
+    let mut ask_spec = spec.clone();
+    if holds_tools && resume.is_none() {
+        ask_spec.brief = Some(crate::runtools::tools_brief(&s.config_dir));
+    }
     let message = if resume.is_some() {
         if fence.is_empty() {
             resumed
@@ -1235,7 +1274,7 @@ pub async fn start_branch_fix(
     } else {
         branch_prompt_with_notes(
             &repo,
-            &spec,
+            &ask_spec,
             &format!("{}\n\n{reason}", field(rec, "note")),
             &b,
             &notes,
@@ -1259,9 +1298,31 @@ pub async fn start_branch_fix(
         parent,
         depth,
         add_dirs: (!add_dirs.is_empty()).then_some(add_dirs),
-        who: who_now(),
         ..Default::default()
     };
+    // a run that held tools gets a fresh token and mcp.json
+    let (agent, tools) = match &fix_loadout {
+        Some(l) => {
+            crate::runstart::with_loadout(
+                s,
+                &repo,
+                &l.name,
+                Some(l),
+                &agent,
+                extras,
+                holds_tools,
+                None,
+            )
+            .await?
+        }
+        None if holds_tools => (
+            agent,
+            crate::runstart::run_tools(s, &repo, extras, &serde_json::Map::new())?,
+        ),
+        None => (agent, crate::runstart::Equipped::plain(extras)),
+    };
+    let (mut extras, held) = tools.take();
+    extras.who = who_now();
     let mut args = StartArgs::new(repo, "ask", spec, note, agent);
     args.branch = Some(BranchStart {
         branch: Some(b),
@@ -1270,25 +1331,32 @@ pub async fn start_branch_fix(
         ..Default::default()
     });
     args.extras = extras;
-    let run = s.runs.runner.start(args).map_err(|e| match e {
-        RunError::StageAway(m) => StartError::Http(503, m),
-        RunError::CapacityHeld { message, until } => StartError::CapacityHeld { message, until },
-        // full branch slots clear on their own: a 409 to a route, a wait to
-        // a trigger
-        RunError::BranchCap(m) => StartError::SlotsFull(m),
-        other => StartError::Http(400, other.message()),
+    let run = s.runs.runner.start(args).map_err(|e| {
+        held.release(s);
+        match e {
+            RunError::StageAway(m) => StartError::Http(503, m),
+            RunError::CapacityHeld { message, until } => {
+                StartError::CapacityHeld { message, until }
+            }
+            // full branch slots clear on their own: a 409 to a route, a wait to
+            // a trigger
+            RunError::BranchCap(m) => StartError::SlotsFull(m),
+            other => StartError::Http(400, other.message()),
+        }
     })?;
     s.branches.changes.drained().await;
     Ok(run)
 }
 
 /// The job route's agent for a fix (`agentFor(cfg, path, "job", ..., ask)`),
-/// with `needHarness`'s refusal.
+/// with `needHarness`'s refusal, asked of `runs` when the fix runs another
+/// harness than the route's (a loadout's).
 fn job_agent(
     s: &AppState,
     repo: &Repo,
     raw: &Value,
     profile: Option<&str>,
+    runs: Option<&str>,
 ) -> Result<Value, StartError> {
     let routing = Routing::from_config(raw);
     let scope = AgentScope {
@@ -1303,6 +1371,7 @@ fn job_agent(
         .and_then(Value::as_str)
         .unwrap_or("claude")
         .to_string();
+    let harness = runs.map_or(harness, String::from);
     if let Some(why) = crate::flows::harness_refusal(s, raw, &harness, &repo.path) {
         return Err(StartError::Http(400, why));
     }
@@ -1412,12 +1481,12 @@ fn work_facts(s: &AppState, item: &Value) -> WorkFacts {
 }
 
 /// `heldStarts()`: the starts the pumps hold for capacity, oldest first:
-/// the trigger engine's events, the flows' parked steps, the PR watch's
-/// fixes and the landing queue's fixes. The coordinator's cards are not in
-/// the port.
+/// the trigger engine's events, the flows' parked steps, the coordinator's
+/// cards, the PR watch's fixes and the landing queue's fixes.
 pub fn held_starts(s: &AppState) -> Vec<Value> {
     let mut all = s.triggers.held_starts();
     all.extend(s.flows.flows.held_starts());
+    all.extend(s.coordinator.hub.held_starts());
     all.extend(s.prs.held_starts());
     all.extend(s.landing.held_starts());
     let since = |v: &Value| v.get("since").and_then(Value::as_f64).unwrap_or(0.0);
@@ -1436,6 +1505,7 @@ pub fn wake_for_capacity(s: &AppState) {
     };
     s.flows.flows.resume_capacity_parks(go);
     s.triggers.wake(&|| go("claude", "low"));
+    s.coordinator.hub.wake(&|| go("claude", "normal"));
     s.prs.wake();
     s.landing.wake(&|| go("claude", "normal"));
 }
@@ -1476,6 +1546,15 @@ pub fn wire_capacity(s: &Arc<AppState>, deps: &mut crate::capacity::CapacityDeps
                         .resume(key, canopy_core::flow::FlowChoice::Continue)
                         .map(|_| ())
                 }
+                "card" => {
+                    let mut parts = key.split(':');
+                    let (coord, card) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    s.coordinator
+                        .hub
+                        .release(coord, card)
+                        .await
+                        .map_err(|e| e.message)
+                }
                 "pr" => s.prs.release(key).await,
                 "fix" => s
                     .landing
@@ -1496,6 +1575,10 @@ pub fn landing_heard(s: &AppState, info: &Value) {
     let notices = canopy_core::js::list_at(info, "notices").to_vec();
     let entries = canopy_core::js::list_at(info, "entries").to_vec();
     s.triggers.on_landing(&notices, &entries);
+    // the coordinator hub ahead of the work ledger, as index.ts tells them
+    if !s.coordinator.hub.recheck_now() {
+        s.branches.changed(Change::Recheck);
+    }
     s.branches.work.recheck();
     s.branches.changed(Change::Landing(info.clone()));
     if let Some(c) = s.capacity.get() {

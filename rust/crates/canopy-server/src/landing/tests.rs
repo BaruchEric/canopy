@@ -3446,10 +3446,6 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
     assert_eq!(not_kept_why(&c), None);
     for (rel, text) in [
         ("flows/owner.lock", "{}"),
-        (
-            "flows/f.json",
-            r#"{"flow":{"id":"abcdef01","branch":{"origin":"x1"},"equip":{}}}"#,
-        ),
         ("flows/g.json", "{"),
         ("push/subscriptions.json", r#"[{"endpoint":"x"}]"#),
         ("landing/notices.json", "["),
@@ -3483,6 +3479,11 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
     put(
         "flows/b.json",
         r#"{"flow":{"id":"abcdef03","repoId":"app","branch":{"origin":"x2"}}}"#,
+    );
+    // a flow with a loadout on a branch comes back here as any other does
+    put(
+        "flows/f.json",
+        r#"{"flow":{"id":"abcdef01","branch":{"origin":"x1"},"equip":{}}}"#,
     );
     put("push/subscriptions.json", "[]");
     put(

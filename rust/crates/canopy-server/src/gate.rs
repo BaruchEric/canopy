@@ -33,6 +33,14 @@ pub struct Gatekeeper {
     pub people: Option<Arc<People>>,
 }
 
+/// A request that came in on the coordinator's own listener
+/// (`coordrunner.rs`), set by a layer outside this check: the hosts its
+/// origin check lets through beside the page's. There the lane takes only
+/// a coordinator's token and its routes, and no preflight or CORS header
+/// is answered, as the Bun server's second listener calls `route` alone.
+#[derive(Debug, Clone)]
+pub struct OnLane(pub Vec<String>);
+
 /// The caller the gate found and the mode it checked in, handed to the
 /// routes behind it.
 #[derive(Debug, Clone)]
@@ -116,18 +124,20 @@ pub async fn check(
     next: Next,
 ) -> Response {
     let api = req.uri().path().starts_with("/api/");
+    let lane = req.extensions().get::<OnLane>().cloned();
+    let on_lane = lane.is_some();
     let origin = req
         .headers()
         .get("origin")
         .and_then(|o| o.to_str().ok())
         .map(String::from);
-    let cors = if api {
+    let cors = if api && !on_lane {
         cors_headers(origin.as_deref(), &keeper.policy.origins)
     } else {
         None
     };
     // a preflight runs nothing, and only a listed origin gets one
-    if req.method() == Method::OPTIONS {
+    if req.method() == Method::OPTIONS && !on_lane {
         if !api {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
@@ -162,7 +172,7 @@ pub async fn check(
         && loopback_bypass(&Bypass {
             wanted: keeper.loopback_wanted,
             beyond_loopback: keeper.beyond_loopback,
-            on_lane: false,
+            on_lane,
             upgrade: areq.header("upgrade").is_some(),
             sec_fetch_site: areq.header("sec-fetch-site").as_deref(),
             addr: &addr,
@@ -171,7 +181,7 @@ pub async fn check(
     {
         caller = Some(book.local_caller());
     }
-    if let Some(r) = keeper.gate.lane(&areq, caller.as_ref(), &addr, false) {
+    if let Some(r) = keeper.gate.lane(&areq, caller.as_ref(), &addr, on_lane) {
         return reply(r);
     }
     if let Some(r) = keeper.gate.gate(&areq, caller.as_ref()) {
@@ -206,7 +216,17 @@ pub async fn check(
     } else {
         req
     };
-    if api && !library_origin_allowed(&return_leg(&areq), &keeper.policy) {
+    let allowed = match lane {
+        Some(OnLane(hosts)) => library_origin_allowed(
+            &return_leg(&areq),
+            &OriginPolicy {
+                hosts,
+                ..keeper.policy.clone()
+            },
+        ),
+        None => library_origin_allowed(&return_leg(&areq), &keeper.policy),
+    };
+    if api && !allowed {
         return foreign();
     }
     // an invite is spent by writing people.json, which this port does not do

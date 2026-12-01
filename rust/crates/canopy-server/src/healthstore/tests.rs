@@ -257,7 +257,14 @@ async fn changes_before_a_stop_are_there_after_a_start() {
             detail: None,
         },
     );
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    // The TypeScript test sleeps 30 ms for the write; on a busy machine it
+    // has taken longer, so wait until the file holds the second event.
+    for _ in 0..2000 {
+        if std::fs::read_to_string(&file).is_ok_and(|t| t.contains("refused")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     first.stop();
     let second = hub(Some(Arc::new(store(&file))));
     second.add(def("canopy:a"));

@@ -130,11 +130,14 @@ fn branch_flow_records(config_dir: &str) -> bool {
 }
 
 /// Whether `flows/` keeps a record of a flow on a branch that this server
-/// leaves on disk and the Bun server takes back (a coordinator card's flow,
-/// one with a loadout: flows.rs's `keep`), whose branch the Bun server's
-/// landing queue would be handed.
+/// leaves on disk and the Bun server takes back (a coordinator card's flow:
+/// flows.rs's `card_flow`), whose branch the Bun server's landing queue
+/// would be handed. This is asked before the flows come back, when no
+/// coordinator is live, so only a record that will not read counts.
 pub(crate) fn left_branch_flows(config_dir: &str) -> bool {
-    branch_flows_where(config_dir, |f| f.get("equip").is_some())
+    branch_flows_where(config_dir, |f| {
+        crate::flows::card_flow(&[], f.get("id").and_then(Value::as_str).unwrap_or(""))
+    })
 }
 
 /// Nothing the keeper takes back at its start would move the work ledger:

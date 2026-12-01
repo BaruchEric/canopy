@@ -521,13 +521,15 @@ pub struct RunEquip {
     pub effort: String,
     pub skills: Vec<String>,
     pub mcp: Vec<String>,
+    pub off: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins_off: Option<Vec<String>>,
+    // the keys in the order `planLoadoutStart` and the start write them, so
+    // a record that copies a run's equip reads byte for byte as Bun's
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Value>,
-    pub off: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugins_off: Option<Vec<String>>,
 }
 
 /// `RunNameBy`.

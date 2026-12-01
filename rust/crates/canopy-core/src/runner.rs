@@ -36,7 +36,8 @@
 //! Stage processes run through the configured runner. Their checkout stays
 //! busy until the process exits and the stage runner reports it quiet.
 //! Coordinator processes use a separate client when supplied. Server-side
-//! coordinator wiring and the scope check for remembered rules are pending.
+//! coordinator wiring is pending. `remember_scope` is the scope check a
+//! remembered rule goes through before the server keeps it.
 
 use crate::actions::{
     ActionMode, ActionSpec, branch_prompt, build_prompt, busy_with, checkout_full, sharing_note,
@@ -295,6 +296,11 @@ pub struct RunnerOptions {
     pub coord_exec: Option<CoordExecFn>,
     /// why a coordinate run cannot start when `coord_exec` gives None
     pub coord_away: Option<AwayReasonFn>,
+    /// resolves once the hooks have heard every change sent so far. An
+    /// ended run's log is settled after it: runner.ts's `onChange` runs its
+    /// hooks inside the change, so what they write on the run at its end (a
+    /// coordinator's cards dropped) is in the run.json the log keeps.
+    pub heard: Option<crate::driver::DrainFn>,
     /// how long a stage run's end waits for the runner to call its seed quiet
     pub quiet_wait_ms: Option<u64>,
     /// the remembered rules' say over one run's permissions
@@ -1361,6 +1367,29 @@ impl Runner {
         Ok(run)
     }
 
+    /// A coordinator's cards set on its run, as the TypeScript hub sets
+    /// `coord.tasks` (and `coord.nextCard`, when given) on the runner's own
+    /// object: the run as it is now, and no hook, since the hub sends the
+    /// frame itself. None for a run the runner no longer holds.
+    pub fn set_cards(&self, id: &str, tasks: Vec<Value>, next_card: Option<i64>) -> Option<Run> {
+        let live = self.live(id)?;
+        let mut st = live.ctx.lock();
+        st.run.tasks = Some(tasks);
+        if next_card.is_some() {
+            st.run.next_card = next_card;
+        }
+        Some(st.run.clone())
+    }
+
+    /// A coordinator's hold set or lifted on its run (`coord.held`), the
+    /// same way.
+    pub fn set_held(&self, id: &str, held: bool) -> Option<Run> {
+        let live = self.live(id)?;
+        let mut st = live.ctx.lock();
+        st.run.held = held;
+        Some(st.run.clone())
+    }
+
     /// `side`: a side question beside a live run, a chat forked from its
     /// session in the folder it works in.
     pub fn side(
@@ -1636,6 +1665,46 @@ impl Runner {
         for live in self.lives() {
             live.ctx.recheck();
         }
+    }
+
+    /// `rememberScope`: what a remember on a waiting permission needs, the
+    /// run's scope and the prompt's title, after checking that `rule` is one
+    /// the page offered for that very prompt (`remember_offer`) and covers
+    /// it. A stage's run, a prompt id that is no longer the one waiting, and
+    /// any other rule are refused, in the words the route answers with.
+    pub fn remember_scope(
+        &self,
+        id: &str,
+        prompt_id: &str,
+        rule: &str,
+    ) -> Result<(crate::remember::RunScope, String), String> {
+        let Some(live) = self.live(id) else {
+            return Err(format!("unknown run: {id}"));
+        };
+        if live.stage {
+            return Err("an incubator stage's run keeps no rule".into());
+        }
+        let Some((prompt, facts)) = live.ctx.waiting_permission(prompt_id) else {
+            return Err("that permission is no longer waiting".into());
+        };
+        let offered = crate::offer::remember_offer(&prompt, Some(&live.repo.path))
+            .is_some_and(|o| o.rules.iter().any(|r| r == rule));
+        if !offered {
+            return Err(format!("canopy does not offer {rule} for this request"));
+        }
+        if !crate::remember::rule_covers(rule, &prompt, &facts, &live.repo.path) {
+            return Err(format!(
+                "{rule} does not cover this request, so remembering it would not stop it asking"
+            ));
+        }
+        let run = live.ctx.run();
+        Ok((
+            crate::remember::RunScope {
+                path: live.repo.path.clone(),
+                flow_step: run.flow_step,
+            },
+            prompt.title,
+        ))
     }
 
     /// `asked`.
@@ -2078,6 +2147,9 @@ impl Runner {
         }
         self.settle(live).await;
         if let Some(log) = live.log.clone() {
+            if let Some(heard) = &self.me.opts.heard {
+                heard().await;
+            }
             let run = live.ctx.run();
             let _ = tokio::task::spawn_blocking(move || log.settle(&run)).await;
         }

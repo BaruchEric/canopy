@@ -66,6 +66,21 @@ fn tree_records(root: &str, repos: &[Repo]) -> Vec<(String, Vec<(String, String)
     out
 }
 
+/// `BranchTrees.checkoutOf`: the checkout a kept tree's folder was made
+/// from, or None for a folder that is no kept tree: kit.json's repo defaults
+/// key on the checkout's path (FR-069).
+pub fn checkout_of(config_dir: &str, repos: &[Repo], dir: &str) -> Option<String> {
+    let root = join(config_dir, "trees");
+    tree_records(&root, repos)
+        .into_iter()
+        .find(|(path, trees)| {
+            trees
+                .iter()
+                .any(|(slug, _)| join(&join(&root, &repo_key(path)), slug) == dir)
+        })
+        .map(|(path, _)| path)
+}
+
 /// The trees source's cards dressed from the records: a tree the records
 /// know is named `<repo> ⑂ <branch>` and filed under its checkout's group
 /// (`dressTreeCards`).
