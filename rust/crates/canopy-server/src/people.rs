@@ -438,12 +438,6 @@ impl People {
         .unwrap_or_else(|_| Some(vec![]))
     }
 
-    /// Group and landing records span the backend. Only an active person
-    /// whose teams allow the whole backend may see them.
-    pub async fn can_read_groups(self: &Arc<Self>, user: Option<&str>) -> bool {
-        self.caller_folders(user).await.is_none()
-    }
-
     pub fn file(&self) -> PeopleFile {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.path();

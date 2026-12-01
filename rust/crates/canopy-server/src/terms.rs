@@ -297,6 +297,30 @@ impl Terms {
         lock(&self.live).len()
     }
 
+    /// The repo named by a shell or task id for the folder scope lane.  Live
+    /// task sessions are in this same map after tmux reconciliation; a kept
+    /// shell is read from the lost-shell view, which applies the same expiry
+    /// and live-id rules as the TypeScript server's `state.kept`.
+    pub(crate) async fn repo_for(&self, config_dir: &str, id: &str) -> Option<String> {
+        self.ensure_loaded().await;
+        if let Some(repo) = lock(&self.live)
+            .get(id)
+            .map(|live| live.info.repo_id.clone())
+            .filter(|repo| !repo.is_empty())
+        {
+            return Some(repo);
+        }
+        self.lost(config_dir)
+            .into_iter()
+            .find(|kept| kept.id == id)
+            .and_then(|kept| {
+                kept.json
+                    .get("repoId")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+    }
+
     #[cfg(test)]
     fn set_tz(&self, tz: Option<&str>) {
         *lock(&self.tz) = tz.map(String::from);
@@ -1012,14 +1036,30 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, base: Vec<String>, ctx: Socket, s
     let (mut sink, stream) = socket.split();
     t.ensure_loaded().await;
     let id = ctx.id.clone();
-    let (held, task) = {
+    let (held, task, existing_repo) = {
         let live = lock(&t.live);
-        let l = live.get(&id);
+        let term = live.get(&id);
         (
-            l.map(|l| l.ending.clone()),
-            l.is_some_and(|l| l.info.task.is_some()),
+            term.map(|term| term.ending.clone()),
+            term.is_some_and(|term| term.info.task.is_some()),
+            term.map(|term| term.info.repo_id.clone()),
         )
     };
+    // A socket may finish upgrading after another client creates this session.
+    // Check the actual session before sending scrollback or attaching the pty.
+    if let Some(folders) = s.people.caller_folders(Some(&ctx.user)).await {
+        let repo_id = existing_repo.as_deref().unwrap_or(&ctx.repo_id);
+        let allowed = s
+            .result
+            .read()
+            .await
+            .repos
+            .iter()
+            .any(|repo| repo.id == repo_id && crate::people::in_folders(&folders, &repo.path));
+        if !allowed {
+            return close(&mut sink, 1008, crate::people::SCOPE_OUTSIDE).await;
+        }
+    }
     // a task's session belongs to its hub: only an attach-only socket joins it
     if !ctx.attach && task {
         return close(&mut sink, TERM_GONE, "that is a task, not a shell").await;
@@ -1416,12 +1456,13 @@ mod tests {
                     book,
                     api_url: Some(format!("http://127.0.0.1:{}", addr.port())),
                 }));
+                state.shells.set(terms.clone()).ok().unwrap();
                 let app = Router::new()
                     .merge(routes_with(terms.clone()))
                     .route("/api/{*rest}", any(crate::gated::fallback))
-                    .with_state(state)
+                    .with_state(state.clone())
                     .layer(axum::middleware::from_fn_with_state(
-                        keeper,
+                        (keeper, state),
                         crate::gate::check,
                     ));
                 tx.send((addr.to_string(), terms)).unwrap();

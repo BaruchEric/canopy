@@ -1,7 +1,7 @@
 //! The check every request passes before a handler, in the order the Bun
 //! server's `fetch` and `route` run it (src/server/index.ts): the preflight,
-//! who is calling, the lane, the rights gate, the origin gate, then the
-//! auth routes. People's folder scopes and the Library are not ported yet.
+//! who is calling, the lane, the rights gate, team folder scope, then
+//! the origin check and the route.
 
 use axum::Json;
 use axum::body::Body;
@@ -39,6 +39,16 @@ pub struct Gatekeeper {
 pub struct GateCaller(pub Option<Caller>, pub canopy_auth::CallersMode);
 
 impl Gatekeeper {
+    pub fn with_roster(gate: CallerGate, people: Arc<People>) -> CallerGate {
+        gate.with_role_of(Arc::new(move |caller| {
+            // Tokens minted before the roster existed belong to the owner.
+            let Some(user) = caller.user.as_deref() else {
+                return Some(canopy_auth::people::Role::Owner);
+            };
+            people.file().person_of(Some(user)).map(|p| p.role)
+        }))
+    }
+
     /// The gate as the environment sets it, over the book at `book`.
     pub fn from_env(book: CallerBook, host: &str, people: Arc<People>) -> Gatekeeper {
         let open = open_bind_env() || !is_loopback(host);
@@ -52,7 +62,10 @@ impl Gatekeeper {
         };
         let log: canopy_auth::gate::LogHook = Arc::new(|line: &str| eprintln!("{line}"));
         Gatekeeper {
-            gate: CallerGate::new(Arc::new(book), callers_mode_env(), log),
+            gate: Self::with_roster(
+                CallerGate::new(Arc::new(book), callers_mode_env(), log),
+                people.clone(),
+            ),
             policy,
             beyond_loopback: open,
             loopback_wanted: loopback_auth_wanted_env(),
@@ -97,7 +110,7 @@ fn auth_req(req: &Request) -> Option<Req> {
 }
 
 pub async fn check(
-    State(keeper): State<Arc<Gatekeeper>>,
+    State((keeper, state)): State<(Arc<Gatekeeper>, Arc<crate::app::AppState>)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
     next: Next,
@@ -136,6 +149,12 @@ pub async fn check(
             json!({ "error": "a request canopy cannot read" }),
         ));
     };
+    if areq.path() != req.uri().path() {
+        return reply(Reply::json(
+            400,
+            json!({"error": "request path must be normalized"}),
+        ));
+    }
     let addr = peer.ip().to_string();
     let book = &keeper.gate.book;
     let mut caller = caller_of(book, &areq);
@@ -159,19 +178,34 @@ pub async fn check(
         return reply(r);
     }
     let path = areq.path().to_string();
-    let group_route =
-        path == "/api/groups" || path.starts_with("/api/groups/") || path == "/api/landing";
-    if group_route
-        && let Some(people) = &keeper.people
-        && !people
-            .can_read_groups(caller.as_ref().and_then(|c| c.user.as_deref()))
-            .await
+    let method = if req.method() == Method::HEAD {
+        "GET"
+    } else {
+        req.method().as_str()
+    };
+    let mut filter = None;
+    let req = if let Some(ref caller) = caller
+        && canopy_auth::needs(method, &path) != canopy_auth::Need::Open
+        && let Some(view) = crate::scope::view(&state, caller).await
     {
-        return reply(Reply::json(
-            403,
-            json!({"error": crate::people::SCOPE_CLOSED}),
-        ));
-    }
+        let rule = canopy_core::scope::scope_rule(method, &path);
+        let filtered = rule == Some(canopy_core::scope::ScopeRule::Filter);
+        let mut req = match crate::scope::authorize(&state, &view, caller, req, rule).await {
+            Ok(req) => req,
+            Err(why) => return crate::scope::refuse(why),
+        };
+        if filtered {
+            // Axum would discard the GET body for HEAD before we can filter it.
+            // Hyper suppresses transmission of the final body on a HEAD request.
+            if req.method() == Method::HEAD && path != "/api/events" {
+                *req.method_mut() = Method::GET;
+            }
+            filter = Some(view);
+        }
+        req
+    } else {
+        req
+    };
     if api && !library_origin_allowed(&return_leg(&areq), &keeper.policy) {
         return foreign();
     }
@@ -186,7 +220,7 @@ pub async fn check(
     req.extensions_mut()
         .insert(GateCaller(caller.clone(), keeper.gate.mode));
     let who = crate::actor::Actor::from_caller(caller.as_ref());
-    let mut res = crate::actor::as_actor(who, async move {
+    let mut res = crate::actor::as_actor(who, async {
         if path == "/api/auth" || path.starts_with("/api/auth/") {
             let (parts, body) = req.into_parts();
             let Some(bytes) = crate::body::body_up_to(&parts.headers, body, AUTH_BODY_MAX).await
@@ -209,6 +243,9 @@ pub async fn check(
         }
     })
     .await;
+    if let Some(view) = filter {
+        res = crate::scope::cut(&path, &view, res).await;
+    }
     if let Some(cors) = cors {
         add_headers(&mut res, &cors);
     }

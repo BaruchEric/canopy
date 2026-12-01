@@ -48,6 +48,8 @@ mod repohealth;
 mod routes;
 mod runs;
 mod scenarios;
+mod scope;
+mod scope_refs;
 mod selfcheck;
 mod settings_reads;
 mod stages;

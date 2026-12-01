@@ -692,6 +692,8 @@ fn rebuild_includes_head_only_wires_and_ignores_a_symlink_index_target() {
     let dir = path(&root, "head-index");
     std::fs::create_dir_all(join(&dir, "head")).unwrap();
     write(&join(&dir, "head/wire.jsonl"), &start_line("head", "repo"));
+    assert_eq!(read_kept_head(&dir, "head").unwrap().repo, "repo");
+    assert!(!std::path::Path::new(&join(&dir, INDEX)).exists());
     let target = path(&root, "untouched-index");
     write(&target, "untouched");
     std::os::unix::fs::symlink(&target, join(&dir, INDEX)).unwrap();

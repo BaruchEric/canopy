@@ -1389,11 +1389,21 @@ fn head_only(folder: &str, id: &str) -> Option<Run> {
     Some(run)
 }
 
+/// Look up one terminal run using the same record and wire fallback as the
+/// index. A permissions check must not rewrite the entire index on each read.
+pub fn read_kept_head(dir: &str, id: &str) -> Option<KeptRunHead> {
+    let folder = safe_folder(dir, id)?;
+    if rejected(&folder) {
+        return None;
+    }
+    let run = read_kept_run(dir, id).or_else(|| head_only(&folder, id))?;
+    head_of(&run).ok()
+}
+
 fn rebuild(dir: &str, strict: bool) -> Res<Vec<KeptRunHead>> {
     let mut heads = vec![];
     for id in folders(dir) {
-        let run = read_kept_run(dir, &id).or_else(|| head_only(&join(dir, &id), &id));
-        if let Some(head) = run.and_then(|r| head_of(&r).ok()) {
+        if let Some(head) = read_kept_head(dir, &id) {
             heads.push(head);
         }
     }

@@ -2,10 +2,11 @@
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::Uri;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use canopy_core::scan::{DEFAULT_IGNORE, ScanOptions};
+use canopy_core::scope::ScopeView;
 use canopy_core::store::{CanopyConfig, load_config};
 use canopy_core::types::{LAUNCH_SOURCE, ScanResult, now_ms};
 use canopy_core::version::{canopy_dir, read_build};
@@ -16,7 +17,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{RwLock, broadcast};
-use tokio_stream::wrappers::BroadcastStream;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::gate::{self, GateCaller, Gatekeeper};
@@ -551,6 +551,18 @@ async fn tree(State(s): State<Arc<AppState>>) -> Json<ScanResult> {
     Json(t)
 }
 
+async fn rescan_route(state: State<Arc<AppState>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match state.rescan().await {
+        Ok(()) => tree(state).await.into_response(),
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": error})),
+        )
+            .into_response(),
+    }
+}
+
 async fn about_route(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(s.about.clone())
 }
@@ -598,6 +610,47 @@ struct Closer {
     key: Option<u64>,
 }
 
+/// The effective authorization of one open event stream. A caller with no
+/// team folders gets the whole backend; a caller whose identity disappears is
+/// closed on the next frame or heartbeat.
+enum StreamScope {
+    Whole,
+    Scoped(crate::scope::View),
+    Closed,
+}
+
+/// Read the caller and its current team folders for one stream operation.
+async fn stream_scope(
+    state: &AppState,
+    book: &canopy_auth::CallerBook,
+    caller_id: Option<&str>,
+) -> StreamScope {
+    let Some(id) = caller_id else {
+        return StreamScope::Whole;
+    };
+    let Some(caller) = book.by_id(id) else {
+        return StreamScope::Closed;
+    };
+    match crate::scope::view(state, &caller).await {
+        None => StreamScope::Whole,
+        Some(view) if view.folders().is_empty() => StreamScope::Closed,
+        Some(view) => StreamScope::Scoped(view),
+    }
+}
+
+/// Whether a stream can keep its existing UI cache. A scope transition from
+/// whole-backend to folder-scoped (or back), a team membership change, or a
+/// folder change all require a reconnect before another frame is sent.
+fn same_stream_scope(a: &StreamScope, b: &StreamScope) -> bool {
+    match (a, b) {
+        (StreamScope::Whole, StreamScope::Whole) => true,
+        (StreamScope::Scoped(a), StreamScope::Scoped(b)) => {
+            a.person() == b.person() && a.teams() == b.teams() && a.folders() == b.folders()
+        }
+        _ => false,
+    }
+}
+
 impl Drop for Closer {
     fn drop(&mut self) {
         if let Some(k) = self.key
@@ -609,8 +662,10 @@ impl Drop for Closer {
 }
 
 /// `: hello`, then every frame the server broadcasts, with a named `ping`
-/// whenever the stream has been quiet for 25 seconds. A stream whose query
-/// names its browser puts it on the devices list while it is open.
+/// every 25 seconds. Each frame and heartbeat rechecks the live caller and
+/// team folders; a changed or revoked identity ends the stream so the page
+/// reconnects with a clean cache. A stream whose query names its browser puts
+/// it on the devices list while it is open.
 async fn events(
     State(s): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -637,36 +692,65 @@ async fn events(
         state: s.clone(),
         key: opened,
     };
-    let named_caller = caller
+    // Keep every caller id, including the owner/local caller whose `user` is
+    // absent. The id is looked up again below for each frame: a stream hears
+    // data only while its caller remains in the live book, just as the Bun
+    // server's `streamScope` does after a revoke.
+    let stream_caller = caller
         .and_then(|Extension(GateCaller(c, _))| c)
-        .filter(|c| c.user.is_some())
         .map(|c| c.id);
-    let frames = BroadcastStream::new(rx).filter_map(move |f| {
-        let _held = &closer;
-        let people = s.people.clone();
-        let named = named_caller.as_ref().map(|id| book.by_id(id));
+    let baseline = Arc::new(stream_scope(&s, &book, stream_caller.as_deref()).await);
+    let heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let closer = Arc::new(closer);
+    let frames = stream::unfold((rx, heartbeat), move |(mut rx, mut heartbeat)| {
+        let state = s.clone();
+        let book = book.clone();
+        let caller_id = stream_caller.clone();
+        let baseline = baseline.clone();
+        let _closer = closer.clone();
         async move {
-            let data = f.ok()?;
-            if let Some(named) = named {
-                let caller = named?;
-                #[derive(serde::Deserialize)]
-                struct Frame {
-                    r#type: String,
-                }
-                if serde_json::from_str::<Frame>(&data).ok()?.r#type == "landing"
-                    && !people.can_read_groups(caller.user.as_deref()).await
-                {
-                    return None;
+            loop {
+                tokio::select! {
+                    received = rx.recv() => {
+                        let data = match received {
+                            Ok(data) => data,
+                            // A lagged stream skips old frames and rechecks the
+                            // current scope on the next one.
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => return None,
+                        };
+                        let current = stream_scope(&state, &book, caller_id.as_deref()).await;
+                        if !same_stream_scope(baseline.as_ref(), &current) {
+                            return None;
+                        }
+                        let event = match current {
+                            StreamScope::Whole => Event::default().data(data),
+                            StreamScope::Scoped(view) => {
+                                let Ok(event) = serde_json::from_str::<Value>(&data) else {
+                                    continue;
+                                };
+                                let Some(event) = canopy_core::scope::scope_event(&event, &view) else {
+                                    continue;
+                                };
+                                Event::default().data(event.to_string())
+                            }
+                            StreamScope::Closed => return None,
+                        };
+                        return Some((Ok(event), (rx, heartbeat)));
+                    }
+                    _ = heartbeat.tick() => {
+                        let current = stream_scope(&state, &book, caller_id.as_deref()).await;
+                        if !same_stream_scope(baseline.as_ref(), &current) {
+                            return None;
+                        }
+                        let event = Event::default().event("ping").data("");
+                        return Some((Ok(event), (rx, heartbeat)));
+                    }
                 }
             }
-            Some(Ok(Event::default().data(data)))
         }
     });
-    Sse::new(hello.chain(frames)).keep_alive(
-        KeepAlive::new()
-            .interval(PING_EVERY)
-            .event(Event::default().event("ping").data("")),
-    )
+    Sse::new(hello.chain(frames))
 }
 
 pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Router {
@@ -674,6 +758,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
     let page = ServeDir::new(web).fallback(ServeFile::new(format!("{web}/index.html")));
     Router::new()
         .route("/api/tree", get(tree))
+        .route("/api/rescan", axum::routing::post(rescan_route))
         .route("/api/about", get(about_route))
         .route("/api/sources", get(sources))
         .route("/api/events", get(events))
@@ -694,9 +779,12 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::capacity::routes())
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
-        .with_state(state)
+        .with_state(state.clone())
         .layer(Extension(keeper.gate.book.clone()))
-        .layer(axum::middleware::from_fn_with_state(keeper, gate::check))
+        .layer(axum::middleware::from_fn_with_state(
+            (keeper, state),
+            gate::check,
+        ))
 }
 
 #[cfg(test)]
@@ -790,7 +878,10 @@ mod tests {
         );
         let book = CallerBook::open(root.path().join("callers.json"));
         let keeper = Arc::new(Gatekeeper {
-            gate: CallerGate::new(Arc::new(book), mode, Arc::new(|_: &str| {})),
+            gate: Gatekeeper::with_roster(
+                CallerGate::new(Arc::new(book), mode, Arc::new(|_: &str| {})),
+                state.people.clone(),
+            ),
             policy: OriginPolicy {
                 origins: origins.iter().map(|o| o.to_string()).collect(),
                 ..Default::default()
@@ -1211,7 +1302,7 @@ mod tests {
         s.state.events.send(frame).unwrap();
         s.state
             .events
-            .send(json!({"type":"scan","at":123}).to_string())
+            .send(json!({"type":"repo","repo":{"path":"/shop"},"at":123}).to_string())
             .unwrap();
         let mut heard = Vec::new();
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -1229,6 +1320,248 @@ mod tests {
             heard.contains(r#""at":123"#) && !heard.contains("private group"),
             "{heard}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_scoped_stream_rechecks_folders_and_revocation_for_each_frame() {
+        let s = serve(CallersMode::Enforce, &[]).await;
+        let root = s._root.path();
+        let inside = root.join("a").to_string_lossy().into_owned();
+        let outside = root.join("elsewhere").to_string_lossy().into_owned();
+        let roster = |folder: &str| {
+            json!({
+                "teams":[{"id":"t-aaaaaaaa","name":"Shop","folders":[folder],"created":1}],
+                "people":[{"id":"p-bbbbbbbb","name":"Ali","role":"member","teams":["t-aaaaaaaa"],"created":1}]
+            })
+        };
+        std::fs::write(root.join("config/people.json"), roster(&inside).to_string()).unwrap();
+        let minted = s.keeper.gate.book.mint(
+            CallerKind::Page,
+            MintOpts {
+                user: Some("p-bbbbbbbb".into()),
+                ..MintOpts::label("scoped stream")
+            },
+        );
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut events = client
+            .get(format!("http://{}/api/events", s.addr))
+            .header("X-Canopy-Token", &minted.token)
+            .send()
+            .await
+            .unwrap();
+        assert!(events.status().is_success());
+        // Consume the hello comment before looking for data frames.
+        let _ = tokio::time::timeout(Duration::from_secs(1), events.chunk())
+            .await
+            .unwrap()
+            .unwrap();
+        let frame = |path: &str, marker: &str| {
+            json!({"type":"repo","repo":{"path":path},"marker":marker}).to_string()
+        };
+        s.state.events.send(frame(&inside, "inside")).unwrap();
+        s.state.events.send(frame(&outside, "outside")).unwrap();
+        let mut heard = String::new();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !heard.contains("inside") {
+                let Some(chunk) = events.chunk().await.unwrap() else {
+                    break;
+                };
+                heard.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            heard.contains("inside") && !heard.contains("outside"),
+            "{heard}"
+        );
+
+        // The folder view is rebuilt from people.json on the next frame, and
+        // the old transport ends instead of retaining a stale whole-board
+        // cache.
+        std::fs::write(
+            root.join("config/people.json"),
+            roster(&outside).to_string(),
+        )
+        .unwrap();
+        s.state.events.send(frame(&inside, "scope changed")).unwrap();
+        let eof = tokio::time::timeout(Duration::from_secs(2), async {
+            while events.chunk().await.unwrap().is_some() {}
+        })
+        .await;
+        assert!(eof.is_ok(), "scope-changed stream did not end: {eof:?}");
+
+        // A replacement stream opens against the new folder and receives its
+        // repo's frame, proving the reconnect sees the changed scope.
+        let mut replacement = client
+            .get(format!("http://{}/api/events", s.addr))
+            .header("X-Canopy-Token", &minted.token)
+            .send()
+            .await
+            .unwrap();
+        assert!(replacement.status().is_success());
+        let _ = tokio::time::timeout(Duration::from_secs(1), replacement.chunk())
+            .await
+            .unwrap()
+            .unwrap();
+        s.state.events.send(frame(&outside, "moved")).unwrap();
+        let mut moved = String::new();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !moved.contains("moved") {
+                let Some(chunk) = replacement.chunk().await.unwrap() else {
+                    break;
+                };
+                moved.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            moved.contains("moved") && !moved.contains("stale"),
+            "{moved}"
+        );
+
+        // A revoked token is looked up again and hears no subsequent data.
+        s.keeper.gate.book.revoke(&minted.caller.id).unwrap();
+        s.state.events.send(frame(&outside, "revoked")).unwrap();
+        let eof = tokio::time::timeout(Duration::from_secs(2), async {
+            while replacement.chunk().await.unwrap().is_some() {}
+        })
+        .await;
+        assert!(eof.is_ok(), "revoked stream did not end: {eof:?}");
+    }
+
+    #[tokio::test]
+    async fn folder_scope_applies_to_the_board_and_rescan_and_preserves_roles() {
+        let server = serve(CallersMode::Enforce, &[]).await;
+        let root = server._root.path();
+        for path in ["a/repo", "elsewhere/tool"] {
+            let repo = root.join(path);
+            std::fs::create_dir_all(&repo).unwrap();
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .arg(&repo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let roster = json!({
+            "teams":[{"id":"t-aaaaaaaa","name":"Shop","folders":[root.join("a")]}],
+            "people":[
+                {"id":"p-aaaaaaaa","name":"Member","role":"member","teams":["t-aaaaaaaa"]},
+                {"id":"p-bbbbbbbb","name":"Viewer","role":"viewer","teams":["t-aaaaaaaa"]},
+                {"id":"p-cccccccc","name":"Admin","role":"admin","teams":["t-aaaaaaaa"]},
+                {"id":"p-dddddddd","name":"Other","role":"member","teams":[]}
+            ]
+        });
+        std::fs::write(root.join("config/people.json"), roster.to_string()).unwrap();
+        server.state.rescan().await.unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (user, scoped) in [
+            ("p-aaaaaaaa", true),
+            ("p-bbbbbbbb", true),
+            ("p-cccccccc", false),
+            ("p-dddddddd", false),
+        ] {
+            let token = server
+                .keeper
+                .gate
+                .book
+                .mint(
+                    CallerKind::Page,
+                    MintOpts {
+                        user: Some(user.into()),
+                        ..MintOpts::label("scope test")
+                    },
+                )
+                .token;
+            let call = |method, path: &str| {
+                client
+                    .request(method, format!("http://{}{path}", server.addr))
+                    .header("X-Canopy-Token", &token)
+            };
+            for (method, path) in [
+                (reqwest::Method::GET, "/api/tree"),
+                (reqwest::Method::POST, "/api/rescan"),
+            ] {
+                let res = call(method.clone(), path).send().await.unwrap();
+                if user == "p-bbbbbbbb" && method == reqwest::Method::POST {
+                    assert_eq!(res.status(), 403);
+                    continue;
+                }
+                assert_eq!(res.status(), 200, "{path} for {user}");
+                let body: Value = serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+                let repos = body["repos"].as_array().unwrap();
+                assert!(repos.iter().any(|r| r["name"] == "repo"));
+                assert_eq!(repos.iter().any(|r| r["name"] == "tool"), !scoped);
+            }
+            if user == "p-aaaaaaaa" {
+                let result = server.state.result.read().await;
+                let team = result
+                    .repos
+                    .iter()
+                    .find(|r| r.name == "repo")
+                    .unwrap()
+                    .id
+                    .clone();
+                let other = result
+                    .repos
+                    .iter()
+                    .find(|r| r.name == "tool")
+                    .unwrap()
+                    .id
+                    .clone();
+                drop(result);
+                for (id, expected) in [(team.as_str(), 200), (other.as_str(), 403)] {
+                    let path = format!("/api/repos/mentions?id={id}");
+                    let response = call(reqwest::Method::GET, &path).send().await.unwrap();
+                    assert_eq!(response.status().as_u16(), expected);
+                }
+                for (id, repo, status) in [("kept-team", &team, 200), ("kept-other", &other, 403)] {
+                    let folder = std::path::Path::new(&server.state.runs.dir).join(id);
+                    std::fs::create_dir_all(&folder).unwrap();
+                    let run = json!({
+                        "id":id,"repoId":repo,"action":"ask","verb":"Ask","progress":"",
+                        "expectsChange":false,"chat":false,"harness":"claude","note":"",
+                        "status":"done","startedAt":10,"endedAt":20,"steps":[],"prompt":null
+                    });
+                    std::fs::write(folder.join("run.json"),run.to_string()).unwrap();
+                    let res = call(reqwest::Method::GET, &format!("/api/runs/{id}")).send().await.unwrap();
+                    assert_eq!(res.status().as_u16(),status);
+                }
+                // Body-key rules run before the handler receives the original JSON.
+                let reply = call(reqwest::Method::POST, "/api/runs/stop")
+                    .header("content-type", "application/json")
+                    .body(json!({"id":other}).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(reply.status(), 403);
+                let open = call(reqwest::Method::GET, "/api/about")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(open.status(), 200);
+            }
+            let res = call(reqwest::Method::GET, "/api/notes")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status().as_u16(), if scoped { 403 } else { 200 });
+            if user == "p-bbbbbbbb" {
+                let res = call(reqwest::Method::POST, "/api/repos/favorite?id=repo")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), 403);
+                let error: Value = serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+                assert!(error.get("scoped").is_none(), "role checked first");
+            }
+        }
     }
 
     #[tokio::test]

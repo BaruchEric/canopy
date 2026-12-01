@@ -24,7 +24,6 @@ rand = "0.10.4"
 sha1 = "0.10.7"
 tower-http = { version = "0.7.1", features = ["fs"] }
 futures-util = "0.3.34"
-tokio-stream = { version = "0.1.19", features = ["sync"] }
 pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { version = "1.1.6", features = ["process"] }
 sha2 = "0.11.2"
