@@ -317,7 +317,7 @@ fn all_true(json: &str, keys: &[&str]) -> bool {
 }
 
 /// ECMA-262 `encodeURIComponent`: leave `A-Za-z0-9-_.!~*'()` unescaped.
-fn encode_uri_component(s: &str) -> String {
+pub(crate) fn encode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
@@ -517,8 +517,10 @@ impl Shipper {
             })
             .await?;
             if (300..400).contains(&res.status) {
+                // an empty location is none, as `loc ? ... : null` reads it
                 let next = res
                     .header("location")
+                    .filter(|loc| !loc.is_empty())
                     .and_then(|loc| Url::parse(&at).ok()?.join(loc).ok());
                 let same_host = next
                     .as_ref()

@@ -754,7 +754,7 @@ async fn a_trigger_events_resume_picks_its_stopped_branch_flow_up() {
 }
 
 #[tokio::test]
-async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
+async fn a_pick_check_runs_in_the_keeper_s_own_seed_as_in_any_repo() {
     let scratch = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(scratch.path()).unwrap();
     let root = base.join("root").to_str().unwrap().to_owned();
@@ -785,33 +785,28 @@ async fn a_pick_needing_the_keeper_is_refused_only_for_its_own_seed() {
     )
     .unwrap();
     let s = serve_on(&root, &cfg, Play::Ends).await;
-    let (code, body) = call(
-        &s.addr,
-        "POST",
-        "/api/repos/flow?id=_incubator%2Fowned",
-        r#"{"workflow":"pick"}"#,
-    )
-    .await;
-    assert_eq!(code, 501, "{body}");
-    assert!(body["error"].as_str().unwrap().contains(PICK_KEEPER));
-    let (code, body) = call(
-        &s.addr,
-        "POST",
-        "/api/repos/flow?id=other",
-        r#"{"workflow":"pick"}"#,
-    )
-    .await;
-    assert_eq!(code, 201, "{body}");
-    let id = body["id"].as_str().unwrap();
-    until("missing pick reported by the check", async || {
-        s.state.flows.flows.get(id).is_some_and(|f| {
-            f["steps"][0]["check"]["exit"] == 1
-                && f["steps"][0]["check"]["output"]
-                    == ".canopy/pick.json is missing: research ends by writing it"
+    // the server that keeps the incubator asks it about a pick once the
+    // files pass, so the seed it keeps is no reason to refuse the flow
+    for repo in ["_incubator%2Fowned", "other"] {
+        let (code, body) = call(
+            &s.addr,
+            "POST",
+            &format!("/api/repos/flow?id={repo}"),
+            r#"{"workflow":"pick"}"#,
+        )
+        .await;
+        assert_eq!(code, 201, "{repo}: {body}");
+        let id = body["id"].as_str().unwrap();
+        until("missing pick reported by the check", async || {
+            s.state.flows.flows.get(id).is_some_and(|f| {
+                f["steps"][0]["check"]["exit"] == 1
+                    && f["steps"][0]["check"]["output"]
+                        == ".canopy/pick.json is missing: research ends by writing it"
+            })
         })
-    })
-    .await;
-    s.state.flows.detach().await;
+        .await;
+    }
+    s.state.stop().await;
 }
 
 /* ---------- verdict and judge gates on the gateway (jev.rs) ---------- */
@@ -987,33 +982,38 @@ async fn without_a_key_a_gate_is_the_users_and_nothing_is_asked() {
 }
 
 /// The Bun server hands a seed's judge the incubator's stored answers in
-/// place of `.canopy/answers.md`. This server does not hold that store, so
-/// with a gateway to ask it refuses the start and does not judge the file.
+/// place of `.canopy/answers.md`, and so does this one. A seed canopy keeps
+/// no record for reads as missing, whatever the copy in the seed says, and
+/// the same file in a repo that is no seed is a file like any other.
 #[tokio::test]
-async fn a_seeds_stored_answers_as_evidence_is_refused_only_with_a_gateway() {
+async fn a_seeds_judge_reads_canopys_stored_answers_not_the_seeds_copy() {
     use crate::jev::standin::StandIn;
+    // stages run here with no runner, so a seed's step ends on the stand-in
+    let _env = crate::keeper::testkit::env(&[("CANOPY_INCUBATOR_UNISOLATED", "1")]);
     let (_scratch, root, cfg) = gates_scratch().await;
+    for name in ["app", "_incubator/seed"] {
+        let dir = format!("{root}/{name}/.canopy");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(format!("{dir}/answers.md"), "THE COPY IN THE FOLDER\n").unwrap();
+    }
     let gateway = StandIn::agreeing().await;
     let s = serve_jev(&root, &cfg, Play::Ends, Some(gateway.gateway())).await;
-    let (status, body) = start_flow(&s, "_incubator/seed", "answers").await;
-    assert_eq!(status, 501, "{body}");
-    assert_eq!(
-        body["error"],
-        "a seed's stored answers as a judge's evidence is not in the Rust port yet"
-    );
-    // the same file in a repo that is no seed is a file like any other
-    let (status, body) = start_flow(&s, "app", "answers").await;
-    assert_eq!(status, 201, "{body}");
-    // and a seed's other evidence is read from the seed
-    let (status, body) = start_flow(&s, "_incubator/seed", "gated").await;
-    assert_eq!(status, 201, "{body}");
+    for (repo, copied) in [("app", true), ("_incubator/seed", false)] {
+        let before = gateway.seen().len();
+        let (status, flow) = start_flow(&s, repo, "answers").await;
+        assert_eq!(status, 201, "{repo}: {flow}");
+        let done = flow_settled(&s, flow["id"].as_str().unwrap()).await;
+        let asked = gateway.seen();
+        assert_eq!(asked.len(), before + 1, "{repo}: {done}");
+        let judged = asked[before].state();
+        assert!(judged.contains("Judge it."), "{repo}: {judged}");
+        assert_eq!(
+            judged.contains("THE COPY IN THE FOLDER"),
+            copied,
+            "{repo}: {judged}"
+        );
+    }
     s.state.flows.detach().await;
-
-    let (_scratch, root, cfg) = gates_scratch().await;
-    let keyless = serve_on(&root, &cfg, Play::Ends).await;
-    let (status, body) = start_flow(&keyless, "_incubator/seed", "answers").await;
-    assert_eq!(status, 201, "{body}");
-    keyless.state.flows.detach().await;
 }
 
 mod equip;

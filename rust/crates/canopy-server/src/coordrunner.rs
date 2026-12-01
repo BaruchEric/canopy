@@ -26,9 +26,8 @@
 //!   refuses here (the warm pool, a gates file that is not JSON), and a
 //!   group where the group hub is unsure. `start_child` asks
 //!   again, and a card whose part went missing since fails with the same
-//!   words. So does a card whose workflow needs a part the flows do not
-//!   have (`flows.rs`'s `missing_part`). A verdict or judge gate in a
-//!   card's flow asks the gateway (`jev.rs`) as any flow's does.
+//!   words. A verdict or judge gate in a card's flow asks the gateway
+//!   (`jev.rs`) as any flow's does.
 //! - `POST /api/repos/run` with `coordinate` (`runs.rs`) starts through
 //!   `start_coordinator`.
 //! - Any other method on these paths is 501, as an unknown route is.
@@ -1331,9 +1330,6 @@ async fn coord_workflow(
     }
     // the governor before anything is made, so a held card writes nothing
     crate::branches::need_capacity(s, "claude", priority)?;
-    if let Some(why) = crate::flows::missing_part(s, &wf, std::slice::from_ref(&repo.path)).await {
-        return Err(CardStop::Fail(not_ported(&why)));
-    }
     let note = str_at(task, "note").unwrap_or("").to_string();
     if let Plan::Run { task, tools, turns } = plan {
         let mut spec = action_spec("ask").expect("the ask action");

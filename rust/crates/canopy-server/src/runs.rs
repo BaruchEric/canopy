@@ -325,11 +325,34 @@ impl Runs {
 /// `freshStatus`: the repo's status read again, put on its card and sent as
 /// a `repo` frame; None when the repo is gone or will not read.
 pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::types::RepoStatus> {
+    read_status(s, repo_id, true).await
+}
+
+/// The read behind `fresh_status`. `outcome` is off for the read a held
+/// seed asked for later (`scheduleRefresh` in `src/server/index.ts`), which
+/// puts the status on the card and leaves the seed's mirror alone.
+pub async fn read_status(
+    s: &AppState,
+    repo_id: &str,
+    outcome: bool,
+) -> Option<canopy_core::types::RepoStatus> {
     let repo = {
         let result = s.result.read().await;
         result.repos.iter().find(|r| r.id == repo_id).cloned()
     }?;
+    // a busy seed keeps its last status and is read once it is quiet: the
+    // caller judges on no status, never on a reading from before the run
+    if crate::stages::busy_seed(&repo) {
+        s.stages.read_later(s, repo_id);
+        return None;
+    }
     let fresh = canopy_core::scan::refresh_repo(&repo, None).await;
+    // the read itself was refused: the seed went busy meanwhile, or its
+    // stage runner could not read it
+    if canopy_core::seedgit::seed_held(fresh.error.as_deref()) {
+        s.stages.read_later(s, repo_id);
+        return None;
+    }
     let next = {
         let mut result = s.result.write().await;
         let i = result.repos.iter().position(|r| r.id == repo_id)?;
@@ -343,6 +366,10 @@ pub async fn fresh_status(s: &AppState, repo_id: &str) -> Option<canopy_core::ty
         .send(json!({ "type": "repo", "repo": &next }).to_string());
     s.branches
         .changed(crate::branches::Change::Repo(Box::new(next.clone())));
+    // a run's or a flow's outcome read: the seed's mirror follows it
+    if outcome {
+        s.inc_keeper.sync_mirror(&next.path);
+    }
     next.status
 }
 
@@ -1100,6 +1127,8 @@ async fn answer(
     } else {
         false
     };
+    // the questions as they were asked, before the answer settles them
+    let asked = crate::keeper::asked_now(runner, id, prompt, &answer);
     let run = match runner.answer(id, prompt, answer) {
         Ok(run) => run,
         // settled by someone else while the rule above was being kept
@@ -1109,6 +1138,10 @@ async fn answer(
     // the new rule may cover what other runs are waiting on
     if remembers {
         runner.recheck();
+    }
+    // an answer inside an incubator stage is one of the sprout's inputs
+    if let Some((questions, answers)) = asked {
+        s.inc_keeper.inc.run_answered(id, &questions, &answers);
     }
     ok(serde_json::to_value(run).unwrap_or(Value::Null))
 }

@@ -43,7 +43,7 @@ const INPUT_KINDS: &[&str] = &[
 ];
 const INPUT_VIA: &[&str] = &["sheet", "cli", "answer", "coordinator"];
 const INPUTS_HEAD: &str = "# Inputs\n\nEvery input given for this project, in order. The raw files stay on the canopy backend; this index and its one-line summaries are what is kept here.\n";
-const NO_SUMMARY: &str = "not summarized yet";
+pub(super) const NO_SUMMARY: &str = "not summarized yet";
 pub const DISMISSED_DIR: &str = ".dismissed";
 
 static TEMP_FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -371,7 +371,7 @@ pub fn parse_sprout_record(text: &str) -> Result<Option<Value>, Unheld> {
     Ok(if valid { Some(raw) } else { None })
 }
 
-fn local_stamp(at: f64) -> Result<String, Unheld> {
+pub(super) fn local_stamp(at: f64) -> Result<String, Unheld> {
     // JavaScript's Date getters return NaN for an invalid Date. The string
     // interpolation and padStart in localStamp preserve those words.
     if !at.is_finite() || at.abs() > 8.64e15 {

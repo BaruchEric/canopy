@@ -284,6 +284,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "futures-util",
+ "icu_normalizer",
  "jiff",
  "rand 0.10.4",
  "regex",

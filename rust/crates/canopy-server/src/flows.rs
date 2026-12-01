@@ -30,30 +30,32 @@
 //! under `flow-<id>` in `run-tools`, go once the flow is done, failed or
 //! let go. The evaluator and the judge are the server's gateway (`jev.rs`)
 //! where a gateway key is set and none where it is not, as index.ts hands
-//! them out. Left out of a change,
-//! since none of them runs here: the groups' recheck, tailchan's card, the
-//! incubator, and a card flow's files. The coordinator's hub hears a flow's
+//! them out. A change also reaches the incubator (`keeper.rs`), which
+//! follows its stages' flows; a seed's `@pick-check` asks it what it would
+//! refuse, and a judge's evidence in a seed has its answers.md put back
+//! from the incubator's own record. The coordinator's hub hears a flow's
 //! change from the ordered hook task (`branches.rs`, `Change::Flow`), where
 //! `on_change` queues it, since the engine calls `on_change` with its lock
 //! held and a turn of the hub may be waiting for that lock (the hub starts
-//! a card's flow inside one). The hub reads a flow from `seen`.
+//! a card's flow inside one). The hub reads a flow from `seen`. Left out of
+//! a change, since it does not run here: tailchan's card.
 //!
 //! Records are written through `FlowFiles` only while this server holds
 //! the flows lock (`keep`, called from `AppState::keep_flows` once the lock
 //! is taken), and the flows the last server left come back there, before
-//! the trigger engine takes its events. A record this port cannot run as
-//! the Bun server would stays on disk untouched and is not taken back: an
-//! incubator seed's flow (a stage) and a coordinator card's flow
-//! (`card_flow`); while one is left, `GET /api/flows` answers 501. A flow
-//! with a loadout that is no live card's comes back as the Bun server
+//! the trigger engine takes its events. An incubator seed's flow (a stage)
+//! comes back with the others, its steps held to a stage's rule (yolo off,
+//! no extra flags), and the incubator takes its sprouts back after them. A
+//! flow with a loadout that is no live card's comes back as the Bun server
 //! brings it back: a step that names no profile runs on Claude Code with
 //! the loadout's model, effort and provider (`equip_agent`). The record on
 //! disk does not say whose flow it was: the Bun server knows a card's flow
 //! only by a live coordinator whose task names it, and no coordinator
 //! outlives a restart, so `card_flow` finds none at a start and every flow
-//! with a loadout comes back. A stop lets go of
-//! the records first (`detach`), then stops every flow, as index.ts's stop
-//! does.
+//! with a loadout comes back. A card's flow that a live coordinator names
+//! would be left on disk untouched, and while one is, `GET /api/flows`
+//! answers 501. A stop lets go of the records first (`detach`), then stops
+//! every flow, as index.ts's stop does.
 //!
 //! Each route, and which way it goes:
 //! - `GET /api/flows` and `/api/fleets`: the engine's lists (501 while a
@@ -67,12 +69,8 @@
 //!   the repo's committed modes, after the Bun server's refusals. A step
 //!   runs on the harness its route names: Claude Code, codex or
 //!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
-//!   canopy-server does not have: a keeper-owned seed's pick check, a
-//!   judge step on a seed that reads `.canopy/answers.md` with a gateway
-//!   key set (the Bun server hands the judge the incubator's stored
-//!   answers in place of the file, and the incubator's store is not kept
-//!   here), or a modes file that is not JSON (JavaScriptCore's words are
-//!   not copied).
+//!   canopy-server does not have: a modes file that is not JSON
+//!   (JavaScriptCore's words are not copied).
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
 //!   graph under its committed modes, 501 for a modes file that is not
 //!   JSON.
@@ -375,11 +373,16 @@ async fn step_check(
         }
     }
     if is_builtin_check(&command) {
-        return builtin_check(&command, repo.path.as_ref(), |_| async {
-            if state.incubator.read().await.needs_pick_keeper(&repo.path) {
-                return Err(PICK_KEEPER.into());
-            }
-            Ok(None)
+        // a pick is asked of the incubator once its files pass: a host this
+        // backend cannot deploy, a seed rebuilt for another source, or what
+        // the forge says of the target or the license
+        let seed = repo.path.clone();
+        return builtin_check(&command, repo.path.as_ref(), |pick| async move {
+            let keeper = &state.inc_keeper.inc;
+            Ok(keeper
+                .would_refuse(&seed, &pick.to_value())
+                .await
+                .flatten())
         })
         .await;
     }
@@ -444,6 +447,8 @@ impl FlowsHub {
                     if let Some(repo_id) = flow.get("repoId").and_then(Value::as_str) {
                         st.groups.recheck(repo_id);
                     }
+                    // a stage's flow moved: the incubator takes it in
+                    st.inc_keeper.inc.on_flow(&Value::Object(flow.clone()));
                 }
                 triggers.on_flow(&Value::Object(flow.clone()));
                 // the coordinator hub's cards, on the ordered task: this
@@ -480,9 +485,31 @@ impl FlowsHub {
             })),
             evaluator: s.jev.as_ref().map(|jev| jev.verdict_hook()),
             judge: s.jev.as_ref().map(|jev| jev.judge_hook()),
-            evidence: Some(Box::new(|repo, paths| {
-                let (path, paths) = (repo.path.clone(), paths.to_vec());
-                Box::pin(async move { canopy_core::evidence::read_evidence(&path, &paths).await })
+            // a seed's answers.md is canopy's record, built at the gate from
+            // its own store; the seed's copy is a summary any stage could
+            // have written over
+            evidence: Some(Box::new({
+                let me = s.me.clone();
+                move |repo, paths| {
+                    let (path, paths, me) = (repo.path.clone(), paths.to_vec(), me.clone());
+                    Box::pin(async move {
+                        let files = canopy_core::evidence::read_evidence(&path, &paths).await?;
+                        let Some(st) = me.get().and_then(Weak::upgrade) else {
+                            return Ok(files);
+                        };
+                        let answers = canopy_core::sprout::ANSWERS_FILE;
+                        if !canopy_core::scan::is_seed_path(&st.root, &path)
+                            || !paths.iter().any(|p| p == answers)
+                        {
+                            return Ok(files);
+                        }
+                        let stored = st.inc_keeper.inc.answers_evidence(&path).await?.flatten();
+                        Ok(canopy_core::sprout::with_stored_answers(
+                            files,
+                            stored.as_deref(),
+                        ))
+                    })
+                }
             })),
             status: Some(Box::new(move |repo_id| {
                 let me = me_status.clone();
@@ -590,7 +617,8 @@ impl FlowsHub {
     /// Takes the records for this server, now that it holds the flows lock:
     /// they are written from here on, and the flows the last server left
     /// come back, each step agent read from the config as it stands now.
-    pub async fn keep(&self, repos: Vec<Repo>) {
+    /// `raw` is that config, read by the server the way a fresh flow's is.
+    pub async fn keep(&self, repos: Vec<Repo>, raw: Value) {
         let dir = join(&self.config_dir, "flows");
         *self.files.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(FlowFiles::new(&self.root, &dir));
@@ -602,24 +630,27 @@ impl FlowsHub {
         let mut left = vec![];
         for rec in records {
             let id = rec["flow"]["id"].as_str().unwrap_or("").to_string();
-            let seed = rec["repoPath"]
-                .as_str()
-                .is_some_and(|p| canopy_core::scan::is_seed_path(&self.root, p));
-            if seed || card_flow(&self.runner.list(), &id) {
+            if card_flow(&self.runner.list(), &id) {
                 left.push(id);
             } else {
                 back.push(rec);
             }
         }
         *self.left.lock().unwrap_or_else(|e| e.into_inner()) = left;
-        let raw = canopy_core::store::load_config()
-            .map(|c| c.raw)
-            .unwrap_or(Value::Null);
         self.settled().await;
         self.flows.restore(
             back,
             &|path| repos.iter().find(|r| r.path == path).cloned(),
-            &|repo, flow| restored_step_agent(&raw, &repo.path, flow.get("equip")),
+            // a seed's flow is an incubator stage, held to the same rule as
+            // a fresh one
+            &|repo, flow| {
+                let agent = restored_step_agent(&raw, &repo.path, flow.get("equip"));
+                if canopy_core::scan::is_seed_path(&self.root, &repo.path) {
+                    crate::keeper::stage_agent(agent)
+                } else {
+                    agent
+                }
+            },
         );
         self.flows.when_started(None).await;
         for f in self.flows.list() {
@@ -968,44 +999,14 @@ pub fn harness_refusal(s: &AppState, raw: &Value, harness: &str, path: &str) -> 
     Some(format!("{harness} is not installed on {me}"))
 }
 
-const PICK_KEEPER: &str = "the incubator keeper's deployment and source checks";
-
-/// Why a workflow cannot start here when the Bun server would start it, or
-/// None: the parts the module header names.
-pub(crate) async fn missing_part(
+/// `needStepHarnesses`: every harness a workflow's steps would start on
+/// for these repos is installed here.
+pub(crate) fn step_harness_refusal(
     s: &AppState,
+    raw: &Value,
     wf: &Value,
     paths: &[String],
 ) -> Option<String> {
-    if steps(wf).iter().any(|st| st["check"] == "@pick-check") {
-        let keeping = s.incubator.read().await;
-        if paths.iter().any(|p| keeping.needs_pick_keeper(p)) {
-            return Some(PICK_KEEPER.into());
-        }
-    }
-    // index.ts's evidence hook: a seed's answers.md is canopy's record,
-    // built at the gate from the incubator's own store, which only the
-    // keeper holds. Without a gateway the gate parks before it reads.
-    let stored_answers = steps(wf).iter().any(|st| {
-        st.get("gate").and_then(Value::as_str) == Some("judge")
-            && canopy_core::js::list_at(st, "evidence")
-                .iter()
-                .any(|p| p.as_str() == Some(canopy_core::sprout::ANSWERS_FILE))
-    });
-    let seed = || {
-        paths
-            .iter()
-            .any(|p| canopy_core::scan::is_seed_path(&s.root, p))
-    };
-    if stored_answers && s.jev.is_some() && seed() {
-        return Some("a seed's stored answers as a judge's evidence".into());
-    }
-    None
-}
-
-/// `needStepHarnesses`: every harness a workflow's steps would start on
-/// for these repos is installed here.
-fn step_harness_refusal(s: &AppState, raw: &Value, wf: &Value, paths: &[String]) -> Option<String> {
     let name = wf["name"].as_str().unwrap_or("");
     let mut needed: Vec<(String, String)> = vec![];
     for path in paths {
@@ -1331,9 +1332,6 @@ async fn fleet_route(
         })
         .map(|r| r.path.clone())
         .collect();
-    if let Some(why) = missing_part(&s, &wf, &runnable).await {
-        return part_refusal(&why);
-    }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, &runnable) {
         return refuse(400, why);
     }
@@ -1494,9 +1492,6 @@ async fn start_route(
     };
     if let Some(r) = step_profile_refusal(&raw, &wf) {
         return refuse(400, r);
-    }
-    if let Some(why) = missing_part(&s, &wf, std::slice::from_ref(&repo.path)).await {
-        return part_refusal(&why);
     }
     if let Some(why) = step_harness_refusal(&s, &raw, &wf, std::slice::from_ref(&repo.path)) {
         return refuse(400, why);

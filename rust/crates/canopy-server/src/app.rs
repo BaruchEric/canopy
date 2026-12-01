@@ -83,6 +83,9 @@ pub struct AppState {
     pub flows_lock: std::sync::Mutex<Option<canopy_core::flowslock::Held>>,
     /// The incubator serves disk records read-only until it owns restoration.
     pub incubator: RwLock<crate::incubator::Keeping>,
+    /// The incubator itself on the real store, seeds and flows (`keeper.rs`);
+    /// it holds no sprout until this server keeps the flows lock.
+    pub inc_keeper: Arc<crate::keeper::Keeper>,
     /// The stage runner client, watch and seed hooks (`stages.rs`).
     pub stages: Arc<crate::stages::StageRuntime>,
     /// the health hub and the capacity readings, set by `main` once the
@@ -306,6 +309,19 @@ impl AppState {
         // and the stall hub's resumes, and a run starting in a checkout hears
         // of the workflow going there from the flows as last sent
         let _ = flows.stalls.set(stalls.clone());
+        // the incubator, on the flows hub its stages run through
+        let inc_keeper = crate::keeper::Keeper::new(crate::keeper::KeeperSetup {
+            root: s.root.clone(),
+            config_dir: s.config_dir.clone(),
+            backend: canopy_core::backends::self_name(
+                canopy_core::backends::config_self(&cfg.raw).as_deref(),
+                &hostname(),
+            ),
+            events: events.clone(),
+            me: me.clone(),
+            stages: stages.clone(),
+            flows: flows.clone(),
+        });
         let _ = branches.flows.set(flows.clone());
         let _ = branches.stalls.set(stalls.clone());
         let seen = flows.seen.clone();
@@ -333,6 +349,7 @@ impl AppState {
             triggers,
             flows_lock: std::sync::Mutex::new(None),
             incubator: RwLock::new(crate::incubator::Keeping::Starting),
+            inc_keeper,
             stages,
             health: std::sync::OnceLock::new(),
             capacity: std::sync::OnceLock::new(),
@@ -401,24 +418,16 @@ impl AppState {
                     }
                 }
                 let repos = self.result.read().await.repos.clone();
-                self.flows.keep(repos).await;
-                // Bun restores this root's projects after the flows. Until the
-                // stage keeper is ported we can serve an empty owner exactly.
-                let (dir, root) = (self.config_dir.clone(), self.root.clone());
-                let seeds = tokio::task::spawn_blocking(move || {
-                    let store = canopy_core::sprout::SproutFiles::new(
-                        &root,
-                        &canopy_core::pathx::join(&dir, "incubator"),
-                    );
-                    let records = store.list().ok()?;
-                    records
-                        .iter()
-                        .map(|r| r["seedPath"].as_str().map(String::from))
-                        .collect::<Option<Arc<[_]>>>()
-                })
-                .await
-                .unwrap_or(None);
-                *self.incubator.write().await = crate::incubator::Keeping::Owner { seeds };
+                let raw = (self.config)().map(|c| c.raw).unwrap_or(Value::Null);
+                self.flows.keep(repos, raw).await;
+                // the sprouts the last server left, once their flows are back;
+                // then the page hears that this canopy keeps the incubator,
+                // and its leftovers are swept
+                if self.inc_keeper.restore().await {
+                    *self.incubator.write().await = crate::incubator::Keeping::Owner;
+                    self.stages.tell_stages(self, None);
+                    self.inc_keeper.sweep();
+                }
                 if landing {
                     self.flows.settled().await;
                     self.landing.adopt().await;
@@ -455,6 +464,9 @@ impl AppState {
         if *keeping == crate::incubator::Keeping::Starting {
             *keeping = crate::incubator::Keeping::ReadOnly { holder };
         }
+        let why = keeping.why();
+        drop(keeping);
+        self.stages.tell_stages(self, why);
         false
     }
 
@@ -463,6 +475,8 @@ impl AppState {
     /// the records keep what was running for the next server; then every
     /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
+        // before the flows stop, so their ends park no sprout
+        self.inc_keeper.stop();
         self.flows.detach().await;
         self.groups.detach();
         self.prs.stop();
@@ -508,6 +522,8 @@ impl AppState {
             Some(&last),
         )
         .await;
+        // a seed whose read was refused keeps its last status, and is read later
+        let result = self.stages.keep_held(self, &last, result);
         let frame = json!({ "type": "scan", "result": &result }).to_string();
         *self.result.write().await = result;
         // no stream listening is not an error
@@ -1243,7 +1259,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&record).unwrap(), "{}");
         std::fs::write(&record, r#"{"id":"sp_000000000001","title":"\ud800"}"#).unwrap();
         assert_eq!(body(&get(&s.addr, "/api/incubator", 4096).await), json!([]));
-        assert!(post().await.starts_with("HTTP/1.1 501"));
+        // the owner takes the write now: with no stage runner and its queue
+        // live, a new project would sit queued for good
+        let taken = post().await;
+        assert!(taken.starts_with("HTTP/1.1 409"));
+        assert_eq!(body(&taken)["error"], crate::incubator::NO_STAGES);
         s.state.stop().await;
     }
 
@@ -1970,6 +1990,7 @@ mod tests {
         // start() looks every TICK_EVERY; this runs the same loop on a short
         // real period, since a paused clock raced with the loop's first poll
         let tick = Duration::from_millis(200);
+        let started = std::time::Instant::now();
         let state = AppState::start_with_tick(
             Setup {
                 root: root.path().to_str().unwrap().into(),
@@ -1996,11 +2017,16 @@ mod tests {
             state.keep_flows().await,
             "the scratch flows lock was not taken"
         );
-        // nothing before the first tick, a whole period after the start
-        assert!(
-            notes_frame(&mut rx, tick / 4).await.is_none(),
-            "a reminder before the first tick"
-        );
+        // nothing before the first tick, a whole period after the start.
+        // Taking the records back restores the incubator too, which on a
+        // busy machine has taken longer than the period; then the first
+        // tick is due already and there is nothing to check.
+        if started.elapsed() + tick / 4 < tick {
+            assert!(
+                notes_frame(&mut rx, tick / 4).await.is_none(),
+                "a reminder before the first tick"
+            );
+        }
         let frame = notes_frame(&mut rx, Duration::from_secs(15))
             .await
             .expect("no notes frame");
