@@ -556,17 +556,29 @@ async fn local_git(
     exec_output(&argv, &opts, file).await
 }
 
-/// `Bun.which`: an executable file of that name on PATH, its full path.
-/// The server's harness probe and the CLI's Library both look up a binary
-/// this way.
-pub fn which(binary: &str) -> Option<String> {
+/// `Bun.which`: an executable file of that name on PATH (or on `path` when
+/// given), its full path. The server's harness probe, the CLI's Library and
+/// the incubator's shipper all look up a binary this way.
+pub fn which_in(binary: &str, path: Option<&str>) -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
-    let path = std::env::var("PATH").ok()?;
-    path.split(':').filter(|d| !d.is_empty()).find_map(|d| {
+    let env_path;
+    let search = match path {
+        Some(p) => p,
+        None => {
+            env_path = std::env::var("PATH").ok()?;
+            &env_path
+        }
+    };
+    search.split(':').filter(|d| !d.is_empty()).find_map(|d| {
         let full = crate::pathx::join(d, binary);
         let m = std::fs::metadata(&full).ok()?;
         (m.is_file() && m.permissions().mode() & 0o111 != 0).then_some(full)
     })
+}
+
+/// `Bun.which`: an executable file of that name on PATH, its full path.
+pub fn which(binary: &str) -> Option<String> {
+    which_in(binary, None)
 }
 
 #[cfg(test)]

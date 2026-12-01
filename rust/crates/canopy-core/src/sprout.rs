@@ -693,6 +693,165 @@ pub fn text_without_secrets(text: &str) -> String {
         .into_owned()
 }
 
+/// `withoutSecrets`: a JSON value with every url in every string, whole or
+/// inside free text, passed through `urlWithoutSecret`.
+pub fn without_secrets(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(text_without_secrets(s)),
+        Value::Array(items) => Value::Array(items.iter().map(without_secrets).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, x)| (k.clone(), without_secrets(x)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// where the seed keeps canopy's summary of what the user answered while a stage ran
+pub const ANSWERS_FILE: &str = ".canopy/answers.md";
+
+/// what canopy commits to the seed after clarify, after answers and after a stage; nothing raw
+pub const SEED_FILES: &[&str] = &[
+    ".canopy/brief.md",
+    ".canopy/intent.md",
+    ".canopy/inputs.md",
+    ANSWERS_FILE,
+];
+
+/// what canopy commits to the seed after scout, beside SEED_FILES
+pub const SCOUT_FILES: &[&str] = &[
+    ".canopy/research.md",
+    ".canopy/pick.json",
+    ".canopy/eval.md",
+];
+
+/// what canopy commits to the seed after build-new: the smoke and accept notes
+pub const BUILD_FILES: &[&str] = &[".canopy/smoke.md", ".canopy/accept.md"];
+
+/// Every note of the incubator's own in a seed: what a rebuild carries over,
+/// what an extend's target may not already track, and what no commit on an
+/// extend's branch may touch.
+pub const NOTE_FILES: &[&str] = &[
+    ".canopy/brief.md",
+    ".canopy/intent.md",
+    ".canopy/inputs.md",
+    ANSWERS_FILE,
+    ".canopy/questions.json",
+    ".canopy/research.md",
+    ".canopy/pick.json",
+    ".canopy/eval.md",
+    ".canopy/smoke.md",
+    ".canopy/accept.md",
+    ".canopy/retro.md",
+    ".canopy/advice.json",
+];
+
+/// the web app config keys firebase-tools prints, and the env name each takes
+/// on Vercel after its prefix
+pub const FIREBASE_ENV: &[(&str, &str)] = &[
+    ("apiKey", "API_KEY"),
+    ("authDomain", "AUTH_DOMAIN"),
+    ("projectId", "PROJECT_ID"),
+    ("storageBucket", "STORAGE_BUCKET"),
+    ("messagingSenderId", "MESSAGING_SENDER_ID"),
+    ("appId", "APP_ID"),
+];
+
+/// the prefixes the Firebase config goes to Vercel under: Vite's and Next.js's public ones
+pub const FIREBASE_ENV_PREFIXES: &[&str] = &["VITE_FIREBASE_", "NEXT_PUBLIC_FIREBASE_"];
+
+/// `extendBranch`: the branch an extend builds in its seed and canopy pushes to the target.
+pub fn extend_branch(slug: &str) -> String {
+    format!("new/{slug}")
+}
+
+/// `showPath`: a name as one line, with every control character escaped.
+pub fn show_path(p: &str) -> String {
+    let mut out = String::with_capacity(p.len());
+    for c in p.chars() {
+        let code = c as u32;
+        if code <= 0x1f || code == 0x7f {
+            out.push_str(&format!("\\u{code:04x}"));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `scriptsFlag`: what changed in a package.json's scripts from `before` to
+/// `after` (None for no file), as a flag line's why, or None when they are
+/// the same.
+pub fn scripts_flag(before: Option<&str>, after: Option<&str>) -> Option<String> {
+    let parse_scripts = |text: Option<&str>| -> Result<serde_json::Map<String, Value>, ()> {
+        let Some(text) = text else {
+            return Ok(serde_json::Map::new());
+        };
+        let raw: Value = serde_json::from_str(text).map_err(|_| ())?;
+        let obj = raw.as_object().ok_or(())?;
+        match obj.get("scripts") {
+            None => Ok(serde_json::Map::new()),
+            Some(Value::Object(s)) => Ok(s.clone()),
+            Some(_) => Err(()),
+        }
+    };
+    let (Ok(a), Ok(b)) = (parse_scripts(before), parse_scripts(after)) else {
+        return Some("does not parse as a package.json, so its scripts cannot be checked".into());
+    };
+    let mut keys: Vec<&str> = Vec::new();
+    for k in a.keys().chain(b.keys()) {
+        if !keys.contains(&k.as_str()) {
+            keys.push(k.as_str());
+        }
+    }
+    let names: Vec<&str> = keys
+        .into_iter()
+        .filter(|k| {
+            let av = a.get(*k).and_then(|v| serde_json::to_string(v).ok());
+            let bv = b.get(*k).and_then(|v| serde_json::to_string(v).ok());
+            av != bv
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = names.iter().take(10).map(|n| show_path(n)).collect();
+    let more = if names.len() > shown.len() {
+        format!(" and {} more", names.len() - shown.len())
+    } else {
+        String::new()
+    };
+    Some(format!("scripts changed: {}{more}", shown.join(", ")))
+}
+
+/// `branchPushRefusal`: why canopy will not push this, or None.
+pub fn branch_push_refusal(
+    push_remote: &str,
+    push_ref: &str,
+    want_remote: &str,
+    want_slug: &str,
+) -> Option<String> {
+    if github_repo(want_remote).is_none() {
+        return Some(format!("{want_remote} is not a github.com repo"));
+    }
+    if push_remote != want_remote {
+        return Some(format!(
+            "canopy pushes only to {want_remote}, the extend target's own remote"
+        ));
+    }
+    let ref_name = format!("refs/heads/{}", extend_branch(want_slug));
+    if push_ref != ref_name {
+        return Some(format!("canopy pushes only {ref_name}, not {push_ref}"));
+    }
+    None
+}
+
+/// `recordLine`: the retro's note, where its record is.
+pub fn record_line(file: &str) -> String {
+    format!("This project's record is {file}.")
+}
+
 mod records;
 
 pub use records::{
