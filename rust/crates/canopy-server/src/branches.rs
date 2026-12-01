@@ -927,11 +927,6 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                 "a group record serde cannot hold".into(),
             ));
         }
-        if crate::runs::remembered_rules(&s.config_dir) {
-            return Err(StartError::NotPorted(
-                "remembered rules answering a run's prompts".into(),
-            ));
-        }
         if let Some(what) = branch_refusal(&raw, &repo, &note, false) {
             return Err(StartError::NotPorted(what.into()));
         }
@@ -1149,11 +1144,6 @@ pub async fn start_branch_fix(
         .map_err(|e| StartError::Http(500, e))?;
     if truthy_at(rec, "equip") {
         return Err(StartError::NotPorted("a run's loadout".into()));
-    }
-    if crate::runs::remembered_rules(&s.config_dir) {
-        return Err(StartError::NotPorted(
-            "remembered rules answering a run's prompts".into(),
-        ));
     }
     let profile = s
         .groups

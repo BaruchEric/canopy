@@ -43,6 +43,7 @@ mod people;
 mod presence;
 mod prs;
 mod prscenarios;
+mod remembered;
 mod pty;
 mod repohealth;
 mod routes;
