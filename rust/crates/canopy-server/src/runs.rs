@@ -236,7 +236,14 @@ impl Runs {
             status: Some(status),
             branch_state: Some(crate::branches::branch_state()),
         };
-        let names_off = std::env::var("CANOPY_RUN_NAMES").is_ok_and(|v| v == "0");
+        // Off under test as the Bun server's is (NODE_ENV=test, which a bun
+        // test that starts this binary passes down), and always in this
+        // crate's own tests: cargo sets no NODE_ENV, and each run a test
+        // started asked the user's real claude for a name, 83 model calls a
+        // cargo test on 2026-12-01, each one a scan card in the registry.
+        let names_off = cfg!(test)
+            || std::env::var("NODE_ENV").is_ok_and(|v| v == "test")
+            || std::env::var("CANOPY_RUN_NAMES").is_ok_and(|v| v == "0");
         let namer: Option<canopy_core::runner::NamerFn> = (!names_off).then(|| {
             let n = Arc::new(Namer::new(NamerOpts::default()));
             Arc::new(move |text: String| -> BoxFut<Option<String>> {
