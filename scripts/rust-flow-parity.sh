@@ -27,6 +27,12 @@
 # branch, a resume that stops a gated flow and its dismiss, and a flow whose
 # step is mid-turn when both servers are stopped. Both are then started
 # again on the same config dirs, and the kept flow comes back and finishes.
+# While both are down, each config dir is given a gated flow with a loadout
+# (`equip`), as a coordinator card's flow is kept, and the settings file and
+# mcp.json its start wrote: after the restart it comes back gated, is told
+# to go on, and its step's run starts with those files and the loadout's
+# model, which the stand-in claude's argv shows; the files are gone once the
+# flow is done.
 #
 # Flow ids are masked in order of their start, run ids in order of their
 # first frame, clocks this run made are masked, and so are a flow's working
@@ -154,6 +160,8 @@ import {{ readFileSync }} from "node:fs";
 const e = parseWorkflow(readFileSync("{root}/app/.canopy/workflows/pick.md", "utf8"), {{ name: "pick", source: "repo", file: "{root}/app/.canopy/workflows/pick.md" }});
 console.log(JSON.stringify(e.ok ? e.workflow : null));
 """], capture_output=True, text=True).stdout)
+with open(f"{S}/pick-{side}.json", "w") as f:
+    f.write(json.dumps(wf))
 rec = {"v": 1, "before": "", "savedAt": 1764300000000, "workflow": wf, "repoPath": f"{root}/app", "root": root,
        "flow": {"id": "abcdef07", "repoId": "app", "workflow": "pick", "verb": wf["verb"], "note": "pick it up", "status": "stopped",
                 "steps": [{"name": "First", "status": "failed", "reason": "stopped"}, {"name": "Second", "status": "pending"}],
@@ -168,6 +176,7 @@ echo chat >"$S/mode"
 cat >"$S/bin/claude" <<SH
 #!/bin/sh
 for a in "\$@"; do [ "\$a" = --no-session-persistence ] && exit 1; done
+[ -f "$S/delay" ] && sleep "\$(cat "$S/delay")"
 FAKE_CLAUDE_MODE=\$(cat "$S/mode") exec "$bun" "$here/src/core/testdata/fake-claude.ts" "\$@"
 SH
 chmod +x "$S/bin/claude"
@@ -403,6 +412,13 @@ else:
     wait(lambda: ended(kept), "the kept flow to come back and finish", 60)
     time.sleep(0.5)
     snap("kept-done", kept)
+    # the flow with a loadout seeded while the servers were down: back as it
+    # was kept, then told to go on
+    snap("equip-back", "abcdef08")
+    step("equip-go", "POST", "/api/flows/resume", {"id": "abcdef08", "choice": "continue"})
+    wait(lambda: ended("abcdef08"), "the flow with a loadout to finish", 60)
+    time.sleep(0.5)
+    snap("equip-done", "abcdef08")
     step("list-after", "GET", "/api/flows")
 PY
 
@@ -419,9 +435,34 @@ run_round one
 sleep 1
 halt
 for side in bun rs; do cp -R "$S/config-$side/flows" "$S/$side/flows-at-stop"; done
-# the kept step runs again the moment each server takes its records back
+# a gated flow with a loadout in each config dir, with the files its start
+# wrote, which a server's start sweep leaves
+for side in bun rs; do
+  mkdir -p "$S/config-$side/run-tools"
+  printf '{}\n' >"$S/config-$side/run-tools/flow-abcdef08.settings.json"
+  printf '{"mcpServers":{"notes":{"command":"true","args":[]}}}\n' >"$S/config-$side/run-tools/flow-abcdef08.mcp.json"
+  python3 - "$S" "$side" <<'PY'
+import json, sys
+S, side = sys.argv[1:3]
+root = f"{S}/{side}/root"
+wf = json.load(open(f"{S}/pick-{side}.json"))
+rec = {"v": 1, "before": "", "savedAt": 1764300000000, "workflow": wf, "repoPath": f"{root}/app", "root": root,
+       "flow": {"id": "abcdef08", "repoId": "app", "workflow": "pick", "verb": wf["verb"], "note": "with a loadout", "status": "gated",
+                "steps": [{"name": "First", "status": "gated", "reason": "this step asks before the next one starts"},
+                          {"name": "Second", "status": "pending"}],
+                "current": 0, "startedAt": 1764300000000, "spent": {"runs": 0, "workMs": 0},
+                "equip": {"loadout": "docs", "model": "haiku", "effort": "low", "skills": [], "mcp": ["notes"], "off": 0}}}
+with open(f"{S}/config-{side}/flows/abcdef08.json", "w") as f:
+    f.write(json.dumps(rec))
+PY
+done
+# the kept step runs again the moment each server takes its records back;
+# its claude waits before it speaks, so the step is still going on both
+# servers when their streams open, however long either took to come up
 echo chat >"$S/mode"
+echo 12 >"$S/delay"
 start two
+rm -f "$S/delay"
 run_round two
 sleep 1
 
@@ -471,6 +512,11 @@ if text.startswith("status "):
     except Exception:
         pass
 text = text.replace("/config-rs", "/config-bun").replace(f"{S}/rs/", f"{S}/bun/")
+# a kept record redacts the repo's name and the value of CANOPY_RUN_NAMES
+# wherever it reads them, the scratch dir's path included (a Mac's TMPDIR
+# holds zeros): the same renaming on the path as a record spells it
+kept = S.replace("app", "<redacted:CANOPY_REPO>").replace("0", "<redacted:CANOPY_RUN_NAMES>")
+text = text.replace(f"{kept}/rs/", f"{kept}/bun/")
 for n, i in enumerate(flows, 1):
     text = text.replace(i, f"<flow{n}>")
 for n, i in enumerate(runs, 1):
@@ -570,6 +616,12 @@ PY
   done
   compare "$when"
 done
+
+# a flow's loadout files, which go once it is done
+for side in bun rs; do
+  (cd "$S/config-$side" && { find run-tools -type f 2>/dev/null || true; } | LC_ALL=C sort) >"$S/$side.tools-end"
+done
+compare tools-end
 
 # each run's run log: run.json and the wire less its ticks
 for side in bun rs; do
