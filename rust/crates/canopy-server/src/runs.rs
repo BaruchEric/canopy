@@ -397,6 +397,7 @@ fn is_person(c: &Option<canopy_auth::Caller>) -> bool {
 pub(crate) fn by_whom(c: &Option<canopy_auth::Caller>) -> String {
     c.as_ref()
         .and_then(|c| c.user.clone())
+        .or_else(|| crate::actor::actor().map(|a| a.person))
         .unwrap_or_else(|| canopy_core::people::OWNER_ID.to_string())
 }
 
