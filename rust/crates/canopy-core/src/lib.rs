@@ -63,6 +63,7 @@ pub mod historymerge;
 pub mod host;
 pub mod jev;
 pub mod improvements;
+pub mod incubator;
 pub mod js;
 pub mod jsjson;
 pub mod keep;
