@@ -14,7 +14,7 @@ rand = "0.10.4"
 regex = "1.13.2"
 rustix = { version = "1.1.6", features = ["process", "fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11.2"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "fs", "time", "sync", "io-util", "net"] }
 url = "2.5.9"
@@ -25,6 +25,7 @@ scrypt = { version = "0.11.0", default-features = false }
 futures-util = "0.3.34"
 sha1 = "0.10.7"
 flate2 = "1.1.2"
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -1,12 +1,18 @@
-//! The parts of `src/core/sprout.ts` the CLI's `canopy new` and `canopy
-//! incubator` read: a url shown without its secret, a github.com remote and
-//! a page inside a repo, a hand-off's review in words, the chain's next
-//! step, whether a project has ended, and scout's pick with its limits;
-//! and `isSeedId`, which the flow engine reads.
+//! `src/core/sprout.ts`, in three files. This one holds what the CLI's
+//! `canopy new` and `canopy incubator` read and what the shipper reads of a
+//! hand-off: a url shown without its secret, a github.com remote and a page
+//! inside a repo, a hand-off's review in words, the paths and package
+//! scripts it flags and the one push it allows, the chain's next step,
+//! whether a project has ended, scout's pick with its limits, the type an
+//! upload is taken as and the notes canopy commits to a seed; and
+//! `isSeedId`, which the flow engine reads. Clarify's untrusted question
+//! file is parsed here too.
+//! `sprout/stages.rs` holds intake and the stages' rules. `sprout/records.rs`
+//! holds the record on disk and the inputs index, with the store of
+//! `src/core/sproutstore.ts`. `SEEDS_DIR` is scan.rs's and `isSeedRepoId`
+//! trigger.rs's.
 //! A sprout and its review are the JSON a backend sends, read as the
-//! TypeScript reads them. The rest of sprout.ts (intake and the stages'
-//! rules) is not ported yet. Clarify's untrusted question file is parsed
-//! here too.
+//! TypeScript reads them.
 
 use crate::clips::js_slice;
 use crate::js::{ascii_ci as ci, field, list_at, num_at, str_at, template, truthy, truthy_at};
@@ -560,6 +566,43 @@ pub struct Pick {
     pub license: Option<String>,
 }
 
+impl Pick {
+    /// The pick as a sprout's record keeps it, its keys in `parsePick`'s
+    /// order: kind, host, why, then a target and a license when it has one.
+    pub fn to_value(&self) -> Value {
+        let mut o = serde_json::Map::new();
+        o.insert("kind".into(), Value::String(self.kind.clone()));
+        o.insert("host".into(), Value::String(self.host.clone()));
+        o.insert("why".into(), Value::String(self.why.clone()));
+        if let Some(target) = &self.target {
+            o.insert("target".into(), Value::String(target.clone()));
+        }
+        if let Some(license) = &self.license {
+            o.insert("license".into(), Value::String(license.clone()));
+        }
+        Value::Object(o)
+    }
+
+    /// A record's pick read back; None when kind, host or why is not a
+    /// string, or a target or license is there and is not one. The kind and
+    /// the host are not held to their lists here: `parse_pick` and the
+    /// record's reader do that, and `pick_refusal` says so in words.
+    pub fn from_value(v: &Value) -> Option<Pick> {
+        let optional = |key: &str| match v.get(key) {
+            None => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        };
+        Some(Pick {
+            kind: str_at(v, "kind")?.into(),
+            host: str_at(v, "host")?.into(),
+            why: str_at(v, "why")?.into(),
+            target: optional("target")?,
+            license: optional("license")?,
+        })
+    }
+}
+
 static HTTPS_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^https://{}+$", not_ws(""))).unwrap());
 
@@ -829,7 +872,9 @@ pub fn scripts_flag(before: Option<&str>, after: Option<&str>) -> Option<String>
         let Some(text) = text else {
             return Ok(serde_json::Map::new());
         };
-        let raw: Value = serde_json::from_str(text).map_err(|_| ())?;
+        // as JavaScript holds what it parsed: an object's whole-number keys
+        // first and in order, and 1.0 the same number as 1
+        let raw = crate::jsjson::to_js(&serde_json::from_str::<Value>(text).map_err(|_| ())?);
         let obj = raw.as_object().ok_or(())?;
         match obj.get("scripts") {
             None => Ok(serde_json::Map::new()),
@@ -846,13 +891,15 @@ pub fn scripts_flag(before: Option<&str>, after: Option<&str>) -> Option<String>
             keys.push(k.as_str());
         }
     }
+    // `JSON.stringify(scripts[k])`. An object with no `__proto__` key of its
+    // own answers that name with Object.prototype, which prints as "{}".
+    let printed = |m: &serde_json::Map<String, Value>, k: &str| match m.get(k) {
+        Some(v) => serde_json::to_string(v).ok(),
+        None => (k == "__proto__").then(|| "{}".to_string()),
+    };
     let names: Vec<&str> = keys
         .into_iter()
-        .filter(|k| {
-            let av = a.get(*k).and_then(|v| serde_json::to_string(v).ok());
-            let bv = b.get(*k).and_then(|v| serde_json::to_string(v).ok());
-            av != bv
-        })
+        .filter(|k| printed(&a, k) != printed(&b, k))
         .collect();
     if names.is_empty() {
         return None;
@@ -894,11 +941,15 @@ pub fn record_line(file: &str) -> String {
 }
 
 mod records;
+mod stages;
+pub use stages::*;
 
 pub use records::{
     DISMISSED_DIR, Save as SproutSave, SproutFiles, inputs_index, is_sprout_id, list_records,
     parse_sprout_record,
 };
 
+#[cfg(test)]
+mod handoff_tests;
 #[cfg(test)]
 mod tests;

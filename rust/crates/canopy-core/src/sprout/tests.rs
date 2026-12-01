@@ -46,8 +46,9 @@ fn an_http_s_url_loses_its_userinfo_an_ssh_url_its_password_only_anything_else_i
     );
 }
 
+// "a password holding a raw /, ? or # still goes"
 #[test]
-fn a_password_holding_a_raw_slash_question_mark_or_hash_still_goes() {
+fn a_password_holding_a_raw_or_still_goes() {
     assert_eq!(url_without_secret("https://u:p/q@host/x"), "https://host/x");
     assert_eq!(url_without_secret("https://u:p?q@host/x"), "https://host/x");
     assert_eq!(url_without_secret("https://u:p#q@host/x"), "https://host/x");
@@ -66,8 +67,9 @@ fn a_password_holding_a_raw_slash_question_mark_or_hash_still_goes() {
     );
 }
 
+// "an @ in the path, query or after a port is left alone, and so is the scp form"
 #[test]
-fn an_at_in_the_path_query_or_after_a_port_is_left_alone_and_so_is_the_scp_form() {
+fn an_in_the_path_query_or_after_a_port_is_left_alone_and_so_is_the_scp_form() {
     for url in [
         "https://host/x@y",
         "https://medium.com/@user/post",
@@ -105,6 +107,10 @@ fn a_new_pick_on_vercel_reads_back_with_its_why_clipped_to_one_line() {
     assert_eq!(p.host, "vercel");
     assert!(p.why.starts_with("fits the stack x"));
     assert_eq!(p.why.len(), 500);
+    let kept = p.to_value();
+    let mut keys: Vec<&str> = kept.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["host", "kind", "why"]);
     assert_eq!((p.target, p.license), (None, None));
 }
 
@@ -162,8 +168,16 @@ fn picked(kind: &str, host: &str, license: Option<&str>) -> Pick {
     }
 }
 
+/// `{ kind: "new", host, why: "w" }`: a new pick names no target
+fn new_pick(host: &str) -> Pick {
+    Pick {
+        target: None,
+        ..picked("new", host, None)
+    }
+}
+
 #[test]
-fn pick_refusal_holds_the_license_rules() {
+fn pickrefusal_holds_the_license_rules() {
     assert_eq!(
         pick_refusal(&picked("renovate", "vercel", None)).as_deref(),
         Some("a renovate pick needs the upstream's SPDX license")
@@ -176,31 +190,36 @@ fn pick_refusal_holds_the_license_rules() {
         pick_refusal(&picked("renovate", "vercel", Some("MIT"))),
         None
     );
-    assert_eq!(pick_refusal(&picked("new", "vercel", None)), None);
+    assert_eq!(pick_refusal(&new_pick("vercel")), None);
 }
 
 #[test]
-fn phase_refusal_new_and_renovate_on_vercel_or_vercel_firebase_convex_and_mini_park_extend_never_deploys(
+fn phaserefusal_new_and_renovate_on_vercel_or_vercel_firebase_convex_and_mini_park_extend_never_deploys(
 ) {
     for host in ["vercel", "vercel+firebase"] {
-        assert_eq!(phase_refusal(&picked("new", host, None)), None);
+        assert_eq!(phase_refusal(&new_pick(host)), None);
         assert_eq!(phase_refusal(&picked("renovate", host, Some("MIT"))), None);
     }
     assert_eq!(
-        phase_refusal(&picked("new", "vercel+convex", None)).as_deref(),
-        Some(CONVEX_PARKED)
+        phase_refusal(&new_pick("vercel+convex")).as_deref(),
+        Some("vercel+convex is parked: canopy cannot run a Convex deploy without handing it files outside the project; pick vercel+firebase for a database")
     );
     assert_eq!(
         phase_refusal(&picked("renovate", "mini", Some("MIT"))).as_deref(),
-        Some(MINI_PARKED)
+        Some("the mini host is not built yet: a stage's compose file would be root on the mini; pick vercel or vercel+firebase")
     );
+    // an extend is a branch, never a deploy, so whatever host scout wrote stands aside
     for host in ["vercel", "vercel+convex", "mini"] {
-        assert_eq!(phase_refusal(&picked("extend", host, None)), None);
+        let extend = Pick {
+            target: Some("web-apps/clms".into()),
+            ..picked("extend", host, None)
+        };
+        assert_eq!(phase_refusal(&extend), None);
     }
 }
 
 #[test]
-fn github_repo_reads_a_github_com_remote_in_each_form_and_nothing_else() {
+fn githubrepo_reads_a_github_com_remote_in_each_form_and_nothing_else() {
     assert_eq!(
         github_repo("https://github.com/eric/clms"),
         gh("eric", "clms")
@@ -237,7 +256,7 @@ fn github_repo_reads_a_github_com_remote_in_each_form_and_nothing_else() {
 }
 
 #[test]
-fn repo_page_reads_a_page_inside_a_github_repo_as_the_repo_to_clone_and_the_page_to_keep() {
+fn repopage_reads_a_page_inside_a_github_repo_as_the_repo_to_clone_and_the_page_to_keep() {
     let repo = "https://github.com/drowzeys/Imagination-Studio";
     for rest in [
         "/blob/main/TUTORIAL.md",
@@ -270,7 +289,7 @@ fn repo_page_reads_a_page_inside_a_github_repo_as_the_repo_to_clone_and_the_page
 }
 
 #[test]
-fn repo_page_leaves_a_plain_repo_url_another_host_and_githubs_own_pages_alone() {
+fn repopage_leaves_a_plain_repo_url_another_host_and_github_s_own_pages_alone() {
     for plain in [
         "https://github.com/eric/clms",
         "https://github.com/eric/clms/",
@@ -308,12 +327,8 @@ fn done(workflow: &str, n: u32) -> Value {
     json!({"workflow": workflow, "flowId": format!("f{n}"), "outcome": "done"})
 }
 
-#[test]
-fn a_running_stage_holds_a_slot_waiting_on_answers_queued_parked_and_ended_do_not() {
-    // holdsSlot is not ported; its test's last two lines are sproutEnded's
-    assert!(sprout_ended(&sprout(json!({"status": "stopped"}))));
-    assert!(!sprout_ended(&sprout(json!({"status": "parked"}))));
-}
+// "a running stage holds a slot; waiting on answers, queued, parked and ended
+// do not" is in stages_tests.rs, beside holds_slot, with sproutEnded's two lines.
 
 #[test]
 fn clarify_first_again_after_new_input_then_scout() {
@@ -334,7 +349,7 @@ fn chain(extra: Value) -> Value {
 }
 
 #[test]
-fn clarify_then_scout_then_build_new_then_canopys_ship() {
+fn clarify_then_scout_then_build_new_then_canopy_s_ship() {
     let pick = json!({"kind": "new", "host": "vercel", "why": "w"});
     assert_eq!(
         next_workflow(&chain(json!({"clarified": false}))),
@@ -400,6 +415,11 @@ fn a_renovate_pick_builds_with_renovate_then_ships_an_extend_builds_with_extend_
         )),
         "extend"
     );
+    assert_eq!(status_for(HAND_OFF, None), "deploying");
+    assert_eq!(status_for("renovate", Some("Renovate")), "building");
+    assert_eq!(status_for("renovate", Some("Test")), "testing");
+    assert_eq!(status_for("extend", Some("Build")), "building");
+    assert_eq!(status_for("extend", Some("Accept")), "accepting");
     assert!(is_own_step(HAND_OFF) && is_own_step(SHIP) && !is_own_step("extend"));
 }
 
@@ -448,11 +468,12 @@ fn the_text_puts_the_flagged_changes_first_and_escapes_what_the_agent_named() {
     assert!(text.contains("  and 2 more"));
     assert!(text.contains("  +3 -1 a.ts"));
     assert!(text.contains("  bin img.png"));
-    // showPath is not ported: the review's paths reach the CLI already escaped
+    // the shipper escapes a review's paths with show_path before they reach this text
+    assert_eq!(show_path("a\nb\u{7}"), "a\\u000ab\\u0007");
 }
 
 #[test]
-fn is_seed_id_a_sprouts_seed_on_the_launch_root_not_the_making_folder_or_a_lookalike() {
+fn isseedid_a_sprout_s_seed_on_the_launch_root_not_the_making_folder_or_a_lookalike() {
     assert!(is_seed_id("_incubator/coin"));
     assert!(!is_seed_id("_incubator/.coin.abc.making"));
     assert!(!is_seed_id("_incubator"));
@@ -712,8 +733,11 @@ fn inputs_index_matches_the_sprout_size_and_summary_rules() {
     assert_eq!(inputs_index(&[unrepresentable_date]), Err(Unheld));
 }
 
+// describe("parseQuestions")
+
+// "a list, or {questions}, at most four, options as strings or objects"
 #[test]
-fn parse_questions_accepts_a_list_or_questions_and_keeps_four_unique_questions() {
+fn a_list_or_questions_at_most_four_options_as_strings_or_objects() {
     let five: Vec<Value> = (0..5)
         .map(|i| json!({"question": format!("q{i}?"), "options": ["a", {"label": "b", "description": "bee"}]}))
         .collect();
@@ -746,11 +770,15 @@ fn parse_questions_accepts_a_list_or_questions_and_keeps_four_unique_questions()
 }
 
 #[test]
-fn parse_questions_drops_duplicate_questions_and_rejects_bad_input() {
-    assert_eq!(parse_questions("[]").unwrap(), Vec::<RunQuestion>::new());
+fn an_empty_list_is_no_questions_duplicates_drop() {
+    assert_eq!(parse_questions("[]"), Ok(Vec::<RunQuestion>::new()));
     let duplicate =
         parse_questions(&json!([{"question": "x?"}, {"question": "x?"}]).to_string()).unwrap();
     assert_eq!(duplicate.len(), 1);
+}
+
+#[test]
+fn what_is_not_a_list_of_questions_is_an_error() {
     assert_eq!(
         parse_questions("{").unwrap_err(),
         "questions.json is not JSON"
@@ -830,6 +858,84 @@ fn list_records_is_private_to_a_root_and_keeps_every_other_field() {
             .collect::<Vec<_>>(),
         expected_keys
     );
+}
+
+// describe("inputType"); "the kind follows the type" is in stages_tests.rs,
+// beside input_kind_of
+
+#[test]
+fn parameters_drop_and_the_kinds_canopy_takes_pass() {
+    assert_eq!(
+        input_type("audio/webm;codecs=opus", "voice.webm").as_deref(),
+        Some("audio/webm")
+    );
+    assert_eq!(
+        input_type("audio/mp4", "voice.m4a").as_deref(),
+        Some("audio/mp4")
+    );
+    assert_eq!(
+        input_type("image/png", "shot.png").as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        input_type("application/pdf", "a.pdf").as_deref(),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        input_type("text/plain", "a.txt").as_deref(),
+        Some("text/plain")
+    );
+}
+
+#[test]
+fn an_empty_or_generic_type_is_read_off_the_extension() {
+    assert_eq!(
+        input_type("", "notes.md").as_deref(),
+        Some("text/markdown")
+    );
+    assert_eq!(
+        input_type("application/octet-stream", "notes.md").as_deref(),
+        Some("text/markdown")
+    );
+    assert_eq!(
+        input_type("text/x-markdown", "notes.markdown").as_deref(),
+        Some("text/markdown")
+    );
+}
+
+#[test]
+fn anything_else_is_refused() {
+    assert_eq!(input_type("application/zip", "a.zip"), None);
+    assert_eq!(input_type("", "run.sh"), None);
+}
+
+/// What Bun 1.4.5 printed for the edges those three cases leave out. A name
+/// ending in `.constructor` is where the two part: the TypeScript looks the
+/// extension up on a plain object and answers with the `Object` function,
+/// and this answers None.
+#[test]
+fn an_upload_s_type_reads_the_edges_as_bun_reads_them() {
+    assert_eq!(
+        input_type("AUDIO/WEBM ; x", "a").as_deref(),
+        Some("audio/webm")
+    );
+    assert_eq!(input_type("image/", "a.png").as_deref(), Some("image/png"));
+    assert_eq!(
+        input_type("image/svg+xml", "a").as_deref(),
+        Some("image/svg+xml")
+    );
+    assert_eq!(
+        input_type("text/plain;", ".md").as_deref(),
+        Some("text/plain")
+    );
+    assert_eq!(input_type("", ".md").as_deref(), Some("text/markdown"));
+    assert_eq!(input_type("", "a.b.MD").as_deref(), Some("text/markdown"));
+    assert_eq!(input_type("", "a.md "), None);
+    assert_eq!(input_type("", "a."), None);
+    assert_eq!(input_type("", "x.toString"), None);
+    assert_eq!(input_type("", "x.valueof"), None);
+    assert_eq!(input_type("", "x.constructor"), None);
+    assert_eq!(input_type("", "x.CONSTRUCTOR"), None);
 }
 
 #[test]
