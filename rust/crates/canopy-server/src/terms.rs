@@ -2693,6 +2693,47 @@ mod tests {
         c.close();
     }
 
+    // the same start where tmux runs: the line goes into the new session's
+    // pane once its shell is up
+    #[tokio::test]
+    async fn an_agent_start_on_tmux_types_the_line_into_the_new_session() {
+        let Some(tmux) = Tmux::new() else { return };
+        let root = Root::new();
+        let line: AgentLine = Arc::new(|agent, _| {
+            let harness = agent
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("claude");
+            format!("printf 'agent-%s-%s\\n' {harness} up")
+        });
+        let s = serve_with(
+            &root,
+            Some(&tmux),
+            Opts {
+                agent_line: Some(line),
+                ..Opts::default()
+            },
+        );
+        let id = "e0000000000000000000000000000006";
+        let c = connect(
+            &s.addr,
+            &[("term", id), ("place", "panel"), ("start", "agent")],
+        )
+        .await;
+        until_text(&c, "agent-claude-up").await;
+        // a second socket starts nothing: the line is typed once
+        let d = connect(&s.addr, &[("term", id), ("attach", "1")]).await;
+        until_text(&d, "agent-claude-up").await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let path = format!("/api/terms/text?term={id}");
+        let (status, body) = http(&s.addr, "GET", &path, "").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body.matches("agent-claude-up").count(), 1, "{body}");
+        c.close();
+        d.close();
+        assert_eq!(delete(&s.addr, id).await, 200);
+    }
+
     #[tokio::test]
     async fn the_rangers_name_is_never_a_shells() {
         let root = Root::new();

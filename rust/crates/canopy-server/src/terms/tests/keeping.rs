@@ -406,7 +406,7 @@ async fn a_record_past_its_days_is_deleted_as_the_list_is_read() {
     assert_eq!(offered(&list, old), None);
     assert!(offered(&list, swept).is_some());
     assert!(!on_disk(&root, old) && on_disk(&root, swept));
-    assert!(!Path::new(&format!("{}/{old}.log", keep_dir(&root.path("config")))).exists());
+    assert!(!Path::new(&format!("{}/{old}.txt", keep_dir(&root.path("config")))).exists());
 }
 
 #[tokio::test]

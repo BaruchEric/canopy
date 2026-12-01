@@ -1,6 +1,6 @@
 //! What a shell leaves behind (the server half of src/core/keep.ts): the
 //! pass that writes every held shell's screen and history under
-//! `<config>/keep/` while `keepShells` is on, the list of records offered
+//! `<config>/shells/` while `keepShells` is on, the list of records offered
 //! for a restore, the sweep's end of a shell, which keeps it whatever the
 //! switch says, and the restore that starts a kept shell again under its
 //! own name with what it had ahead of it.
