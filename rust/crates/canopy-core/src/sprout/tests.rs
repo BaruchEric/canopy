@@ -831,3 +831,18 @@ fn list_records_is_private_to_a_root_and_keeps_every_other_field() {
         expected_keys
     );
 }
+
+#[test]
+fn input_type_reads_mime_or_extension() {
+    assert_eq!(input_type("audio/webm; codecs=opus", "clip"), Some("audio/webm".into()));
+    assert_eq!(input_type("IMAGE/PNG", "x"), Some("image/png".into()));
+    assert_eq!(input_type("application/pdf", "doc"), Some("application/pdf".into()));
+    assert_eq!(input_type("text/plain; charset=utf-8", "x"), Some("text/plain".into()));
+    assert_eq!(input_type("text/markdown", "x"), Some("text/markdown".into()));
+    assert_eq!(input_type("application/octet-stream", "notes.MD"), Some("text/markdown".into()));
+    assert_eq!(input_type("", "logo.png"), Some("image/png".into()));
+    assert_eq!(input_type("", "memo.m4a"), Some("audio/mp4".into()));
+    assert_eq!(input_type("", "data.json"), None);
+    assert_eq!(input_type("application/json", "data.json"), None);
+    assert_eq!(input_type("", "noext"), None);
+}

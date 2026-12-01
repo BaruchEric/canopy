@@ -429,6 +429,47 @@ pub fn is_seed_id(repo_id: &str) -> bool {
         .is_some_and(|slug| !slug.is_empty() && !slug.contains('/') && !slug.starts_with('.'))
 }
 
+/// `inputType()`: the type an upload is taken as, parameters dropped: audio,
+/// an image, a pdf, text or markdown by its own type, else by its extension
+/// (a dropped `.md` often comes as "" or octet-stream); None for anything else.
+pub fn input_type(content_type: &str, name: &str) -> Option<String> {
+    let t = js_trim(content_type.split(';').next().unwrap_or("")).to_lowercase();
+    let media_ok = t
+        .strip_prefix("audio/")
+        .or_else(|| t.strip_prefix("image/"))
+        .is_some_and(|sub| {
+            !sub.is_empty()
+                && sub
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'+' | b'-'))
+        });
+    if media_ok || matches!(t.as_str(), "application/pdf" | "text/plain" | "text/markdown") {
+        return Some(t);
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e)?;
+    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mapped = match ext.to_ascii_lowercase().as_str() {
+        "md" | "markdown" => "text/markdown",
+        "txt" => "text/plain",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "mp3" => "audio/mpeg",
+        "m4a" | "mp4" => "audio/mp4",
+        "wav" => "audio/wav",
+        "webm" => "audio/webm",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        _ => return None,
+    };
+    Some(mapped.into())
+}
+
 /// `isOwnStep()`: a next step canopy carries out itself, with no stage and
 /// no runner.
 pub fn is_own_step(name: &str) -> bool {

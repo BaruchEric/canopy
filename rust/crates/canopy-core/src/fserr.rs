@@ -7,6 +7,12 @@
 
 use rustix::io::Errno;
 
+/// `O_NOFOLLOW | O_NONBLOCK` for `OpenOptionsExt::custom_flags`, so callers in
+/// other workspace crates can open plain files without following symlinks or
+/// blocking on a FIFO.
+pub const OPEN_NOFOLLOW_NONBLOCK: i32 =
+    (rustix::fs::OFlags::NOFOLLOW.bits() | rustix::fs::OFlags::NONBLOCK.bits()) as i32;
+
 /// libuv's code and words for the errors a state file's read or write
 /// meets.
 fn uv(e: Errno) -> Option<(&'static str, &'static str)> {

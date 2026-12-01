@@ -27,6 +27,7 @@ mod capacity;
 mod flows;
 mod gate;
 mod gated;
+mod goalfiles;
 mod group_records;
 mod groups;
 mod harnesses;
