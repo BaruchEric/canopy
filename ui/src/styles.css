@@ -15299,33 +15299,43 @@ span.effective-flag:not(:first-child) {
   .sprout-sheet .stage.now {
     animation: needs 1.1s ease-in-out infinite alternate;
   }
-  /* waiting on you: the rust edge breathes */
+  /* waiting on you: the rust edge breathes. The card keeps the faint edge
+     and an overlay over its border holds the full one and the ring round
+     it; only the overlay's opacity moves, which the compositor runs (a
+     border and shadow that moved repainted the card every frame). Such a
+     card has no sap, so it lets the ring out past its edge, and a word too
+     long for the line (a path in why it is parked) breaks where the card's
+     clip would have cut it. */
   .sprout-grid > .sprout-card.needs {
-    animation:
-      card-in 280ms var(--ease) min(calc(var(--i, 0) * 30ms), 240ms) backwards,
-      sprout-needs 1.4s ease-in-out infinite alternate;
+    border-color: color-mix(in srgb, var(--rust) 25%, var(--hair));
+    overflow: visible;
+    overflow-wrap: break-word;
+  }
+  .sprout-grid > .sprout-card.needs::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border: 1px solid var(--rust);
+    border-radius: inherit;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--rust) 12%, transparent);
+    pointer-events: none;
+    animation: sprout-needs 1.4s ease-in-out infinite alternate;
   }
   @keyframes sprout-needs {
     from {
-      border-color: color-mix(in srgb, var(--rust) 25%, var(--hair));
+      opacity: 0;
     }
     to {
-      border-color: var(--rust);
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--rust) 12%, transparent);
+      opacity: 1;
     }
   }
   /* the stream just moved it on: a ring spreads in its state colour, as a
-     repo card's does; card-in stays first so the ripple does not replay it */
+     repo card's does; card-in stays first so the ripple does not replay it.
+     A waiting card's breath is its overlay's, so it runs on through it */
   .sprout-grid > .sprout-card.pulse {
     animation:
       card-in 280ms var(--ease) min(calc(var(--i, 0) * 30ms), 240ms) backwards,
       pulse 1.2s ease-out;
-  }
-  .sprout-grid > .sprout-card.needs.pulse {
-    animation:
-      card-in 280ms var(--ease) min(calc(var(--i, 0) * 30ms), 240ms) backwards,
-      pulse 1.2s ease-out,
-      sprout-needs 1.4s ease-in-out 1.2s infinite alternate;
   }
 }
 .sprout-head {
