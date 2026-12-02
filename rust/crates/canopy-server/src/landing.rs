@@ -283,6 +283,9 @@ struct St {
     held: Vec<Held>,
     notices: Vec<Value>,
     sorting: HashMap<String, SortFut>,
+    /// sent-back entries whose "fix it" run is starting, by id: `fixing`
+    /// is set once the start returns
+    fix_starting: HashSet<String>,
     keeping: bool,
     recovery: Recovery,
     loops: HashSet<String>,
@@ -301,6 +304,20 @@ struct Write {
     path: String,
     text: Option<String>,
     done: Option<oneshot::Sender<()>>,
+}
+
+/// An entry in `fix_starting` while its "fix it" run starts; dropped when
+/// the start returns, or when the request that asked for it goes away
+/// mid-start, so the entry never stays marked.
+struct FixStarting<'a> {
+    hub: &'a LandingHub,
+    id: String,
+}
+
+impl Drop for FixStarting<'_> {
+    fn drop(&mut self) {
+        self.hub.st().fix_starting.remove(&self.id);
+    }
 }
 
 /// The landing hub (`LandingHub`).
@@ -448,6 +465,7 @@ impl LandingHub {
                 held: vec![],
                 notices: vec![],
                 sorting: HashMap::new(),
+                fix_starting: HashSet::new(),
                 keeping: false,
                 recovery: Recovery::Active,
                 loops: HashSet::new(),
@@ -1979,10 +1997,18 @@ impl LandingHub {
                 field(&entry, "state")
             )));
         }
-        if str_at(&entry, "fixing").is_some_and(|f| !f.is_empty() && self.deps.run_active(f)) {
+        // a double tap's second "fix it" gets this answer whether it comes
+        // while the first starts or after
+        let going =
+            str_at(&entry, "fixing").is_some_and(|f| !f.is_empty() && self.deps.run_active(f));
+        let eid = id_of(&entry);
+        if going || !self.st().fix_starting.insert(eid.clone()) {
             return Err(LandError::new("a fix is going already"));
         }
-        let run = self.deps.start_fix(&rec, &entry, how).await?;
+        let starting = FixStarting { hub: self, id: eid };
+        let run = self.deps.start_fix(&rec, &entry, how).await;
+        drop(starting);
+        let run = run?;
         let word = {
             let mut st = self.st();
             let now = (self.now)();
@@ -2044,13 +2070,18 @@ impl LandingHub {
         if !go() {
             return;
         }
-        let waiting: Vec<String> = self
-            .st()
-            .entries
-            .iter()
-            .filter(|e| e.get("waiting").is_some() && !truthy_at(e, "fixing"))
-            .map(id_of)
-            .collect();
+        let waiting: Vec<String> = {
+            let st = self.st();
+            st.entries
+                .iter()
+                .filter(|e| {
+                    e.get("waiting").is_some()
+                        && !truthy_at(e, "fixing")
+                        && !st.fix_starting.contains(&id_of(e))
+                })
+                .map(id_of)
+                .collect()
+        };
         for id in waiting {
             let me = self.arc();
             self.track(async move {

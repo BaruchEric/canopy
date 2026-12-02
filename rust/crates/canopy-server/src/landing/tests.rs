@@ -141,6 +141,9 @@ impl LandingDeps for TestDeps {
         how: FixHow,
     ) -> Fut<'a, Result<Value, LandError>> {
         Box::pin(async move {
+            // a real start awaits the runner, so a second "fix it" can come
+            // while the first starts
+            tokio::task::yield_now().await;
             let priority = how.priority.unwrap_or_else(|| "interactive".into());
             if let Some(h) = lock(&self.hold).clone()
                 && priority != "interactive"
@@ -832,6 +835,31 @@ async fn live_branch_overlap_survives_the_first_landing_and_names_it_in_the_late
         canopy_core::landing::fix_prompt(&fix_entry)
             .contains("canopy saw run/x-hist-c editing these files while you worked: notes.md.")
     );
+    w.hub.idle().await;
+}
+
+#[tokio::test]
+async fn two_fix_its_sent_together_start_one_run_and_the_second_hears_that_a_fix_is_going() {
+    let w = world().await;
+    ready_run(&w, "de01", "a.txt", "one\nTWO first\nthree\n").await;
+    ready_run(&w, "de02", "a.txt", "one\nTWO second\nthree\n").await;
+    land(&w, "de01").await.unwrap();
+    land(&w, "de02").await.unwrap();
+    w.hub.idle().await;
+    // the second comes while the first's run starts, before the entry names it
+    let (first, second) = tokio::join!(
+        w.hub.fix("de02", FixHow::default()),
+        w.hub.fix("de02", FixHow::default())
+    );
+    assert!(first.is_ok());
+    assert!(
+        second
+            .unwrap_err()
+            .message
+            .contains("a fix is going already")
+    );
+    let ids: Vec<String> = lock(&w.d.fixes).iter().map(|(r, _)| id_of(r)).collect();
+    assert_eq!(ids, vec!["de02".to_string()]);
     w.hub.idle().await;
 }
 

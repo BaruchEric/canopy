@@ -415,6 +415,21 @@ describe("landing", () => {
     expect(fixPrompt(fixEntry)).toContain(`canopy saw ${first.branch!.name} editing these files while you worked: notes.md.`);
   });
 
+  test("two fix its sent together start one run, and the second hears that a fix is going", async () => {
+    const w = await world();
+    await readyRun(w, "de01", "a.txt", "one\nTWO first\nthree\n");
+    await readyRun(w, "de02", "a.txt", "one\nTWO second\nthree\n");
+    await w.hub.land("de01");
+    await w.hub.land("de02");
+    await w.hub.idle();
+    // the second comes while the first's run starts, before the entry names it
+    const [first, second] = await Promise.allSettled([w.hub.fix("de02"), w.hub.fix("de02")]);
+    expect(first.status).toBe("fulfilled");
+    expect(second.status).toBe("rejected");
+    expect(second.status === "rejected" ? String(second.reason) : "").toContain("a fix is going already");
+    expect(w.fixes.map(([r]) => r.id)).toEqual(["de02"]);
+  });
+
   test("fix it resumes on the branch, and a ready fix rejoins the queue at the end", async () => {
     const w = await world();
     await readyRun(w, "dd01", "a.txt", "one\nTWO first\nthree\n");

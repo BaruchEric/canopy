@@ -659,10 +659,7 @@ async fn two_landing_fixes_on_a_sent_back_card_start_only_one_writer() {
     assert_eq!(fix["parent"], coord["id"]);
     assert_eq!(fix["branch"]["origin"], origin);
     assert_eq!(fix["equip"]["loadout"], "quick");
-    assert_eq!(
-        error_of(&rejected.1),
-        "a run is working on this branch; say to it instead"
-    );
+    assert_eq!(error_of(&rejected.1), "a fix is going already");
     assert_eq!(s.made.lock().unwrap().len(), before + 1);
     stop_and_wait(&s, fix["id"].as_str().unwrap()).await;
     stop_and_wait(&s, coord["id"].as_str().unwrap()).await;

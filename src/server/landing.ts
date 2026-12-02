@@ -167,6 +167,9 @@ export class LandingHub {
   private notices: LandNotice[] = [];
   /** each branch's sort going now; the next waits for it */
   private sorting = new Map<string, Promise<RunReview | null>>();
+  /** sent-back entries whose "fix it" run is starting, by id: `fixing` is
+   *  set once the start returns */
+  private fixStarting = new Set<string>();
   /** work started off a run's event (a sort, then a join), for `idle` */
   private pending = new Set<Promise<void>>();
   /** set while this server holds the flows lock: only then are records written */
@@ -935,8 +938,16 @@ export class LandingHub {
     const entry = rec && this.entries.find((e) => e.id === rec.id);
     if (!rec || !entry) throw new LandError("no sent-back entry by that id", 404);
     if (!sentBack(entry)) throw new LandError(`it is ${entry.state}, not sent back`);
-    if (entry.fixing && this.deps.runActive(entry.fixing)) throw new LandError("a fix is going already");
-    const run = await this.deps.startFix(rec, entry, how);
+    // a double tap's second "fix it" gets this answer whether it comes while
+    // the first starts or after
+    if (this.fixStarting.has(entry.id) || (entry.fixing && this.deps.runActive(entry.fixing))) throw new LandError("a fix is going already");
+    this.fixStarting.add(entry.id);
+    let run: Run;
+    try {
+      run = await this.deps.startFix(rec, entry, how);
+    } finally {
+      this.fixStarting.delete(entry.id);
+    }
     this.entries = this.entries.map((e) => {
       if (e.id !== entry.id) return e;
       const { waiting: _w, ...rest } = e;
@@ -969,7 +980,7 @@ export class LandingHub {
   wake(go: () => boolean): void {
     if (this.recovery.kind === "records" || this.stopped || !go()) return;
     for (const e of this.entries) {
-      if (e.waiting === undefined || e.fixing) continue;
+      if (e.waiting === undefined || e.fixing || this.fixStarting.has(e.id)) continue;
       this.fix(e.id, { priority: "normal" }).catch((err: unknown) => {
         const words = errText(err);
         if (!isCapacityWords(words)) {

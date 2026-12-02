@@ -736,13 +736,15 @@ describe("a coordinator's card with a loadout", () => {
         return info.entries.some((e) => e.id === origin && e.state === "red");
       }, "the red gate");
       // a double tap on a phone: the loadout's files are written between
-      // the hub's check and the run's start, so both would pass the check
+      // the hub's check and the run's start, so both would pass the check;
+      // the hub marks the entry while its fix starts, so the second hears
+      // the same words whether it comes during that start or after it
       const drivers = s.made.length;
       const both = await Promise.all([postAs(s, "/api/landing/fix", { id: origin }, s.page), postAs(s, "/api/landing/fix", { id: origin }, s.page)]);
       const answers = await Promise.all(both.map(async (res) => ({ status: res.status, body: (await res.json()) as Run & { error?: string } })));
       for (const a of answers) if (a.status === 201) live.push(a.body.id);
       expect(answers.map((a) => a.status).sort()).toEqual([201, 409]);
-      expect(answers.find((a) => a.status === 409)?.body.error).toBe("a run is working on this branch; say to it instead");
+      expect(answers.find((a) => a.status === 409)?.body.error).toBe("a fix is going already");
       expect(s.made.length).toBe(drivers + 1);
     } finally {
       await rm(join(repo, ".canopy", "gates.json"), { force: true });
