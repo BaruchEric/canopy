@@ -11,6 +11,7 @@ import {
   liveGroups,
   liveHead,
   liveMarks,
+  liveRoom,
   traceFits,
   traceTip,
   traceUntil,
@@ -66,38 +67,50 @@ function useUntil(until: number | null): boolean {
   return until !== null && Date.now() < until;
 }
 
+/** Draws the row's trace, reads the branch line and sets `data-tight`
+ *  when the trace took room from it. Each call makes the browser lay the
+ *  page out, so the row calls it only when its room can have moved. */
+function measureRoom(el: HTMLElement): boolean {
+  el.removeAttribute("data-tight");
+  const line = el.querySelector<HTMLElement>(":scope > .card-live-line");
+  if (!line) return false;
+  const basis = Number.parseFloat(getComputedStyle(line).flexBasis);
+  const none = Number.isFinite(basis) && !traceFits(line.getBoundingClientRect().width, basis);
+  el.toggleAttribute("data-tight", none);
+  return none;
+}
+
 /**
  * Marks a row that has no room for its trace (`data-tight`, which hides
  * it), so the trace shows whole or not at all and never cuts the words
  * about what runs now, and says whether it did, so the row can put the
- * trace in its tooltip instead. Read before each paint and when the row's
- * width moves: the trace is drawn, and `traceFits` reads the branch line. A
- * row that is its trace alone has no line and is never tight.
+ * trace in its tooltip instead. Read before paint when what takes room on
+ * the row changes (`room`, from `liveRoom`) and when the row's width
+ * moves; a render that draws the same row reads nothing. A row that is its
+ * trace alone has no line and is never tight.
  */
-function useRoom(row: RefObject<HTMLDivElement | null>, watch: boolean): boolean {
+function useRoom(row: RefObject<HTMLDivElement | null>, watch: boolean, room: string): boolean {
   const [tight, setTight] = useState(false);
-  // no deps: the marks, the words and the trace all move the room
+  useLayoutEffect(() => {
+    const el = row.current;
+    // the same answer again renders nothing again
+    if (el && watch) setTight(measureRoom(el));
+  }, [row, watch, room]);
   useLayoutEffect(() => {
     const el = row.current;
     if (!el || !watch || typeof ResizeObserver === "undefined") return;
-    const mark = () => {
-      el.removeAttribute("data-tight");
-      const line = el.querySelector<HTMLElement>(":scope > .card-live-line");
-      if (!line) return;
-      const basis = Number.parseFloat(getComputedStyle(line).flexBasis);
-      const none = Number.isFinite(basis) && !traceFits(line.getBoundingClientRect().width, basis);
-      el.toggleAttribute("data-tight", none);
-      // the same answer again renders nothing again
-      setTight(none);
-    };
-    mark();
-    const seen = new ResizeObserver(mark);
+    // the first report is the width the effect above has just read at
+    let first = true;
+    const seen = new ResizeObserver(() => {
+      if (first) first = false;
+      else setTight(measureRoom(el));
+    });
     seen.observe(el);
     return () => {
       seen.disconnect();
       el.removeAttribute("data-tight");
     };
-  });
+  }, [row, watch]);
   return watch && tight;
 }
 
@@ -166,7 +179,7 @@ function Row({ name, marks, gone, trace, selecting }: { name: string; marks: rea
   const live = groups.length > 0;
   const row = useRef<HTMLDivElement>(null);
   // a trace the row holds back is its tooltip, over the words and the line
-  const held = useRoom(row, live && trace !== null);
+  const held = useRoom(row, live && trace !== null, liveRoom(groups, head, trace ? traceWords(trace, now) : ""));
   const tip = held && trace ? traceTip(trace, now) : undefined;
   const open = (m: LiveMark) => {
     switch (m.kind) {

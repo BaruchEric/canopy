@@ -11,6 +11,7 @@ import {
   liveGroups,
   liveHead,
   liveMarks,
+  liveRoom,
   traceFits,
   traceTip,
   traceUntil,
@@ -380,6 +381,28 @@ describe("the trace", () => {
     expect(traceFits(8, 16)).toBe(false);
     // a browser lays out in 64ths of a pixel, and less than one is no cut
     expect(traceFits(16 - 1 / 128, 16)).toBe(true);
+  });
+
+  test("the row measures its room again when what takes room changes, and only then", () => {
+    const now = 10 * H;
+    const room = (over: Partial<LiveInput>, gone: readonly LiveMark[] = [], trace = "", at = now) => {
+      const marks = liveMarks(input(over));
+      return liveRoom(liveGroups(marks, gone), liveHead(marks, at), trace);
+    };
+    const a = agent();
+    const trail = { [a.id]: [{ state: "working" as const, at: now - 2 * M }] };
+    const base = room({ agents: [a], trail, tasks: [task({})] });
+    // the same row drawn again
+    expect(room({ agents: [a], trail, tasks: [task({})] })).toBe(base);
+    // the headline's words, the trace's, a task's port, a new mark, a falling one
+    expect(room({ agents: [a], trail, tasks: [task({})] }, [], "", now + 10 * M)).not.toBe(base);
+    expect(room({ agents: [a], trail, tasks: [task({})] }, [], "test passed 4m ago")).not.toBe(base);
+    expect(room({ agents: [a], trail, tasks: [task({ port: 5173 })] })).not.toBe(base);
+    expect(room({ agents: [a], trail, tasks: [task({}), task({ name: "test" })] })).not.toBe(base);
+    const [was] = liveMarks(input({ shells: [shell()] }));
+    expect(room({ agents: [a], trail, tasks: [task({})] }, was ? [was] : [])).not.toBe(base);
+    // an agent that turns to wait on you changes its glyph
+    expect(room({ agents: [{ ...a, state: "waiting" }], tasks: [task({})] })).not.toBe(base);
   });
 
   test("a row with no room for it says it in its tooltip: the same words, then who or where", () => {

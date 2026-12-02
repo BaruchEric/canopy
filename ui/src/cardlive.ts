@@ -439,6 +439,19 @@ export function traceTip(t: LiveTrace, now: number): string {
  */
 export const traceFits = (line: number, basis: number): boolean => line > basis - 1 / 64;
 
+/**
+ * What takes room on a live row, as one string: each mark (its glyph, a
+ * task's port, whether it is falling), each group's count past the cap,
+ * the headline and the trace's words. The row measures its room again when
+ * this changes or the row's width moves, and not on every render: a card
+ * renders again a few times a minute with the same row, and each measure
+ * makes the browser lay the page out before it paints.
+ */
+export function liveRoom(groups: readonly LiveGroup[], head: LiveHead | null, trace: string): string {
+  const mark = (s: ShownMark): string => `${s.mark.id}${s.gone ? "~" : ""}${liveGlyph(s.mark)}${s.mark.kind === "task" ? `:${s.mark.port ?? ""}` : ""}`;
+  return [...groups.map((g) => `${g.kind}+${g.more}:${g.marks.map(mark).join(",")}`), head?.text ?? "", trace].join("|");
+}
+
 /** how long a mark stays on the row after its thing ended, in ms */
 export const LINGER_MS = 900;
 
