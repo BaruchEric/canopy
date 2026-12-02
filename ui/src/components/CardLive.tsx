@@ -85,9 +85,10 @@ function measureRoom(el: HTMLElement): boolean {
  * it), so the trace shows whole or not at all and never cuts the words
  * about what runs now, and says whether it did, so the row can put the
  * trace in its tooltip instead. Read before paint when what takes room on
- * the row changes (`room`, from `liveRoom`) and when the row's width
- * moves; a render that draws the same row reads nothing. A row that is its
- * trace alone has no line and is never tight.
+ * the row changes (`room`, from `liveRoom`), when the row's width moves
+ * and once the page's fonts come in; a render that draws the same row
+ * reads nothing. A row that is its trace alone has no line and is never
+ * tight.
  */
 function useRoom(row: RefObject<HTMLDivElement | null>, watch: boolean, room: string): boolean {
   const [tight, setTight] = useState(false);
@@ -106,7 +107,11 @@ function useRoom(row: RefObject<HTMLDivElement | null>, watch: boolean, room: st
       else setTight(measureRoom(el));
     });
     seen.observe(el);
+    // the words take their width again when the page's fonts come in
+    let gone = false;
+    if (document.fonts?.status === "loading") void document.fonts.ready.then(() => !gone && setTight(measureRoom(el)));
     return () => {
+      gone = true;
       seen.disconnect();
       el.removeAttribute("data-tight");
     };

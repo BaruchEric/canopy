@@ -12,8 +12,9 @@
  * The page goes away when it is hidden, and when its window blurs and
  * `document.hasFocus()` agrees, which it does not while the focus is in a
  * frame inside the page (a preview, a diagram), so a click into one keeps
- * the page in use. It comes back when the window takes the focus, or at a
- * key or a touch inside it. A page that loads out of focus starts away.
+ * the page in use. It comes back when the window takes the focus, when the
+ * page shows again with the focus, or at a key or a touch inside it. A
+ * page that loads out of focus starts away.
  * Away, every endless animation pauses where it is, and one that starts
  * while away pauses as it starts; back, each plays on from where it
  * stopped. A finite one (a mark growing in, a sheet opening) plays
@@ -69,8 +70,11 @@ export function holdStillWhenAway(doc: Document = document): () => void {
     clearTimeout(soon);
     setAway(false);
   };
+  // a phone's browser coming back to the page need not send focus
   const shown = () => {
+    clearTimeout(soon);
     if (doc.visibilityState === "hidden") setAway(true);
+    else soon = setTimeout(() => setAway(!doc.hasFocus()), 0);
   };
   const used = () => {
     if (away) back();
