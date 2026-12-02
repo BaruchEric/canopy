@@ -4,6 +4,7 @@ import { App } from "./App";
 import { installSoftKeys } from "./softkeys";
 import { registerWorker } from "./install";
 import { startPush } from "./pushclient";
+import { holdStillWhenAway } from "./stillness";
 import { startShareIn } from "./takeshare";
 import "@fontsource-variable/instrument-sans/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
@@ -23,3 +24,5 @@ if (el) {
 }
 registerWorker();
 startPush();
+// a window behind another app draws no endless motion
+holdStillWhenAway();
