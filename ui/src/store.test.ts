@@ -4033,6 +4033,25 @@ describe("flowFor", () => {
     const both = { ...s, flows: { t: flow("t", { branch, startedAt: 2 }), c: flow("c", { status: "done" }) } } as unknown as typeof s;
     expect(flowFor(both, "app")?.id).toBe("c");
   });
+
+  test("each checkout's own, going before newest, read again when the flows change", () => {
+    const flow = (id: string, over: Record<string, unknown> = {}) => ({ id, repoId: "app", status: "working", startedAt: 1, steps: [], current: 0, ...over });
+    type S = Parameters<typeof flowFor>[0];
+    const s1 = { ...useStore.getState(), flows: { a: flow("a", { status: "done", startedAt: 1 }), b: flow("b", { repoId: "web", status: "done", startedAt: 3 }) } } as unknown as S;
+    expect(flowFor(s1, "app")?.id).toBe("a");
+    expect(flowFor(s1, "web")?.id).toBe("b");
+    expect(flowFor(s1, "api")).toBeUndefined();
+    // a newer one that is done, and an older one still going: the going one
+    const s2 = { ...s1, flows: { ...s1.flows, c: flow("c", { status: "done", startedAt: 5 }), d: flow("d", { startedAt: 0 }) } } as unknown as S;
+    expect(flowFor(s2, "app")?.id).toBe("d");
+    expect(activeFlowFor(s2, "app")?.id).toBe("d");
+    // once it is done, the newest
+    const s3 = { ...s2, flows: { ...s2.flows, d: flow("d", { status: "done", startedAt: 0 }) } } as unknown as S;
+    expect(flowFor(s3, "app")?.id).toBe("c");
+    expect(activeFlowFor(s3, "app")).toBeUndefined();
+    // the first state again, as another selector may still hold it
+    expect(flowFor(s1, "app")?.id).toBe("a");
+  });
 });
 
 describe("a sweep event", () => {

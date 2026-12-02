@@ -6211,16 +6211,33 @@ export function coordinatorFor(s: CanopyState, repoId: string): Run | undefined 
   return undefined;
 }
 
+let flowsIn: CanopyState["flows"] | null = null;
+let flowsBy = new Map<string, Flow>();
+
+/** Each checkout's flow as `flowFor` picks it, worked out in one pass
+ *  over the flows and kept until the store holds another flows object.
+ *  Every repo card asks twice on every change to the store; on 2026-12-01
+ *  the Mac's board had 183 cards and the page 71 flows, so each change
+ *  walked the flows 366 times (0.06 ms), where one pass now serves them
+ *  all until the flows change. */
+function flowsByRepo(s: Pick<CanopyState, "flows">): Map<string, Flow> {
+  if (s.flows === flowsIn) return flowsBy;
+  const by = new Map<string, Flow>();
+  for (const f of Object.values(s.flows)) {
+    if (f.branch) continue;
+    const best = by.get(f.repoId);
+    if (!best || (isFlowActive(f) && !isFlowActive(best)) || (isFlowActive(f) === isFlowActive(best) && f.startedAt > best.startedAt)) by.set(f.repoId, f);
+  }
+  flowsIn = s.flows;
+  flowsBy = by;
+  return by;
+}
+
 /** A repo's newest flow in its checkout, active first. A flow on a branch
  *  of its own (a trigger's) is not the checkout's, as on the server, so it
  *  never holds the card's controls; the triggers view shows it. */
 export function flowFor(s: CanopyState, repoId: string): Flow | undefined {
-  let best: Flow | undefined;
-  for (const f of Object.values(s.flows)) {
-    if (f.repoId !== repoId || f.branch) continue;
-    if (!best || (isFlowActive(f) && !isFlowActive(best)) || (isFlowActive(f) === isFlowActive(best) && f.startedAt > best.startedAt)) best = f;
-  }
-  return best;
+  return flowsByRepo(s).get(repoId);
 }
 
 export function activeFlowFor(s: CanopyState, repoId: string): Flow | undefined {
