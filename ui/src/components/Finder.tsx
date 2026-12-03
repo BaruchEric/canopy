@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../api";
+import { api, workingFileDiff } from "../api";
 import {
   baseName,
   crumbs,
   dirExists,
   dirOf,
   entriesAt,
+  fileViewers,
   findFiles,
+  isHidden,
   isHtml,
   isMarkdown,
   isRelative,
@@ -24,6 +26,7 @@ import {
   withIgnored,
   type Entry,
   type FinderPlace,
+  type ViewerFile,
 } from "../finder";
 import { backendOf } from "../registry";
 import { loadRich, type Rich } from "../rich";
@@ -34,6 +37,7 @@ import type { DirEntry, Repo, RepoFiles } from "../../../src/core/types";
 import { CENTERED } from "../pop";
 import { PaneSeam } from "./PaneSeam";
 import { PopGear, PopGrip } from "./PopGrip";
+import { DiffView } from "./DiffView";
 
 /** the file viewer as a popup, for its grip and its gear */
 const VIEWER_POP = { name: "sheet viewer", anchor: CENTERED, gap: 24 };
@@ -317,6 +321,32 @@ function FileActions({ repo, path, line = 1, column, onError, onView }: { line?:
 
 /* ---------- the viewer ---------- */
 
+type ViewerDiffState =
+  | { state: "loading" }
+  | { state: "error"; text: string }
+  | { state: "text"; text: string };
+
+/** One diff read, mounted only while the viewer is in diff mode. The key at
+ *  the call site makes a path/status change a new read, and the live guard
+ *  keeps a slower old response from winning after it is unmounted. */
+function ViewerDiff({ load }: { load: () => Promise<string> }) {
+  const [read, setRead] = useState<ViewerDiffState>({ state: "loading" });
+  useEffect(() => {
+    let live = true;
+    load().then(
+      (text) => { if (live) setRead({ state: "text", text }); },
+      (err: unknown) => { if (live) setRead({ state: "error", text: errText(err) }); },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  if (read.state === "loading") return <p className="panel-clean finder-note">Reading diff…</p>;
+  if (read.state === "error") return <p className="panel-error">Could not read the diff: {read.text}</p>;
+  return <DiffView diff={read.text} />;
+}
+
 /** One file large, over the page, stepping through the files of its folder
  *  (or of the search) with the arrow keys. */
 export function FileViewer({
@@ -326,6 +356,7 @@ export function FileViewer({
   path,
   list = [],
   stamp = () => "",
+  commitDiff,
   onOpen,
   onPick = onOpen,
   onClose,
@@ -336,16 +367,30 @@ export function FileViewer({
   column?: number;
   list?: string[];
   stamp?: (path: string) => string;
+  /** a history file whose commit diff should be shown when this path is open */
+  commitDiff?: { hash: string; path: string; orig?: string };
   onPick?: (path: string) => void;
   /** a link in a markdown file to another file of the repo */
   onOpen: (path: string) => void;
   onClose: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [showDiff, setShowDiff] = useState(false);
+  const currentRepo = useStore((s) => s.repos.find((r) => r.id === repo.id) ?? repo);
   const { prev, next, at } = stepOf(list, path);
+  const changed = currentRepo.status?.files.find((f) => f.path === path);
+  const commitForPath = commitDiff?.path === path ? commitDiff : null;
+  const fileStamp = String(changed?.mtime ?? stamp(path));
+  const readDiff = commitForPath
+    ? () => api.commitDiff(repo.id, commitForPath.hash, path, commitForPath.orig).then((r) => r.diff)
+    : changed ? () => workingFileDiff(repo.id, changed) : null;
+  const diffVisible = showDiff && readDiff !== null;
   useEffect(() => setError(null), [path]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      // The viewer listens on window in capture phase. Leave Escape and arrow
+      // keys to the page context menu while its own menu is open.
+      if (e.target instanceof Element && e.target.closest(".ctx-menu")) return;
       const typing = e.target instanceof HTMLElement && e.target.closest("input, textarea, [contenteditable]");
       if (e.key === "Escape") {
         e.preventDefault();
@@ -364,7 +409,7 @@ export function FileViewer({
   }, [prev, next, onPick, onClose]);
   return createPortal(
     <div className="sheet-back" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet finder-viewer" role="dialog" aria-modal="true" aria-label={`View ${path}`}>
+      <div className="sheet finder-viewer" data-viewer-path={path} role="dialog" aria-modal="true" aria-label={`View ${path}`}>
         <header className="sheet-head">
           <div className="finder-viewer-title">
             <div className="eyebrow">
@@ -389,7 +434,25 @@ export function FileViewer({
         </header>
         {error && <p className="panel-error">{error}</p>}
         <div className="finder-viewer-body">
-          <FileBody repoId={repo.id} path={path} stamp={stamp(path)} big onOpen={onOpen} line={line} />
+          <div className="finder-text-bar" role="toolbar" aria-label="File view">
+            {commitForPath && <span className="panel-clean finder-viewer-context">{diffVisible ? `commit ${commitForPath.hash.slice(0, 7)}` : "checkout file"}</span>}
+            <button
+              type="button"
+              className={`mini${diffVisible ? " on" : ""}`}
+              data-viewer-diff={diffVisible ? "on" : "off"}
+              aria-pressed={diffVisible}
+              disabled={!readDiff}
+              title={readDiff ? (diffVisible ? "Show the checkout file" : "Show the diff") : "File is clean; no working-tree changes to show"}
+              onClick={() => setShowDiff((shown) => !shown)}
+            >
+              {diffVisible ? "show file" : "show diff"}
+            </button>
+          </div>
+          {diffVisible ? (
+            <ViewerDiff key={JSON.stringify([repo.id, path, commitForPath ?? changed, commitForPath ? "" : fileStamp])} load={readDiff} />
+          ) : (
+            <FileBody repoId={repo.id} path={path} stamp={fileStamp} big onOpen={onOpen} line={line} />
+          )}
         </div>
         <PopGrip {...VIEWER_POP} />
       </div>
@@ -412,6 +475,7 @@ function Row({ entry, picked, onClick, onOpen }: { entry: Entry; picked: boolean
         type="button"
         tabIndex={-1}
         className={`finder-row${entry.dir ? " dir" : ""}${entry.ignored ? " ignored" : ""}${picked ? " picked" : ""}`}
+        data-finder-path={entry.dir ? undefined : entry.path}
         title={entry.ignored ? `${entry.path} (git ignores it, or it holds no files)` : entry.path}
         onClick={onClick}
         onDoubleClick={onOpen}
@@ -437,6 +501,8 @@ export function FinderSection({ repo }: { repo: Repo }) {
   /** the folder as the disk has it, for "show ignored": null until read */
   const [disk, setDisk] = useState<{ dir: string; entries: DirEntry[] } | null>(null);
   const [viewing, setViewing] = useState(false);
+  const [sourceCommit, setSourceCommit] = useState<{ hash: string; path: string; orig?: string }>();
+  const sectionRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const { dir, file, hidden, ignored } = place;
 
@@ -475,19 +541,39 @@ export function FinderSection({ repo }: { repo: Repo }) {
   };
 
   /** where the section is, kept per repo in this browser */
-  const go = (patch: Partial<FinderPlace>) =>
+  const go = useCallback((patch: Partial<FinderPlace>) =>
     setPlace((prev) => {
       const next = { ...prev, ...patch };
       savePlace(repo.id, next);
       return next;
-    });
+    }), [repo.id]);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    const show = ({ path, hash, orig }: ViewerFile) => {
+      setQuery("");
+      go({ dir: dirOf(path), file: path, ...(path.split("/").some(isHidden) ? { hidden: true } : {}) });
+      setSourceCommit(hash ? { hash, path, orig } : undefined);
+      setViewing(true);
+    };
+    fileViewers.set(section, show);
+    const url = new URL(location.href);
+    const path = url.searchParams.get("file");
+    if (path && url.searchParams.get("repo") === repo.id && url.searchParams.get("view") === "section" && url.searchParams.get("section") === "files") {
+      show({ path, hash: url.searchParams.get("commit") ?? undefined, orig: url.searchParams.get("orig") ?? undefined });
+      for (const key of ["file", "commit", "orig"]) url.searchParams.delete(key);
+      window.history.replaceState(window.history.state, "", url);
+    }
+    return () => { fileViewers.delete(section); };
+  }, [go, repo.id]);
 
   const files = listing?.files ?? [];
   // a folder that emptied out since it was left
   useEffect(() => {
     // an ignored folder is not in the listing at all
-    if (listing && !ignored && !dirExists(listing.files, dir)) go({ dir: "", file: null });
-  }, [listing, dir, ignored]);
+    if (!viewing && listing && !ignored && !dirExists(listing.files, dir)) go({ dir: "", file: null });
+  }, [listing, dir, ignored, viewing, go]);
 
   const found = useMemo(() => findFiles(files, query, hidden), [files, query, hidden]);
   const searching = query.trim() !== "";
@@ -541,12 +627,12 @@ export function FinderSection({ repo }: { repo: Repo }) {
 
   const picked = file !== null && !entries.find((e) => e.path === file)?.dir ? file : null;
   useEffect(() => {
-    if (!picked) setViewing(false);
-  }, [picked]);
+    if (viewing && !picked) setViewing(false);
+  }, [picked, viewing]);
   const head = listing ? `${files.length}${listing.truncated ? "+" : ""}` : "";
 
   return (
-    <Section repo={repo} k="files" className="finder" label="This repo's files" head={head} title="Walk, search and preview the files of this checkout">
+    <Section sectionRef={sectionRef} repo={repo} k="files" className="finder" label="This repo's files" head={head} title="Walk, search and preview the files of this checkout">
       <div className="finder-tools">
         <nav className="finder-crumbs" aria-label="Folder">
           {crumbs(dir, repo.name).map((c, i, all) => (
@@ -661,12 +747,14 @@ export function FinderSection({ repo }: { repo: Repo }) {
         <FileViewer
           repo={repo}
           path={picked}
+          commitDiff={sourceCommit}
           list={steps}
           stamp={stamp}
           onPick={(p) => go({ dir, file: p })}
           onOpen={openPath}
           onClose={() => {
             setViewing(false);
+            setSourceCommit(undefined);
             listRef.current?.focus();
           }}
         />

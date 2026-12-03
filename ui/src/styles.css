@@ -11594,6 +11594,19 @@ body:has(.focus-grip.se.dragging) {
 .finder-viewer .finder-text {
   background: var(--bark1);
 }
+.finder-viewer-body > .diff-well {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.finder-viewer-body > .diff-well > .diff {
+  max-height: none;
+  overflow: auto;
+}
+.finder-viewer-body > .diff-well > .well-seam {
+  display: none;
+}
 
 .grep-more {
   font-size: var(--t-sm);

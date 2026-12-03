@@ -22,13 +22,14 @@ import { myPlatform } from "../client";
 import { gearAround } from "../ctxgears";
 import { ctxLink, ctxPresent, ctxSubjects, factLabel, isFact, type CtxItem, type CtxNode, type CtxSubject } from "../ctxmenu";
 import { pickable } from "../flows";
+import { fileViewers, type ViewerFile } from "../finder";
 import { runRepoName } from "../goals";
 import { ITEM_GLYPH, isReservedPanel, itemOfPanel, panelOfItem, panelOfWindow } from "../itempanel";
 import { canPaste, lastShell, screenAt, typeInto } from "../liveTerms";
 import { PHONE } from "../media";
 import { backendOf } from "../registry";
 import { lacks } from "../callerToken";
-import { isOwnWindow, openElsewhere, openItemWindow, openSectionElsewhere, openViewWindow, parseRoute, popShell, type ItemRef } from "../routes";
+import { isOwnWindow, openElsewhere, openFileViewerWindow, openItemWindow, openSectionElsewhere, openViewWindow, parseRoute, popShell, type ItemRef } from "../routes";
 import { runPanelLabel } from "../runs";
 import { say } from "../said";
 import { POPUP_WORD, isPopupName } from "../sectiontabs";
@@ -177,7 +178,19 @@ function subjectMenu(s: CanopyState, sub: CtxSubject, target: Element): Built | 
     case "commit":
       return commitMenu(sub.hash, target);
     case "git-file":
-      return gitFileMenu(sub, target);
+      return gitFileMenu(s, sub, target);
+    case "finder-file": {
+      const section = target.closest("section.finder");
+      const show = section && fileViewers.get(section);
+      if (!show) return null;
+      return fileMenu(sub.path, [viewerRow(() => show({ path: sub.path })), gitCopy("path", sub.path)]);
+    }
+    case "file-viewer": {
+      const toggle = target.closest("[data-viewer-path]")?.querySelector<HTMLButtonElement>("[data-viewer-diff]");
+      const items: CtxItem[] = [];
+      if (toggle) items.push({ kind: "run", id: "git:diff", label: toggle.textContent || "show diff", off: toggle.disabled ? toggle.title : undefined, run: () => toggle.click() });
+      return fileMenu(sub.path, [...items, gitCopy("path", sub.path)]);
+    }
     case "repo": {
       const repo = s.repos.find((r) => r.id === sub.id);
       return repo ? repoMenu(s, repo, "card") : null;
@@ -236,17 +249,39 @@ function commitMenu(hash: string, target: Element): Built | null {
   };
 }
 
-function gitFileMenu(file: Extract<CtxSubject, { kind: "git-file" }>, target: Element): Built | null {
-  const row = target.closest("[data-git-path]");
+function viewerRow(run: () => void): CtxItem {
+  return { kind: "run", id: "git:view", label: "show in Files viewer", run };
+}
+
+function fileMenu(path: string, items: CtxItem[]): Built {
+  return { label: `Menu for ${path}`, head: { title: path }, blocks: [{ kind: "items", key: "git-file", items }] };
+}
+
+function gitFileMenu(s: CanopyState, file: Extract<CtxSubject, { kind: "git-file" }>, target: Element): Built | null {
+  const row = target.closest<HTMLElement>("[data-git-path]");
   const button = row?.querySelector<HTMLButtonElement>(":scope > div > .file-name");
   if (!button) return null;
-  const items = [detailRow(button, "diff"), gitCopy("path", file.path)];
+  const items = [detailRow(button, "diff")];
+  const repoId = row?.dataset["gitRepo"];
+  if (repoId) items.push(viewerRow(() => {
+    const request: ViewerFile = { path: file.path, orig: file.orig, hash: row.dataset["fileCommit"] };
+    const section = row.closest(".panel[data-repo]")?.querySelector("section.finder");
+    const show = section && fileViewers.get(section);
+    if (show) {
+      if (closedIn(s, repoId, "files")) s.toggleSection(repoId, "files");
+      s.setPanelTab(repoId, "files");
+      show(request);
+    } else {
+      opened(openFileViewerWindow(repoId, request));
+    }
+  }));
+  items.push(gitCopy("path", file.path));
   if (file.orig) items.push(gitCopy("original path", file.orig));
   const stage = row?.querySelector<HTMLInputElement>(".file-row > input[type=checkbox]");
   if (stage && !stage.disabled) {
     items.push({ kind: "run", id: "git:stage", label: stage.checked ? "unstage file" : "stage file", run: () => stage.click() });
   }
-  return { label: `Menu for ${file.path}`, head: { title: file.path }, blocks: [{ kind: "items", key: "git-file", items }] };
+  return fileMenu(file.path, items);
 }
 
 /** The line naming a repo: its state's glyph and colour, its branch, its

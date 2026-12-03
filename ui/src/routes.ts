@@ -1,4 +1,5 @@
 import { FOCUS_PANE } from "./panes";
+import type { ViewerFile } from "./finder";
 import { isSproutId } from "../../src/core/sprout";
 import { isPopupName, type ItemKind, type PopupName } from "./sectiontabs";
 import { isSectionKey, type SectionKey } from "./surface";
@@ -228,6 +229,15 @@ export function sectionUrl(id: string, section: SectionKey): string {
   const u = new URL(viewUrl(id, "section"));
   u.searchParams.set("section", section);
   return u.toString();
+}
+
+/** A file reached from a section-only window has its own Files section to return to. */
+export function openFileViewerWindow(id: string, file: ViewerFile): Window | null {
+  const u = new URL(sectionUrl(id, "files"));
+  u.searchParams.set("file", file.path);
+  if (file.hash) u.searchParams.set("commit", file.hash);
+  if (file.orig) u.searchParams.set("orig", file.orig);
+  return openNamed(`canopy:${id}:files`, u.toString(), "window");
 }
 
 /** an existing shell, joined from a window of its own */

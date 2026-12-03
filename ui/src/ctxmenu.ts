@@ -257,6 +257,8 @@ export type CtxSubject =
   | { kind: "repo"; id: string }
   | { kind: "commit"; hash: string }
   | { kind: "git-file"; path: string; orig?: string }
+  | { kind: "finder-file"; path: string }
+  | { kind: "file-viewer"; path: string }
   | { kind: "inbox"; key: string }
   | { kind: "trigger"; id: string }
   /** a panel's tab in a dock strip, by panel id */
@@ -314,6 +316,10 @@ export function ctxSubjects(chain: readonly CtxNode[]): CtxSubject[] {
     const path = n.attrs["data-git-path"];
     const orig = n.attrs["data-git-orig"];
     if (path) put({ kind: "git-file", path, ...(orig ? { orig } : {}) });
+    const finder = n.attrs["data-finder-path"];
+    if (finder) put({ kind: "finder-file", path: finder });
+    const viewer = n.attrs["data-viewer-path"];
+    if (viewer) put({ kind: "file-viewer", path: viewer });
     const hash = n.attrs["data-git-commit"];
     if (hash) put({ kind: "commit", hash });
     const kb = n.attrs["data-kb"];

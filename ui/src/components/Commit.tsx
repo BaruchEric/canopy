@@ -216,7 +216,7 @@ function FileLine({
   const delW = width - addW;
 
   return (
-    <li className="rev-file" data-git-path={file.path} data-git-orig={file.orig}>
+    <li className="rev-file" data-git-repo={repo.id} data-git-path={file.path} data-git-orig={file.orig} data-file-commit={commit}>
       <div className="rev-file-row">
         <span className={`mark m-${file.status}`}>{file.status}</span>
         <button

@@ -455,6 +455,7 @@ function useSectionLayout(repo: Repo, k: SectionKey, mode: SurfaceMode, setMode:
  * in every panel, pops it out, and shares it.
  */
 export function Section({
+  sectionRef,
   repo,
   k,
   className,
@@ -472,6 +473,7 @@ export function Section({
   below,
   children,
 }: {
+  sectionRef?: RefObject<HTMLElement | null>;
   repo: Repo;
   k: SectionKey;
   className: string;
@@ -518,7 +520,8 @@ export function Section({
   const place = useStore((s) => s.settings.sectionOrder.indexOf(k));
   const closed = useSectionClosed(repo.id, k);
   const toggleSection = useStore((s) => s.toggleSection);
-  const box = useRef<HTMLElement>(null);
+  const ownBox = useRef<HTMLElement>(null);
+  const box = sectionRef ?? ownBox;
   const [ownMode, setOwnMode] = useState<SurfaceMode>("normal");
   // In a panel, in front is the project's bench, which this section is one
   // part of: it lays out in place there, and its "in front" is its part

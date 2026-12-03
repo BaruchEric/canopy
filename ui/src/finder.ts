@@ -7,6 +7,16 @@
 
 /** where each repo's files section was left, by repo id (localStorage) */
 export const FINDER_KEY = "canopy.finder";
+
+/** A path in the checkout and, for a file reached from history, the commit whose diff to show. */
+export interface ViewerFile {
+  path: string;
+  hash?: string;
+  orig?: string;
+}
+
+/** Each mounted Files section opens its own viewer, even when two panels show the same repo. */
+export const fileViewers = new WeakMap<Element, (file: ViewerFile) => void>();
 /** the most a text preview reads; past it the viewer says so and stops */
 export const TEXT_MAX = 2 * 1024 * 1024;
 /** the most an image, a player or a PDF reads */

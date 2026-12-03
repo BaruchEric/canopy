@@ -1903,6 +1903,29 @@ try {
       need((await item.count()) > 0, `the context menu has the exact ${label} row`);
       await item.first().click();
     };
+    const checkViewer = async (where: string, added: string) => {
+      const viewer = page.locator('.finder-viewer[data-viewer-path="README.md"]');
+      await viewer.waitFor({ timeout: 15_000 });
+      const toolbar = viewer.locator('[role="toolbar"]');
+      const showDiff = toolbar.getByRole("button", { name: "show diff", exact: true });
+      need((await showDiff.count()) === 1 && await showDiff.isEnabled(), `${where}'s Files viewer toolbar offers an enabled show diff`);
+      const fileMenu = await menuAt(".finder-viewer-body");
+      need((await fileMenu.getByText("show diff", { exact: true }).count()) === 1, `${where}'s viewer context menu offers show diff`);
+      await fileMenu.getByText("show diff", { exact: true }).click();
+      const diff = viewer.locator(".diff");
+      const loaded = await diff.waitFor({ timeout: 15_000 }).then(() => true, () => false);
+      if (!loaded) {
+        const detail = (await viewer.locator(".finder-viewer-body .panel-error").textContent().catch(() => ""))?.replace(/\s+/g, " ").trim();
+        need(false, `${where}'s Files viewer did not load its diff${detail ? `: ${detail}` : ""}`);
+      }
+      const patch = await diff.innerText();
+      need(patch.includes(added), `${where}'s Files viewer shows its diff patch (${added})`);
+      need((await toolbar.getByRole("button", { name: "show file", exact: true }).count()) === 1, `${where}'s Files viewer toolbar offers show file while the diff is open`);
+      const diffMenu = await menuAt(".finder-viewer-body");
+      need((await diffMenu.getByText("show file", { exact: true }).count()) === 1, `${where}'s viewer context menu offers show file while the diff is open`);
+      await diffMenu.getByText("show file", { exact: true }).click();
+      await diff.waitFor({ state: "detached", timeout: 5000 });
+    };
     const openSection = async (repo: string, key: string) => {
       const s = page.locator(`[data-repo="${repo}"] section[data-section="${key}"]`);
       await s.waitFor({ timeout: 15_000 });
@@ -1918,7 +1941,15 @@ try {
     await page.locator(file).waitFor({ timeout: 15_000 });
     const nestedMenu = await menuAt(file);
     need((await nestedMenu.getByText("show commit details", { exact: true }).count()) === 0, "a nested commit file does not show commit actions");
+    need((await nestedMenu.getByText("show in Files viewer", { exact: true }).count()) === 1, "a historical file menu offers the exact show in Files viewer row");
     await nestedMenu.getByText("copy path", { exact: true }).click();
+    await pickAt(file, "show in Files viewer");
+    await checkViewer("a historical README", "+# demo");
+    const historicalViewer = page.locator(".finder-viewer");
+    await historicalViewer.getByRole("button", { name: "Close", exact: true }).click();
+    await historicalViewer.waitFor({ state: "detached", timeout: 5000 });
+    const selected = page.locator('[data-repo="demo"] section.finder .finder-row[data-finder-path="README.md"].picked');
+    need((await selected.count()) === 1 && (await page.locator('[data-repo="demo"] section.finder .finder-look-name').textContent())?.trim() === "README.md", "closing the historical viewer returns to Files with README.md selected");
     await pickAt(file, "show diff");
     const diff = page.locator('[data-repo="demo"] .rev-file[data-git-path="README.md"] .diff, [data-repo="demo"] .rev-file[data-git-path="README.md"] .diff-empty').first();
     await diff.waitFor({ timeout: 15_000 });
@@ -1937,12 +1968,28 @@ try {
     await page.locator(work).waitFor({ timeout: 15_000 });
     const workMenu = await menuAt(work);
     need((await workMenu.getByText("show commit details", { exact: true }).count()) === 0, "a dirty working file does not show commit actions");
+    need((await workMenu.getByText("show in Files viewer", { exact: true }).count()) === 1, "a working-tree file menu offers the exact show in Files viewer row");
     await workMenu.getByText("copy path", { exact: true }).click();
+    await pickAt(work, "show in Files viewer");
+    await checkViewer("twin's dirty README", "+changed");
+    const workingViewer = page.locator(".finder-viewer");
+    await workingViewer.getByRole("button", { name: "Close", exact: true }).click();
+    await workingViewer.waitFor({ state: "detached", timeout: 5000 });
+    const workingSelected = page.locator('[data-repo="twin"] section.finder .finder-row[data-finder-path="README.md"].picked');
+    need((await workingSelected.count()) === 1, "closing the dirty viewer returns to Files with README.md selected");
     await pickAt(work, "stage file");
     const workRow = page.locator('[data-repo="twin"] .file[data-git-path="README.md"]');
     await workRow.locator("input:checked").waitFor({ timeout: 10_000 });
     await pickAt(work, "unstage file");
     await workRow.locator("input:checked").waitFor({ state: "detached", timeout: 10_000 });
+
+    const sectionWindow = await fresh(undefined, true);
+    await sectionWindow.addInitScript(() => localStorage.removeItem("canopy.finder"));
+    await sectionWindow.goto(`${base}/?repo=demo&view=section&section=files&file=README.md`, { waitUntil: "load" });
+    const sectionViewer = sectionWindow.locator('.finder-viewer[data-viewer-path="README.md"]');
+    const sectionOpened = await sectionViewer.waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    check(sectionOpened, `a Files section window opens the requested README viewer from its URL${sectionOpened ? "" : " (no viewer)"}`);
+    await sectionWindow.close();
     await page.close();
   }
 } catch (err) {

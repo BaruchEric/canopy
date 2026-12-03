@@ -1,7 +1,7 @@
 import { agentName, allAgents } from "../allagents";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, DragEvent, KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
-import { api, staleOf } from "../api";
+import { api, staleOf, workingFileDiff } from "../api";
 import {
   FILE_COL_INFO,
   defaultDir,
@@ -175,7 +175,7 @@ function FileRow({
   const [diff, setDiff] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const reads = useLacks(repo.id, "operate");
-  const { staged, split } = stagingOf(file);
+  const { staged } = stagingOf(file);
   const marker = markOf(file);
 
   // Re-fetch on every open: the cached text goes stale as soon as the file is
@@ -186,11 +186,7 @@ function FileRow({
       return;
     }
     try {
-      const [r, rest] = await Promise.all([
-        api.diff(repo.id, file.path, staged, file.untracked),
-        split ? api.diff(repo.id, file.path, false, false) : null,
-      ]);
-      setDiff(rest ? [r.diff, rest.diff].filter((d) => d.trim()).join("\n") : r.diff);
+      setDiff(await workingFileDiff(repo.id, file));
       setOpen(true);
     } catch (err) {
       onError(String(err instanceof Error ? err.message : err));
@@ -209,7 +205,7 @@ function FileRow({
   };
 
   return (
-    <li className={`file${file.conflicted ? " conflicted" : ""}`} data-git-path={file.path} data-git-orig={file.orig}>
+    <li className={`file${file.conflicted ? " conflicted" : ""}`} data-git-repo={repo.id} data-git-path={file.path} data-git-orig={file.orig}>
       <div className="file-row">
         <input
           type="checkbox"
@@ -540,20 +536,16 @@ function WorktreeFile({ repo, worktree, file, stamp }: { repo: Repo; worktree: s
   const [diff, setDiff] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { staged, split } = stagingOf(file);
   const folder = file.path.endsWith("/");
 
   useEffect(() => {
     if (!open) return;
     let live = true;
-    Promise.all([
-      api.diff(repo.id, file.path, staged, file.untracked, worktree),
-      split ? api.diff(repo.id, file.path, false, false, worktree) : null,
-    ])
-      .then(([r, rest]) => {
+    workingFileDiff(repo.id, file, worktree)
+      .then((text) => {
         if (!live) return;
         setError(null);
-        setDiff(rest ? [r.diff, rest.diff].filter((d) => d.trim()).join("\n") : r.diff);
+        setDiff(text);
       })
       .catch((err: unknown) => {
         if (live) setError(String(err instanceof Error ? err.message : err));
@@ -561,7 +553,7 @@ function WorktreeFile({ repo, worktree, file, stamp }: { repo: Repo; worktree: s
     return () => {
       live = false;
     };
-  }, [open, repo.id, file.path, file.untracked, staged, split, worktree, stamp]);
+  }, [open, repo.id, file.path, file.untracked, file.index, file.worktree, file.conflicted, worktree, stamp]);
 
   return (
     <li className="worktree-file" title={file.orig ? `${file.orig} → ${file.path}` : file.path}>

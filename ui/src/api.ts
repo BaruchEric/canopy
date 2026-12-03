@@ -1,6 +1,7 @@
 import type { RunGroup } from "../../src/core/group";
 import type { QuickNote, QuickNotesInfo } from "../../src/core/notes";
 import type { ActivityLine, Person, Role, Team } from "../../src/core/people";
+import { stagingOf } from "./files";
 import { isRoster, type Roster } from "./people";
 import type { Clip, ClipDevice, ClipIn, ClipSource, ClipsInfo } from "../../src/core/clips";
 import type { Dictation, LiveAnswer, VoiceContext, VoiceInfo, VoiceSession } from "../../src/core/voicewire";
@@ -79,6 +80,7 @@ import type {
   FlowChoice,
   GrepRepoResult,
   GrepResult,
+  RepoFile,
   RepoFiles,
   DirEntry,
   Mention,
@@ -380,6 +382,16 @@ async function blobReq(b: string, path: string): Promise<Blob> {
     throw Object.assign(new Error(body?.error ?? `${r.status} ${r.statusText}`), { status: r.status });
   }
   return r.blob();
+}
+
+/** Both sides of a partially staged file, in the order shown in Changes. */
+export async function workingFileDiff(repoId: string, file: RepoFile, worktree?: string): Promise<string> {
+  const { staged, split } = stagingOf(file);
+  const [first, rest] = await Promise.all([
+    api.diff(repoId, file.path, staged, file.untracked, worktree),
+    split ? api.diff(repoId, file.path, false, false, worktree) : null,
+  ]);
+  return rest ? [first.diff, rest.diff].filter((diff) => diff.trim()).join("\n") : first.diff;
 }
 
 export const api = {
