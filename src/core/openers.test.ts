@@ -278,6 +278,10 @@ describe("fileOpenArgs", () => {
     ]);
   });
 
+  test("a shell reference keeps its column, including at the filesystem root", () => {
+    expect(fileOpenArgs(null, "/", "a file.ts", 12, 4)).toEqual(["code", "-g", "/a file.ts:12:4"]);
+  });
+
   test("a remote file goes through the host's Remote-SSH window", () => {
     expect(fileOpenArgs("wsl", "/home/me/dev/app", "src/a.ts", 3)).toEqual([
       "code",

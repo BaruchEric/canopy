@@ -97,7 +97,7 @@ describe("the routes a scoped caller reaches", () => {
     // a read is not a write, and the other way round
     expect(scopeRule("POST", "/api/repos/diff")).toBeNull();
     expect(scopeRule("GET", "/api/repos/archive")).toBeNull();
-    for (const a of ["archive", "movein", "elsewhere", "coordinate", "open", "openfile", "note", "launch", "install", "access", "understand"]) expect(scopeRule("POST", `/api/repos/${a}`)).toBeNull();
+    for (const a of ["archive", "movein", "elsewhere", "coordinate", "open", "openfile", "openshellfile", "note", "launch", "install", "access", "understand"]) expect(scopeRule("POST", `/api/repos/${a}`)).toBeNull();
   });
 
   test("no filed repo action needs more than a member holds", () => {

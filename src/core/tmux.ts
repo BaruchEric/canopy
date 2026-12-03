@@ -125,7 +125,20 @@ export const labelArgs = (base: string[], id: string, label: string): string[] =
 /** moves a session's shell to the strip or a repo's panel (FR-031) */
 export const placeArgs = (base: string[], id: string, place: ShellPlace): string[] => [...base, "set-option", "-t", sessionName(id), "@canopy_place", place];
 
-export const attachArgs = (base: string[], id: string): string[] => [...base, "attach-session", "-t", sessionName(id)];
+/**
+ * Advertise OSC 8 support on this client only.  tmux keeps hyperlinks in its
+ * grid and will otherwise strip the OSC sequence on the way out, even when
+ * the terminal attached to the pty understands it.  `-T` is a client flag,
+ * so an older tmux server or an already-running server does not need a
+ * config-file reload (and ordinary tmux clients are unaffected).
+ */
+export const attachArgs = (base: string[], id: string, advertiseHyperlinks = true): string[] => [
+  ...base,
+  ...(advertiseHyperlinks ? ["-T", "hyperlinks"] : []),
+  "attach-session",
+  "-t",
+  sessionName(id),
+];
 
 export const killArgs = (base: string[], id: string): string[] => [...base, "kill-session", "-t", sessionName(id)];
 
@@ -508,6 +521,39 @@ export const noServer = (stderr: string): boolean => /no server running|No such 
 /** the config bundled with canopy */
 export const TMUX_CONF = join(import.meta.dir, "../../lib/tmux.conf");
 
+/** Native OSC 8 passthrough is available from tmux 3.4. */
+export function supportsHyperlinks(version: string): boolean {
+  const match = /^tmux\s+(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return Number.isInteger(major) && Number.isInteger(minor) && (major > 3 || (major === 3 && minor >= 4));
+}
+
+const hyperlinkClients = new Map<string, boolean>();
+
+/**
+ * A canopy install may still be talking to a pre-3.4 tmux.  Keep those
+ * clients attachable (they simply cannot preserve native OSC 8) rather than
+ * making every shell fail on an unknown `-T` flag.  The result is cached per
+ * tmux argv, so a browser reconnect does not spawn a version probe each time.
+ */
+function advertiseHyperlinks(base: string[]): boolean {
+  const key = base.join("\0");
+  const known = hyperlinkClients.get(key);
+  if (known !== undefined) return known;
+  let yes = false;
+  try {
+    const result = Bun.spawnSync([...base, "-V"], { stdout: "pipe", stderr: "pipe" });
+    yes = result.exitCode === 0 && supportsHyperlinks(result.stdout.toString());
+  } catch {
+    // An attach failure below gives the same old-tmux behaviour; do not make
+    // the version probe itself prevent a shell from opening.
+  }
+  hyperlinkClients.set(key, yes);
+  return yes;
+}
+
 /** where tmux sits when PATH does not say (a launchd job gets a bare one) */
 const TMUX_PLACES = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"];
 
@@ -702,7 +748,7 @@ export async function sendLine(base: string[], id: string, line: string): Promis
 export function attachTmuxTerm(base: string[], id: string, size: TermSize, hooks: TermHooks): TermSession {
   return spawnOnPty(
     {
-      argv: attachArgs(base, id),
+      argv: attachArgs(base, id, advertiseHyperlinks(base)),
       end: () => killSession(base, id),
     },
     size,

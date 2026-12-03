@@ -51,18 +51,19 @@ export function fileOpenArgs(
   repoPath: string,
   file: string,
   line: number,
+  column?: number,
 ): string[] {
-  const target = `${repoPath}/${file}:${line}`;
+  const target = `${repoPath.replace(/\/$/, "")}/${file}:${line}${column ? `:${column}` : ""}`;
   return host === null
     ? ["code", "-g", target]
     : ["code", "--remote", `ssh-remote+${host}`, "-g", target];
 }
 
 /** Open a file of a repo at a line in VS Code, wherever the repo lives. */
-export async function openFile(repoPath: string, file: string, line: number): Promise<void> {
+export async function openFile(repoPath: string, file: string, line: number, column?: number): Promise<void> {
   if (!Bun.which("code")) throw new Error("the code CLI is not on PATH; opening a file needs it");
   const { host, path } = parseLocator(repoPath);
-  const r = await exec(fileOpenArgs(host, path, file, line), { timeoutMs: 15_000 });
+  const r = await exec(fileOpenArgs(host, path, file, line, column), { timeoutMs: 15_000 });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "failed to open the file");
 }
 

@@ -21,7 +21,7 @@ export { clientCaps, clientKey, isLoopback, isLoopbackHost } from "./client";
  *  VS Code, or a workspace of repos as one unit; `id` pairs the reply */
 export type HelperIntent =
   | { id: number; open: { app: OpenerId; path: string; agent: AgentSettings; tab: boolean } }
-  | { id: number; file: { path: string; file: string; line: number } }
+  | { id: number; file: { path: string; file: string; line: number; column?: number } }
   | {
       id: number;
       /** `primary` is where the agent opener starts; a backend from before
@@ -147,7 +147,8 @@ export function parseHelperIntent(text: string): HelperIntent | null {
     const x = o.file as Record<string, unknown>;
     if (typeof x.path !== "string" || typeof x.file !== "string") return null;
     const line = typeof x.line === "number" && Number.isInteger(x.line) && x.line > 0 ? x.line : 1;
-    return { id, file: { path: x.path, file: x.file, line } };
+    const column = typeof x.column === "number" && Number.isSafeInteger(x.column) && x.column > 0 ? x.column : undefined;
+    return { id, file: { path: x.path, file: x.file, line, ...(column ? { column } : {}) } };
   }
   if (typeof o.group === "object" && o.group !== null) {
     const x = o.group as Record<string, unknown>;

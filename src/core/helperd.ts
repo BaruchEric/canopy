@@ -100,8 +100,8 @@ export async function runIntent(intent: HelperIntent, log: (line: string) => voi
     return;
   }
   if ("file" in intent) {
-    const { path, file, line } = intent.file;
-    await openFile(path, file, line);
+    const { path, file, line, column } = intent.file;
+    await openFile(path, file, line, column);
     return;
   }
   const { app, name, repos, agents, primary } = intent.group;

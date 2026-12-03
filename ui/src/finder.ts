@@ -167,9 +167,10 @@ export function looksBinary(bytes: Uint8Array): boolean {
 }
 
 /** Text cut to `cap` lines, with how many it had. */
-export function linesOf(text: string, cap = LINE_CAP): { lines: string[]; total: number } {
+export function linesOf(text: string, cap = LINE_CAP, line = 1): { lines: string[]; total: number; start: number } {
   const all = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
-  return { lines: all.slice(0, cap), total: all.length };
+  const start = line > cap && line <= all.length ? Math.min(line - 1 - Math.floor(cap / 2), Math.max(0, all.length - cap)) : 0;
+  return { lines: all.slice(start, start + cap), total: all.length, start };
 }
 
 export function sizeWord(n: number): string {

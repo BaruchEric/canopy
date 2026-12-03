@@ -4,6 +4,11 @@ import type { ITheme, Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { loadXterm, xtermHere, type Xterm } from "../xterm";
 import { api, reachable, socketUrl as backendSocket } from "../api";
+import { parseTerminalUri, terminalLinkHandler, type TerminalUri } from "../terminalUri";
+import { createTermReferenceProvider } from "../termReferences";
+import { say } from "../said";
+import { FileViewer } from "./Finder";
+import { parseLocator } from "../../../src/core/host";
 import { copyText } from "../share";
 import { backendOf, baseOf, plainOf, qual } from "../registry";
 import { dialPlan, holds, originOf, readToken } from "../callerToken";
@@ -12,6 +17,7 @@ import {
   PANEL_TERM,
   TERM,
   connOf,
+  helperFor,
   dockless,
   idLabel,
   idText,
@@ -242,6 +248,7 @@ export function TermView({
   quiet?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const [fileView, setFileView] = useState<{ repo: Repo; path: string; line?: number; column?: number } | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const quietRef = useRef(quiet);
   quietRef.current = quiet;
@@ -285,7 +292,7 @@ export function TermView({
   useEffect(() => {
     const el = host.current;
     if (!el || xterm === null || typeof xterm === "string") return;
-    const { Terminal, FitAddon } = xterm;
+    const { Terminal, FitAddon, WebLinksAddon } = xterm;
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: TERM_FONT.family,
@@ -300,6 +307,35 @@ export function TermView({
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const canActivate = (event: globalThis.MouseEvent) =>
+      event.button === 0 && !event.shiftKey && !event.altKey && !term.hasSelection() &&
+      (term.modes.mouseTrackingMode === "none" || event.metaKey || event.ctrlKey);
+    let reportedCwd: string | undefined;
+    const shellHost = () => parseLocator(tab.path).host?.split("@").pop() ?? connOf(useStore.getState(), backendOf(tab.id)).about?.hostname;
+    const openFile = async (path: string, line?: number, column?: number) => {
+      const state = useStore.getState();
+      const helper = helperFor(state, backendOf(tab.id));
+      try {
+        const { preview } = await api.openShellFile(tab.repoId, tab.id, path, line, column, helper, reportedCwd);
+        if (preview && !gone) {
+          const repo = state.repos.find((r) => r.id === tab.repoId);
+          if (!repo) throw new Error("This shell's repo is no longer listed");
+          setFileView({ repo, path: preview, line, column });
+        }
+      } catch (err) {
+        if (!gone) say(err instanceof Error ? err.message : String(err), true);
+      }
+    };
+    const openUrl = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
+    const openTarget = (target: TerminalUri) => {
+      if (target.kind === "file") void openFile(target.path, target.line, target.column);
+      else if (target.kind === "web") openUrl(target.uri);
+      else window.location.assign(target.uri);
+    };
+    term.options.linkHandler = terminalLinkHandler({ canActivate, expectedHostname: shellHost, open: openTarget });
+    term.loadAddon(new WebLinksAddon((event, url) => {
+      if (canActivate(event)) openUrl(url);
+    }));
     term.open(el);
     fit.fit();
     // a phone keyboard's typing goes to the shell as it lands (softinput.ts)
@@ -497,6 +533,23 @@ export function TermView({
       return false;
     });
     const subs = [
+      term.registerLinkProvider(createTermReferenceProvider(term, (event, ref) => {
+        if (!canActivate(event)) return;
+        if (ref.kind === "file" && !/^file:/i.test(ref.target)) void openFile(ref.target, ref.line, ref.column);
+        else {
+          const target = parseTerminalUri(ref.target, shellHost);
+          if (target) openTarget(target);
+        }
+      })),
+      term.parser.registerOscHandler(7, (uri) => {
+        try {
+          const url = new URL(uri);
+          if (url.protocol === "file:" && (!url.hostname || url.hostname === "localhost" || url.hostname.toLowerCase() === shellHost()?.toLowerCase())) {
+            reportedCwd = decodeURIComponent(url.pathname);
+          }
+        } catch { /* a shell can print an incomplete directory report */ }
+        return false;
+      }),
       term.parser.registerOscHandler(52, (body) => {
         const text = osc52Text(body);
         if (text !== null) {
@@ -772,6 +825,11 @@ export function TermView({
   return (
     <div className="term-view" hidden={!active}>
       {typeof xterm === "string" && <p className="empty" role="alert">{xterm}</p>}
+      {active && fileView && (
+        <FileViewer repo={fileView.repo} path={fileView.path} line={fileView.line} column={fileView.column}
+          onOpen={(path) => setFileView({ repo: fileView.repo, path })}
+          onClose={() => { setFileView(null); termRef.current?.focus(); }} />
+      )}
       {/* data-term says whose screen this is to a right-click (FR-086) */}
       <div ref={host} className="term-screen" data-term={tab.id} />
       {touch && (

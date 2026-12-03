@@ -1,3 +1,4 @@
+import { shellFile } from "./shellfile";
 import { parseAnswer } from "./answers";
 import { ACTIONS, branchLine, branchPrompt, busyWith, splitMembers, type ActionSpec } from "../core/actions";
 import { FLOORPLAN_ACTION, floorplanSpec, isUpdate } from "../core/floorplan";
@@ -6517,15 +6518,28 @@ async function handleApi(
       if (file.mtime !== null) headers["last-modified"] = new Date(file.mtime).toUTCString();
       return new Response(file.body, { headers });
     }
-    if (method === "POST" && action === "openfile") {
-      const b = (await req.json()) as { file?: unknown; line?: unknown; helper?: unknown };
+    if (method === "POST" && (action === "openfile" || action === "openshellfile")) {
+      const b = (await req.json()) as { file?: unknown; line?: unknown; column?: unknown; helper?: unknown; term?: unknown; cwd?: unknown };
       if (typeof b.file !== "string" || b.file === "" || b.file.includes("\0")) {
         return json({ error: "file must be a path in the repo" }, 400);
       }
-      const line = typeof b.line === "number" && Number.isInteger(b.line) && b.line > 0 ? b.line : 1;
+      const line = typeof b.line === "number" && Number.isSafeInteger(b.line) && b.line > 0 ? b.line : 1;
+      const column = typeof b.column === "number" && Number.isSafeInteger(b.column) && b.column > 0 ? b.column : undefined;
+      let path = repo.path;
+      let file = b.file;
+      if (action === "openshellfile") {
+        const term = typeof b.term === "string" ? state.terms.get(b.term) : undefined;
+        if (!term || term.info.repoId !== repo.id) return json({ error: "no such shell in this repo" }, 404);
+        const target = await shellFile(term.info, state.tmux, repo.path, file, typeof b.cwd === "string" ? b.cwd : undefined);
+        if (target.preview) {
+          return json({ ok: true, preview: target.preview });
+        }
+        path = target.path;
+        file = target.file;
+      }
       const via = openVia(state, here, b.helper);
-      if (via.via === "backend") await openFile(repo.path, b.file, line);
-      else await askHelper(state, via.name, { file: { path: helperPath(state, via.name, repo.path), file: b.file, line } });
+      if (via.via === "backend") await openFile(path, file, line, column);
+      else await askHelper(state, via.name, { file: { path: helperPath(state, via.name, path), file, line, ...(column ? { column } : {}) } });
       return json({ ok: true });
     }
     if (method === "GET" && action === "search") {

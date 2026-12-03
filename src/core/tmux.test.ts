@@ -21,6 +21,7 @@ import {
   primeText,
   sessionId,
   sessionName,
+  supportsHyperlinks,
   tmuxArgv,
   taskSessionArgs,
   pipeArgs,
@@ -61,7 +62,8 @@ describe("session names", () => {
 describe("argv", () => {
   test("every command runs on canopy's socket with its config", () => {
     expect(base).toEqual(["/opt/homebrew/bin/tmux", "-u", "-S", "/cfg/tmux.sock", "-f", "/app/lib/tmux.conf"]);
-    expect(attachArgs(base, ID)).toEqual([...base, "attach-session", "-t", `canopy-${ID}`]);
+    expect(attachArgs(base, ID)).toEqual([...base, "-T", "hyperlinks", "attach-session", "-t", `canopy-${ID}`]);
+    expect(attachArgs(base, ID, false)).toEqual([...base, "attach-session", "-t", `canopy-${ID}`]);
     expect(killArgs(base, ID)).toEqual([...base, "kill-session", "-t", `canopy-${ID}`]);
     expect(listArgs(base)).toEqual([...base, "list-sessions", "-F", LIST_FORMAT]);
     expect(hasArgs(base, ID)).toEqual([...base, "has-session", "-t", `canopy-${ID}`]);
@@ -145,6 +147,17 @@ describe("argv", () => {
     const argv = newSessionArgs(base, meta, { cols: 80, rows: 24 }, ["ssh", "-t", "--", "wsl", "cd '/home/me/app' && exec \"$SHELL\" -l"]);
     expect(argv).not.toContain("-c");
     expect(argv[argv.indexOf("-y") + 2]).toBe(`'ssh' '-t' '--' 'wsl' 'cd '\\''/home/me/app'\\'' && exec "$SHELL" -l'`);
+  });
+});
+
+describe("tmux client feature compatibility", () => {
+  test("only advertises terminal features where tmux supports native OSC 8", () => {
+    expect(supportsHyperlinks("tmux 3.1")).toBe(false);
+    expect(supportsHyperlinks("tmux 3.3")).toBe(false);
+    expect(supportsHyperlinks("tmux 3.4")).toBe(true);
+    expect(supportsHyperlinks("tmux 3.8")).toBe(true);
+    expect(supportsHyperlinks("tmux 4.0")).toBe(true);
+    expect(supportsHyperlinks("unknown")).toBe(false);
   });
 });
 

@@ -126,10 +126,15 @@ function useRich(): Rich | null {
 
 /** Text with its line numbers in a gutter of their own, so a selection
  *  takes only the text, coloured by its language where it has one. */
-function CodeView({ text, path }: { text: string; path: string }) {
+function CodeView({ text, path, line }: { text: string; path: string; line?: number }) {
   const rich = useRich();
-  const { lines, total } = useMemo(() => linesOf(text), [text]);
-  const gutter = useMemo(() => lines.map((_, i) => i + 1).join("\n"), [lines]);
+  const { lines, total, start } = useMemo(() => linesOf(text, undefined, line), [text, line]);
+  const gutter = useMemo(() => lines.map((_, i) => String(start + i + 1)), [lines, start]);
+  const row = line === undefined ? -1 : line - start - 1;
+  const mark = useRef<HTMLElement>(null);
+  useEffect(() => {
+    mark.current?.scrollIntoView({ block: "center" });
+  }, [path, line, text]);
   const plain = useMemo(() => lines.join("\n"), [lines]);
   // highlight.js escapes every character of the text it hands back
   const html = useMemo(() => rich?.highlight(plain, path) ?? null, [rich, plain, path]);
@@ -137,13 +142,15 @@ function CodeView({ text, path }: { text: string; path: string }) {
     <div className="finder-text">
       <div className="finder-code">
         <pre className="finder-gutter" aria-hidden="true">
-          {gutter}
+          {row >= 0 && row < lines.length ? (
+            <>{gutter.slice(0, row).join("\n")}{row > 0 && "\n"}<mark ref={mark}>{line}</mark>{row + 1 < lines.length && "\n"}{gutter.slice(row + 1).join("\n")}</>
+          ) : gutter.join("\n")}
         </pre>
         {html === null ? <pre className="finder-lines">{plain}</pre> : <pre className="finder-lines hljs" dangerouslySetInnerHTML={{ __html: html }} />}
       </div>
       {total > lines.length && (
         <p className="panel-clean finder-more">
-          The first {lines.length} of {total} lines. Open it in the editor for the rest.
+          Lines {start + 1}–{start + lines.length} of {total}. Open it in the editor for the rest.
         </p>
       )}
     </div>
@@ -233,7 +240,7 @@ function TextView({ repoId, text, path, onOpen }: { repoId: string; text: string
   );
 }
 
-function FileBody({ repoId, path, stamp, big, onOpen }: { repoId: string; path: string; stamp: string; big: boolean; onOpen: (path: string) => void }) {
+function FileBody({ repoId, path, stamp, big, onOpen, line }: { line?: number; repoId: string; path: string; stamp: string; big: boolean; onOpen: (path: string) => void }) {
   const kind = fileKind(path);
   const got = useFile(repoId, path, stamp);
   const [actual, setActual] = useState(false);
@@ -246,6 +253,7 @@ function FileBody({ repoId, path, stamp, big, onOpen }: { repoId: string; path: 
       </p>
     );
   }
+  if (got.state === "text" && line) return <CodeView text={got.text} path={path} line={line} />;
   if (got.state === "text") return <TextView repoId={repoId} text={got.text} path={path} onOpen={onOpen} />;
   if (kind === "image") {
     return (
@@ -268,7 +276,7 @@ function FileBody({ repoId, path, stamp, big, onOpen }: { repoId: string; path: 
 
 /* ---------- the actions every view of a file has ---------- */
 
-function FileActions({ repo, path, onError, onView }: { repo: Repo; path: string; onError: (msg: string) => void; onView?: () => void }) {
+function FileActions({ repo, path, line = 1, column, onError, onView }: { line?: number; column?: number; repo: Repo; path: string; onError: (msg: string) => void; onView?: () => void }) {
   const [busy, setBusy] = useState(false);
   const download = () => {
     setBusy(true);
@@ -296,7 +304,7 @@ function FileActions({ repo, path, onError, onView }: { repo: Repo; path: string
         type="button"
         className="mini"
         title="Open the file in VS Code"
-        onClick={() => api.openFile(repo.id, path, 1, helperFor(useStore.getState(), backendOf(repo.id))).catch((err: unknown) => onError(errText(err)))}
+        onClick={() => api.openFile(repo.id, path, line, helperFor(useStore.getState(), backendOf(repo.id)), column).catch((err: unknown) => onError(errText(err)))}
       >
         editor
       </button>
@@ -311,20 +319,24 @@ function FileActions({ repo, path, onError, onView }: { repo: Repo; path: string
 
 /** One file large, over the page, stepping through the files of its folder
  *  (or of the search) with the arrow keys. */
-function Viewer({
+export function FileViewer({
+  line,
+  column,
   repo,
   path,
-  list,
-  stamp,
-  onPick,
+  list = [],
+  stamp = () => "",
   onOpen,
+  onPick = onOpen,
   onClose,
 }: {
   repo: Repo;
   path: string;
-  list: string[];
-  stamp: (path: string) => string;
-  onPick: (path: string) => void;
+  line?: number;
+  column?: number;
+  list?: string[];
+  stamp?: (path: string) => string;
+  onPick?: (path: string) => void;
   /** a link in a markdown file to another file of the repo */
   onOpen: (path: string) => void;
   onClose: () => void;
@@ -369,7 +381,7 @@ function Viewer({
           <button type="button" className="mini" disabled={!next} onClick={() => next && onPick(next)} title="The file after (→)" aria-label="Next file">
             ›
           </button>
-          <FileActions repo={repo} path={path} onError={setError} />
+          <FileActions repo={repo} path={path} line={line} column={column} onError={setError} />
           <PopGear spec={VIEWER_POP} />
           <button type="button" className="mini close" onClick={onClose} aria-label="Close">
             ✕
@@ -377,7 +389,7 @@ function Viewer({
         </header>
         {error && <p className="panel-error">{error}</p>}
         <div className="finder-viewer-body">
-          <FileBody repoId={repo.id} path={path} stamp={stamp(path)} big onOpen={onOpen} />
+          <FileBody repoId={repo.id} path={path} stamp={stamp(path)} big onOpen={onOpen} line={line} />
         </div>
         <PopGrip {...VIEWER_POP} />
       </div>
@@ -646,7 +658,7 @@ export function FinderSection({ repo }: { repo: Repo }) {
         </div>
       </div>
       {viewing && picked && (
-        <Viewer
+        <FileViewer
           repo={repo}
           path={picked}
           list={steps}

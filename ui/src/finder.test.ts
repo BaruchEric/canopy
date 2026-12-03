@@ -66,8 +66,9 @@ describe("the viewer", () => {
     expect(looksBinary(new Uint8Array([80, 0, 1]))).toBe(true);
   });
   test("cuts long text and counts its lines", () => {
-    expect(linesOf("a\nb\n")).toEqual({ lines: ["a", "b"], total: 2 });
-    expect(linesOf("a\nb\nc", 2)).toEqual({ lines: ["a", "b"], total: 3 });
+    expect(linesOf("a\nb\n")).toEqual({ lines: ["a", "b"], total: 2, start: 0 });
+    expect(linesOf("a\nb\nc", 2)).toEqual({ lines: ["a", "b"], total: 3, start: 0 });
+    expect(linesOf("a\nb\nc", 2, 3)).toEqual({ lines: ["b", "c"], total: 3, start: 1 });
   });
   test("sizes", () => {
     expect(sizeWord(12)).toBe("12 B");

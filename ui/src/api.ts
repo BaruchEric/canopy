@@ -592,10 +592,15 @@ export const api = {
     return blobReq(b, `/api/repos/raw?${rq(plain, { path, max: String(max) })}`);
   },
   /** opens one file of a repo at a line in VS Code */
-  openFile: (id: string, file: string, line: number, helper?: string) =>
+  openFile: (id: string, file: string, line: number, helper?: string, column?: number) =>
     repoReq<{ ok: true }>(id, (p) => `/api/repos/openfile?${rq(p)}`, {
       method: "POST",
-      body: JSON.stringify({ file, line, helper }),
+      body: JSON.stringify({ file, line, helper, column }),
+    }),
+  openShellFile: (repo: string, term: string, file: string, line?: number, column?: number, helper?: string, cwd?: string) =>
+    repoReq<{ ok: true; preview?: string }>(repo, (p) => `/api/repos/openshellfile?${rq(p)}`, {
+      method: "POST",
+      body: JSON.stringify({ term: on(term)[1], file, line, column, helper, cwd }),
     }),
   openNote: (id: string, session: string) =>
     repoReq<{ ok: true }>(id, (p) => `/api/repos/note?${rq(p)}`, {

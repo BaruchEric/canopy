@@ -123,6 +123,10 @@ describe("parseHelperIntent", () => {
       id: 3,
       file: { path: "/r", file: "a.ts", line: 12 },
     });
+    expect(parseHelperIntent('{"id":3,"file":{"path":"/r","file":"a.ts","line":12,"column":7}}')).toEqual({
+      id: 3,
+      file: { path: "/r", file: "a.ts", line: 12, column: 7 },
+    });
     expect(parseHelperIntent('{"id":3,"file":{"path":"/r","file":"a.ts","line":-1}}')).toEqual({
       id: 3,
       file: { path: "/r", file: "a.ts", line: 1 },

@@ -1765,6 +1765,59 @@ try {
       `the screen's window row opens the same shell in a window (${ownAt || "no window"}, ${same ? "its screen" : "no screen"}), whose own menu offers no window ("${inOwn.join('", "') || "no menu"}")`,
     );
     await own?.close();
+
+    // Serve the destination in this browser context so a real click can open a
+    // new tab without relying on a network or navigating away from the shell.
+    const link = "https://example.test/canopy?q=42";
+    await page.context().route(link, (route) => route.fulfill({ contentType: "text/html", body: "<title>Shell link</title>" }));
+    await page.locator(".xterm:visible textarea").first().focus();
+    await page.keyboard.type("echo https://example.test/canopy?q=$((40+2))\n");
+    const outputPoint = async (words: string) => {
+      const row = page.locator(".xterm:visible .xterm-rows > div").filter({ hasText: words }).last();
+      await row.waitFor();
+      return row.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return { x: box.left + 4, y: box.top + box.height / 2 };
+      });
+    };
+    const point = await outputPoint(link);
+    await page.mouse.move(point.x, point.y);
+    const [linked] = await Promise.all([
+      page.waitForEvent("popup", { timeout: 3000 }).catch(() => null),
+      page.mouse.click(point.x, point.y),
+    ]);
+    await linked?.waitForLoadState();
+    check(linked?.url() === link, "clicking a URL printed by the shell opens its exact destination in a new tab");
+    await linked?.close();
+
+    // A program can give a URL a short label with OSC 8. tmux must pass
+    // that destination through even when the address is never drawn.
+    await page.locator(".xterm:visible textarea").first().focus();
+    await page.keyboard.type("printf '\\033]8;;https://example.test/canopy?q=42\\007docs-%s\\033]8;;\\007\\n' 42\n");
+    const labelPoint = await outputPoint("docs-42");
+    let destinationShown = "";
+    page.once("dialog", async (dialog) => {
+      destinationShown = dialog.message();
+      await dialog.accept();
+    });
+    const [labeled] = await Promise.all([
+      page.waitForEvent("popup", { timeout: 3000 }).catch(() => null),
+      page.mouse.click(labelPoint.x, labelPoint.y),
+    ]);
+    await labeled?.waitForLoadState();
+    check(destinationShown.includes(link) && labeled?.url() === link, "a labeled shell link shows and opens the destination supplied by the program");
+    await labeled?.close();
+
+    // A file reference after cd goes to that directory in this shell.
+    await page.locator(".xterm:visible textarea").first().focus();
+    await page.keyboard.type("mkdir -p sub && cd sub && printf 'alpha\\nbeta\\n' > sample.txt && echo sample.txt:$((1+1))\n");
+    const filePoint = await outputPoint("sample.txt:2");
+    await page.mouse.click(filePoint.x, filePoint.y);
+    const fileView = page.getByRole("dialog", { name: "View sub/sample.txt" });
+    const openedFile = await fileView.locator(".finder-gutter mark").innerText({ timeout: 5000 }).catch(() => "");
+    check(openedFile === "2" && (await fileView.locator(".finder-lines").textContent().catch(() => ""))?.includes("beta") === true, "a relative file reference opens the shell's file at the printed line");
+    if (openedFile) await fileView.getByRole("button", { name: "Close", exact: true }).click();
+
     await page.close();
 
     // a phone: a long press on the screen opens the sheet, and a held key of the bar stays the bar's
