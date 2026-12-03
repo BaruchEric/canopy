@@ -174,6 +174,10 @@ interface Built {
 
 function subjectMenu(s: CanopyState, sub: CtxSubject, target: Element): Built | null {
   switch (sub.kind) {
+    case "commit":
+      return commitMenu(sub.hash, target);
+    case "git-file":
+      return gitFileMenu(sub, target);
     case "repo": {
       const repo = s.repos.find((r) => r.id === sub.id);
       return repo ? repoMenu(s, repo, "card") : null;
@@ -204,6 +208,45 @@ function subjectMenu(s: CanopyState, sub: CtxSubject, target: Element): Built | 
     case "screen":
       return screenMenu(s, target);
   }
+}
+
+/** Keep the row's own button in charge of opening and closing its details. */
+function detailRow(button: HTMLButtonElement, what: string): CtxItem {
+  const open = button.getAttribute("aria-expanded") === "true";
+  return { kind: "run", id: "git:toggle", label: `${open ? "hide" : "show"} ${what}`, run: () => button.click() };
+}
+
+function gitCopy(name: string, value: string): CtxItem {
+  return { ...copyRow(`copy:${name}`, name, value), label: `copy ${name}` };
+}
+
+function commitMenu(hash: string, target: Element): Built | null {
+  const row = target.closest("[data-git-commit]");
+  const button = row?.querySelector<HTMLButtonElement>(":scope > .log-row");
+  if (!button) return null;
+  const subject = button.querySelector(".log-subject")?.textContent ?? "";
+  const full = row?.querySelector(".rev-hash")?.textContent || (hash.length === 40 ? hash : null);
+  const items = [detailRow(button, "commit details"), gitCopy("short hash", hash.length === 40 ? hash.slice(0, 7) : hash)];
+  if (full) items.push(gitCopy("full hash", full));
+  if (subject) items.push(gitCopy("subject", subject));
+  return {
+    label: `Menu for commit ${hash}`,
+    head: { title: subject || "commit", facts: [{ text: hash, mono: true }] },
+    blocks: [{ kind: "items", key: "commit", items }],
+  };
+}
+
+function gitFileMenu(file: Extract<CtxSubject, { kind: "git-file" }>, target: Element): Built | null {
+  const row = target.closest("[data-git-path]");
+  const button = row?.querySelector<HTMLButtonElement>(":scope > div > .file-name");
+  if (!button) return null;
+  const items = [detailRow(button, "diff"), gitCopy("path", file.path)];
+  if (file.orig) items.push(gitCopy("original path", file.orig));
+  const stage = row?.querySelector<HTMLInputElement>(".file-row > input[type=checkbox]");
+  if (stage && !stage.disabled) {
+    items.push({ kind: "run", id: "git:stage", label: stage.checked ? "unstage file" : "stage file", run: () => stage.click() });
+  }
+  return { label: `Menu for ${file.path}`, head: { title: file.path }, blocks: [{ kind: "items", key: "git-file", items }] };
 }
 
 /** The line naming a repo: its state's glyph and colour, its branch, its

@@ -31,7 +31,7 @@ export function CommitRow({
   unpushed?: boolean;
 }) {
   return (
-    <li className={`rev${open ? " open" : ""}${unpushed ? " unpushed" : ""}`}>
+    <li className={`rev${open ? " open" : ""}${unpushed ? " unpushed" : ""}`} data-git-commit={hash}>
       <button
         type="button"
         className="log-row"
@@ -216,7 +216,7 @@ function FileLine({
   const delW = width - addW;
 
   return (
-    <li className="rev-file">
+    <li className="rev-file" data-git-path={file.path} data-git-orig={file.orig}>
       <div className="rev-file-row">
         <span className={`mark m-${file.status}`}>{file.status}</span>
         <button

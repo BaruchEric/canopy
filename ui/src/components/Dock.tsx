@@ -209,7 +209,7 @@ function FileRow({
   };
 
   return (
-    <li className={`file${file.conflicted ? " conflicted" : ""}`}>
+    <li className={`file${file.conflicted ? " conflicted" : ""}`} data-git-path={file.path} data-git-orig={file.orig}>
       <div className="file-row">
         <input
           type="checkbox"
@@ -232,6 +232,7 @@ function FileRow({
                   key={col}
                   type="button"
                   className="file-name"
+                  aria-expanded={open}
                   onClick={() => void toggleDiff()}
                   title={file.orig ? `${file.orig} → ${file.path}` : file.path}
                 >

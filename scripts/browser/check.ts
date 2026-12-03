@@ -1884,6 +1884,67 @@ try {
     await page.screenshot({ path: `${shots}/xterm-refused.png` });
     await page.close();
   }
+
+  {
+    // Git rows are nested: a commit owns its file rows, while a dirty file owns its checkbox.
+    const page = await fresh(undefined, true);
+    await page.addInitScript(() => localStorage.setItem("canopy.settings", JSON.stringify({ level: "advanced", onboarded: true, panelSections: "stack" })));
+    const need = (ok: boolean, what: string) => {
+      check(ok, what);
+      if (!ok) throw new Error(what);
+    };
+    const menuAt = async (selector: string) => {
+      await rowsAt(page, selector);
+      return page.locator(".ctx-menu");
+    };
+    const pickAt = async (selector: string, label: string) => {
+      const menu = await menuAt(selector);
+      const item = menu.getByText(label, { exact: true });
+      need((await item.count()) > 0, `the context menu has the exact ${label} row`);
+      await item.first().click();
+    };
+    const openSection = async (repo: string, key: string) => {
+      const s = page.locator(`[data-repo="${repo}"] section[data-section="${key}"]`);
+      await s.waitFor({ timeout: 15_000 });
+      const fold = s.locator(".panel-label.fold");
+      if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+    };
+    await page.goto(`${base}/?repo=demo`, { waitUntil: "load" });
+    await openSection("demo", "history");
+    const log = '[data-repo="demo"] .rev > .log-row';
+    await page.locator(log).waitFor({ timeout: 15_000 });
+    for (const label of ["copy subject", "show commit details"]) await pickAt(log, label);
+    const file = '[data-repo="demo"] .rev.open .rev-file[data-git-path="README.md"] .file-name';
+    await page.locator(file).waitFor({ timeout: 15_000 });
+    const nestedMenu = await menuAt(file);
+    need((await nestedMenu.getByText("show commit details", { exact: true }).count()) === 0, "a nested commit file does not show commit actions");
+    await nestedMenu.getByText("copy path", { exact: true }).click();
+    await pickAt(file, "show diff");
+    const diff = page.locator('[data-repo="demo"] .rev-file[data-git-path="README.md"] .diff, [data-repo="demo"] .rev-file[data-git-path="README.md"] .diff-empty').first();
+    await diff.waitFor({ timeout: 15_000 });
+    await pickAt(file, "hide diff");
+    await diff.waitFor({ state: "detached", timeout: 5000 });
+    const expandedLog = '[data-repo="demo"] .rev.open > .log-row';
+    for (const label of ["copy full hash", "copy subject", "hide commit details"]) await pickAt(expandedLog, label);
+    await page.locator(log).click();
+    await page.locator(expandedLog).focus();
+    await page.keyboard.press("ContextMenu");
+    need((await page.locator(".ctx-menu").getByText("hide commit details", { exact: true }).count()) > 0, "the expanded commit menu opens from the keyboard");
+    await page.keyboard.press("Escape");
+    await page.goto(`${base}/?repo=twin`, { waitUntil: "load" });
+    await openSection("twin", "changes");
+    const work = '[data-repo="twin"] .file[data-git-path="README.md"] .file-name';
+    await page.locator(work).waitFor({ timeout: 15_000 });
+    const workMenu = await menuAt(work);
+    need((await workMenu.getByText("show commit details", { exact: true }).count()) === 0, "a dirty working file does not show commit actions");
+    await workMenu.getByText("copy path", { exact: true }).click();
+    await pickAt(work, "stage file");
+    const workRow = page.locator('[data-repo="twin"] .file[data-git-path="README.md"]');
+    await workRow.locator("input:checked").waitFor({ timeout: 10_000 });
+    await pickAt(work, "unstage file");
+    await workRow.locator("input:checked").waitFor({ state: "detached", timeout: 10_000 });
+    await page.close();
+  }
 } catch (err) {
   failures.push(`the check stopped: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
 } finally {

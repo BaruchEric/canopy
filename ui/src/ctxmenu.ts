@@ -255,6 +255,8 @@ export function ctxSkip(chain: readonly CtxNode[], shift: boolean, keyed = false
 /** What a right-click is about, innermost first; a menu is built from them. */
 export type CtxSubject =
   | { kind: "repo"; id: string }
+  | { kind: "commit"; hash: string }
+  | { kind: "git-file"; path: string; orig?: string }
   | { kind: "inbox"; key: string }
   | { kind: "trigger"; id: string }
   /** a panel's tab in a dock strip, by panel id */
@@ -309,6 +311,11 @@ export function ctxSubjects(chain: readonly CtxNode[]): CtxSubject[] {
   };
   let head = false;
   chain.forEach((n, i) => {
+    const path = n.attrs["data-git-path"];
+    const orig = n.attrs["data-git-orig"];
+    if (path) put({ kind: "git-file", path, ...(orig ? { orig } : {}) });
+    const hash = n.attrs["data-git-commit"];
+    if (hash) put({ kind: "commit", hash });
     const kb = n.attrs["data-kb"];
     if (kb) {
       const c = kb.indexOf(":");
