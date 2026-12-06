@@ -126,7 +126,14 @@ pub async fn run_intent(
             agent,
             tab,
         } => open_in(&*d, app, path, agent, *tab).await.map(|()| None),
-        Ask::File { path, file, line } => open_file(&*d, path, file, *line).await.map(|()| None),
+        Ask::File {
+            path,
+            file,
+            line,
+            column,
+        } => open_file(&*d, path, file, *line, *column)
+            .await
+            .map(|()| None),
         Ask::Group {
             app,
             name,
@@ -224,6 +231,7 @@ mod tests {
             path: "/r".into(),
             file: "a.ts".into(),
             line: 3,
+            column: Some(4),
         };
         assert_eq!(run_intent(d.clone(), &file, log.clone()).await, Ok(None));
         let group = Ask::Group {
@@ -248,7 +256,7 @@ mod tests {
             rec.seen(),
             [
                 sv(&["xdg-open", "/r"]),
-                sv(&["code", "-g", "/r/a.ts:3"]),
+                sv(&["code", "-g", "/r/a.ts:3:4"]),
                 vec![
                     "code".to_string(),
                     format!("{cfg}/workspaces/web.code-workspace")

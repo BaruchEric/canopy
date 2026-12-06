@@ -1,11 +1,7 @@
 //! store.test.ts, case by case where the code is ported, on a scratch
 //! config dir per test (never `$CANOPY_CONFIG_DIR`), and the config shapes
 //! `scripts/gen-config-fixtures.ts` had the TypeScript's own `saveConfig`
-//! write, byte for byte. The setters these tests also call in the
-//! TypeScript (`setHarness`, `seedHarnessList`, `setWarm`, `setTask`,
-//! `setAwake`, `setRepoAgent`, `rememberRoot`) are not ported, so each
-//! test keeps the part that reads and writes through `loadConfig`,
-//! `saveConfig` and `withConfig`.
+//! write, byte for byte.
 
 use super::*;
 use serde_json::json;
@@ -70,7 +66,6 @@ fn normalizes_a_missing_or_malformed_harness_list_and_keeps_an_explicit_empty_li
     assert_eq!(load(&t)["harness"], json!([]));
 }
 
-/// The seeding half waits on `seedHarnessList`; the read is here.
 #[test]
 fn a_malformed_config_can_be_seeded_as_an_explicit_empty_list() {
     let t = scratch();
@@ -85,6 +80,32 @@ fn a_malformed_config_can_be_seeded_as_an_explicit_empty_list() {
         "{names:?}"
     );
     assert!(!names.iter().any(|n| n == "config.json"));
+    let d = dir_of(&t);
+    assert!(seed_harness_at(&d, &[]).unwrap().is_empty());
+    assert!(seed_harness_at(&d, &["/later".into()]).unwrap().is_empty());
+    assert_eq!(load(&t)["harness"], json!([]));
+}
+
+#[test]
+fn repeated_starts_move_the_root_to_the_front_and_keep_the_original_harness() {
+    let t = scratch();
+    let d = dir_of(&t);
+    assert_eq!(
+        seed_harness_at(&d, &["/app".into(), "".into(), "/app".into()]).unwrap(),
+        ["/app"]
+    );
+    assert_eq!(seed_harness_at(&d, &["/later".into()]).unwrap(), ["/app"]);
+    for n in 0..11 {
+        remember_root_at(&d, &format!("/r{n}")).unwrap();
+    }
+    remember_root_at(&d, "/r5").unwrap();
+    assert_eq!(
+        load(&t)["recentRoots"],
+        json!([
+            "/r5", "/r10", "/r9", "/r8", "/r7", "/r6", "/r4", "/r3", "/r2", "/r1"
+        ])
+    );
+    assert_eq!(load(&t)["harness"], json!(["/app"]));
 }
 
 #[test]
@@ -117,10 +138,7 @@ fn a_failed_config_read_rejects_edits_without_erasing_settings() {
     write(&t, original);
     let path = t.path().join("config.json");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let r = with_config_at(&dir_of(&t), |cfg| {
-        cfg["recentRoots"] = json!(["/new"]);
-        Ok(())
-    });
+    let r = remember_root_at(&dir_of(&t), "/new");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         r,
@@ -137,7 +155,7 @@ fn an_unreadable_config_link_rejects_edits_without_replacing_the_link() {
     let t = scratch();
     let path = t.path().join("config.json");
     std::os::unix::fs::symlink("config.json", &path).unwrap();
-    let r = with_config_at(&dir_of(&t), |_| Ok(()));
+    let r = remember_root_at(&dir_of(&t), "/new");
     assert_eq!(
         r,
         Err(format!(

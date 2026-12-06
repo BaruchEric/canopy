@@ -16,10 +16,13 @@ path = "src/main.rs"
 canopy-core = { path = "../canopy-core" }
 canopy-auth = { path = "../canopy-auth" }
 axum = { version = "0.8.9", features = ["ws"] }
+http-body = "1.1.0"
 tokio = { version = "1.54.1", features = ["full"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+tokio-util = { version = "0.7.20", features = ["io"] }
 form_urlencoded = "1.2.3"
+indexmap = "2.14.0"
 rand = "0.10.4"
 sha1 = "0.10.7"
 tower-http = { version = "0.7.1", features = ["fs"] }
@@ -28,11 +31,11 @@ pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { version = "1.1.6", features = ["process"] }
 sha2 = "0.11.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 jiff = "1.0.3"
 
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }
-tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 tower = { version = "0.5.3", features = ["util"] }

@@ -1130,6 +1130,7 @@ mod the_pair_request_names_its_kind {
 /// People as a fake: one invite, one member, a scoped viewer.
 struct FakePeople {
     redeemed: Mutex<bool>,
+    redeem_error: Option<String>,
 }
 
 impl AuthPeople for FakePeople {
@@ -1155,16 +1156,19 @@ impl AuthPeople for FakePeople {
     fn hand_refusal(&self, _actor: Option<&Caller>, person: &str) -> Option<String> {
         (person == "p-ownerish").then(|| "you may not sign anyone in as an owner".to_string())
     }
-    fn redeem(&self, code: &str) -> Option<Invited> {
+    fn redeem(&self, code: &str) -> Result<Option<Invited>, String> {
+        if let Some(error) = &self.redeem_error {
+            return Err(error.clone());
+        }
         let mut used = self.redeemed.lock().unwrap();
         if code != "cnv_abcdefghijklmnopqrstuvwx" || *used {
-            return None;
+            return Ok(None);
         }
         *used = true;
-        Some(Invited {
+        Ok(Some(Invited {
             person: "p-averyave".into(),
             name: "Avery".into(),
-        })
+        }))
     }
     fn scope_of(&self, caller: Option<&Caller>) -> Option<Vec<String>> {
         caller
@@ -1181,6 +1185,7 @@ fn people_server(mode: CallersMode) -> (Server, String) {
     });
     srv.people = Some(Box::new(FakePeople {
         redeemed: Mutex::new(false),
+        redeem_error: None,
     }));
     (srv, admin)
 }
@@ -1275,6 +1280,27 @@ mod with_people {
         assert_eq!(
             (r.status, s(&r, "error")),
             (404, "this backend keeps no people".into())
+        );
+    }
+
+    #[test]
+    fn join_surfaces_a_roster_persistence_failure_as_a_500() {
+        let (mut srv, _) = people_server(CallersMode::Enforce);
+        srv.people = Some(Box::new(FakePeople {
+            redeemed: Mutex::new(false),
+            redeem_error: Some("read-only filesystem".into()),
+        }));
+        let r = srv.post(
+            "/api/auth/join",
+            json!({ "code": "cnv_abcdefghijklmnopqrstuvwx", "label": "l" }),
+            None,
+        );
+        assert_eq!(
+            (r.status, s(&r, "error")),
+            (
+                500,
+                "people.json could not be written: read-only filesystem".into()
+            )
         );
     }
 

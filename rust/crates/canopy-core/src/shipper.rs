@@ -15,6 +15,7 @@ use crate::exec::{ExecOptions, ExecResult, exec as real_exec, which_in};
 use crate::firebase::{
     firebase_config_refusal, firebase_env, firebase_files, firebase_result, sdk_config_of,
 };
+pub(crate) use crate::js::encode_uri_component;
 use crate::pathx::{join, js_len, js_squash_ws, js_trim};
 use crate::seed::{read_seed, write_seed};
 use crate::seedmirror::{Bundle, bundle_seed};
@@ -40,6 +41,8 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedirectMode {
     Follow,
+    /// Follow redirects within the original origin for forms carrying credentials.
+    SameOrigin,
     Manual,
 }
 
@@ -314,19 +317,6 @@ fn all_true(json: &str, keys: &[&str]) -> bool {
     };
     keys.iter()
         .all(|k| map.get(*k).and_then(Value::as_bool) == Some(true))
-}
-
-/// ECMA-262 `encodeURIComponent`: leave `A-Za-z0-9-_.!~*'()` unescaped.
-pub(crate) fn encode_uri_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 fn url_host(u: &Url) -> Option<String> {

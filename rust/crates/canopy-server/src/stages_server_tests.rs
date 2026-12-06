@@ -161,10 +161,7 @@ pub(crate) async fn runs(s: &Served) -> Vec<Value> {
     list(get(&s.addr, "/api/runs").await.json())
 }
 
-/// One check off the health page; Null when it is not there. Once a seed
-/// is in the scan the page answers 501, since the fetch and pull request
-/// pass would work on the seed and is not in this port. The check is then
-/// read off the hub, whose list is all the page sends.
+/// Read one health check, consulting the hub when the aggregate page is unavailable.
 async fn health_of(s: &Served, id: &str) -> Value {
     let page = get(&s.addr, "/api/health").await;
     if page.status == 501 {

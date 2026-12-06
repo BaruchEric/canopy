@@ -737,7 +737,7 @@ pub fn login_env(token: Option<&str>, program: &str) -> Env {
     }
 }
 
-fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+pub fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
     env.iter()
         .rev()
         .find(|(k, _)| k == key)

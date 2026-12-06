@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/canopy-core", "crates/canopy-auth", "crates/canopy-cli", "crates/canopy-server"]
+members = [
+    "crates/canopy-core",
+    "crates/canopy-auth",
+    "crates/canopy-cli",
+    "crates/canopy-server",
+    "crates/canopy-egress",
+    "crates/canopy-stage",
+    "crates/canopy-secrets",
+]
 
 [workspace.package]
 version = "0.2.0"

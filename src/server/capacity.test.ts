@@ -65,12 +65,24 @@ test("a limited run becomes its harness's hit, the event goes out once, and the 
   expect((await stat(file)).mode & 0o777).toBe(0o600);
 });
 
+async function waitForSavedHit(file: string, harness: Harness): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    const saved = await readFile(file, "utf8")
+      .then((text) => (JSON.parse(text) as { hits?: Partial<Record<Harness, { text: string }>> }).hits?.[harness]?.text)
+      .catch(() => undefined);
+    if (saved === LIMIT) return;
+    await sleep(5);
+  }
+  throw new Error(`capacity hit for ${harness} was not saved before restart`);
+}
+
 test("a restart inside the window keeps the hit; one after the reset plus the grace drops it and rewrites the file", async () => {
   const file = join(dir, "restart.json");
   const a = hub({ file });
   await a.h.start();
   a.h.onRun(limited());
-  await sleep(10);
+  await waitForSavedHit(file, "claude");
   const b = hub({ file, now: AT_3PM });
   await b.h.start();
   expect(b.h.get("claude").hit?.text).toBe(LIMIT);
@@ -85,7 +97,7 @@ test("a persisted Codex hit keeps its observed source after restart", async () =
   const first = hub({ file });
   await first.h.start();
   first.h.onRun(limited({ id: "codex-run", harness: "codex" }));
-  await sleep(10);
+  await waitForSavedHit(file, "codex");
   first.h.stop();
 
   const restarted = hub({ file });

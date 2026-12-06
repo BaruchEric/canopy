@@ -252,9 +252,9 @@ def mode(m):
     with open(mode_file, "w") as f:
         f.write(m + "\n")
 
-def start(name, body, m):
+def start(name, body, m, path="/api/repos/run?id=app"):
     mode(m)
-    code, run = step(name, "POST", "/api/repos/run?id=app", body)
+    code, run = step(name, "POST", path, body)
     if code == 201 and run:
         ids.append(run["id"])
         with open(os.path.join(out, "ids"), "a") as f:
@@ -304,14 +304,32 @@ def runs_cli(name, *args):
     with open(os.path.join(out, "cli-" + name), "w") as f:
         f.write(p.stdout + "--- stderr\n" + p.stderr + f"--- exit {p.returncode}\n")
 
+def check_going(name, live_ids):
+    code, body = step(name, "GET", "/api/going")
+    assert code == 200 and set(body) == {"going"}, (code, body)
+    assert [row["id"] for row in body["going"]] == live_ids, body
+    assert all(set(row) == {"kind", "id", "repo", "doing"} for row in body["going"]), body
+
 step("list-empty", "GET", "/api/runs")
+check_going("going-empty", [])
 step("kept-empty", "GET", "/api/runs?kept=1")
+
+# A workspace on a Codex-routed primary still uses Claude and adds the
+# other local member to its session. Both runners write the scope to disk.
+step("workspace-create", "POST", "/api/workspaces", {"name":"pair","repos":["cx","app"]})
+workspace_run = start("workspace-start", {"name":"pair","action":"chat","note":"both repos"}, "chat", "/api/workspaces/run")
+assert workspace_run, "workspace chat did not start"
+wait(workspace_run, lambda r: r["status"] == "idle" and r.get("result"), "workspace chat reply")
+snap("workspace-idle", workspace_run)
+step("workspace-stop", "POST", "/api/runs/stop", {"id":workspace_run})
+wait(workspace_run, done, "workspace chat ended")
 
 # a job: two prompts at once, the second taken back; the first answered
 job = start("job-start", {"action": "ask", "note": "do the thing"}, "job")
 wait(job, lambda r: r["status"] == "waiting", "the prompt")
 wait(job, said("denied: rm x"), "the withdrawn prompt's note")
 snap("job-waiting", job)
+check_going("going-waiting", [job])
 step("job-answer", "POST", "/api/runs/answer", {"id": job, "promptId": "p1", "answer": {"kind": "allow"}})
 wait(job, done, "the job's end")
 step("job-answer-again", "POST", "/api/runs/answer", {"id": job, "promptId": "p1", "answer": {"kind": "allow"}})
@@ -327,6 +345,7 @@ wait(chat, lambda r: r["status"] == "idle" and r.get("result"), "the first reply
 step("chat-say", "POST", "/api/runs/say", {"id": chat, "text": "  again "})
 wait(chat, lambda r: r["status"] == "idle" and r.get("result", {}).get("text") == "reply 2", "the second reply")
 snap("chat-idle", chat)
+check_going("going-idle", [])
 step("chat-stop", "POST", "/api/runs/stop", {"id": chat})
 wait(chat, done, "the chat's end")
 time.sleep(0.5)
@@ -335,6 +354,7 @@ snap("chat-done", chat)
 # an interrupt of a chat's reply; the chat waits again
 steer = start("int-start", {"action": "chat", "note": "hello"}, "steer")
 wait(steer, lambda r: any((x.get("text") or "").startswith("working on:") for x in r["steps"]), "the reply")
+check_going("going-working", [steer])
 step("int", "POST", "/api/runs/interrupt", {"id": steer})
 wait(steer, lambda r: r["status"] == "idle", "the stop")
 step("int-again", "POST", "/api/runs/interrupt", {"id": steer})

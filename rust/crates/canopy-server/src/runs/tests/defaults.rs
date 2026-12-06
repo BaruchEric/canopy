@@ -5,10 +5,7 @@
 //! naming a loadout per repo, per machine and for everything else.
 //!
 //! Each case has a server of its own, scanned once (`loadout.rs` says how
-//! the kit, the home and a saved route reach it). Two cases of the file are
-//! not here: adopting a provider's hand file and putting it back are the
-//! kit's routes (`POST /api/kit/providers/adopt` and `restore`), which this
-//! port answers 501; the last case here holds them to that.
+//! the kit, the home and a saved route reach it).
 
 use super::loadout::{Kitted, id_of, serve_kit};
 use super::*;
@@ -309,18 +306,44 @@ async fn a_group_never_inherits() {
     k.stop().await;
 }
 
-/// Not in the TypeScript's file: the two cases it has for adopting a hand
-/// file answer 501 here until the kit's routes are ported.
 #[tokio::test]
-async fn adopt_and_put_back_are_the_kits_routes_which_this_port_does_not_have() {
+async fn adopt_and_restore_preserve_the_hand_file_and_report_the_provider_state() {
     let k = serve_defaults().await;
-    for path in ["/api/kit/providers/adopt", "/api/kit/providers/restore"] {
-        let (status, text) = k.post(path, json!({ "id": "handp" }), &k.cli).await;
-        assert_eq!(status, 501, "{path}: {text}");
-    }
+    let dir = std::path::PathBuf::from(providers(&k));
+    let hand = dir.join("handp.json");
+    let backup = dir.join(".canopy-kit-adopted/handp.json");
+    let original = std::fs::read(&hand).unwrap();
+    let adopt = "/api/kit/providers/adopt";
+    let restore = "/api/kit/providers/restore";
+    let (status, text) = k.post(adopt, json!({"id":"handp"}), &k.cli).await;
+    assert_eq!(status, 200, "{text}");
+    let info = k.loadouts().await;
+    let provider = info["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "handp")
+        .unwrap();
+    assert_eq!(provider["state"], "ok");
+    assert_eq!(provider["adopted"], true);
     assert!(
-        std::fs::read_to_string(format!("{}/handp.json", providers(&k)))
+        std::fs::read_to_string(&hand)
             .unwrap()
-            .contains("http://hand")
+            .contains("http://kit")
     );
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    assert_eq!(k.post(adopt, json!({"id":"handp"}), &k.cli).await.0, 409);
+    let (status, text) = k.post(restore, json!({"id":"handp"}), &k.cli).await;
+    assert_eq!(status, 200, "{text}");
+    let info = k.loadouts().await;
+    assert!(
+        info["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "handp" && p["state"] == "hand")
+    );
+    assert_eq!(std::fs::read(&hand).unwrap(), original);
+    assert!(!backup.exists());
+    k.stop().await;
 }

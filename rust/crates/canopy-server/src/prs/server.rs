@@ -18,8 +18,8 @@ use std::time::Duration;
 use crate::app::AppState;
 use crate::branches::{FixStart, Me, StartError};
 use crate::landing::RunScenario;
-use crate::prscenarios::PrScenarioDeps;
 use crate::prs::{Fut, PrDeps, PrError, PrHub, TICK_EVERY};
+use crate::prscenarios::PrScenarioDeps;
 use crate::routes::{BodyRefusal, not_ported, object_body};
 use crate::scenarios::{ScenarioJudge, ScenarioRunner, scenarios_root};
 
@@ -176,6 +176,15 @@ impl PrDeps for ServerPrDeps {
         }
     }
 
+    fn stop_tree<'a>(&'a self, dir: &'a str) -> Fut<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let Some(s) = self.state() else {
+                return Err("server is stopping".into());
+            };
+            s.tasks.lock().await.end_tree(dir).await
+        })
+    }
+
     fn work_note(&self, id: &str, text: &str) {
         if let Some(s) = self.state() {
             s.branches.work.note(id, text, "canopy");
@@ -210,7 +219,11 @@ pub fn new_hub(config_dir: &str, jev: Option<Arc<dyn ScenarioJudge>>, me: Me) ->
         runner: Arc::new(RunScenario),
         jev,
     });
-    PrHub::new(deps, join(config_dir, "prs"), Duration::from_millis(TICK_EVERY))
+    PrHub::new(
+        deps,
+        join(config_dir, "prs"),
+        Duration::from_millis(TICK_EVERY),
+    )
 }
 
 /// Manual and automatic opens share `landing.pr_open`, preventing a race with

@@ -313,7 +313,10 @@ fn a_secret_or_token_outside_the_trigger_prefix_is_refused_so_no_run_inherits_it
 
 #[test]
 fn bad_json_says_so() {
-    assert!(parse_rules(Some("{")).1[0].contains("not JSON"));
+    assert_eq!(
+        parse_rules(Some("{")).1,
+        ["triggers.json is not JSON: JSON Parse error: Expected '}'"]
+    );
 }
 
 #[test]

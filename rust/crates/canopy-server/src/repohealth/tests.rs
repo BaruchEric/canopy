@@ -7,6 +7,19 @@ use canopy_core::health::{HEAL_MAX, HealthState, HealthTimings};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[tokio::test]
+async fn a_check_runs_canopys_own_cli_from_the_working_repo() {
+    let work = tempfile::tempdir().unwrap();
+    let result = run_here()(
+        vec!["sh".into(), "-c".into(), r#""$CANOPY_CLI" version"#.into()],
+        work.path().to_string_lossy().into_owned(),
+        30_000,
+    )
+    .await;
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert!(result.stdout.starts_with("canopy "), "{}", result.stdout);
+}
+
 fn repo_at(path: &str) -> Repo {
     Repo {
         id: "app".into(),
@@ -448,14 +461,14 @@ fn setup(
             let repos = repos.clone();
             Box::pin(async move { repos })
         }),
-        own: Arc::new(move |_| own),
+        own: Arc::new(move |_| Box::pin(async move { own })),
         seed: Arc::new(|_| false),
         config: Arc::new(move || Ok(cfg.clone())),
         read_file: Some(Arc::new(move |r: Repo| {
             let text = f.lock().ok().and_then(|m| m.get(&r.path).cloned());
             Box::pin(async move { text })
         })),
-        config_writes: None,
+        config_dir: None,
     });
     Setup { hub, rh, files }
 }

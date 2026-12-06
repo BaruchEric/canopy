@@ -33,10 +33,13 @@ pub fn worktrees_root(config_dir: &str) -> String {
 /// landing records, its basename and the first eight hex digits of its
 /// path's sha1.
 pub fn repo_key(path: &str) -> String {
+    repo_key_with_name(path, &basename(path))
+}
+
+pub(crate) fn repo_key_with_name(path: &str, name: &str) -> String {
     let hash = Sha1::digest(path.as_bytes());
     let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    let b = basename(path);
-    format!("{}-{hex}", if b.is_empty() { "repo" } else { &b })
+    format!("{}-{hex}", if name.is_empty() { "repo" } else { name })
 }
 
 /// `runTreeDir()`
@@ -570,6 +573,26 @@ pub async fn push_remote(repo: &str, target: &str) -> Option<String> {
         return Some("origin".into());
     }
     (list.len() == 1).then(|| list[0].to_string())
+}
+
+/// A landed issue mentions the remote when its target still lacks the
+/// landed revision. An unreachable remote gives no evidence either way.
+pub async fn landed_missing_from(repo: &str, target: &str, head: &str) -> Option<String> {
+    let remote = push_remote(repo, target).await?;
+    if git(repo, &["fetch", "--quiet", "--", &remote, target], 60_000)
+        .await
+        .code
+        != 0
+    {
+        return None;
+    }
+    let check = git(
+        repo,
+        &["merge-base", "--is-ancestor", "--", head, "FETCH_HEAD"],
+        30_000,
+    )
+    .await;
+    (check.code != 0).then_some(remote)
 }
 
 /// `showAtHead()`: a file's text as HEAD holds it, not as the folder does;

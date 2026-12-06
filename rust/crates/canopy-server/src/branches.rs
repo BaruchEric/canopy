@@ -353,6 +353,11 @@ async fn hear_one(me: &Me, c: Change) {
             if !inside_step_start {
                 s.flows.flows.on_run(&run);
             }
+            if !canopy_core::runtypes::is_run_active(&run) {
+                let state = s.clone();
+                let id = field(&run, "id");
+                tokio::spawn(async move { crate::ranger::deliver(&state, Some(&id)).await });
+            }
             s.landing.on_run(&run).await;
             s.groups.on_run(&run);
             s.branches.collisions.on_run(&run).await;
@@ -577,20 +582,12 @@ impl WorkStart {
 
 /// The parts a branch start needs that this port does not have, checked
 /// before anything is written. None when it can start one.
-pub fn branch_refusal(
-    raw: &Value,
-    repo: &Repo,
-    note: &str,
-    dev_task: bool,
-) -> Option<&'static str> {
-    if dev_task {
-        return Some("a dev task in the run's worktree");
-    }
+pub fn branch_refusal(raw: &Value, repo: &Repo, note: &str) -> Option<&'static str> {
     if canopy_core::warm::warm_for(raw, &repo.path) > 0.0 {
         return Some("the warm worktree pool");
     }
     if let Err(e) = canopy_core::gates::read_gates(&repo.path)
-        && e.not_json
+        && e.unheld
     {
         return Some("a gates file that is not JSON");
     }
@@ -805,6 +802,56 @@ pub async fn start_branch_run(
         let result = async {
             let mut start = cut_branch(s, repo, note, pr, &item_id, None).await?;
             made = start.branch.clone();
+            if extras.dev_task
+                && let Some(branch) = &start.branch
+            {
+                let tree = crate::task_logs::TaskTree {
+                    id: branch.origin.clone(),
+                    dir: branch.dir.clone(),
+                    branch: branch.name.clone(),
+                };
+                let app = s.me.clone();
+                let repo = repo.clone();
+                let setup = start.prepare.take();
+                start.prepare = Some(Box::new(move |say| {
+                    let prepared = setup.map(|prepare| prepare(say.clone()));
+                    Box::pin(async move {
+                        if let Some(prepared) = prepared {
+                            prepared.await?;
+                        }
+                        let Some(state) = app.get().and_then(|s| s.upgrade()) else {
+                            return Ok(());
+                        };
+                        let mut hub = state.tasks.lock().await;
+                        hub.start().await;
+                        match hub
+                            .act(&repo, "start", None, None, Some(&tree), &state.repo_owner())
+                            .await
+                        {
+                            Ok(result) => {
+                                let task = result
+                                    .trees
+                                    .iter()
+                                    .flatten()
+                                    .find(|t| t["tree"]["id"] == tree.id);
+                                let name = task
+                                    .and_then(|t| t["name"].as_str())
+                                    .unwrap_or("the dev task");
+                                let port = task
+                                    .and_then(|t| t["port"].as_u64())
+                                    .map(|p| format!(" on :{p}"))
+                                    .unwrap_or_default();
+                                say(&format!("{name} started in the worktree{port}"));
+                                hub.tell(&state, &repo, &result);
+                            }
+                            Err(error) => {
+                                say(&format!("the dev task did not start: {}", error.message))
+                            }
+                        }
+                        Ok(())
+                    })
+                }));
+            }
             if !current(&valid) {
                 return Err(lost());
             }
@@ -959,8 +1006,12 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                 "a group record serde cannot hold".into(),
             ));
         }
-        let issue_note = if card_work.is_some() { "" } else { note.as_str() };
-        if let Some(what) = branch_refusal(&raw, &repo, issue_note, false) {
+        let issue_note = if card_work.is_some() {
+            ""
+        } else {
+            note.as_str()
+        };
+        if let Some(what) = branch_refusal(&raw, &repo, issue_note) {
             return Err(StartError::NotPorted(what.into()));
         }
         let routing = Routing::from_config(&raw);
@@ -970,19 +1021,16 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         };
         let profile_list = canopy_core::group::member_profiles(profiles.as_ref(), times);
         let mut lineup: Vec<(Option<String>, Value, String)> = Vec::with_capacity(times);
-        for (i, item) in profile_list
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
+        for (i, item) in profile_list.as_array().into_iter().flatten().enumerate() {
             let profile = item.as_str().map(String::from);
             if let Some(p) = profile.as_deref()
                 && !crate::flows::has_profile(&raw, p)
             {
                 return Err(StartError::Http(400, format!("unknown agent profile {p}")));
             }
-            let pick = profile.as_deref().map(|p| LaunchPick::Profile(p.to_string()));
+            let pick = profile
+                .as_deref()
+                .map(|p| LaunchPick::Profile(p.to_string()));
             let route = resolve_agent(&routing, &repo.path, "job", pick.as_ref(), Some(&scope));
             let harness = loadout
                 .as_ref()
@@ -1206,7 +1254,10 @@ pub async fn start_branch_fix(
     // a run that started with a loadout is fixed with it, rebuilt from its
     // equip, and runs the loadout's harness, which may not be the route's:
     // the harness and the governor are asked of that one
-    let fix_loadout = match rec.get("equip").filter(|e| canopy_core::js::truthy(Some(e))) {
+    let fix_loadout = match rec
+        .get("equip")
+        .filter(|e| canopy_core::js::truthy(Some(e)))
+    {
         None => None,
         Some(e) => match serde_json::from_value::<canopy_core::runtypes::RunEquip>(e.clone()) {
             Ok(equip) => Some(canopy_core::loadout::loadout_of_equip(
@@ -1652,8 +1703,7 @@ fn run_json(run: &Run) -> Value {
 impl BranchStarts for ServerStarts {
     fn unported(&self, repo: &Repo) -> Option<String> {
         let raw = (self.state().ok()?.config)().ok()?.raw;
-        branch_refusal(&raw, repo, "", false)
-            .map(|what| format!("{what} is not in the Rust port yet"))
+        branch_refusal(&raw, repo, "").map(|what| format!("{what} is not in the Rust port yet"))
     }
 
     fn with_branch_start(

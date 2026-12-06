@@ -1,11 +1,56 @@
-//! The words for a kept worktree (`src/core/treewords.ts`): `treeWords`,
-//! the row `canopy worktrees` prints for a tree, read off the backend's
-//! JSON, and `isBranchName`, git's branch-name rules checked before git
-//! runs. The refusals and the tree cards stay in the TypeScript.
+//! Kept worktree display, ownership and removal checks from `src/core/treewords.ts`.
 
 use crate::js::{field, num_at, str_at, truthy_at};
 use crate::pathx::{js_len, js_ws};
 use serde_json::Value;
+
+pub const TREES_SOURCE: &str = "trees";
+
+pub fn is_tree_card(source: &str) -> bool {
+    source.rsplit(crate::backendid::SEP).next() == Some(TREES_SOURCE)
+}
+
+pub fn remove_refusal(files: u64, ahead: u64, shells: u64) -> Option<String> {
+    let parts = [
+        (files, "changed file", ""),
+        (ahead, "commit", " its base lacks"),
+        (shells, "shell", " open in it"),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, what, suffix)| format!("{n} {what}{}{suffix}", if n == 1 { "" } else { "s" }))
+    .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "the tree holds {}; remove it with force to lose that",
+            parts.join(", ")
+        )
+    })
+}
+
+pub fn cleanable(state: &str, files: u64, ahead: u64, shells: u64) -> bool {
+    state == "ready" && files == 0 && ahead == 0 && shells == 0
+}
+
+/// Find the first active run in each checkout using the scanned repo paths.
+pub fn runs_in_trees<'a>(
+    dirs: &[&str],
+    runs: &[crate::runtypes::Run],
+    path_of: impl Fn(&str) -> Option<&'a str>,
+) -> indexmap::IndexMap<String, String> {
+    let mut out = indexmap::IndexMap::new();
+    for &dir in dirs {
+        if let Some(run) = runs.iter().find(|run| {
+            run.active()
+                && run.branch.is_none()
+                && run.action != "coordinate"
+                && path_of(&run.repo_id) == Some(dir)
+        }) {
+            out.insert(dir.to_owned(), format!("run {} ({})", run.id, run.verb));
+        }
+    }
+    out
+}
 
 /// `isBranchName()`: git's own rules for a branch name (`check-ref-format
 /// --branch`), the ones worth refusing before git does: no spaces or control
@@ -145,6 +190,54 @@ mod tests {
             tree_words(&tree(json!({"state": "merging"}))),
             "merging :7912"
         );
+    }
+
+    #[test]
+    fn refuses_to_remove_changes_commits_and_shells() {
+        assert_eq!(remove_refusal(0, 0, 0), None);
+        assert_eq!(
+            remove_refusal(2, 1, 1).as_deref(),
+            Some(
+                "the tree holds 2 changed files, 1 commit its base lacks, 1 shell open in it; remove it with force to lose that"
+            )
+        );
+        assert!(cleanable("ready", 0, 0, 0));
+        for (state, files, ahead, shells) in [
+            ("preparing", 0, 0, 0),
+            ("ready", 1, 0, 0),
+            ("ready", 0, 1, 0),
+            ("ready", 0, 0, 1),
+        ] {
+            assert!(!cleanable(state, files, ahead, shells));
+        }
+    }
+
+    #[test]
+    fn cards_and_in_place_work_use_the_checkout() {
+        for source in ["trees", "mini|trees"] {
+            assert!(is_tree_card(source));
+        }
+        for source in ["", "home", "mini|home", "mytrees"] {
+            assert!(!is_tree_card(source));
+        }
+        let run = |id: &str, repo: &str, action: &str, status: &str| {
+            serde_json::from_value(json!({"id":id,"repoId":repo,"action":action,"verb":action,
+                "progress":"","expectsChange":false,"chat":false,"harness":"claude","note":"",
+                "status":status,"startedAt":1,"steps":[],"prompt":null}))
+            .unwrap()
+        };
+        let runs = [
+            run("k", "work", "coordinate", "working"),
+            run("d", "work", "ask", "done"),
+            run("e", "elsewhere", "ask", "working"),
+            run("w", "work", "ask", "waiting"),
+            run("a", "work", "ask", "working"),
+        ];
+        let found = runs_in_trees(&["/repo", "/empty"], &runs, |repo| {
+            (repo == "work").then_some("/repo")
+        });
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["/repo"], "run w (ask)");
     }
 
     #[test]

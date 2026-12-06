@@ -26,11 +26,8 @@
 //! - `stop_run` and `stop_flow` are the runner's and the engine's own
 //!   stops; `run_known` and `flow_known` read what they hold.
 //!
-//! `ServerOutside` keeps every outside service unwired (`UnwiredOutside`:
-//! gh, Forgejo, Sentry, Linear and the ranger's DM answer that they are
-//! not in the Rust port yet), writes the work ledger's lines and links on
-//! the ledger (`branches.rs`'s `WorkHub`), and feeds health as index.ts
-//! does: one check
+//! `ServerOutside` connects the issue providers, Sentry and Linear, records
+//! work notes and links, and maintains one health check
 //! per rule, `canopy:triggers:<name>` labelled "issue polls: <name>", added
 //! and removed as the rules change (`rulesChanged`) and reported ok until a
 //! poll or a hook reports on it (`reportPoll`). Rules named before the
@@ -51,6 +48,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::app::AppState;
 use crate::flows::{BranchRefusal, BranchRunArgs, claude_step_agent, harness_refusal, has_profile};
+use crate::forgejo::Forgejo;
+use crate::github::GitHub;
 use crate::health::{CheckDef, HealthHub};
 use crate::triggers::{
     AgentSay, IssueWrite, LinearInstall, OutsideError, Probe, Resumed, StartOutcome, TriggerError,
@@ -551,12 +550,16 @@ impl TriggerWork for ServerWork {
 /// The rules named and the poll reports made before the health hub exists.
 type Early = (Option<Vec<String>>, Vec<(String, Probe)>);
 
-/// The outside services, unwired, with the rules' poll checks on health.
+/// Service integrations and the rules' poll health checks.
 pub struct ServerOutside {
     pub me: Arc<OnceLock<Weak<AppState>>>,
     /// the rules last named, and the reports made, before health existed
     early: Mutex<Early>,
     unwired: UnwiredOutside,
+    forgejo: Forgejo,
+    github: GitHub,
+    linear: Arc<crate::linear::Linear>,
+    trigger_secrets: Arc<std::collections::HashMap<String, String>>,
 }
 
 impl ServerOutside {
@@ -565,7 +568,17 @@ impl ServerOutside {
             me,
             early: Mutex::new((None, vec![])),
             unwired: UnwiredOutside,
+            forgejo: Forgejo::new(),
+            github: GitHub::new(),
+            linear: crate::linear::Linear::new(),
+            trigger_secrets: Arc::new(canopy_core::term::trigger_secrets(std::env::vars())),
         }
+    }
+
+    fn token_for(&self, rule: &TriggerRule) -> Option<String> {
+        rule.token_env
+            .as_ref()
+            .and_then(|name| self.trigger_secrets.get(name).cloned())
     }
 
     fn health(&self) -> Option<Arc<HealthHub>> {
@@ -637,16 +650,31 @@ pub fn unported_report(hub: &HealthHub) -> bool {
 
 impl TriggerOutside for ServerOutside {
     fn lists(&self) -> bool {
-        self.unwired.lists()
+        // Forgejo polls are wired.  Other issue services still return their
+        // concrete unwired error from `list_issues` below.
+        true
     }
     fn answers_sessions(&self) -> bool {
-        self.unwired.answers_sessions()
+        true
     }
     fn list_issues(
         &self,
         rule: TriggerRule,
         repo: Repo,
     ) -> BoxFuture<Result<Vec<Incoming>, String>> {
+        if rule.source == "github" {
+            let github = self.github.clone();
+            return Box::pin(async move { github.list_issues(&repo, &rule.labels).await });
+        }
+        if rule.source == "forgejo" {
+            let forgejo = self.forgejo.clone();
+            let me = self.me.clone();
+            let own = self.token_for(&rule);
+            return Box::pin(async move {
+                let (api, slug, token) = forgejo.target(&me, &rule, &repo, own).await?;
+                forgejo.list_issues(&api, &slug, &rule.labels, &token).await
+            });
+        }
         self.unwired.list_issues(rule, repo)
     }
     fn read_issue(
@@ -655,6 +683,20 @@ impl TriggerOutside for ServerOutside {
         repo: Repo,
         inc: Incoming,
     ) -> BoxFuture<Result<Incoming, String>> {
+        if rule.source == "github" {
+            let github = self.github.clone();
+            return Box::pin(async move { github.read_issue(&repo, &inc).await });
+        }
+        if rule.source == "forgejo" {
+            let forgejo = self.forgejo.clone();
+            let me = self.me.clone();
+            let own = self.token_for(&rule);
+            return Box::pin(async move {
+                let (api, slug, token) = forgejo.target(&me, &rule, &repo, own).await?;
+                let number = crate::forgejo::issue_number(&inc.key);
+                forgejo.read_issue(&api, &slug, number, &token).await
+            });
+        }
         self.unwired.read_issue(rule, repo, inc)
     }
     fn write_issue(
@@ -664,10 +706,57 @@ impl TriggerOutside for ServerOutside {
         event: Value,
         write: IssueWrite,
     ) -> BoxFuture<Result<(), String>> {
+        if rule.source == "github" {
+            if rule.write == Some(false) {
+                return Box::pin(async { Ok(()) });
+            }
+            let github = self.github.clone();
+            let token = self.token_for(&rule);
+            return Box::pin(async move { github.write_issue(&repo, &event, write, token).await });
+        }
+        if rule.source == "forgejo" {
+            if rule.write == Some(false) {
+                return Box::pin(async { Ok(()) });
+            }
+            let forgejo = self.forgejo.clone();
+            let me = self.me.clone();
+            let own = self.token_for(&rule);
+            return Box::pin(async move {
+                let (api, slug, token) = forgejo.target(&me, &rule, &repo, own).await?;
+                let number = crate::forgejo::issue_number(
+                    event
+                        .get("key")
+                        .map(|key| canopy_core::js::template(Some(key)))
+                        .as_deref()
+                        .unwrap_or("undefined"),
+                );
+                match write {
+                    IssueWrite::Comment(body) => {
+                        forgejo.comment(&api, &slug, number, &token, &body).await
+                    }
+                    IssueWrite::Close(comment) => {
+                        if comment.as_deref().is_some_and(|body| !body.is_empty()) {
+                            forgejo
+                                .comment(
+                                    &api,
+                                    &slug,
+                                    number,
+                                    &token,
+                                    comment.as_deref().unwrap_or_default(),
+                                )
+                                .await?;
+                        }
+                        forgejo.close(&api, &slug, number, &token).await
+                    }
+                }
+            });
+        }
         self.unwired.write_issue(rule, repo, event, write)
     }
     fn missing_from(&self, repo: Repo, target: String, head: String) -> BoxFuture<Option<String>> {
-        self.unwired.missing_from(repo, target, head)
+        Box::pin(async move {
+            canopy_core::worktree::landed_missing_from(&repo.path, &target, &head).await
+        })
     }
     fn resolve(
         &self,
@@ -675,7 +764,14 @@ impl TriggerOutside for ServerOutside {
         event: Value,
         token: String,
     ) -> BoxFuture<Result<(), String>> {
-        self.unwired.resolve(rule, event, token)
+        if rule.source == "linear" {
+            let linear = self.linear.clone();
+            return Box::pin(async move { linear.done(&rule, &event, &token).await });
+        }
+        Box::pin(async move {
+            let key = canopy_core::js::template(event.get("key"));
+            crate::sentry::resolve(&rule.api, rule.org.as_deref(), &key, &token).await
+        })
     }
     fn link(
         &self,
@@ -683,7 +779,8 @@ impl TriggerOutside for ServerOutside {
         event: Value,
         token: String,
     ) -> BoxFuture<Result<(), String>> {
-        self.unwired.link(rule, event, token)
+        let linear = self.linear.clone();
+        Box::pin(async move { linear.link(&rule, &event, &token).await })
     }
     fn note(
         &self,
@@ -692,7 +789,8 @@ impl TriggerOutside for ServerOutside {
         token: String,
         body: String,
     ) -> BoxFuture<Result<(), String>> {
-        self.unwired.note(rule, event, token, body)
+        let linear = self.linear.clone();
+        Box::pin(async move { linear.note(&rule, &event, &token, &body).await })
     }
     fn agent(
         &self,
@@ -701,13 +799,19 @@ impl TriggerOutside for ServerOutside {
         session: String,
         say: AgentSay,
     ) -> BoxFuture<Result<(), OutsideError>> {
-        self.unwired.agent(rule, token, session, say)
+        let linear = self.linear.clone();
+        Box::pin(async move { linear.agent(&rule, &token, &session, say).await })
     }
     fn app_token(&self, rule: TriggerRule, secret: String) -> BoxFuture<Result<String, String>> {
-        self.unwired.app_token(rule, secret)
+        let linear = self.linear.clone();
+        Box::pin(async move {
+            linear
+                .app_token(&rule, &secret, canopy_core::types::now_ms() as f64)
+                .await
+        })
     }
     fn forget_app_token(&self, rule: &TriggerRule) {
-        self.unwired.forget_app_token(rule);
+        self.linear.forget(rule);
     }
     fn install(
         &self,
@@ -716,10 +820,19 @@ impl TriggerOutside for ServerOutside {
         code: String,
         redirect: String,
     ) -> BoxFuture<Result<LinearInstall, String>> {
-        self.unwired.install(rule, secret, code, redirect)
+        let linear = self.linear.clone();
+        Box::pin(async move { linear.install(&rule, &secret, &code, &redirect).await })
     }
     fn tell_ranger(&self, text: String) -> Option<BoxFuture<Result<bool, String>>> {
-        self.unwired.tell_ranger(text)
+        let state = self.me.get().and_then(Weak::upgrade)?;
+        Some(Box::pin(async move {
+            let tmux = state.shells.get().and_then(|s| s.tmux_base());
+            let Some(handle) = state.ranger.running_handle(tmux.as_deref()).await else {
+                return Ok(false);
+            };
+            state.broker.dm(&handle, &text).await?;
+            Ok(true)
+        }))
     }
     fn report_poll(&self, rule: &str, result: Probe) {
         match self.health() {

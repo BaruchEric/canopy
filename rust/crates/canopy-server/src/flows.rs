@@ -68,12 +68,9 @@
 //! - `POST /api/repos/flow?id=` and `POST /api/fleet` start a workflow with
 //!   the repo's committed modes, after the Bun server's refusals. A step
 //!   runs on the harness its route names: Claude Code, codex or
-//!   Antigravity (`runs.rs`). They answer 501 where a step needs a part
-//!   canopy-server does not have: a modes file that is not JSON
-//!   (JavaScriptCore's words are not copied).
+//!   Antigravity (`runs.rs`). Malformed modes carry the JSON.parse diagnostic.
 //! - `GET /api/repos/workflows?id=`: the repo's workflows with each one's
-//!   graph under its committed modes, 501 for a modes file that is not
-//!   JSON.
+//!   graph under its committed modes and any error reading those modes.
 //!
 //! Everything the flows hub and the trigger engine need of runs on a
 //! branch of their own goes through `BranchStarts`, named after the
@@ -379,10 +376,7 @@ async fn step_check(
         let seed = repo.path.clone();
         return builtin_check(&command, repo.path.as_ref(), |pick| async move {
             let keeper = &state.inc_keeper.inc;
-            Ok(keeper
-                .would_refuse(&seed, &pick.to_value())
-                .await
-                .flatten())
+            Ok(keeper.would_refuse(&seed, &pick.to_value()).await.flatten())
         })
         .await;
     }
@@ -797,7 +791,11 @@ pub fn flow_step_extras(
     agent: &Value,
 ) -> Option<Map<String, Value>> {
     let mut m = Map::new();
-    if let Some(who) = flow.get("who").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+    if let Some(who) = flow
+        .get("who")
+        .and_then(Value::as_str)
+        .filter(|w| !w.is_empty())
+    {
         m.insert("who".into(), json!(who));
     }
     let Some(equip) = flow.get("equip").filter(|e| e.is_object()) else {
@@ -820,7 +818,11 @@ pub fn flow_step_extras(
         }
     }
     m.insert("equip".into(), own);
-    let servers = equip.get("mcp").and_then(Value::as_array).cloned().unwrap_or_default();
+    let servers = equip
+        .get("mcp")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     if !servers.is_empty() {
         m.insert(
             "mcpConfig".into(),
@@ -850,7 +852,10 @@ pub fn equip_agent(routed: &Value, equip: &Value) -> Value {
             None => out.remove(key),
         };
     }
-    if let Some(p) = equip.get("provider").filter(|p| canopy_core::js::truthy(Some(p))) {
+    if let Some(p) = equip
+        .get("provider")
+        .filter(|p| canopy_core::js::truthy(Some(p)))
+    {
         out.insert("provider".into(), p.clone());
     }
     Value::Object(out)
@@ -1064,16 +1069,15 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// `req.json()` unchecked. A body that is not JSON is Bun's 500 in
-/// JavaScriptCore's words, which are not copied: 501.
+/// Read a flow request with the JSON.parse diagnostic of the Bun route.
 fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
-    match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
-        Ok(Some(v)) => Ok(v),
-        Ok(None) => Err(Box::new(part_refusal(
-            "a body that is not JSON (JavaScriptCore's words)",
-        ))),
-        Err(_) => Err(Box::new(part_refusal("a body serde cannot hold"))),
-    }
+    let text = String::from_utf8_lossy(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body));
+    serde_json::from_str(&text).map_err(|_| {
+        Box::new(
+            crate::routes::request_json_error(&text, body.is_empty())
+                .unwrap_or_else(|| part_refusal("a body serde cannot hold")),
+        )
+    })
 }
 
 fn field<'a>(b: &'a Value, k: &str) -> Option<&'a Value> {
@@ -1314,11 +1318,10 @@ async fn fleet_route(
     for repo in &eligible {
         by_repo.push((repo.id.clone(), with_repo_modes(repo, &wf).await));
     }
-    if by_repo.iter().any(|(_, r)| {
-        r.as_ref()
-            .err()
-            .is_some_and(|e| e.starts_with(MODES_NOT_JSON))
-    }) {
+    if by_repo
+        .iter()
+        .any(|(_, r)| r.as_ref().err().is_some_and(|e| e == MODES_NOT_JSON))
+    {
         return part_refusal("a modes file that is not JSON");
     }
     let runnable: Vec<String> = eligible
@@ -1498,7 +1501,7 @@ async fn start_route(
     }
     let modes = match with_repo_modes(&repo, &wf).await {
         Ok(w) => w,
-        Err(e) if e.starts_with(MODES_NOT_JSON) => {
+        Err(e) if e == MODES_NOT_JSON => {
             return part_refusal("a modes file that is not JSON");
         }
         Err(e) => return refuse(400, e),
@@ -1551,7 +1554,7 @@ async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Ur
     } else {
         match read_flow_modes(&repo.path).await {
             Ok(m) => canopy_core::flowgraph::ModesRead::Ok(m),
-            Err(e) if e.starts_with(MODES_NOT_JSON) => {
+            Err(e) if e == MODES_NOT_JSON => {
                 return part_refusal("a modes file that is not JSON");
             }
             Err(e) => canopy_core::flowgraph::ModesRead::Bad(e),

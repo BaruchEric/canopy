@@ -353,7 +353,7 @@ pub async fn read_status(
         s.stages.read_later(s, repo_id);
         return None;
     }
-    let fresh = canopy_core::scan::refresh_repo(&repo, None).await;
+    let fresh = canopy_core::scan::refresh_repo(&repo, Some(s.own_remotes.tips(&repo.path))).await;
     // the read itself was refused: the seed went busy meanwhile, or its
     // stage runner could not read it
     if canopy_core::seedgit::seed_held(fresh.error.as_deref()) {
@@ -459,7 +459,7 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
 
 /// `objectBody()` (`routes.rs`): a JSON object, else the Bun server's 400;
 /// a body JavaScript reads but serde cannot hold is 501.
-fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Box<Response>> {
+pub(crate) fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Box<Response>> {
     crate::routes::object_body(body).map_err(|e| {
         Box::new(match e {
             BodyRefusal::Malformed => refuse(400, "malformed body"),
@@ -698,7 +698,10 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
     }
     let prs = s.prs.info();
     for w in &prs {
-        if let Some(fix_run) = w.get("fixing").and_then(|f| canopy_core::js::str_at(f, "run")) {
+        if let Some(fix_run) = w
+            .get("fixing")
+            .and_then(|f| canopy_core::js::str_at(f, "run"))
+        {
             held.insert(fix_run.to_string());
         }
     }
@@ -710,7 +713,9 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
         }
     }
     for w in &prs {
-        let status = w.get("state").and_then(|st| canopy_core::js::str_at(st, "status"));
+        let status = w
+            .get("state")
+            .and_then(|st| canopy_core::js::str_at(st, "status"));
         if status.is_none() || status == Some("open") {
             let id = canopy_core::js::field(w, "id");
             if !id.is_empty() {
@@ -1015,6 +1020,7 @@ pub async fn start_run(
         &s,
         crate::runstart::RepoStart {
             repo: &repo,
+            workspace: None,
             action,
             note: &note,
             raw: &raw,
@@ -1101,7 +1107,10 @@ async fn answer(
     // an allow that remembers keeps its rule first: one that would not
     // cover this very prompt, or a scope the run does not have, is refused
     // and nothing is answered
-    let remembers = if let RunAnswer::Allow { remember: Some(ask) } = &answer {
+    let remembers = if let RunAnswer::Allow {
+        remember: Some(ask),
+    } = &answer
+    {
         let (held, title) = match runner.remember_scope(id, prompt, &ask.rule) {
             Ok(held) => held,
             Err(why) => return refuse(409, why),
@@ -1113,20 +1122,13 @@ async fn answer(
             );
         };
         // an answer key the broker takes makes the rule good for terminal
-        // sessions too; trying one needs tailchan, which this port has not
+        // sessions too (`core/sessionrules.ts`); without one it answers runs alone
         let repo = matches!(scope, canopy_core::remember::RememberScope::Repo { .. });
-        if repo
-            && matches!(
-                crate::remembered::key_holds(s.gates.chan, &headers),
-                crate::remembered::KeyHolds::Unported
-            )
-        {
-            return part_refusal("an answer key on a remembered rule");
-        }
+        let keyed = repo && s.asks.key_holds(&s.broker, &s.events, &headers).await;
         let extra = canopy_core::remember::RememberExtra {
             by: device_name_of(&s, b.get("client")),
             from: Some(title),
-            keyed: false,
+            keyed,
         };
         if let Err(why) = s.runs.remembered.add(&ask.rule, scope, extra).await {
             return refuse(500, why);
@@ -1441,6 +1443,7 @@ async fn child(
         &s,
         crate::runstart::RepoStart {
             repo: &repo,
+            workspace: None,
             action: &picked,
             note,
             raw: &raw,

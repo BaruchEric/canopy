@@ -1,12 +1,13 @@
 //! The words and names of `src/core/diagnosis.ts` (FR-075), as `canopy
 //! diagnosis` reads and prints them: where the analysis and its page live,
 //! the languages and a run's pick, `languageWord`, `diagnosisFailure`,
-//! `diagnosisLine`, `changesLine` and `othersLine`. Reading the overview
-//! and the settings, the globs, the config, the receipt and the section's
-//! head are not ported yet.
+//! `diagnosisLine`, `changesLine`, `othersLine` and `diagnosisHead`. The
+//! module also owns the bounded overview/settings readers and the analysis
+//! command/receipt helpers used by the server.
 
 use crate::js::{template, truthy};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// `DIAGNOSIS_FOLDER`: the analysis's folder under the checkout's
 /// `.archify/`.
@@ -30,6 +31,305 @@ pub fn is_diagnosis_language(v: &str) -> bool {
 /// `isDiagnosisPick()`: a run's language, one of the above or `auto`.
 pub fn is_diagnosis_pick(v: &str) -> bool {
     v == "auto" || is_diagnosis_language(v)
+}
+
+const LEADS_MAX: usize = 5;
+const OTHERS_MAX: usize = 10;
+const TEXT_MAX: usize = 600;
+const EXCLUDE_MAX: usize = 100;
+const GLOB_MAX: usize = 200;
+const IGNORED_MAX: usize = 300;
+
+fn count(v: Option<&Value>) -> u64 {
+    let Some(n) = v.and_then(Value::as_f64) else {
+        return 0;
+    };
+    if (0.0..=9_007_199_254_740_991.0).contains(&n) && n.fract() == 0.0 {
+        n as u64
+    } else {
+        0
+    }
+}
+
+fn text(v: Option<&Value>, max: usize) -> Option<String> {
+    let s = v?.as_str()?.trim();
+    (!s.is_empty()).then(|| s.chars().take(max).collect())
+}
+
+fn array_len(v: Option<&Value>) -> u64 {
+    v.and_then(Value::as_array)
+        .map_or(0, |items| items.len() as u64)
+}
+
+/// The bounded facts canopy keeps from an untrusted `overview.json`.
+pub fn parse_overview(raw: Option<&Value>) -> Option<Value> {
+    let object = raw?.as_object()?;
+    let counts = object.get("counts")?.as_object()?;
+    let coverage = object.get("coverage").and_then(Value::as_object);
+    let files = coverage
+        .and_then(|coverage| coverage.get("files"))
+        .and_then(Value::as_object);
+    let investigation = object.get("investigation").and_then(Value::as_object);
+
+    let mut leads = Vec::new();
+    if let Some(items) = investigation
+        .and_then(|investigation| investigation.get("leads"))
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            if leads.len() >= LEADS_MAX {
+                break;
+            }
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            let Some(message) = text(item.get("message"), TEXT_MAX) else {
+                continue;
+            };
+            let severity = match item.get("severity").and_then(Value::as_str) {
+                Some("error") => "error",
+                Some("warning") => "warning",
+                Some("info") => "info",
+                _ => "info",
+            };
+            leads.push(json!({
+                "code": text(item.get("code"), 80).unwrap_or_else(|| "finding".into()),
+                "severity": severity,
+                "message": message,
+                "where": text(item.get("where"), 300),
+            }));
+        }
+    }
+
+    let mut others = Vec::new();
+    if let Some(items) = coverage
+        .and_then(|coverage| coverage.get("otherLanguages"))
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            if others.len() >= OTHERS_MAX {
+                break;
+            }
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            let Some(language) = text(item.get("adapter"), 20) else {
+                continue;
+            };
+            let files = count(item.get("files"));
+            if files > 0 {
+                others.push(json!({ "language": language, "files": files }));
+            }
+        }
+    }
+
+    let comparison = object
+        .get("review")
+        .and_then(Value::as_object)
+        .and_then(|review| review.get("comparison"))
+        .and_then(Value::as_object);
+    let changes = comparison.map(|comparison| {
+        json!({
+            "comparable": comparison.get("comparable") != Some(&Value::Bool(false)),
+            "added": array_len(comparison.get("new")),
+            "gone": array_len(comparison.get("notDetected")) + array_len(comparison.get("fixed")),
+            "changed": array_len(comparison.get("evidenceChanged")),
+        })
+    });
+
+    Some(json!({
+        "language": text(coverage.and_then(|coverage| coverage.get("language")), 20),
+        "files": count(files.and_then(|files| files.get("analyzed"))),
+        "findings": count(counts.get("findings")),
+        "errors": count(counts.get("error")),
+        "warnings": count(counts.get("warning")),
+        "leads": leads,
+        "others": others,
+        "changes": changes,
+    }))
+}
+
+fn is_glob(v: &Value) -> Option<String> {
+    let value = v.as_str()?;
+    if value.trim().is_empty()
+        || value.chars().count() > GLOB_MAX
+        || value.chars().any(|c| matches!(c, '\0' | '\n' | '\r'))
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for c in value.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '{' {
+            depth += 1;
+        } else if c == '}' && depth > 0 {
+            depth -= 1;
+        }
+    }
+    (depth == 0).then(|| value.trim().to_string())
+}
+
+/// Leniently read the two safe settings from `.canopy/diagnosis.json`.
+pub fn parse_diagnosis_settings(raw: Option<&Value>) -> Value {
+    let Some(raw) = raw.and_then(Value::as_object) else {
+        return json!({ "language": null, "exclude": [] });
+    };
+    let language = raw
+        .get("language")
+        .and_then(Value::as_str)
+        .filter(|language| is_diagnosis_language(language));
+    let mut values = Vec::new();
+    if let Some(exclude) = raw.get("exclude").and_then(Value::as_array) {
+        values.extend(exclude.iter().filter_map(is_glob));
+    }
+    values.truncate(EXCLUDE_MAX);
+    let mut seen = HashSet::new();
+    values.retain(|value| seen.insert(value.clone()));
+    json!({ "language": language, "exclude": values })
+}
+
+fn literal(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if matches!(c, '\\' | '*' | '?' | '{' | '}' | ',') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Convert Git's ignored path list to bounded, literal analysis globs.
+pub fn ignored_globs(paths: &[String]) -> Vec<String> {
+    let mut clean = paths
+        .iter()
+        .filter(|path| {
+            !path.is_empty()
+                && !path.starts_with('/')
+                && !path.chars().any(|c| matches!(c, '\0' | '\n' | '\r'))
+                && !path.split('/').any(|part| part == "..")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    clean.sort();
+    clean.dedup();
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for path in clean {
+        if folders
+            .iter()
+            .any(|folder: &String| path.starts_with(folder))
+        {
+            continue;
+        }
+        if path.ends_with('/') {
+            folders.push(path);
+        } else {
+            files.push(path);
+        }
+    }
+    folders
+        .into_iter()
+        .map(|folder| format!("{}**", literal(&folder)))
+        .chain(files.into_iter().map(|file| literal(&file)))
+        .filter(|glob| glob.chars().count() <= GLOB_MAX * 4)
+        .take(IGNORED_MAX)
+        .collect()
+}
+
+/// Build the config handed to Archify. Only its merged exclude list survives.
+pub fn diagnosis_config(defaults: Option<&Value>, ignored: &[String], settings: &Value) -> Value {
+    let mut excludes = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(values) = defaults
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("exclude"))
+        .and_then(Value::as_array)
+    {
+        for value in values.iter().filter_map(Value::as_str) {
+            if seen.insert(value.to_string()) {
+                excludes.push(value.to_string());
+            }
+        }
+    }
+    for value in ignored.iter().map(String::as_str).chain(
+        settings
+            .get("exclude")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    ) {
+        if seen.insert(value.to_string()) {
+            excludes.push(value.to_string());
+        }
+    }
+    json!({ "exclude": excludes })
+}
+
+/// Arguments for one local `code-analysis prepare` invocation.
+pub fn diagnosis_args(
+    cli: &str,
+    root: &str,
+    out: &str,
+    config: &str,
+    language: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        cli.into(),
+        "code-analysis".into(),
+        "prepare".into(),
+        root.into(),
+        "--out".into(),
+        out.into(),
+        "--locale".into(),
+        "en".into(),
+        "--config".into(),
+        config.into(),
+    ];
+    if let Some(language) = language {
+        args.extend(["--language".into(), language.into()]);
+    }
+    args
+}
+
+/// Parse the final JSON receipt from `code-analysis prepare`.
+pub fn parse_receipt(stdout: &str, code: i32) -> Result<(), String> {
+    let line = stdout.trim().rsplit('\n').next().unwrap_or("");
+    let raw = serde_json::from_str::<Value>(line).ok();
+    if raw
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("status"))
+        .and_then(Value::as_str)
+        == Some("ok")
+        && code == 0
+    {
+        return Ok(());
+    }
+    let first = raw
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("diagnostics"))
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find_map(Value::as_object));
+    let Some(message) = first.and_then(|first| text(first.get("message"), TEXT_MAX)) else {
+        return Err(format!("the analysis failed (exit {code})"));
+    };
+    let hint = if first
+        .and_then(|first| first.get("code"))
+        .and_then(Value::as_str)
+        == Some("extract/adapter-ambiguous")
+    {
+        " Pick the language to read and analyze again."
+    } else {
+        ""
+    };
+    Err(format!("{message}{hint}"))
 }
 
 /// `languageWord()`: a language as the page says it; a name canopy does
@@ -182,6 +482,33 @@ pub fn diagnosis_line(info: &Value, ago: impl Fn(f64) -> String) -> String {
     format!("{what} in {}{of}, {when}", plural(f.get("files"), "file"))
 }
 
+/// `diagnosisHead()`: the compact count shown beside the diagnosis section.
+pub fn diagnosis_head(info: Option<&Value>) -> String {
+    let Some(info) = info else {
+        return String::new();
+    };
+    if !matches!(info.get("running"), Some(Value::Null)) {
+        return "analyzing".into();
+    }
+    let Some(facts) = info
+        .get("report")
+        .and_then(Value::as_object)
+        .and_then(|report| report.get("facts"))
+        .and_then(Value::as_object)
+    else {
+        return String::new();
+    };
+    let errors = facts.get("errors");
+    if truthy(errors) {
+        return plural(errors, "error");
+    }
+    if truthy(facts.get("findings")) {
+        plural(facts.get("findings"), "finding")
+    } else {
+        "clean".into()
+    }
+}
+
 /// `changesLine()`: how this analysis differs from the last, in a line;
 /// None for a first one.
 pub fn changes_line(changes: Option<&Value>) -> Option<String> {
@@ -249,6 +576,196 @@ mod tests {
         v
     }
 
+    fn overview() -> Value {
+        json!({
+            "verdict": "attention",
+            "counts": {"findings": 270, "error": 2, "warning": 104, "info": 164, "accepted": 0},
+            "review": {"baseline": null, "comparison": {"comparable": true, "reasons": [], "new": ["A"], "notDetected": ["B", "C"], "fixed": [], "evidenceChanged": ["D"], "unchanged": 266}},
+            "investigation": {"leads": [
+                {"id": "COUP-1", "code": "coupling/cycle", "severity": "error", "message": "2 modules depend on each other at package level: src → src/components → src.", "where": "src/App.tsx:1", "symbol": null},
+                {"id": "COMP-1", "code": "complexity/function", "severity": "warning", "message": "handleApi has cyclomatic complexity 982.", "where": null}
+            ]},
+            "coverage": {"language": "ts", "adapter": "typescript@5.9.3", "files": {"analyzed": 263, "excludedByRole": 147}, "otherLanguages": [{"adapter": "py", "files": 26}, {"adapter": "go", "files": 0}]}
+        })
+    }
+
+    #[test]
+    fn overview_reader_matches_bun_and_trusts_nothing() {
+        assert_eq!(
+            parse_overview(Some(&overview())).unwrap(),
+            json!({
+                "language": "ts", "files": 263, "findings": 270, "errors": 2, "warnings": 104,
+                "leads": [
+                    {"code": "coupling/cycle", "severity": "error", "message": "2 modules depend on each other at package level: src → src/components → src.", "where": "src/App.tsx:1"},
+                    {"code": "complexity/function", "severity": "warning", "message": "handleApi has cyclomatic complexity 982.", "where": null}
+                ],
+                "others": [{"language": "py", "files": 26}],
+                "changes": {"comparable": true, "added": 1, "gone": 2, "changed": 1}
+            })
+        );
+        assert!(parse_overview(Some(&Value::Null)).is_none());
+        assert!(parse_overview(Some(&json!([]))).is_none());
+        assert!(parse_overview(Some(&json!({"coverage": {}}))).is_none());
+        let odd = json!({
+            "counts": {"findings": -4, "error": "9", "warning": 1.5},
+            "coverage": {"language": 7, "files": "all", "otherLanguages": "none"},
+            "investigation": {"leads": [null, {"message": ""}, {"message": "x".repeat(5000), "severity": "fatal", "where": 3}, {"message": "m0"}, {"message": "m1"}, {"message": "m2"}, {"message": "m3"}, {"message": "m4"}, {"message": "m5"}]}
+        });
+        let odd = parse_overview(Some(&odd)).unwrap();
+        assert_eq!(odd["language"], Value::Null);
+        assert_eq!(odd["files"], 0);
+        assert_eq!(odd["findings"], 0);
+        assert_eq!(odd["errors"], 0);
+        assert_eq!(odd["warnings"], 0);
+        assert_eq!(odd["others"], json!([]));
+        assert_eq!(odd["changes"], Value::Null);
+        assert_eq!(odd["leads"].as_array().unwrap().len(), 5);
+        assert_eq!(odd["leads"][0]["code"], "finding");
+        assert_eq!(odd["leads"][0]["severity"], "info");
+        assert_eq!(odd["leads"][0]["where"], Value::Null);
+        assert_eq!(odd["leads"][0]["message"].as_str().unwrap().len(), 600);
+    }
+
+    #[test]
+    fn settings_and_ignored_globs_match_bun() {
+        assert_eq!(
+            parse_diagnosis_settings(Some(
+                &json!({"language": "py", "exclude": ["lib/**", " vendor/{a,b}/** ", "lib/**"]})
+            )),
+            json!({"language": "py", "exclude": ["lib/**", "vendor/{a,b}/**"]})
+        );
+        assert_eq!(
+            parse_diagnosis_settings(Some(
+                &json!({"language": "cobol", "exclude": ["", 3, "a\nb", "open/{brace/**", "x".repeat(300), "ok/**"], "duplicates": {"enabled": true, "executable": "/tmp/evil"}})
+            )),
+            json!({"language": null, "exclude": ["ok/**"]})
+        );
+        let many = (0..150).map(|i| format!("d{i:03}/**")).collect::<Vec<_>>();
+        assert_eq!(
+            parse_diagnosis_settings(Some(&json!({"exclude": many})))
+                .get("exclude")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
+            100
+        );
+        let paths = [
+            ".worktrees/",
+            "dist/",
+            "dist/web/",
+            ".archify/",
+            ".archify/.gitignore",
+            ".DS_Store",
+            "docs/.DS_Store",
+            "",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            ignored_globs(&paths),
+            [
+                ".archify/**",
+                ".worktrees/**",
+                "dist/**",
+                ".DS_Store",
+                "docs/.DS_Store"
+            ]
+        );
+        let paths = [
+            "out {old}/",
+            "a*b.ts",
+            "what?.js",
+            "x,y/",
+            "../up/",
+            "/abs/",
+            "a/../b.ts",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            ignored_globs(&paths),
+            ["out \\{old\\}/**", "x\\,y/**", "a\\*b.ts", "what\\?.js"]
+        );
+        let mut many = (0..400).map(|i| format!("f{i:03}.log")).collect::<Vec<_>>();
+        many.push("build/".into());
+        assert_eq!(ignored_globs(&many).len(), 300);
+        assert_eq!(ignored_globs(&many)[0], "build/**");
+    }
+
+    #[test]
+    fn config_args_and_receipts_match_bun() {
+        let defaults = json!({"schema_version": 1, "include": ["**/*.ts"], "exclude": ["**/node_modules/**", "**/dist/**"], "typescript": {"sdk": "bundled"}});
+        let ignored = vec![".worktrees/**".into(), "**/dist/**".into()];
+        assert_eq!(
+            diagnosis_config(Some(&defaults), &ignored, &json!({"exclude": ["lib/**"]})),
+            json!({"exclude": ["**/node_modules/**", "**/dist/**", ".worktrees/**", "lib/**"]})
+        );
+        assert_eq!(
+            diagnosis_config(None, &[], &json!({"exclude": []})),
+            json!({"exclude": []})
+        );
+        let args = diagnosis_args(
+            "/app/lib/archify/skills/archify/bin/archify.mjs",
+            "/home/eric/dev/shop",
+            "/home/eric/dev/shop/.archify/diagnosis",
+            "/home/eric/dev/shop/.archify/diagnosis/canopy-config.json",
+            None,
+        );
+        assert_eq!(
+            args,
+            [
+                "/app/lib/archify/skills/archify/bin/archify.mjs",
+                "code-analysis",
+                "prepare",
+                "/home/eric/dev/shop",
+                "--out",
+                "/home/eric/dev/shop/.archify/diagnosis",
+                "--locale",
+                "en",
+                "--config",
+                "/home/eric/dev/shop/.archify/diagnosis/canopy-config.json"
+            ]
+        );
+        assert_eq!(
+            diagnosis_args("cli", "root", "out", "config", Some("rust"))
+                .into_iter()
+                .rev()
+                .take(2)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>(),
+            ["--language", "rust"]
+        );
+        assert!(
+            parse_receipt(
+                r#"{"schemaVersion":1,"status":"ok","command":"prepare"}
+"#,
+                0
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            parse_receipt(r#"{"status":"ok"}"#, 2).unwrap_err(),
+            "the analysis failed (exit 2)"
+        );
+        assert_eq!(
+            parse_receipt(r#"{"status":"error","diagnostics":[{"code":"extract/adapter-undetected","message":"No language adapter matched the analyzed directory."}]}"#, 2).unwrap_err(),
+            "No language adapter matched the analyzed directory."
+        );
+        assert_eq!(
+            parse_receipt(r#"noise
+{"status":"error","diagnostics":[{"code":"extract/adapter-ambiguous","message":"More than one language adapter matches (py: 1 file, ts: 1 file); choose one explicitly."}]}"#, 2).unwrap_err(),
+            "More than one language adapter matches (py: 1 file, ts: 1 file); choose one explicitly. Pick the language to read and analyze again."
+        );
+        assert_eq!(
+            parse_receipt("", 143).unwrap_err(),
+            "the analysis failed (exit 143)"
+        );
+    }
+
     #[test]
     fn the_path_is_the_archify_folder_and_the_diagnosis_folder() {
         assert_eq!(
@@ -293,6 +810,32 @@ mod tests {
         assert_eq!(
             diagnosis_line(&report(Value::Null), ago),
             "analyzed 3h ago; its summary cannot be read"
+        );
+    }
+
+    #[test]
+    fn the_head_says_analyzing_errors_findings_or_clean() {
+        let report = |facts: Value| json!({"report": {"builtAt": 1, "bytes": 9, "facts": facts}, "running": null});
+        assert_eq!(diagnosis_head(None), "");
+        assert_eq!(
+            diagnosis_head(Some(&json!({"report": null, "running": null}))),
+            ""
+        );
+        assert_eq!(
+            diagnosis_head(Some(&json!({"report": report(facts()), "running": 5}))),
+            "analyzing"
+        );
+        assert_eq!(diagnosis_head(Some(&report(facts()))), "2 errors");
+        assert_eq!(
+            diagnosis_head(Some(&report(with(facts(), json!({"errors": 0}),)))),
+            "270 findings"
+        );
+        assert_eq!(
+            diagnosis_head(Some(&report(with(
+                facts(),
+                json!({"errors": 0, "findings": 0}),
+            )))),
+            "clean"
         );
     }
 

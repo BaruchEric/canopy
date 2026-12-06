@@ -441,8 +441,12 @@ pub fn ago_word(at: f64, now: f64) -> String {
 
 /* ---------- the record as the server reads clips.json back ---------- */
 
+/// `CLIP_SOURCES`: every source a clip can come from.
+pub const CLIP_SOURCES: &[&str] = &["shell", "canopy", "page", "cli", "device"];
 /// `CLIP_CHARS`: the longest text a clip keeps.
 pub const CLIP_CHARS: usize = 16_000;
+/// `CLIP_SECRET_PAST`: how far past the cut a backend's secret check reads.
+pub const CLIP_SECRET_PAST: usize = 4096;
 /// `CLIP_KEEP`: how many unpinned clips are kept.
 pub const CLIP_KEEP: usize = 200;
 /// `CLIP_DAYS`: how long an unpinned clip is kept.
@@ -657,6 +661,222 @@ pub fn prune_clips(clips: &[Value], now: f64, budget: f64) -> (Vec<Value>, Vec<S
     } else {
         (out, gone)
     }
+}
+
+/// `mintClipId()`: `c-` and 8 base32 characters, minted as a note's id is.
+pub fn mint_clip_id() -> String {
+    format!("c-{}", &crate::notes::mint_note_id()[2..])
+}
+
+/// Deterministic `mintClipId()` from five random bytes.
+pub fn mint_clip_id_from(bytes: [u8; 5]) -> String {
+    format!("c-{}", &crate::notes::mint_note_id_from(bytes)[2..])
+}
+
+/// `clipText()`: a clip's text as kept: as given, cut at `CLIP_CHARS`; empty
+/// when it is only whitespace.
+pub fn clip_text(text: &str) -> (String, bool) {
+    if js_trim(text).is_empty() {
+        return (String::new(), false);
+    }
+    if js_len(text) > CLIP_CHARS {
+        (js_slice(text, CLIP_CHARS), true)
+    } else {
+        (text.to_string(), false)
+    }
+}
+
+/// Incoming clip payload for `put_clip`.
+#[derive(Debug, Clone)]
+pub struct ClipIn {
+    pub text: String,
+    pub source: String,
+    pub from: Option<String>,
+    pub device: Option<Value>,
+    pub file: Option<Value>,
+}
+
+/// Result of `put_clip`.
+#[derive(Debug, Clone)]
+pub struct PutClipResult {
+    pub clips: Vec<Value>,
+    pub clip: Value,
+    pub gone: Vec<String>,
+}
+
+/// `putClip()`: `incoming` kept at `now`. Same text (or same file sha) moves
+/// to the top with its count up and the newest copy's source, place and
+/// device, keeping its id, pin and `createdAt`.
+pub fn put_clip(clips: &[Value], incoming: &ClipIn, now: f64, id: &str) -> PutClipResult {
+    let (text, cut) = if let Some(f) = &incoming.file {
+        (
+            f.get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("file")
+                .to_string(),
+            false,
+        )
+    } else {
+        clip_text(&incoming.text)
+    };
+    let key = match &incoming.file {
+        Some(f) => format!("file:{}", crate::js::field(f, "sha")),
+        None => text.clone(),
+    };
+    let has_file = incoming.file.is_some();
+    let old = clips
+        .iter()
+        .find(|c| clip_key(c) == key && file_of(c).is_some() == has_file);
+    let kept_id = old
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or(id);
+    let created_at = old
+        .and_then(|c| c.get("createdAt"))
+        .and_then(Value::as_f64)
+        .unwrap_or(now);
+    let count = old
+        .and_then(|c| c.get("count"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        + 1.0;
+
+    let mut clip = Map::new();
+    clip.insert("id".into(), json!(kept_id));
+    clip.insert("text".into(), json!(text));
+    clip.insert("source".into(), json!(incoming.source));
+    clip.insert("createdAt".into(), js_num(created_at));
+    clip.insert("at".into(), js_num(now));
+    clip.insert("count".into(), js_num(count));
+    if let Some(from) = incoming
+        .from
+        .as_deref()
+        .and_then(|s| clip_label(&Value::String(s.to_string())))
+    {
+        clip.insert("from".into(), json!(from));
+    }
+    if let Some(device) = &incoming.device {
+        clip.insert("device".into(), device.clone());
+    }
+    if old.is_some_and(|c| c.get("pinned") == Some(&Value::Bool(true))) {
+        clip.insert("pinned".into(), json!(true));
+    }
+    if let Some(file) = &incoming.file {
+        clip.insert("file".into(), file.clone());
+    } else if cut || old.is_some_and(|c| c.get("cut") == Some(&Value::Bool(true))) {
+        clip.insert("cut".into(), json!(true));
+    }
+    let clip_val = Value::Object(clip);
+    let mut next = Vec::with_capacity(clips.len() + 1);
+    next.push(clip_val.clone());
+    for c in clips {
+        if c.get("id").and_then(Value::as_str) != Some(kept_id) {
+            next.push(c.clone());
+        }
+    }
+    let (mut pruned, gone) = prune_clips(&next, now, CLIP_FILES_BUDGET);
+    pruned.sort_by(clip_order);
+    let gone = gone.into_iter().filter(|g| g != kept_id).collect();
+    PutClipResult {
+        clips: pruned,
+        clip: clip_val,
+        gone,
+    }
+}
+
+/// `takeClip()`: a clip taken again from the list: moved to the top with its
+/// count up, its source and place as they were. None when no clip has that id.
+pub fn take_clip(clips: &[Value], id: &str, now: f64) -> Option<(Vec<Value>, Value)> {
+    let old = clips
+        .iter()
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))?;
+    let mut next_obj = old.as_object()?.clone();
+    let count = next_obj
+        .get("count")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        + 1.0;
+    next_obj.insert("at".into(), js_num(now));
+    next_obj.insert("count".into(), js_num(count));
+    let clip = Value::Object(next_obj);
+    let mut out = Vec::with_capacity(clips.len());
+    out.push(clip.clone());
+    for c in clips {
+        if c.get("id").and_then(Value::as_str) != Some(id) {
+            out.push(c.clone());
+        }
+    }
+    out.sort_by(clip_order);
+    Some((out, clip))
+}
+
+/// `applyClips()`: apply `put` and `gone` changes idempotently.
+pub fn apply_clips(clips: &[Value], put: &[Value], gone: &[String]) -> Vec<Value> {
+    let mut drop: std::collections::HashSet<&str> = gone.iter().map(String::as_str).collect();
+    for c in put {
+        if let Some(id) = c.get("id").and_then(Value::as_str) {
+            drop.insert(id);
+        }
+    }
+    let mut out: Vec<Value> = clips
+        .iter()
+        .filter(|c| {
+            c.get("id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| !drop.contains(id))
+        })
+        .cloned()
+        .collect();
+    out.extend(put.iter().cloned());
+    out.sort_by(clip_order);
+    out
+}
+
+const SHOWN_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/svg+xml",
+    "application/pdf",
+    "text/plain",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/aac",
+    "audio/ogg",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/webm",
+    "audio/flac",
+    "video/mp4",
+    "video/webm",
+    "video/ogg",
+    "video/quicktime",
+];
+
+/// `servedType()`: the type a kept file is served as.
+pub fn served_type(t: &str) -> &str {
+    if SHOWN_TYPES.contains(&t) {
+        t
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// `openable()`: whether the page may open a file of `t` in a tab of its own.
+pub fn openable(t: &str) -> bool {
+    SHOWN_TYPES.contains(&t) && t != "image/svg+xml"
+}
+
+/// `swatchOf()`: a whitelisted CSS color the viewer may paint a swatch with, or None.
+pub fn swatch_of(text: &str) -> Option<String> {
+    (clip_kind(text) == "color").then(|| js_trim(text).to_string())
+}
+
+/// `lineCount()`: how many lines a clip's text runs to.
+pub fn line_count(text: &str) -> usize {
+    text.trim_end_matches('\n').split('\n').count()
 }
 
 #[cfg(test)]
@@ -1060,5 +1280,68 @@ mod tests {
         ] {
             assert!(!is_clip_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn put_take_apply_and_served_type_match_ts() {
+        assert!(is_clip_id(&mint_clip_id()));
+        assert_eq!(mint_clip_id_from([0; 5]), "c-aaaaaaaa");
+        assert_eq!(clip_text("   \t\n  "), (String::new(), false));
+        let long = "x".repeat(CLIP_CHARS + 5);
+        assert_eq!(clip_text(&long), ("x".repeat(CLIP_CHARS), true));
+
+        let r1 = put_clip(
+            &[],
+            &ClipIn {
+                text: "hello".into(),
+                source: "cli".into(),
+                from: Some("mac".into()),
+                device: None,
+                file: None,
+            },
+            1000.0,
+            "c-aaaaaaaa",
+        );
+        assert_eq!(r1.clips.len(), 1);
+        assert_eq!(r1.clip["id"], "c-aaaaaaaa");
+        assert_eq!(r1.clip["count"], 1);
+
+        // Same text merges into existing clip, keeping id & createdAt
+        let r2 = put_clip(
+            &r1.clips,
+            &ClipIn {
+                text: "hello".into(),
+                source: "page".into(),
+                from: None,
+                device: None,
+                file: None,
+            },
+            2000.0,
+            "c-bbbbbbbb",
+        );
+        assert_eq!(r2.clips.len(), 1);
+        assert_eq!(r2.clip["id"], "c-aaaaaaaa");
+        assert_eq!(r2.clip["createdAt"], 1000);
+        assert_eq!(r2.clip["at"], 2000);
+        assert_eq!(r2.clip["count"], 2);
+        assert_eq!(r2.clip["source"], "page");
+
+        let (taken_list, taken) = take_clip(&r2.clips, "c-aaaaaaaa", 3000.0).unwrap();
+        assert_eq!(taken["count"], 3);
+        assert_eq!(taken["at"], 3000);
+        assert_eq!(taken["source"], "page");
+        assert_eq!(taken_list.len(), 1);
+
+        let applied = apply_clips(&taken_list, &[], &["c-aaaaaaaa".into()]);
+        assert!(applied.is_empty());
+
+        assert_eq!(served_type("image/png"), "image/png");
+        assert_eq!(served_type("image/svg+xml"), "image/svg+xml");
+        assert_eq!(served_type("text/html"), "application/octet-stream");
+        assert!(openable("image/png"));
+        assert!(!openable("image/svg+xml"));
+        assert_eq!(swatch_of("  #ff00aa  ").as_deref(), Some("#ff00aa"));
+        assert_eq!(swatch_of("not a color"), None);
+        assert_eq!(line_count("a\nb\n\n"), 2);
     }
 }

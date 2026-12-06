@@ -1,7 +1,11 @@
-//! The parts of `src/core/secretwire.ts` the CLI's `canopy secrets` reads:
-//! the limits it names, and a batch's counts and a file's unread lines in
-//! the words the page and the CLI share. The wire itself (requests,
-//! replies, acts, proposals) is not ported yet.
+//! Request and reply framing, validation and display for the secrets service.
+
+pub mod line;
+mod request;
+pub use request::{
+    ACT_KINDS, DESCRIPTION_LIMIT, FIELD_LIMIT, MAX_LINE, SEALED_LIMIT, TAGS_LIMIT, VALUE_LIMIT,
+    encode_line, parse_act, parse_proposals, parse_request, valid_id,
+};
 
 use crate::js::{field, join, list_at, number_string};
 use serde_json::Value;
@@ -13,6 +17,11 @@ pub const PENDING: usize = 500;
 /// `LIMITS.passphrase`: the fewest characters a machine key's passphrase
 /// may have
 pub const PASSPHRASE: usize = 8;
+pub const PROPOSAL_TTL_MS: i64 = 24 * 3_600_000;
+pub const SESSION_IDLE_MS: i64 = 15 * 60_000;
+pub const SESSION_MAX_MS: i64 = 60 * 60_000;
+pub const REVEAL_HIDE_MS: i64 = 20_000;
+pub const PASSKEY: &str = "passkey";
 
 /// `ProposeCount`: what the store did with a batch of proposals; `in_step`
 /// is absent from a writer older than 2026-11-10.
@@ -64,6 +73,25 @@ pub fn skipped_words(s: &Value) -> String {
         pick("them", "it"),
         pick("they are", "it is"),
     )
+}
+
+/// Decode only the reply fields understood by the client. A successful
+/// reply with no data retains the missing field on the wire.
+pub fn parse_reply(line: &str) -> Option<Value> {
+    let reply: Value = serde_json::from_str(line).ok()?;
+    let ok = reply.get("ok")?.as_bool()?;
+    let mut result = serde_json::json!({ "ok": ok });
+    if ok {
+        if let Some(data) = reply.get("data") {
+            result["data"] = data.clone();
+        }
+    } else {
+        result["error"] = Value::String(reply.get("error")?.as_str()?.to_owned());
+        if reply["gate"] == PASSKEY {
+            result["gate"] = Value::String(PASSKEY.into());
+        }
+    }
+    Some(result)
 }
 
 #[cfg(test)]

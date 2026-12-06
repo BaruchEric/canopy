@@ -162,7 +162,12 @@ fn a_bad_glob_is_named() {
 #[test]
 fn not_json_not_an_object_a_misspelt_key() {
     let e = parse_rules("{").unwrap_err();
-    assert!(e.error.contains("is not JSON") && e.not_json);
+    assert_eq!(
+        e.error,
+        ".canopy/review.json is not JSON: JSON Parse error: Expected '}'"
+    );
+    assert!(!e.unheld);
+    assert!(parse_rules("😀").unwrap_err().unheld);
     assert_eq!(err("[]"), ".canopy/review.json must be an object");
     assert_eq!(
         err(r#"{"aprove":["x"]}"#),
@@ -190,7 +195,7 @@ async fn read_from_the_main_checkout_the_file_no_file_a_broken_file() {
     );
     std::fs::write(join(&repo, ".canopy/review.json"), "{").unwrap();
     assert!(
-        matches!(read_rules(&repo).await, Rules::Error { error, not_json: true } if error.contains("is not JSON"))
+        matches!(read_rules(&repo).await, Rules::Error { error, unheld: false } if error.contains("is not JSON"))
     );
 }
 
@@ -811,7 +816,7 @@ async fn no_rules_no_gates_broken_rules_and_too_many_files() {
         &dir,
         &Rules::Error {
             error: "bad".into(),
-            not_json: false,
+            unheld: false,
         },
         true,
     )

@@ -6,26 +6,8 @@
 //! `capacity.json`, written as the TypeScript writes it; the governor's
 //! `may` for the runs; and the routes and the `capacity` frame.
 //!
-//! Which way each route goes (`routes()`):
-//! - `GET /api/capacity`, `POST /api/capacity/read` and `POST
-//!   /api/capacity/release` answer as the Bun server's while canopy-server
-//!   can say what it holds: the held list (`held`, wired in `branches.rs`)
-//!   is the flows' parked steps, the landing queue's fixes, the trigger
-//!   engine's events and the coordinator's cards, so no record on disk may
-//!   bring back a start another pump holds (no PR record, and no landing
-//!   record the landing hub here does not keep; a coordinator's cards come
-//!   only from live coordinate runs), and the ledger's estimate is not asked
-//!   for (no `observedFiveHourUsd`, or no month file under `costs/`, whose
-//!   rows this port does not read yet). Otherwise they answer 501.
-//! - `POST /api/capacity` checks the patch as the Bun server does (400 with
-//!   its words) and then needs `save_settings`, the config write, which is
-//!   not ported byte for byte: with none wired it answers 501.
-//! - A release refuses as the Bun server does (400 with no id, 404 for one
-//!   not held); the start it makes goes through `release`
-//!   (`branches::wire_capacity`: a trigger event, a flow's parked step, a
-//!   coordinator's card or a landing fix), and answers 501 where none is
-//!   wired.
-//! - Every other method on these paths answers 405, as there.
+//! The HTTP routes share the same settings, ledger and release callbacks as
+//! the governor. A settings patch goes through the config store's write lock.
 //!
 //! The Bun server watches the statusline cache's folder; this port looks
 //! at the file's size and time every second instead, and reads it within a
@@ -62,7 +44,8 @@ pub type CliReader =
 pub type UsageReader =
     Arc<dyn Fn(&'static str) -> BoxFuture<'static, Result<Value, String>> + Send + Sync>;
 pub type ReleaseFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
-/// The config write behind `POST /api/capacity`.
+/// Ledger rows since a timestamp, in milliseconds.
+pub type LedgerReader = Arc<dyn Fn(f64) -> BoxFuture<'static, Vec<LedgerRow>> + Send + Sync>;
 pub type SaveSettingsFn = Arc<dyn Fn(&CapacitySettings) -> Result<(), String> + Send + Sync>;
 
 pub const ANTIGRAVITY_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -397,8 +380,8 @@ pub fn antigravity_usage_reader(command: Option<Vec<String>>, timeout: Duration)
 /// What the hub is started with (`CapacityHubDeps`).
 pub struct CapacityDeps {
     pub events: broadcast::Sender<String>,
-    /// the ledger's rows since a time (`readCosts`); this port reads none yet
-    pub ledger: Arc<dyn Fn(f64) -> Vec<LedgerRow> + Send + Sync>,
+    /// the ledger's rows since a time (`readCosts`)
+    pub ledger: LedgerReader,
     pub config: Arc<dyn Fn() -> Result<CapacitySettings, String> + Send + Sync>,
     /// where the hits live across restarts: `capacity_file()`
     pub file: String,
@@ -442,9 +425,24 @@ impl CapacityDeps {
         );
         let mut watch_files = HashMap::new();
         watch_files.insert("claude", claude);
+        let dir = config_dir.to_owned();
+        let costs_dir = join(config_dir, "costs");
         CapacityDeps {
             events,
-            ledger: Arc::new(|_| vec![]),
+            ledger: Arc::new(move |since| {
+                let dir = costs_dir.clone();
+                Box::pin(async move {
+                    canopy_core::costledger::read_costs_at(since, &dir)
+                        .await
+                        .into_iter()
+                        .map(|r| LedgerRow {
+                            at: r.at,
+                            service: r.service,
+                            usd: r.usd,
+                        })
+                        .collect()
+                })
+            }),
             config,
             file: capacity_file(config_dir),
             reader: None,
@@ -456,7 +454,12 @@ impl CapacityDeps {
             idle: READ_IDLE,
             held: None,
             wake: None,
-            save_settings: None,
+            save_settings: Some(Arc::new(move |settings| {
+                canopy_core::store::with_config_at(&dir, |cfg| {
+                    cfg["capacity"] = json!(settings);
+                    Ok(())
+                })
+            })),
             release: None,
             tz: TimeZone::system(),
         }
@@ -486,6 +489,7 @@ pub struct CapacityHub {
     inner: Mutex<Inner>,
     deps: CapacityDeps,
     me: Weak<CapacityHub>,
+    settings_write: Mutex<()>,
     /// one write of the file at a time, in order
     writing: tokio::sync::Mutex<()>,
 }
@@ -532,6 +536,7 @@ impl CapacityHub {
             }),
             deps,
             me: me.clone(),
+            settings_write: Mutex::new(()),
             writing: tokio::sync::Mutex::new(()),
         })
     }
@@ -756,7 +761,7 @@ impl CapacityHub {
         let now = self.now();
         let settings = (self.deps.config)()?;
         lock(&self.inner).settings = settings;
-        let rows = (self.deps.ledger)(now - FIVE_HOURS);
+        let rows = (self.deps.ledger)(now - FIVE_HOURS).await;
         let expired = self.drop_expired(now);
         let mut cli = vec![];
         for harness in HARNESSES {
@@ -854,14 +859,8 @@ impl CapacityHub {
         shared
     }
 
-    /// The routes' answers (`handle()`): None for a path that is not one of
-    /// them; Some(None) where this port cannot answer (501).
-    pub async fn handle(
-        &self,
-        method: &str,
-        path: &str,
-        body: &[u8],
-    ) -> Option<Option<(u16, Value)>> {
+    /// Return the status and body for a capacity route.
+    pub async fn handle(&self, method: &str, path: &str, body: &[u8]) -> Option<(u16, Value)> {
         if !matches!(
             path,
             "/api/capacity" | "/api/capacity/read" | "/api/capacity/release"
@@ -869,10 +868,10 @@ impl CapacityHub {
             return None;
         }
         if method == "GET" && path == "/api/capacity" {
-            return Some(Some((200, self.info())));
+            return Some((200, self.info()));
         }
         if method != "POST" {
-            return Some(Some((405, json!({ "error": "method not allowed" }))));
+            return Some((405, json!({ "error": "method not allowed" })));
         }
         let parsed = serde_json::from_slice::<Value>(body).ok();
         let body = parsed.unwrap_or(if path == "/api/capacity/read" {
@@ -881,53 +880,57 @@ impl CapacityHub {
             Value::Null
         });
         if path == "/api/capacity" {
-            let next = match patch_capacity(&self.settings(), &body) {
-                Ok(n) => n,
-                Err(e) => return Some(Some((400, json!({ "error": e })))),
-            };
             let Some(save) = self.deps.save_settings.clone() else {
-                return Some(None);
+                return Some((
+                    501,
+                    json!({"error":"this backend cannot change the capacity settings"}),
+                ));
             };
-            if let Err(e) = save(&next) {
-                return Some(Some((500, json!({ "error": e }))));
+            let hub = self.me.upgrade()?;
+            let saved = tokio::task::spawn_blocking(move || {
+                let _guard = lock(&hub.settings_write);
+                let current = (hub.deps.config)().map_err(|e| (500, e))?;
+                let next = patch_capacity(&current, &body).map_err(|e| (400, e))?;
+                save(&next).map_err(|e| (500, e))?;
+                lock(&hub.inner).settings = next;
+                Ok(())
+            })
+            .await;
+            match saved {
+                Ok(Ok(())) => {}
+                Ok(Err((status, error))) => return Some((status, json!({ "error": error }))),
+                Err(error) => return Some((500, json!({ "error": error.to_string() }))),
             }
-            lock(&self.inner).settings = next;
             if let Err(e) = self.refresh().await {
-                return Some(Some((500, json!({ "error": e }))));
+                return Some((500, json!({ "error": e })));
             }
-            return Some(Some((200, self.info())));
+            return Some((200, self.info()));
         }
         if path == "/api/capacity/read" {
             if let Err(e) = self.refresh().await {
-                return Some(Some((500, json!({ "error": e }))));
+                return Some((500, json!({ "error": e })));
             }
-            return Some(Some((200, self.info())));
+            return Some((200, self.info()));
         }
         let id = body.get("id").and_then(Value::as_str).unwrap_or("");
         if id.is_empty() {
-            return Some(Some((
-                400,
-                json!({ "error": "name the held start by its id" }),
-            )));
+            return Some((400, json!({ "error": "name the held start by its id" })));
         }
+        let Some(release) = self.deps.release.clone() else {
+            return Some((501, json!({"error":"this backend holds no starts"})));
+        };
         if !self
             .held()
             .iter()
             .any(|h| h.get("id").and_then(Value::as_str) == Some(id))
         {
-            return Some(Some((
-                404,
-                json!({ "error": format!("nothing is held as {id}") }),
-            )));
+            return Some((404, json!({ "error": format!("nothing is held as {id}") })));
         }
-        let Some(release) = self.deps.release.clone() else {
-            return Some(None);
-        };
         if let Err(e) = release(id.to_string()).await {
-            return Some(Some((409, json!({ "error": e }))));
+            return Some((409, json!({ "error": e })));
         }
         self.changed();
-        Some(Some((200, self.info())))
+        Some((200, self.info()))
     }
 
     /// `readKept()`: what `capacity.json` kept: each harness's hit, and the
@@ -1200,11 +1203,9 @@ impl CapacityHub {
 }
 
 /// Why the readings or the held list would not be the Bun server's here,
-/// or None: a record that could bring back a held start, or the ledger's
-/// estimate asked for with rows this port does not read.
+/// or None: an unowned record could bring back a held start.
 pub fn unknown_why(
     config_dir: &str,
-    raw: &Value,
     landing_keeps: bool,
     prs_keeps: bool,
     prs_unsure: bool,
@@ -1214,13 +1215,6 @@ pub fn unknown_why(
     let prs = has("prs");
     if prs_unsure || (prs && !prs_keeps) || (landing && !landing_keeps) {
         return Some("the starts the work hubs hold are not in the Rust port yet");
-    }
-    let figure = canopy_core::capacity::normalize_capacity(raw.get("capacity"))
-        .observed_five_hour_usd
-        .is_some();
-    let ledger = std::fs::read_dir(join(config_dir, "costs")).is_ok_and(|mut d| d.next().is_some());
-    if figure && ledger {
-        return Some("the cost ledger's rows are not in the Rust port yet");
     }
     None
 }
@@ -1240,22 +1234,19 @@ async fn capacity_route(
     let Some(hub) = s.capacity.get().cloned() else {
         return crate::routes::not_ported(method, uri).await;
     };
-    let raw = match (s.config)() {
-        Ok(c) => c.raw,
-        Err(e) => return answer(500, json!({ "error": e })),
+    let dir = s.config_dir.clone();
+    let (landing, prs, unsure) = (s.landing.keeping(), s.prs.keeps(), s.prs.unsure());
+    let guard = tokio::task::spawn_blocking(move || unknown_why(&dir, landing, prs, unsure)).await;
+    let why = match guard {
+        Ok(why) => why,
+        Err(error) => return answer(500, json!({ "error": error.to_string() })),
     };
-    if let Some(why) = unknown_why(
-        &s.config_dir,
-        &raw,
-        s.landing.keeping(),
-        s.prs.keeps(),
-        s.prs.unsure(),
-    ) {
+    if let Some(why) = why {
         let words = format!("{method} {} is not in the Rust port yet: {why}", uri.path());
         return answer(501, json!({ "error": words }));
     }
     match hub.handle(method.as_str(), uri.path(), &body).await {
-        Some(Some((status, v))) => answer(status, v),
+        Some((status, v)) => answer(status, v),
         _ => crate::routes::not_ported(method, uri).await,
     }
 }

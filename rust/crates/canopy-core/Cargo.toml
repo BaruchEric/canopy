@@ -13,19 +13,23 @@ jiff = "1.0.3"
 rand = "0.10.4"
 regex = "1.13.2"
 rustix = { version = "1.1.6", features = ["process", "fs"] }
+toml = { version = "0.5.11", features = ["preserve_order"] }
+yaml-rust2 = { version = "0.13.2", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 sha2 = "0.11.2"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "fs", "time", "sync", "io-util", "net"] }
 url = "2.5.9"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 age = { version = "0.12.1", features = ["armor"] }
 base64 = "0.22.1"
 ring = "0.17.14"
 scrypt = { version = "0.11.0", default-features = false }
 futures-util = "0.3.34"
 sha1 = "0.10.7"
+indexmap = { version = "2.14.0", features = ["serde"] }
 flate2 = "1.1.2"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-
-[dev-dependencies]
 tempfile = "3.27.0"
+icu_collator = "2.4.0"

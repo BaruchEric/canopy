@@ -6,12 +6,314 @@
 //! the health check's reading of a listing (`worktreesProbe`). The refill,
 //! the take and staleness are not ported yet.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// `WARM_MAX`: the most prepared worktrees a repo keeps.
 pub const WARM_MAX: f64 = 2.0;
+/// `WARM_BEHIND`: commits behind default branch before a warm tree is stale.
+pub const WARM_BEHIND: f64 = 20.0;
+/// `WARM_AGE`: milliseconds before a warm tree is stale (24h).
+pub const WARM_AGE: f64 = 24.0 * 3_600_000.0;
+/// `WARM_AT_ONCE`: concurrent refills per backend.
+pub const WARM_AT_ONCE: usize = 1;
+/// `WARM_RETRY`: milliseconds before retrying a failed slot (10m).
+pub const WARM_RETRY: f64 = 10.0 * 60_000.0;
+/// `WARM_TICK`: milliseconds between pool ticks.
+pub const WARM_TICK: u64 = 60_000;
 /// `WARM_RECORD`: the record's name in a repo's folder under the root.
 pub const WARM_RECORD: &str = "warm.json";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LockfileStamp {
+    pub name: String,
+    pub size: u64,
+    pub mtime: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WarmTree {
+    pub dir: String,
+    pub base: String,
+    pub lockfile: Option<LockfileStamp>,
+    pub made_at: f64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WarmFail {
+    pub dir: String,
+    pub why: String,
+    pub at: f64,
+    pub fails: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WarmRecord {
+    pub trees: Vec<WarmTree>,
+    pub fails: Vec<WarmFail>,
+}
+
+/// `warmName()`: `warm-1`, `warm-2`, ...; never `warm-0`.
+pub fn warm_name(n: usize) -> String {
+    format!("warm-{n}")
+}
+
+fn slot_number(dir: &str) -> Option<usize> {
+    let name = dir.rsplit(['/', '\\']).next().unwrap_or("");
+    if !is_warm_name(name) {
+        return None;
+    }
+    let n = name.strip_prefix("warm-")?.parse::<usize>().ok()?;
+    (n > 0).then_some(n)
+}
+
+fn is_nonempty_str(v: Option<&Value>) -> Option<String> {
+    let s = v?.as_str()?;
+    (!s.trim().is_empty()).then(|| s.to_string())
+}
+
+fn is_finite_num(v: Option<&Value>) -> Option<f64> {
+    v?.as_f64().filter(|n| n.is_finite())
+}
+
+fn is_byte_count(v: Option<&Value>) -> Option<u64> {
+    let n = is_finite_num(v)?;
+    (n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n)).then_some(n as u64)
+}
+
+fn parse_lockfile_stamp(v: &Value) -> Option<LockfileStamp> {
+    let o = v.as_object()?;
+    Some(LockfileStamp {
+        name: is_nonempty_str(o.get("name"))?,
+        size: is_byte_count(o.get("size"))?,
+        mtime: is_finite_num(o.get("mtime"))?,
+    })
+}
+
+fn parse_warm_tree(v: &Value) -> Option<WarmTree> {
+    let o = v.as_object()?;
+    let dir = o.get("dir")?.as_str()?;
+    slot_number(dir)?;
+    let base = is_nonempty_str(o.get("base"))?;
+    let lockfile = match o.get("lockfile")? {
+        Value::Null => None,
+        other => Some(parse_lockfile_stamp(other)?),
+    };
+    let made_at = is_finite_num(o.get("madeAt")).filter(|n| *n >= 0.0)?;
+    let size = is_byte_count(o.get("size"))?;
+    Some(WarmTree {
+        dir: dir.to_string(),
+        base,
+        lockfile,
+        made_at,
+        size,
+    })
+}
+
+fn parse_warm_fail(v: &Value) -> Option<WarmFail> {
+    let o = v.as_object()?;
+    let dir = o.get("dir")?.as_str()?;
+    slot_number(dir)?;
+    let why = is_nonempty_str(o.get("why"))?;
+    let at = is_finite_num(o.get("at")).filter(|n| *n >= 0.0)?;
+    let fails = is_byte_count(o.get("fails")).filter(|n| *n > 0)?;
+    Some(WarmFail {
+        dir: dir.to_string(),
+        why,
+        at,
+        fails,
+    })
+}
+
+/// `parseWarmRecord()`: malformed or overlarge records are treated as empty.
+pub fn parse_warm_record(text: &str) -> WarmRecord {
+    let Ok(raw) = serde_json::from_str::<Value>(text) else {
+        return WarmRecord::default();
+    };
+    let Some(obj) = raw.as_object() else {
+        return WarmRecord::default();
+    };
+    let (Some(tree_vals), Some(fail_vals)) = (
+        obj.get("trees").and_then(Value::as_array),
+        obj.get("fails").and_then(Value::as_array),
+    ) else {
+        return WarmRecord::default();
+    };
+    if tree_vals.len() as f64 > WARM_MAX || fail_vals.len() as f64 > WARM_MAX {
+        return WarmRecord::default();
+    }
+    let mut trees = Vec::with_capacity(tree_vals.len());
+    for v in tree_vals {
+        let Some(t) = parse_warm_tree(v) else {
+            return WarmRecord::default();
+        };
+        trees.push(t);
+    }
+    let mut fails = Vec::with_capacity(fail_vals.len());
+    for v in fail_vals {
+        let Some(f) = parse_warm_fail(v) else {
+            return WarmRecord::default();
+        };
+        fails.push(f);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for t in &trees {
+        if !seen.insert(t.dir.as_str()) {
+            return WarmRecord::default();
+        }
+    }
+    for f in &fails {
+        if !seen.insert(f.dir.as_str()) {
+            return WarmRecord::default();
+        }
+    }
+    WarmRecord { trees, fails }
+}
+
+/// `sameStamp()`: compare lockfile identities.
+pub fn same_stamp(a: Option<&LockfileStamp>, b: Option<&LockfileStamp>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.name == b.name && a.size == b.size && a.mtime == b.mtime,
+        _ => false,
+    }
+}
+
+/// `staleWhy()`: why a warm tree should be cut again, or None when current.
+pub fn stale_why(made_at: f64, now: f64, behind: f64) -> Option<String> {
+    if behind.is_finite() && behind >= WARM_BEHIND {
+        return Some(format!("{} commits behind", WARM_BEHIND as u64));
+    }
+    if !now.is_finite() || !made_at.is_finite() {
+        return None;
+    }
+    let hours = ((now - made_at) / 3_600_000.0).floor();
+    if hours >= WARM_AGE / 3_600_000.0 {
+        Some(format!("{}h old", hours as i64))
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextRefill {
+    pub n: usize,
+    pub dir: String,
+    pub why: String,
+}
+
+/// `nextRefill()`: next slot to cut, preferring empty slots, then due retries, then stale trees.
+#[allow(clippy::too_many_arguments)]
+pub fn next_refill(
+    want: usize,
+    record: &WarmRecord,
+    now: f64,
+    refilling: bool,
+    busy: bool,
+    free: f64,
+    mut stale: impl FnMut(&WarmTree) -> Option<String>,
+    mut dir_of: impl FnMut(usize) -> String,
+) -> Option<NextRefill> {
+    if want == 0
+        || want as f64 > WARM_MAX
+        || refilling
+        || busy
+        || !free.is_finite()
+        || free < WORKTREE_DISK_MIN
+    {
+        return None;
+    }
+    let slots: Vec<(usize, String, Option<&WarmTree>, Option<&WarmFail>)> = (1..=want)
+        .map(|n| {
+            let dir = dir_of(n);
+            let tree = record.trees.iter().find(|t| t.dir == dir);
+            let fail = record.fails.iter().find(|f| f.dir == dir);
+            (n, dir, tree, fail)
+        })
+        .collect();
+    if let Some((n, dir, _, _)) = slots.iter().find(|(_, _, t, f)| t.is_none() && f.is_none()) {
+        return Some(NextRefill {
+            n: *n,
+            dir: dir.clone(),
+            why: "empty".into(),
+        });
+    }
+    if let Some((n, dir, _, _)) = slots
+        .iter()
+        .find(|(_, _, t, f)| t.is_none() && f.is_some_and(|fail| now - fail.at >= WARM_RETRY))
+    {
+        return Some(NextRefill {
+            n: *n,
+            dir: dir.clone(),
+            why: "retry after a failure".into(),
+        });
+    }
+    for (n, dir, tree, _) in &slots {
+        if let Some(t) = tree
+            && let Some(why) = stale(t)
+        {
+            return Some(NextRefill {
+                n: *n,
+                dir: dir.clone(),
+                why,
+            });
+        }
+    }
+    None
+}
+
+/// `overWant()`: trees in slots beyond `want`.
+pub fn over_want(
+    record: &WarmRecord,
+    want: usize,
+    mut dir_of: impl FnMut(usize) -> String,
+) -> Vec<WarmTree> {
+    if want as f64 > WARM_MAX {
+        return Vec::new();
+    }
+    record
+        .trees
+        .iter()
+        .filter(|t| slot_number(&t.dir).is_some_and(|n| n > want && dir_of(n) == t.dir))
+        .cloned()
+        .collect()
+}
+
+/// `reconcile()`: square the record with the on-disk warm folders at adopt.
+pub fn reconcile(record: &WarmRecord, on_disk: &[String]) -> (WarmRecord, Vec<String>) {
+    let mut disk_dirs = Vec::new();
+    let mut disk = std::collections::HashSet::new();
+    for dir in on_disk {
+        if slot_number(dir).is_some() && disk.insert(dir.clone()) {
+            disk_dirs.push(dir.clone());
+        }
+    }
+    let recorded_trees: Vec<WarmTree> = record
+        .trees
+        .iter()
+        .filter(|t| slot_number(&t.dir).is_some())
+        .cloned()
+        .collect();
+    let recorded: std::collections::HashSet<String> =
+        recorded_trees.iter().map(|t| t.dir.clone()).collect();
+    let kept: Vec<WarmTree> = recorded_trees
+        .into_iter()
+        .filter(|t| disk.contains(&t.dir))
+        .collect();
+    let remove: Vec<String> = disk_dirs
+        .into_iter()
+        .filter(|d| !recorded.contains(d))
+        .collect();
+    (
+        WarmRecord {
+            trees: kept,
+            fails: record.fails.clone(),
+        },
+        remove,
+    )
+}
 
 /// `isWarmName()`: `warm-1`, `warm-2`, ...; never `warm-0`.
 pub fn is_warm_name(name: &str) -> bool {
@@ -209,5 +511,57 @@ mod tests {
                 detail: Some("1 run, 0 warm, 1 refill failed, 50.0 GB free".into())
             }
         );
+    }
+
+    #[test]
+    fn parse_warm_record_next_refill_over_want_and_reconcile() {
+        let rec = parse_warm_record(
+            r#"{"trees":[{"dir":"/w/r/warm-1","base":"abc","lockfile":{"name":"bun.lock","size":10,"mtime":100},"madeAt":1000,"size":42}],"fails":[]}"#,
+        );
+        assert_eq!(rec.trees.len(), 1);
+        assert_eq!(rec.trees[0].dir, "/w/r/warm-1");
+        assert!(same_stamp(
+            rec.trees[0].lockfile.as_ref(),
+            Some(&LockfileStamp {
+                name: "bun.lock".into(),
+                size: 10,
+                mtime: 100.0
+            })
+        ));
+        assert_eq!(
+            stale_why(1000.0, 1000.0 + WARM_AGE, 0.0).as_deref(),
+            Some("24h old")
+        );
+        assert_eq!(
+            stale_why(1000.0, 2000.0, 20.0).as_deref(),
+            Some("20 commits behind")
+        );
+        let dir_of = |n: usize| format!("/w/r/{}", warm_name(n));
+        let next = next_refill(
+            2,
+            &rec,
+            2000.0,
+            false,
+            false,
+            WORKTREE_DISK_MIN,
+            |_| None,
+            dir_of,
+        );
+        assert_eq!(
+            next,
+            Some(NextRefill {
+                n: 2,
+                dir: "/w/r/warm-2".into(),
+                why: "empty".into()
+            })
+        );
+        let excess = over_want(&rec, 0, dir_of);
+        assert_eq!(excess.len(), 1);
+        let (reconciled, remove) = reconcile(
+            &rec,
+            &["/w/r/warm-1".into(), "/w/r/warm-2".into(), "/w/r/other".into()],
+        );
+        assert_eq!(reconciled.trees.len(), 1);
+        assert_eq!(remove, vec!["/w/r/warm-2"]);
     }
 }

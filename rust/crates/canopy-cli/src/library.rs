@@ -16,11 +16,7 @@
 
 use canopy_core::exec::which;
 use canopy_core::fserr::bun_message;
-use canopy_core::library::{adapter_path, library_args};
-
-/// What `python()` says when there is no python3 on PATH.
-pub const NO_PYTHON: &str =
-    "Library features require Python 3.10 or newer. Install python3 and retry.";
+use canopy_core::library::{NO_PYTHON, adapter_path, library_args};
 
 /// The adapter's command line for `root` (absolute), or the failure the
 /// TypeScript throws: no python3 first, as `Bun.spawn([python(), ...await
@@ -187,6 +183,90 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("rename-category"));
         let state = library_state_dir(&cfg, &root);
         assert!(std::path::Path::new(&format!("{state}/categories.json")).is_file());
+    }
+
+    #[test]
+    fn cli_shares_references_relations_ports_and_dry_run_dev_status() {
+        if which("python3").is_none() {
+            eprintln!("skipped: no python3 on PATH for the Library's adapter");
+            return;
+        }
+        let d = scratch();
+        let root = format!("{}/ws", d.0);
+        std::fs::create_dir_all(format!("{root}/_devhub")).unwrap();
+        std::fs::write(
+            format!("{root}/_devhub/categories.json"),
+            r#"{"categories":{"apps":{"label":"Apps","keywords":["app"]}},"ignore":["_devhub"],"overrides":{},"links":{},"notes":{}}"#,
+        )
+        .unwrap();
+        for name in ["alpha", "beta"] {
+            let project = format!("{root}/apps/{name}");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(
+                format!("{project}/README.md"),
+                format!("# {name}\n\nFixture\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                format!("{project}/package.json"),
+                r#"{"scripts":{"dev":"vite"}}"#,
+            )
+            .unwrap();
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "--quiet"])
+                    .arg(&project)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let cfg = format!("{}/cfg", d.0);
+        let canopy = canopy_core::version::canopy_dir();
+        let run = |words: &[&str]| {
+            let args: Vec<String> = words.iter().map(|word| (*word).into()).collect();
+            let argv = library_argv(&root, &args, which("python3"), &canopy, &cfg).unwrap();
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .output()
+                .unwrap()
+        };
+        assert!(String::from_utf8_lossy(&run(&["--help"]).stdout).contains("rename-category"));
+        assert!(
+            run(&["ports", "--reassign", "alpha", "16410"])
+                .status
+                .success()
+        );
+        assert!(run(&["tag", "beta", "cli-tag"]).status.success());
+        assert!(run(&["relate", "alpha", "beta"]).status.success());
+        assert!(
+            run(&[
+                "import",
+                "https://example.org/docs",
+                "--title",
+                "Fixture docs",
+                "--category",
+                "apps",
+            ])
+            .status
+            .success()
+        );
+        assert!(String::from_utf8_lossy(&run(&["refs"]).stdout).contains("Fixture docs"));
+        assert_eq!(run(&["dev", "missing", "--dry-run"]).status.code(), Some(1));
+        let dry_run = run(&["dev", "alpha", "--dry-run"]);
+        assert!(dry_run.status.success());
+        let dry_stdout = String::from_utf8_lossy(&dry_run.stdout);
+        assert!(dry_stdout.contains("16410"));
+        assert!(!dry_stdout.contains(".test"));
+        let state = library_state_dir(
+            &cfg,
+            &std::fs::canonicalize(&root).unwrap().to_string_lossy(),
+        );
+        let relations = std::fs::read_to_string(format!("{state}/relations.json")).unwrap();
+        assert!(relations.contains("alpha") && relations.contains("beta"));
+        let references = std::fs::read_to_string(format!("{state}/references.json")).unwrap();
+        assert!(references.contains("Fixture docs"));
     }
 
     #[test]

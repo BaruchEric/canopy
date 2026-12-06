@@ -35,11 +35,11 @@
 
 use canopy_auth::MintOpts;
 use canopy_auth::rights::CallerKind;
-use canopy_core::actions::action_spec;
+use canopy_core::actions::{ActionSpec, action_spec};
 use canopy_core::loadout::{self, Loadout, LoadoutDefault, LoadoutStartOptions, LoadoutStartPlan};
-use canopy_core::route::{AgentScope, Routing, resolve_agent};
+use canopy_core::route::{AgentScope, Routing, resolve_agent, resolve_claude};
 use canopy_core::runner::{RunError, StartArgs, StartExtras};
-use canopy_core::runtypes::Run;
+use canopy_core::runtypes::{Run, WorkspaceScope};
 use canopy_core::types::Repo;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -373,7 +373,8 @@ fn loadout_files(
         s.runs.tools.drop_run(&id);
         StartError::Http(500, format!("could not write the run's files: {e}"))
     };
-    let merged = loadout::merge_provider_settings(provider.as_ref(), &plan.overrides, &plan.plugins);
+    let merged =
+        loadout::merge_provider_settings(provider.as_ref(), &plan.overrides, &plan.plugins);
     let file = write_run_settings(&id, &merged, &s.runs.tools.dir).map_err(failed)?;
     extras.id = Some(id.clone());
     extras.settings = Some(file);
@@ -429,6 +430,7 @@ pub async fn with_loadout(
 /// (the repo is a folder here, the checkout or the branch slots have room).
 pub struct RepoStart<'a> {
     pub repo: &'a Repo,
+    pub workspace: Option<WorkspaceScope>,
     pub action: &'a str,
     pub note: &'a str,
     /// config.json as read for this start
@@ -445,6 +447,15 @@ pub struct RepoStart<'a> {
     pub how: How,
 }
 
+/// A feature-owned action/spec that still goes through the ordinary repo
+/// start checks. Existing callers stay on the built-in action path.
+pub struct CustomStart {
+    pub action: String,
+    pub spec: ActionSpec,
+    pub extras: StartExtras,
+    pub claude_only: Option<String>,
+}
+
 fn harness_of(agent: &Value) -> String {
     agent
         .get("harness")
@@ -457,8 +468,41 @@ fn harness_of(agent: &Value) -> String {
 /// tools when it holds them, the checks every run route makes of the agent
 /// that will run, then the runner or the branch start.
 pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<Run, StartError> {
+    start_repo_run_inner(s, start, None, None).await
+}
+
+/// Start a feature-owned action/spec while retaining the ordinary start
+/// checks, routing and durable runner path.
+pub async fn start_repo_run_with_spec(
+    s: &Arc<AppState>,
+    start: RepoStart<'_>,
+    custom: CustomStart,
+) -> Result<Run, StartError> {
+    start_repo_run_inner(s, start, Some(custom), None).await
+}
+
+/// Starts a feature-owned action while replacing a named loadout with the
+/// saved equipment from an earlier run.  Swept-chat resume uses this narrow
+/// variant so the normal routing, capacity, harness and runner checks still
+/// run while `loadout_of_equip` supplies the exact old plan.
+pub async fn start_repo_run_with_loadout(
+    s: &Arc<AppState>,
+    start: RepoStart<'_>,
+    custom: CustomStart,
+    whole: Option<Loadout>,
+) -> Result<Run, StartError> {
+    start_repo_run_inner(s, start, Some(custom), whole.as_ref()).await
+}
+
+async fn start_repo_run_inner(
+    s: &Arc<AppState>,
+    start: RepoStart<'_>,
+    custom: Option<CustomStart>,
+    whole: Option<&Loadout>,
+) -> Result<Run, StartError> {
     let RepoStart {
         repo,
+        workspace,
         action,
         note,
         raw,
@@ -469,10 +513,22 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
         who,
         how,
     } = start;
+    let (custom_action, custom_spec, mut custom_extras, custom_claude_only) = match custom {
+        Some(CustomStart {
+            action,
+            spec,
+            extras,
+            claude_only,
+        }) => (Some(action), Some(spec), Some(extras), claude_only),
+        None => (None, None, None, None),
+    };
     let none = canopy_core::coordinator::NO_LOADOUT;
     let hub = s.runs.loadouts.clone();
     // a start that would read the loadouts needs a kit.json this port reads
-    if how.loadout.as_deref() != Some(none) && hub.unread() {
+    if (workspace.is_none() || how.loadout.is_some())
+        && how.loadout.as_deref() != Some(none)
+        && hub.unread()
+    {
         return Err(StartError::NotPorted("a run's loadout".into()));
     }
     let routing = Routing::from_config(raw);
@@ -481,7 +537,16 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
         kind: "task".into(),
         name: action.into(),
     };
-    let route = resolve_agent(&routing, &repo.path, role, None, Some(&scope));
+    let claude_only = custom_claude_only.as_deref().or_else(|| {
+        workspace
+            .is_some()
+            .then_some("workspace runs need Claude Code")
+    });
+    let route = if let Some(why) = claude_only {
+        resolve_claude(&routing, &repo.path, role, why, Some(&scope))
+    } else {
+        resolve_agent(&routing, &repo.path, role, None, Some(&scope))
+    };
     let from = route.from.clone();
     let routed = route.settings;
     let base = StartExtras {
@@ -496,9 +561,10 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
     // `none` takes none
     let inherited = match how.loadout {
         Some(_) => None,
+        None if workspace.is_some() => None,
         None => {
-            let claude_only =
-                (action == "propose").then_some("plan, then build needs Claude Code");
+            let claude_only = claude_only
+                .or_else(|| (action == "propose").then_some("plan, then build needs Claude Code"));
             Some(inherited_loadout(s, raw, repo, claude_only, Some(&from)).await)
         }
     };
@@ -518,9 +584,9 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
             .any(|l| &l.name == p && l.canopy_tools)
     });
     let with_tools = refused.is_none()
-        && how.tools.unwrap_or(named_tools.unwrap_or(
-            routed.get("canopyTools").and_then(Value::as_bool) == Some(true),
-        ));
+        && how.tools.unwrap_or(
+            named_tools.unwrap_or(routed.get("canopyTools").and_then(Value::as_bool) == Some(true)),
+        );
     // a loadout's harness, model and effort replace the route's, so every
     // check below hears the agent that will run (FR-065); its files are
     // written here, and go again when a check refuses the start
@@ -532,7 +598,7 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
                 s,
                 repo,
                 p,
-                None,
+                whole.filter(|loadout| loadout.name == *p),
                 &routed,
                 base.take().unwrap_or_default(),
                 with_tools,
@@ -556,6 +622,11 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
                 "plan, then build needs Claude Code".into(),
             ));
         }
+        if let Some(why) = custom_claude_only.as_deref()
+            && harness != "claude"
+        {
+            return Err(StartError::Http(400, why.into()));
+        }
         if let Some(why) = crate::flows::harness_refusal(s, raw, &harness, &repo.path) {
             return Err(StartError::Http(400, why));
         }
@@ -566,7 +637,9 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
             return Err(StartError::Http(400, why.into()));
         }
         if on_branch
-            && let Some(what) = crate::branches::branch_refusal(raw, repo, note, how.dev_task)
+            // The issue adapter runs after all refusals, as the Bun route does.
+            // Keep the non-issue branch checks here and resolve the note below.
+            && let Some(what) = crate::branches::branch_refusal(raw, repo, "")
         {
             return Err(StartError::NotPorted(what.into()));
         }
@@ -578,6 +651,34 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
         }
         return Err(e);
     }
+    let mut run_note = note.to_string();
+    let mut work = crate::branches::WorkStart::of_note(note);
+    if on_branch {
+        match crate::github::GitHub::new()
+            .resolve_issue_note(repo, note)
+            .await
+        {
+            Ok(Some(issue)) => {
+                run_note = issue.note;
+                work = crate::branches::WorkStart {
+                    title: issue.title,
+                    from: json!({
+                        "kind": "issue",
+                        "service": "github",
+                        "key": format!("{}#{}", issue.slug, issue.number),
+                        "link": issue.url,
+                    }),
+                };
+            }
+            Ok(None) => {}
+            Err(error) => {
+                if let Some((_, held)) = &loaded {
+                    held.release(s);
+                }
+                return Err(StartError::Http(400, error));
+            }
+        }
+    }
     let (mut extras, held) = match loaded {
         Some(files) => files,
         None if with_tools => {
@@ -585,17 +686,33 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
         }
         None => Equipped::plain(base.take().unwrap_or_default()).take(),
     };
+    if let Some(custom) = custom_extras.as_mut() {
+        overlay_extras(&mut extras, custom);
+    }
     extras.who = who;
-    let spec = action_spec(action).expect("a run action");
+    extras.dev_task |= how.dev_task;
+    let ordinary_spec = action_spec(action).expect("a run action");
+    let run_spec = custom_spec.unwrap_or_else(|| ordinary_spec.clone());
+    let run_action = custom_action.unwrap_or_else(|| action.to_string());
     let started = if on_branch {
-        let work = crate::branches::WorkStart::of_note(note);
         crate::branches::start_branch_run(
-            s, repo, action, note, agent, by, pr, spec, extras, work, None,
+            s,
+            repo,
+            action,
+            &run_note,
+            agent,
+            by,
+            pr,
+            ordinary_spec,
+            extras,
+            work,
+            None,
         )
         .await
     } else {
-        let mut args = StartArgs::new(repo.clone(), action, spec, note, agent);
+        let mut args = StartArgs::new(repo.clone(), &run_action, run_spec, note, agent);
         args.by = by;
+        args.scope = workspace;
         args.extras = extras;
         match s.runs.runner.start(args) {
             Ok(run) => {
@@ -615,4 +732,45 @@ pub async fn start_repo_run(s: &Arc<AppState>, start: RepoStart<'_>) -> Result<R
         held.release(s);
     }
     started
+}
+
+/// Overlay the fields custom feature runs may add after normal loadout/tool
+/// setup. `StartExtras` has no presence bit for booleans, so a default overlay
+/// leaves those unchanged; optional fields retain the JavaScript spread
+/// behavior used by `startRepoRun`.
+fn overlay_extras(base: &mut StartExtras, overlay: &mut StartExtras) {
+    macro_rules! option_field {
+        ($field:ident) => {
+            if overlay.$field.is_some() {
+                base.$field = overlay.$field.take();
+            }
+        };
+    }
+    option_field!(who);
+    option_field!(flow_owner);
+    option_field!(group);
+    option_field!(name);
+    option_field!(priority);
+    option_field!(parent);
+    option_field!(depth);
+    option_field!(mcp_config);
+    option_field!(mcp_server);
+    option_field!(brief);
+    option_field!(settings);
+    option_field!(servers);
+    option_field!(equip);
+    option_field!(id);
+    option_field!(env);
+    option_field!(cwd);
+    option_field!(add_dirs);
+    option_field!(plugin_dirs);
+    option_field!(resume);
+    option_field!(fork_of);
+    option_field!(cleanup);
+    option_field!(side_of);
+    option_field!(opening);
+    base.dev_task |= overlay.dev_task;
+    base.canopy |= overlay.canopy;
+    base.child |= overlay.child;
+    base.fork |= overlay.fork;
 }

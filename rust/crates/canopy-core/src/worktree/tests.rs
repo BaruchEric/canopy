@@ -646,3 +646,49 @@ async fn rewritten_under_finds_mains_amended_commits_under_a_branch_and_none_wit
     assert_eq!(dropped, 1);
     assert_eq!(sh(&r, &["rev-parse", &format!("{own}~1")]).await, from);
 }
+
+#[tokio::test]
+async fn a_landed_issue_checks_the_fetched_target_for_its_commit() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().to_str().unwrap();
+    let source = repo(root, "fixture").await;
+    let remote = scratch.path().join("fixture.git");
+    let origin = remote.to_str().unwrap();
+    let first = sh(&source, &["rev-parse", "HEAD"]).await;
+    assert_eq!(landed_missing_from(&source, "main", &first).await, None);
+    sh(
+        root,
+        &[
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "--bare",
+            &source,
+            origin,
+        ],
+    )
+    .await;
+    sh(&source, &["config", "protocol.allow", "never"]).await;
+    sh(&source, &["config", "protocol.file.allow", "always"]).await;
+    sh(&source, &["remote", "add", "origin", origin]).await;
+    assert_eq!(landed_missing_from(&source, "main", &first).await, None);
+    let landed = commit(&source, "new", "landed locally").await;
+    assert_eq!(
+        landed_missing_from(&source, "main", &landed)
+            .await
+            .as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        landed_missing_from(&source, "unknown-target", &landed).await,
+        None
+    );
+    assert_eq!(
+        landed_missing_from(&source, "main", "unknown-commit")
+            .await
+            .as_deref(),
+        Some("origin")
+    );
+}

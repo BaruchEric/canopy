@@ -507,8 +507,10 @@ test("restart incomplete fanout needs help while a complete scoring restart reus
 
 test("detach fences a delayed dry result, remove and re-adopt cannot resurrect it", async () => {
   const gate = deferred();
+  const checking = deferred();
   const w = await world({
     dryGates: async (origin) => {
+      checking.release();
       await gate.promise;
       return {
         branch: `run/${origin}`,
@@ -520,7 +522,7 @@ test("detach fences a delayed dry result, remove and re-adopt cannot resurrect i
     },
   });
   const creating = w.create();
-  await Bun.sleep(10);
+  await checking.promise;
   w.hub.detach();
   gate.release();
   const id = await creating;
@@ -632,14 +634,16 @@ test("missing reviewer restarts once after adoption and working members are rere
 
 test("a delayed reviewer cannot resurrect a removed group", async () => {
   const gate = deferred();
+  const reviewing = deferred();
   const w = await world({
     startReviewer: async () => {
+      reviewing.release();
       await gate.promise;
       return runOf("late", "working");
     },
   });
   const creating = w.create();
-  await Bun.sleep(20);
+  await reviewing.promise;
   const id = w.hub.info()[0]?.id;
   if (!id) throw new Error("missing group");
   await w.hub.remove(id);

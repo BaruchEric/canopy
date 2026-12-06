@@ -309,7 +309,7 @@ pub fn pulse_of(card: &PulseCard, a: &PulseActivity, now: i64) -> AgentPulse {
         .background
         .iter()
         .filter(|b| {
-            b.at.is_none_or(|at| at >= card.started_at - START_SLACK)
+            b.at.is_none_or(|at| at >= card.started_at.saturating_sub(START_SLACK))
                 && b.until.is_none_or(|until| until > now)
         })
         .collect();
@@ -321,17 +321,17 @@ pub fn pulse_of(card: &PulseCard, a: &PulseActivity, now: i64) -> AgentPulse {
         })
     });
     let mut stalled_since: Option<i64> = None;
-    if card.state == AgentState::Working && now - a.written_at >= STALL_MS {
+    if card.state == AgentState::Working && now.saturating_sub(a.written_at) >= STALL_MS {
         if a.tool.is_none() {
             stalled_since = Some(a.written_at);
         } else if let Some(ref c) = call
             && !LONG_TOOLS.contains(&c.name.as_str())
-            && now - c.at >= TOOL_STALL_MS
+            && now.saturating_sub(c.at) >= TOOL_STALL_MS
         {
             stalled_since = Some(c.at);
         }
     }
-    let shown_tool = call.filter(|c| now - c.at >= TOOL_SHOWN);
+    let shown_tool = call.filter(|c| now.saturating_sub(c.at) >= TOOL_SHOWN);
     AgentPulse {
         id: card.id.clone(),
         shells: count(BackgroundKind::Shell),

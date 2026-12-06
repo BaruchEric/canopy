@@ -717,8 +717,6 @@ pub fn ranger_result(on: bool, state: &str, why: Option<&str>) -> ProbeResult {
 
 /// A tailchan stream's state as a check (`streamResult`): it redials
 /// itself, so down here means it is redialing.
-// the tailchan port reports with it; until then only the tests do
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn stream_result(up: bool) -> ProbeResult {
     if up {
         ProbeResult::Ok { detail: None }

@@ -163,7 +163,7 @@ async fn idle_watch(idle_ms: u64, last: Arc<AtomicU64>, start: Instant) {
 /// until the timeout. std's `CommandExt::setsid` is unstable (rust#105376),
 /// hence the one `unsafe` in the workspace.
 #[allow(unsafe_code)]
-fn new_session(c: &mut Command) {
+pub(crate) fn new_session(c: &mut Command) {
     // SAFETY: the closure runs in the forked child before exec and calls
     // only setsid(2), which is async-signal-safe and touches nothing the
     // parent shares.
@@ -190,7 +190,7 @@ pub fn forget_env_prefix(prefix: &str) {
 }
 
 /// This process's environment, less what `forget_env_prefix` dropped.
-fn live_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+pub(crate) fn live_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     let gone = FORGOTTEN.read().map(|f| f.clone()).unwrap_or_default();
     std::env::vars_os()
         .filter(|(k, _)| {

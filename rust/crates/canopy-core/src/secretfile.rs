@@ -3,14 +3,8 @@
 //! canonical form, the ed25519 signature over that form, which machines
 //! each value is sealed to, and what is wrong with a file that parses.
 //!
-//! Ported: the name checks, the types, `canonical`, `serializeFile` (the
-//! file on disk byte for byte: canonical order, two-space indent, a newline
-//! at the end), `emptyFile`, `signFile`, `verifyFile`, `parseSecretFile`
-//! with every refusal in its words, `usedBy`, `recipientsFor`,
-//! `recipientKeys` and `fileProblems`: what `canopy secrets recover` needs.
-//! Not yet: `formatOf`, the MCP sink ids and paths, `stackFor`, `impactOf`,
-//! the reach words and `metaOf`/`metaList`, which the server's secret routes
-//! read and nothing in Rust serves yet.
+//! The metadata helpers describe which sinks, servers and compose projects
+//! depend on each secret. The signed values stay in the store.
 //!
 //! An object's keys keep the order JavaScript gives them (`Obj`): the
 //! file's own order, array-index keys first, which is the order a
@@ -26,6 +20,20 @@ use base64::Engine as _;
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
+
+pub const STACKS_ROOT: &str = "/opt/stacks";
+pub const NO_RESTART: &str = "none";
+
+pub fn now_stamp(ms: Option<f64>) -> Result<String, &'static str> {
+    crate::js::iso_string(ms.unwrap_or_else(|| crate::types::now_ms() as f64)).ok_or("Invalid Date")
+}
+
+pub mod metadata;
+pub use metadata::{
+    SecretImpact, SecretImpactServer, SecretImpactSink, SecretMeta, SecretStack, format_of,
+    impact_of, impact_of_with, is_server_sink, join_list, meta_list, meta_list_with, meta_of,
+    meta_of_with, reach_list, reach_refusal, reach_text, set_stack, stack_for,
+};
 
 fn re(s: &str) -> Regex {
     Regex::new(s).expect("a fixed pattern")

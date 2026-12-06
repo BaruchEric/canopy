@@ -5,7 +5,7 @@
 
 use super::*;
 use canopy_core::health::{HealthCheck, HealthState};
-use canopy_core::store::{CanopyConfig, normalize};
+use canopy_core::store::{load_config_at, normalize, save_config_at};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Served {
@@ -54,13 +54,18 @@ async fn serve_with(cfg: Value, gates: crate::gated::Gates, prep: impl FnOnce(&s
     std::fs::create_dir_all(format!("{root}/app")).expect("a folder");
     git(&format!("{root}/app"), &["init", "-q", "-b", "main"]).await;
     prep(&base);
-    let parsed = normalize(cfg);
+    save_config_at(&config, &cfg).expect("write fixture config");
+    let read_dir = config.clone();
     let state = Arc::new(
         AppState::start(crate::app::Setup {
             root: root.clone(),
             config_dir: config.clone(),
             about: json!({}),
-            config: Box::new(move || Ok::<CanopyConfig, String>(parsed.clone())),
+            config: Box::new(move || {
+                load_config_at(&read_dir)
+                    .map(normalize)
+                    .map_err(|e| e.to_string())
+            }),
             harnesses: Box::new(Vec::new),
             people: Arc::new(crate::people::People::new(&config)),
             gates,
@@ -305,14 +310,19 @@ async fn a_repos_file_and_canopys_layer_become_the_repos_checks() {
         })
         .unwrap_or_default();
     assert_eq!(names, ["site:repo", "smoke:repo"]);
-    // a valid add or remove writes config.json, which this port does not yet
+    // Persist the override beside the repo-defined checks, then remove just that override.
     let add = format!(r#"{{"name": "api", "kind": "port", "port": {port}}}"#);
-    assert_eq!(
-        call(&s.addr, "POST", "/api/repos/health?id=app", &add)
-            .await
-            .0,
-        501
+    let (status, updated) = call(&s.addr, "POST", "/api/repos/health?id=app", &add).await;
+    assert_eq!(status, 200);
+    assert!(
+        updated["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "api" && c["source"] == "canopy")
     );
+    let cfg = load_config_at(&s.config()).unwrap();
+    assert_eq!(cfg["health"][format!("{}/app", s.root())][0]["name"], "api");
     assert_eq!(
         call(
             &s.addr,
@@ -330,11 +340,13 @@ async fn a_repos_file_and_canopys_layer_become_the_repos_checks() {
             .0,
         404
     );
-    assert_eq!(
-        call(&s.addr, "DELETE", "/api/repos/health?id=app&name=api", "")
-            .await
-            .0,
-        501
+    let (status, updated) = call(&s.addr, "DELETE", "/api/repos/health?id=app&name=api", "").await;
+    assert_eq!(status, 200);
+    assert_eq!(updated["checks"].as_array().unwrap().len(), 2);
+    assert!(
+        load_config_at(&s.config()).unwrap()["health"]
+            .get(format!("{}/app", s.root()))
+            .is_none()
     );
     server.abort();
 }
@@ -444,7 +456,6 @@ async fn canopy_worktrees_is_kept_ok_with_the_counts_and_the_free_disk() {
 async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_says_and_501_otherwise()
  {
     let s = serve().await;
-    until("the first pass", || one(&s, "canopy:activity").is_some()).await;
     let (status, body) = call(&s.addr, "GET", "/api/health", "").await;
     assert_eq!(status, 200, "{body}");
     assert!(body["checks"].as_array().is_some_and(|a| !a.is_empty()));
@@ -490,49 +501,37 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
         r#"[{"client":"x"}]"#,
     )
     .expect("a write");
-    assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("web push is not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&s.state).await, None);
     let _ = std::fs::remove_file(format!("{}/push/subscriptions.json", s.config()));
-    // a repo with a remote: the fetch pass would work on it
+    // A local repo with a remote can report health once its status is known.
     git(
         &format!("{}/app", s.root()),
         &["remote", "add", "origin", "https://example.com/a.git"],
     )
     .await;
     s.state.rescan().await.expect("a rescan");
-    assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("the fetch and pull request pass is not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&s.state).await, None);
     assert_eq!(
         call(&s.addr, "GET", "/api/repos/health?id=app", "").await.0,
-        501
+        200
     );
     let _ = std::fs::remove_dir_all(format!("{}/worktrees", s.config()));
 }
 
 #[tokio::test]
-async fn a_broker_tmux_with_the_ranger_and_the_librarys_sync_each_make_the_list_unknown() {
+async fn broker_and_library_sync_make_the_list_unknown_while_ranger_has_a_native_check() {
     let chan = crate::gated::Gates {
         chan: true,
         ..off()
     };
     let s = serve_with(json!({}), chan, |_| {}).await;
-    assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("the tailchan, registry and asks streams are not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&s.state).await, None);
     let tmux = crate::gated::Gates {
         tmux: true,
         ..off()
     };
     let s = serve_with(json!({ "ranger": { "on": true } }), tmux, |_| {}).await;
-    assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("the ranger is not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&s.state).await, None);
     // kept shells are the shells' own pass now (`terms/keeping.rs`)
     let s = serve_with(json!({ "keepShells": true }), tmux, |_| {}).await;
     assert_eq!(unknown_why(&s.state).await.as_deref(), None);

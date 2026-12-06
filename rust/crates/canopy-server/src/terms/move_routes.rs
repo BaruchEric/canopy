@@ -225,6 +225,7 @@ fn move_settings(s: &crate::app::AppState) -> MoveResult<canopy_core::peers::Pee
 async fn move_shell(s: &crate::app::AppState, t: &Terms, term: &str) -> MoveResult<RepoMove> {
     t.ensure_loaded().await;
     if crate::scope_refs::ranger_ref(s, term)
+        || crate::scope_refs::task_repo(s, term).await.is_some()
         || lock(&t.live)
             .get(term)
             .is_some_and(|l| l.info.task.is_some())
@@ -379,7 +380,13 @@ async fn move_blocker(
     None
 }
 
-async fn other_agent_at(t: &Terms, base: &[String], term: &str, path: &str) -> Option<String> {
+async fn other_agent_at(
+    s: &crate::app::AppState,
+    t: &Terms,
+    base: &[String],
+    term: &str,
+    path: &str,
+) -> Option<String> {
     let ids = t.live_ids();
     for id in ids {
         if id == term {
@@ -388,7 +395,10 @@ async fn other_agent_at(t: &Terms, base: &[String], term: &str, path: &str) -> O
         let skip = lock(&t.live)
             .get(&id)
             .is_none_or(|live| live.ending() || live.info.task.is_some() || live.info.path != path);
-        if skip {
+        if skip
+            || crate::scope_refs::ranger_ref(s, &id)
+            || crate::scope_refs::task_repo(s, &id).await.is_some()
+        {
             continue;
         }
         let Some(pane) = t.pane_info(base, &id).await else {
@@ -401,8 +411,14 @@ async fn other_agent_at(t: &Terms, base: &[String], term: &str, path: &str) -> O
     None
 }
 
-async fn assert_movable(t: &Terms, base: &[String], term: &str, path: &str) -> MoveResult<()> {
-    if other_agent_at(t, base, term, path).await.is_some() {
+async fn assert_movable(
+    s: &crate::app::AppState,
+    t: &Terms,
+    base: &[String],
+    term: &str,
+    path: &str,
+) -> MoveResult<()> {
+    if other_agent_at(s, t, base, term, path).await.is_some() {
         return Err(move_error(refuse(
             409,
             "an agent runs in another shell at this repo; a move would take the tree from under it",
@@ -496,7 +512,7 @@ async fn stop_for_move(
             "a detached HEAD: a move needs a branch",
         )));
     };
-    assert_movable(t, &shell.tmux, term, &shell.info.path).await?;
+    assert_movable(s, t, &shell.tmux, term, &shell.info.path).await?;
     let Some(found) = transcript_for(t, harness, &shell.info.path, session).await else {
         return Err(move_error(refuse(
             404,
@@ -750,6 +766,7 @@ async fn resume_term(
         attached: false,
         viewers: vec![],
         started_at: at,
+        ranger: false,
         restored_at: None,
         handle: handle.clone(),
         task: None,
@@ -825,7 +842,7 @@ pub(crate) async fn plan(
     let Some(branch) = current_branch(&shell.info.path).await else {
         return refuse(409, "a detached HEAD: a move needs a branch");
     };
-    if let Err(error) = assert_movable(&t, &shell.tmux, &term, &shell.info.path).await {
+    if let Err(error) = assert_movable(&s, &t, &shell.tmux, &term, &shell.info.path).await {
         return *error;
     }
     let head = trim(
@@ -985,7 +1002,7 @@ pub(crate) async fn out(
         return refuse(409, CALLED_OFF);
     }
     let result = {
-        let _peer = t.move_peer.lock().await;
+        let _peer = s.peer_hub.turn().await;
         let head = trim(
             &canopy_core::exec::git(&move_out.path, &["rev-parse", "HEAD"])
                 .await
@@ -1088,6 +1105,7 @@ pub(crate) async fn transcript(
 }
 
 async fn pane_guard(
+    s: &crate::app::AppState,
     t: &Arc<Terms>,
     base: &[String],
     term: &str,
@@ -1109,7 +1127,7 @@ async fn pane_guard(
             "an agent runs in that shell again; nothing was reset",
         ))),
         PaneAgent::Shell => {
-            if other_agent_at(t, base, exclude, path).await.is_some() {
+            if other_agent_at(s, t, base, exclude, path).await.is_some() {
                 return Err(move_error(refuse(
                     409,
                     "an agent runs in another shell at this repo; nothing was reset",
@@ -1159,16 +1177,16 @@ pub(crate) async fn finish(
             return *error;
         }
     };
-    if let Err(error) = pane_guard(&t, &shell.tmux, &term, &out.path, &term).await {
+    if let Err(error) = pane_guard(&s, &t, &shell.tmux, &term, &out.path, &term).await {
         return *error;
     }
     let mut reset = "none";
     if let Some(wip) = out.wip.as_deref() {
-        let _peer = t.move_peer.lock().await;
+        let _peer = s.peer_hub.turn().await;
         if !record_is(&t, &term, &out.move_id, MoveStage::Saved) {
             return refuse(409, CALLED_OFF);
         }
-        if let Err(error) = pane_guard(&t, &shell.tmux, &term, &out.path, &term).await {
+        if let Err(error) = pane_guard(&s, &t, &shell.tmux, &term, &out.path, &term).await {
             return *error;
         }
         let finishing = {
@@ -1427,7 +1445,6 @@ pub(crate) async fn resume(
 /// `POST /api/repos/movecheck`.
 pub(crate) async fn movecheck(
     State(s): State<Arc<crate::app::AppState>>,
-    Extension(t): Extension<Arc<Terms>>,
     uri: Uri,
     body: Bytes,
 ) -> Response {
@@ -1521,7 +1538,7 @@ pub(crate) async fn movecheck(
         Ok(None) => {}
         Err(error) => return *error,
     }
-    let _peer = t.move_peer.lock().await;
+    let _peer = s.peer_hub.turn().await;
     let fetched = peer_serialized_fetch(&s, &repo, &settings, &peer).await;
     let reason = match fetch_refusal(fetched, &peer.name, &repo.name, branch) {
         Some(reason) => Some(reason),
@@ -1683,7 +1700,7 @@ pub(crate) async fn movein(
             codex: Some(codex_home_in(&t.env)),
         },
     };
-    let _peer = t.move_peer.lock().await;
+    let _peer = s.peer_hub.turn().await;
     match transcript_conflict(&place).await {
         Ok(Some(reason)) => return refuse(409, &reason),
         Err(error) => return place_error(error),

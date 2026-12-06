@@ -10,7 +10,6 @@ use crate::pathx::{js_len, js_squash_ws, js_trim, js_ws, locale_cmp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -21,30 +20,7 @@ pub const HEAD_BYTES: usize = 3000;
 /// How long one repo's mention list is good for, in milliseconds.
 pub const MENTIONS_TTL: u64 = 20_000;
 
-/// A refusal with the HTTP status the route answers with (`FinderError` in
-/// `src/core/finder.ts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FinderError {
-    pub status: u16,
-    pub message: String,
-}
-
-impl FinderError {
-    pub fn new(status: u16, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for FinderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for FinderError {}
+pub use crate::finder::FinderError;
 
 /// A mention offered in the prompt box (`Mention` in `src/core/types.ts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1394,6 +1394,21 @@ ccheck() {
 for shape in none empty sources tenants peers kitchen array string number corrupt unheld locked deep; do
   ccheck "source-add-$shape" "$shape" source add work --label "My Work"
 done
+printf '{"workspaces":[{"name":"both","repos":["/a","/b","/a"],"color":"sky","primary":"/a"}]}' >"$shapes/workspace"
+ccheck ws-empty none ws
+ccheck ws-list workspace ws
+ccheck ws-create none ws create both a b a
+ccheck ws-add workspace ws add both /a /c
+ccheck ws-rm-member workspace ws rm both /a
+ccheck ws-rm workspace ws rm both
+ccheck ws-empty-members empty ws create both
+ccheck ws-missing workspace ws open missing
+ccheck ws-bad-opener workspace ws open both --app unknown
+ccheck launch-usage none launch
+ccheck launch-settings none launch work --build "bun run build" --asset "*.zip"
+ccheck launch-reset empty launch work --run ""
+ccheck open-usage empty open
+ccheck open-bad-app empty open --app unknown
 ccheck source-add-ssh empty source add /home/x/dev --host mini
 ccheck source-add-ssh-user peers source add /srv/a --host eric@gpd
 ccheck source-add-forge sources source add --forgejo https://git.other.example --token /t/forgejo --label Other

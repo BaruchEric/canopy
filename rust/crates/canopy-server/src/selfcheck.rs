@@ -10,8 +10,7 @@
 //!   not run.
 //! - `canopy:tailchan`, `canopy:registry` and `canopy:asks` are off with no
 //!   broker; `canopy:stages` is off with no stage runner.
-//! - `canopy:ranger` is off, then what the ranger's info says without tmux
-//!   (off, or down for want of tmux), as the hub's start leaves it.
+//! - `canopy:ranger` follows the native supervisor. Its heal restarts the ranger.
 //! - `canopy:gone` is ok at the start and, after each rescan, down while a
 //!   card is left for a local checkout that is gone.
 //! - `canopy:prs` is ok at start and updated after each PR poll tick.
@@ -33,25 +32,19 @@
 //!   mid-step flows run again (`AppState::keep_flows`), as there.
 //! - `canopy:activity` (3 seconds in, then after each remote refresh),
 //!   `canopy:remote` (every five minutes) and `canopy:keep` (every minute)
-//!   appear with their first pass, as there. canopy-server's passes are
-//!   the Bun server's only where those have nothing to do, and say so when
-//!   they would. `canopy:keep` is the exception: its pass is the shells'
-//!   own (`terms/keeping.rs`), which snapshots what they hold.
+//!   appear with their first pass. The activity loop reports after fetching
+//!   owned remotes, syncing peers and updating pull request counts.
 //!
 //! `GET /api/health` and the heal answer 501, naming why, where a check
 //! would say something canopy-server cannot know (`unknown_why`): a broker
-//! set, the ranger on where tmux runs, the
-//! Library's sync on, a browser subscribed to push or a push key that will
+//! set, the Library's sync on, a browser subscribed to push or a push key that will
 //! not read, a trigger rule's poll that could not run here (each rule is a
 //! check of its own, `canopy:triggers:<name>`, from `triggerwork.rs`;
-//! ok until its first poll, which needs gh or Forgejo), a
-//! repo with a remote or a seed (the fetch and pull request pass would work
-//! on it) or peer sync on, a source on another host or forge, anything
+//! ok until its first poll, which needs gh or Forgejo), a source on
+//! another host or forge, anything
 //! held in the worktrees (`GET /api/worktrees`'s own condition), a PR watch
 //! when this server does not keep it (`!prs.keeps()` or `prs.unsure()`), a local source that
-//! does not scan, or a repo check on a task (the task hub is not ported).
-//! `/api/repos/health` answers 501 for a repo with a remote, whose checks
-//! turn on whether GitHub says it is the user's.
+//! does not scan.
 
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -87,10 +80,6 @@ pub(crate) const PRS_CHECK: &str = "canopy:prs";
 const PUSH_CHECK: &str = "canopy:push";
 const LIBRARY_SYNC_CHECK: &str = "canopy:library-sync";
 const CALLERS_CHECK: &str = "canopy:callers";
-/// the first fetch pass, soon after the tree is up (`ACTIVITY_DELAY`)
-const ACTIVITY_DELAY: Duration = Duration::from_secs(3);
-/// between remote refreshes (`REMOTE_REFRESH`)
-const REMOTE_REFRESH: Duration = Duration::from_secs(5 * 60);
 /// between keep passes (`KEEP_EVERY` in core/keep.ts)
 const KEEP_EVERY: Duration = Duration::from_secs(60);
 
@@ -183,45 +172,6 @@ fn config_raw(s: &AppState) -> Option<Value> {
     (s.config)().ok().map(|c| c.raw)
 }
 
-/// Whether the fetch and pull request pass would work on something: a
-/// repo with a remote (to fetch, or to count pull requests on), a seed's
-/// mirror, or peers to keep in step.
-fn pass_has_work(s: &AppState, raw: &Value, repos: &[Repo]) -> bool {
-    let remotes = repos
-        .iter()
-        .any(|r| r.remotes.as_ref().is_some_and(|x| !x.is_empty()));
-    let seeds = repos.iter().any(|r| is_seed_path(&s.root, &r.path));
-    let sync = raw
-        .get("peerSync")
-        .and_then(Value::as_str)
-        .is_some_and(|m| m == "on" || m == "dry");
-    let me = raw
-        .get("self")
-        .and_then(Value::as_str)
-        .is_some_and(|m| !m.is_empty());
-    let peers = raw
-        .get("peers")
-        .and_then(Value::as_array)
-        .is_some_and(|p| !p.is_empty());
-    remotes || seeds || (sync && me && peers)
-}
-
-/// a push subscription on file, or a key there that will not read
-fn push_unknown(config_dir: &str) -> bool {
-    let subs = std::fs::read_to_string(join(config_dir, "push/subscriptions.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-        .unwrap_or(false);
-    let key = join(config_dir, "push/vapid.json");
-    let bad_key = Path::new(&key).exists()
-        && !std::fs::read_to_string(&key)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .is_some_and(|v| v.is_object());
-    subs || bad_key
-}
-
 /// Why canopy's list would not be the Bun server's here, or None.
 pub async fn unknown_why(s: &AppState) -> Option<String> {
     let Some(raw) = config_raw(s) else {
@@ -231,33 +181,19 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         let t = s.result.read().await;
         (t.repos.clone(), t.sources.clone())
     };
-    let ranger_on = normalize_ranger(raw.get("ranger"))["on"] == Value::Bool(true);
     let dir = s.config_dir.clone();
-    let why = if s.gates.chan {
-        "the tailchan, registry and asks streams are not in the Rust port yet"
-    } else if ranger_on && s.gates.tmux {
-        "the ranger is not in the Rust port yet"
-    } else if raw
+    let why = if raw
         .get("librarySync")
         .and_then(Value::as_str)
         .is_some_and(|m| m != "off")
     {
         "the Library's sync is not in the Rust port yet"
-    } else if push_unknown(&dir) {
-        "web push is not in the Rust port yet"
     } else if s
         .health
         .get()
         .is_some_and(|h| crate::triggerwork::unported_report(&h.hub))
     {
         "the trigger rules' issue polls are not in the Rust port yet"
-    } else if pass_has_work(s, &raw, &repos) {
-        "the fetch and pull request pass is not in the Rust port yet"
-    } else if sources
-        .iter()
-        .any(|x| !matches!(x.source.place, SourcePlace::Local { .. }))
-    {
-        "the remote repos refresh is not in the Rust port yet"
     } else if s.landing.unsure()
         || s.prs.unsure()
         || (!s.prs.keeps() && !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()))
@@ -269,28 +205,14 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
     {
         "a source's watcher is not in the Rust port yet"
     } else {
-        let task_check = s.health.get().is_some_and(|h| {
-            repos.iter().any(|r| {
-                h.repos.of(&r.id).checks.iter().any(|c| {
-                    c.get("blocked").is_none()
-                        && (c.get("kind") == Some(&json!("task")) || c.get("while").is_some())
-                })
-            })
-        });
-        if task_check {
-            "the task hub is not in the Rust port yet"
+        let (raw, repos) = (raw.clone(), repos.clone());
+        let worktrees = tokio::task::spawn_blocking(move || worktrees_answer(&raw, &dir, &repos))
+            .await
+            .unwrap_or(Answer::NotPorted);
+        if worktrees == Answer::NotPorted {
+            "the warm pool is not in the Rust port yet"
         } else {
-            let worktrees = {
-                let (raw, repos) = (raw.clone(), repos.clone());
-                tokio::task::spawn_blocking(move || worktrees_answer(&raw, &dir, &repos))
-                    .await
-                    .unwrap_or(Answer::NotPorted)
-            };
-            if worktrees == Answer::NotPorted {
-                "the warm pool is not in the Rust port yet"
-            } else {
-                return None;
-            }
+            return None;
         }
     };
     Some(why.into())
@@ -335,18 +257,55 @@ pub fn start(state: &Arc<AppState>, deps: SelfDeps) -> Arc<HealthServer> {
     let repos = RepoHealth::new(RepoHealthDeps {
         hub: hub.clone(),
         probes: ProbeDeps {
-            task_status: None,
-            restart_task: None,
+            task_status: Some(Arc::new({
+                let weak = weak.clone();
+                move |repo, name| {
+                    let weak = weak.clone();
+                    Box::pin(async move {
+                        let s = weak.upgrade().ok_or("the server is gone")?;
+                        let mut tasks = s.tasks.lock().await;
+                        if s.gates.tmux {
+                            tasks.start().await;
+                        }
+                        let result = tasks.tasks_of(&repo, false, &s.repo_owner()).await;
+                        Ok(result
+                            .tasks
+                            .iter()
+                            .find(|t| t["name"] == name)
+                            .and_then(|t| {
+                                Some((t["status"].as_str()?.to_owned(), t["exitCode"].as_f64()))
+                            }))
+                    })
+                }
+            })),
+            restart_task: Some(Arc::new({
+                let weak = weak.clone();
+                move |repo, name| {
+                    let weak = weak.clone();
+                    Box::pin(async move {
+                        let s = weak.upgrade().ok_or("the server is gone")?;
+                        if !s.gates.tmux {
+                            return Err("tasks need tmux on this backend".into());
+                        }
+                        let mut tasks = s.tasks.lock().await;
+                        tasks.start().await;
+                        let result = tasks
+                            .restart_for_health(&repo, &name, &s.repo_owner())
+                            .await
+                            .map_err(|error| error.message)?;
+                        tasks.tell(&s, &repo, &result);
+                        Ok(())
+                    })
+                }
+            })),
             run: run_here(),
         },
         repos: repos_of,
-        // the GitHub access check is not ported: a repo with a remote reads
-        // as not the user's, and its route answers 501
-        own: Arc::new(|_| false),
+        own: state.repo_owner(),
         seed: Arc::new(move |r: &Repo| is_seed_path(&root, &r.path)),
         config,
         read_file: None,
-        config_writes: None,
+        config_dir: Some(state.config_dir.clone()),
     });
     repos.every(Duration::from_secs(60));
     add_canopy_checks(state, &hub, deps);
@@ -409,10 +368,25 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
         }
     }
 
+    let ranger = weak.clone();
     hub.add(CheckDef {
-        do_heal: Some(Heal::NotPorted(
-            "restarting the ranger is not in the Rust port yet".into(),
-        )),
+        do_heal: Some(Heal::Run(Arc::new(move || {
+            let ranger = ranger.clone();
+            Box::pin(async move {
+                let s = ranger.upgrade().ok_or("the server is gone")?;
+                let mut supervisor = s.ranger.supervisor.lock().await;
+                if supervisor.settings["on"] != true {
+                    return Err("the ranger is off; turn it on first".into());
+                }
+                supervisor
+                    .launch(&s, crate::ranger::supervisor::Launch::Restart)
+                    .await?;
+                drop(supervisor);
+                s.ranger.changed.notify_one();
+                crate::settings_reads::tell_ranger(&s).await;
+                Ok(())
+            })
+        }))),
         ..CheckDef::fed(
             "canopy:ranger",
             "the ranger",
@@ -454,12 +428,7 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
         canopy.clone(),
         HealMode::None,
     ));
-    if !push_unknown(&state.config_dir) {
-        hub.report(
-            PUSH_CHECK,
-            ProbeResult::off_why("no browser has turned push on"),
-        );
-    }
+    hub.report(PUSH_CHECK, state.push.probe());
     hub.add(CheckDef::fed(
         LIBRARY_SYNC_CHECK,
         "Library sync",
@@ -763,50 +732,10 @@ pub(crate) fn pass_report(hub: &HealthHub, id: &str, label: &str, r: ProbeResult
     hub.report(id, r);
 }
 
-async fn activity_pass(weak: &Weak<AppState>, hub: &HealthHub) {
-    let Some(s) = weak.upgrade() else {
-        return;
-    };
-    let repos = s.result.read().await.repos.clone();
-    let r = match config_raw(&s) {
-        Some(raw) if !pass_has_work(&s, &raw, &repos) => ProbeResult::Ok { detail: None },
-        Some(_) => ProbeResult::Down {
-            why: "the fetch and pull request pass is not in the Rust port yet".into(),
-            detail: None,
-        },
-        None => ProbeResult::Down {
-            why: "the config could not be read".into(),
-            detail: None,
-        },
-    };
-    pass_report(hub, "canopy:activity", "fetch and pull request pass", r);
-}
-
-/// The timed passes: the first fetch pass, the remote refresh with the
-/// fetch pass after it, and the keep pass.
+/// Remote source and shell-keeping timers. The activity loop in lib.rs reports
+/// directly from the fetch, peer and pull-request pass.
 fn passes(state: &Arc<AppState>, hub: &Arc<HealthHub>) {
     let weak = Arc::downgrade(state);
-    let (w, h) = (weak.clone(), hub.clone());
-    tokio::spawn(async move {
-        tokio::time::sleep(ACTIVITY_DELAY).await;
-        activity_pass(&w, &h).await;
-    });
-    let (w, h) = (weak.clone(), hub.clone());
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(REMOTE_REFRESH).await;
-            if w.upgrade().is_none() {
-                return;
-            }
-            pass_report(
-                &h,
-                "canopy:remote",
-                "remote repos refresh",
-                ProbeResult::Ok { detail: None },
-            );
-            activity_pass(&w, &h).await;
-        }
-    });
     let (w, h) = (weak, hub.clone());
     tokio::spawn(async move {
         loop {
@@ -877,14 +806,19 @@ async fn heal(
     if method != Method::POST {
         return not_ported(method, uri).await;
     }
-    let server = match known(&s, &method, &uri).await {
-        Ok(server) => server,
-        Err(r) => return *r,
-    };
     let id = query_map(q.as_deref())
         .get("id")
         .cloned()
         .unwrap_or_default();
+    // A registered check owns its heal, including any per-check refusal.
+    // Completeness of the full list only matters for an absent check.
+    let server = match s.health.get() {
+        Some(server) if server.hub.has(&id) => server.clone(),
+        _ => match known(&s, &method, &uri).await {
+            Ok(server) => server,
+            Err(response) => return *response,
+        },
+    };
     match server.hub.heal(&id).await {
         Ok(check) => Json(check).into_response(),
         Err(e) => refuse(
@@ -914,13 +848,6 @@ async fn repo_health(
         .iter()
         .find(|r| r.id == id)
         .cloned();
-    // whether its checks are the user's turns on GitHub's word
-    if repo
-        .as_ref()
-        .is_some_and(|r| r.remotes.as_ref().is_some_and(|x| !x.is_empty()))
-    {
-        return not_ported(method, uri).await;
-    }
     match server
         .repos
         .handle(method.as_str(), &query, &body, repo)

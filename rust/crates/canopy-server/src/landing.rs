@@ -157,8 +157,8 @@ pub trait LandingDeps: Send + Sync + 'static {
         Box::pin(async { Ok(vec![]) })
     }
     /// whether something still runs in a folder, which refuses its removal
-    fn tree_busy(&self, _dir: &str) -> bool {
-        false
+    fn tree_busy<'a>(&'a self, _dir: &'a str) -> Fut<'a, bool> {
+        Box::pin(async { false })
     }
     /// how many side questions still go in a folder (FR-077)
     fn sides_in(&self, _dir: &str) -> usize {
@@ -640,7 +640,7 @@ impl LandingHub {
     async fn release_held(&self) {
         let held: Vec<Held> = self.st().held.clone();
         for h in held {
-            if self.deps.sides_in(&h.dir) > 0 || self.deps.tree_busy(&h.dir) {
+            if self.deps.sides_in(&h.dir) > 0 || self.deps.tree_busy(&h.dir).await {
                 continue;
             }
             self.st().held.retain(|x| x.dir != h.dir);
@@ -652,8 +652,8 @@ impl LandingHub {
     }
 
     /// `notBusy()`: refuses a worktree something still runs in.
-    fn not_busy(&self, dir: &str) -> Result<(), LandError> {
-        if self.deps.tree_busy(dir) {
+    async fn not_busy(&self, dir: &str) -> Result<(), LandError> {
+        if self.deps.tree_busy(dir).await {
             return Err(LandError::new(
                 "a task still runs in that worktree; stop it first",
             ));
@@ -1239,7 +1239,7 @@ impl LandingHub {
     pub async fn sort_run(&self, rec: &Value, now: f64) -> Result<Value, String> {
         let repo_path = field(rec, "repoPath");
         let rules = read_rules(&repo_path).await;
-        if matches!(rules, Rules::Error { not_json: true, .. }) {
+        if matches!(rules, Rules::Error { unheld: true, .. }) {
             self.mark_unsure(&format!("{repo_path}'s review.json is not JSON"));
         }
         let set = read_scenario_set(&self.places.scenarios_root, &repo_path)
@@ -2153,10 +2153,8 @@ impl LandingHub {
         self.free_tree(&tid, &dir)
             .await
             .map_err(|e| LandError::with(e, 500))?;
-        let guard = || self.not_busy(&dir).map_err(|e| e.message);
-        if let Err(e) =
-            remove_run_tree(&repo_path, &dir, str_at(&target, "branch"), Some(&guard)).await
-        {
+        self.not_busy(&dir).await?;
+        if let Err(e) = remove_run_tree(&repo_path, &dir, str_at(&target, "branch"), None).await {
             return Err(LandError::new(e));
         }
         self.deps.tree_removed(&repo_path);
@@ -2198,7 +2196,7 @@ impl LandingHub {
         if action == "remove" {
             owner()?;
             let _ = self.deps.stop_tree(dir).await;
-            self.not_busy(dir)?;
+            self.not_busy(dir).await?;
             owner()?;
             match str_at(&o, "repoPath") {
                 Some(rp) => {
@@ -2365,7 +2363,7 @@ impl LandingHub {
             let gates = match read_gates(&repo_path) {
                 Ok(g) => g,
                 Err(err) => {
-                    if err.not_json {
+                    if err.unheld {
                         self.mark_unsure(&format!("{repo_path}'s gates file is not JSON"));
                     }
                     self.hold_repo(repo_id, &repo_path, &err.message);
@@ -2375,7 +2373,7 @@ impl LandingHub {
             let settings = match read_scenario_settings(&repo_path).await {
                 Ok(s) => s,
                 Err(f) => {
-                    if f.not_json {
+                    if f.unheld {
                         self.mark_unsure(&format!("{repo_path}'s scenarios file is not JSON"));
                     }
                     self.hold_repo(repo_id, &repo_path, &f.error);
@@ -2732,7 +2730,7 @@ impl LandingHub {
                     &format!("could not stop what runs in the worktree: {err}"),
                 );
             }
-            if self.deps.tree_busy(&dir) {
+            if self.deps.tree_busy(&dir).await {
                 self.tell(
                     &id,
                     &format!("a task still runs in {dir}, so the worktree was kept"),
@@ -3039,8 +3037,7 @@ impl LandingDeps for ServerDeps {
     }
 
     fn group_bulk_eligible(&self, rec: &Value) -> bool {
-        self.state()
-            .is_some_and(|s| s.groups.can_bulk_land(rec))
+        self.state().is_some_and(|s| s.groups.can_bulk_land(rec))
     }
 
     fn broadcast(&self, info: Value) {
@@ -3050,6 +3047,24 @@ impl LandingDeps for ServerDeps {
         if let Some(s) = self.state() {
             crate::branches::landing_heard(&s, &info);
         }
+    }
+
+    fn stop_tree<'a>(&'a self, dir: &'a str) -> Fut<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let Some(s) = self.state() else {
+                return Err("server is stopping".into());
+            };
+            s.tasks.lock().await.end_tree(dir).await
+        })
+    }
+
+    fn tree_busy<'a>(&'a self, dir: &'a str) -> Fut<'a, bool> {
+        Box::pin(async move {
+            let Some(s) = self.state() else {
+                return false;
+            };
+            s.tasks.lock().await.busy(dir)
+        })
     }
 
     fn sides_in(&self, dir: &str) -> usize {

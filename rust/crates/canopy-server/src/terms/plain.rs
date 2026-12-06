@@ -120,6 +120,7 @@ fn open(
         attached: false,
         viewers: vec![],
         started_at: now_ms(),
+        ranger: false,
         restored_at: None,
         handle,
         task: None,
@@ -165,12 +166,14 @@ pub(super) fn open_resume(
 ) -> std::io::Result<mpsc::UnboundedSender<PtyIn>> {
     let (out, _rx) = mpsc::unbounded_channel();
     let ctx = Socket {
+        caller_token: Default::default(),
         repo_id: repo_id.to_string(),
         repo_name: repo_name.to_string(),
         path: path.to_string(),
         id: id.to_string(),
         place: place.to_string(),
         attach: false,
+        ranger: false,
         start: None,
         refused: None,
         prompt: String::new(),
@@ -290,8 +293,14 @@ pub(super) async fn join(
             on
         }
     };
+    let revoked = ctx.caller_token.closed();
+    tokio::pin!(revoked);
     loop {
         tokio::select! {
+            _ = &mut revoked => {
+                close(&mut sink, 1008, "caller revoked").await;
+                break;
+            }
             out = rx.recv() => match out {
                 Some(PtyOut::Data(d)) => {
                     if sink.send(Message::Binary(d.into())).await.is_err() {

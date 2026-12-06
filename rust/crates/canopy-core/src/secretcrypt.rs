@@ -473,6 +473,13 @@ pub fn unwrap_identity(armored: &str, passphrase: &str) -> Result<String, String
     Ok(identity)
 }
 
+/// The public half of an X25519 identity, in the age recipient spelling used
+/// by the secrets file.  Readers need this after a passkeeper opens their
+/// local key, but never need to retain or expose the private identity.
+pub fn identity_recipient(identity: &str) -> Result<String, String> {
+    parse_identity(identity).map(|id| id.to_public().to_string())
+}
+
 /// The PKCS#8 v1 head WebCrypto writes before an ed25519 seed.
 const PKCS8_HEAD: [u8; 16] = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,

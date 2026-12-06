@@ -23,6 +23,8 @@
 //! The capacity settings are normalized by `capacity.rs`, which ports
 //! `normalizeCapacity` with the rest of core/capacity.ts.
 
+pub mod workspaces;
+
 use crate::fserr::{bun_message, bun_rename_message};
 use crate::jsjson::{self, Unheld, stringify_pretty};
 use crate::pathx::{join, js_trim};
@@ -224,28 +226,6 @@ pub fn defaults() -> Value {
     Value::Object(m)
 }
 
-/// `{ ...parsed }`'s own keys: an object's, an array's indexes, a string's
-/// characters one UTF-16 unit each; nothing for the other values.
-fn spread(parsed: &Value) -> Vec<(String, Value)> {
-    match parsed {
-        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        Value::Array(a) => a
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (i.to_string(), v.clone()))
-            .collect(),
-        Value::String(s) => s
-            .encode_utf16()
-            .enumerate()
-            .map(|(i, u)| {
-                let c = String::from_utf16(&[u]).unwrap_or_else(|_| "\u{fffd}".into());
-                (i.to_string(), json!(c))
-            })
-            .collect(),
-        _ => vec![],
-    }
-}
-
 /// A map whose keys a normalizer assigned with `out[key] = value`: a
 /// `__proto__` key set the object's prototype there and is no key of it.
 fn assigned(mut m: Map<String, Value>) -> Value {
@@ -351,7 +331,7 @@ pub fn normalize_config(parsed: &Value) -> Value {
     let Value::Object(mut cfg) = defaults() else {
         unreachable!("defaults() is an object")
     };
-    for (k, v) in spread(parsed) {
+    for (k, v) in crate::js::spread(parsed) {
         cfg.insert(k, v);
     }
     let merged = cfg.clone();
@@ -545,6 +525,117 @@ pub fn with_config_at<T>(
     let out = f(&mut cfg)?;
     save_config_at(dir, &cfg)?;
     Ok(out)
+}
+
+/// Move a launch root to the front of the ten most recent roots.
+pub fn remember_root_at(dir: &str, root: &str) -> Result<(), String> {
+    with_config_at(dir, |cfg| {
+        let roots = cfg["recentRoots"]
+            .as_array_mut()
+            .expect("normalized recentRoots");
+        roots.retain(|entry| entry.as_str() != Some(root));
+        roots.insert(0, Value::String(root.into()));
+        roots.truncate(10);
+        Ok(())
+    })
+}
+
+/// The initial scan supplies the harness paths once. An explicitly empty
+/// list is a saved choice, including when another caller has just set it.
+pub fn seed_harness_at(dir: &str, found: &[String]) -> Result<Vec<String>, String> {
+    with_config_at(dir, |cfg| {
+        if cfg["harness"].is_null() {
+            cfg["harness"] = json!(distinct_paths(found.iter().map(String::as_str)));
+        }
+        Ok(paths_of(cfg, "harness"))
+    })
+}
+
+/// All four launcher lines for a checkout, including blank defaults.
+pub fn launch_for(cfg: &Value, path: &str) -> Value {
+    crate::launch::normalize_launch(&cfg["launchers"][path])
+}
+
+/// Save the settings for one checkout. Four blank lines remove the entry.
+pub fn set_launch_at(dir: &str, path: &str, settings: &Value) -> Result<Value, String> {
+    with_config_at(dir, |cfg| Ok(store_launch(cfg, path, settings)))
+}
+
+/// The local CLI may set any subset of the four lines. Merge against the
+/// same locked config that is written, keeping changes from another command.
+pub fn patch_launch_at(dir: &str, path: &str, lines: Map<String, Value>) -> Result<(), String> {
+    with_config_at(dir, |cfg| {
+        let mut settings = launch_for(cfg, path);
+        settings
+            .as_object_mut()
+            .expect("normalized launcher")
+            .extend(lines);
+        store_launch(cfg, path, &settings);
+        Ok(())
+    })
+}
+
+fn store_launch(cfg: &mut Value, path: &str, settings: &Value) -> Value {
+    let settings = crate::launch::normalize_launch(settings);
+    let launchers = cfg["launchers"]
+        .as_object_mut()
+        .expect("normalized launchers");
+    if crate::launch::is_default_launch(&settings) {
+        launchers.shift_remove(path);
+    } else {
+        launchers.insert(path.into(), settings);
+    }
+    Value::Object(launchers.clone())
+}
+
+/// Replace one named entry from a per-checkout list. The config lock covers
+/// reading the other entries as well as saving the new list.
+fn set_named_at(
+    dir: &str,
+    section: &str,
+    path: &str,
+    name: &str,
+    entry: Option<Value>,
+) -> Result<(), String> {
+    with_config_at(dir, |cfg| {
+        let repos = cfg[section]
+            .as_object_mut()
+            .expect("normalized per-repo config");
+        let mut list = repos
+            .get(path)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        list.retain(|row| row["name"] != name);
+        if let Some(value) = entry {
+            list.push(value);
+        }
+        if list.is_empty() {
+            repos.shift_remove(path);
+        } else {
+            repos.insert(path.into(), Value::Array(list));
+        }
+        Ok(())
+    })
+}
+
+pub fn set_task_at(dir: &str, path: &str, name: &str, patch: Option<Value>) -> Result<(), String> {
+    let value = patch
+        .filter(|p| p.as_object().is_some_and(|p| p.len() > 1))
+        .map(|mut p| {
+            p["name"] = Value::from(name);
+            p
+        });
+    set_named_at(dir, "tasks", path, name, value)
+}
+
+pub fn set_health_check_at(
+    dir: &str,
+    path: &str,
+    name: &str,
+    check: Option<Value>,
+) -> Result<(), String> {
+    set_named_at(dir, "health", path, name, check)
 }
 
 /* ---------- sources ---------- */
@@ -804,14 +895,18 @@ pub fn flag(raw: &Value, key: &str, default: bool) -> bool {
 
 /// A list of paths: strings, none empty, the first of each kept (`paths`).
 pub fn paths_of(raw: &Value, key: &str) -> Vec<String> {
+    distinct_paths(
+        raw.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    )
+}
+
+fn distinct_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for p in raw
-        .get(key)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
+    for p in paths {
         if !p.is_empty() && !out.iter().any(|x| x == p) {
             out.push(p.into());
         }

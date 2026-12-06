@@ -2,8 +2,7 @@
 //! (`src/core/flowmodes.ts`). `FLOW_MODES_FILE`, `applyModes`, which the
 //! workflows list's graph reads, and `parseFlowModes`, which the trigger
 //! engine reads the file at a repo's HEAD with (`readFlowModes` in
-//! workflows.rs). A file that is not JSON is said without JavaScriptCore's
-//! words (`MODES_NOT_JSON`).
+//! workflows.rs). Malformed files carry the JSON.parse diagnostic.
 //!
 //! Modes are the JSON the file holds, `modes[workflow][step]`, the
 //! workflow `"*"` for any workflow; a workflow is the JSON `parseWorkflow`
@@ -73,19 +72,22 @@ pub fn apply_modes(wf: &Value, modes: &Value) -> (Value, Vec<String>) {
     (workflow, warnings)
 }
 
-/// What `parse_flow_modes` says of a file that is not JSON. The TypeScript
-/// adds JavaScriptCore's words after a colon, which are not copied here.
+/// Error prefix, returned alone when the diagnostic cannot fit a Rust string.
 pub const MODES_NOT_JSON: &str = ".canopy/workflows.json is not JSON";
 
 /// `parseFlowModes()`: the file's text as modes, or why it cannot be; a
 /// missing `modes` is empty. Each workflow's steps keep the order the file
 /// gave them.
 pub fn parse_flow_modes(text: &str) -> Result<Value, String> {
-    let value: Value = match crate::jsjson::parse(text) {
-        Ok(Some(v)) => v,
-        // JavaScriptCore's words for what does not parse are its own and
-        // not copied: the caller tells this answer by `MODES_NOT_JSON`
-        _ => return Err(MODES_NOT_JSON.to_string()),
+    let value: Value = match serde_json::from_str::<Value>(text) {
+        Ok(v) => v,
+        Err(_) => {
+            let error = crate::jsjson::syntax_error_text(text).map_or_else(
+                || MODES_NOT_JSON.to_owned(),
+                |why| format!("{MODES_NOT_JSON}: {why}"),
+            );
+            return Err(error);
+        }
     };
     let Some(obj) = value.as_object() else {
         return Err(format!("{FLOW_MODES_FILE} must be an object"));
@@ -239,11 +241,12 @@ mod tests {
         }
     }
 
-    /// The TypeScript checks the words start with the file's name and "is
-    /// not JSON: "; JavaScriptCore's words after it are not copied here.
     #[test]
     fn not_json() {
-        assert_eq!(parse_flow_modes("{"), Err(MODES_NOT_JSON.to_string()));
+        assert_eq!(
+            parse_flow_modes("{"),
+            Err(format!("{MODES_NOT_JSON}: JSON Parse error: Expected '}}'"))
+        );
         assert!(MODES_NOT_JSON.starts_with(&format!("{FLOW_MODES_FILE} is not JSON")));
     }
 }

@@ -8,7 +8,7 @@ use axum::{Extension, Json, Router};
 use canopy_core::scan::{DEFAULT_IGNORE, ScanOptions};
 use canopy_core::scope::ScopeView;
 use canopy_core::store::{CanopyConfig, load_config};
-use canopy_core::types::{LAUNCH_SOURCE, ScanResult, now_ms};
+use canopy_core::types::{LAUNCH_SOURCE, Repo, ScanResult, now_ms};
 use canopy_core::version::{canopy_dir, read_build};
 use futures_util::stream::{self, Stream, StreamExt};
 use serde_json::{Value, json};
@@ -27,9 +27,11 @@ use crate::people::People;
 use crate::presence::{Presence, TELL_AFTER, parse_stream};
 use crate::routes::client_key;
 use crate::routes::first_load;
-use crate::tree::build_tree;
+use crate::tree::{ScanSelection, build_tree};
 use crate::triggers::{TICK_EVERY, Triggers, tick_every};
 
+pub(crate) type OwnRepoFn =
+    Arc<dyn Fn(Repo) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
 type ConfigFn = dyn Fn() -> Result<CanopyConfig, String> + Send + Sync;
 type HarnessesFn = dyn Fn() -> Vec<&'static str> + Send + Sync;
 
@@ -51,13 +53,33 @@ pub struct Setup {
 }
 
 pub struct AppState {
+    pub(crate) voice: crate::voice::Voice,
+    pub(crate) understand: Arc<crate::understand::UnderstandHub>,
+    pub(crate) push: Arc<crate::push::PushHub>,
+    pub(crate) asks: crate::asks::AskHub,
+    pub(crate) tailchan: crate::tailchan::ChanHub,
+    pub(crate) kit: Arc<crate::kit::KitHub>,
+    pub(crate) clips: crate::clips::ClipsHub,
     pub root: String,
     pub config_dir: String,
+    pub(crate) preview: crate::port_routes::PreviewSettings,
     pub card_trees: crate::cardtrees::CardTrees,
+    /// The single allocator shared by kept trees and task sessions.
+    pub ports: Arc<crate::portpool::PortPool>,
+    pub(crate) own_remotes: Arc<crate::activity::OwnRemotes>,
+    pub access: Arc<canopy_core::access::Access>,
+    /// The read-side task hub; its first tmux read is lazy on a task request.
+    pub tasks: Arc<tokio::sync::Mutex<crate::tasks::TaskHub>>,
+    /// The serialized idle sweep planner and its durable pending ask.
+    pub sweep: Arc<crate::sweep::SweepHub>,
     pub hostname: String,
+    pub(crate) backend_name: String,
     pub config: Box<ConfigFn>,
     harnesses: Box<HarnessesFn>,
     pub result: Arc<RwLock<ScanResult>>,
+    pub(crate) scan_turn: tokio::sync::Mutex<()>,
+    pub(crate) pull_counts: std::sync::Mutex<canopy_core::github::PullCounts>,
+    pub mark_revision: std::sync::atomic::AtomicU64,
     pub about: Value,
     /// every frame the `/api/events` streams send, as JSON text
     pub events: broadcast::Sender<String>,
@@ -72,9 +94,27 @@ pub struct AppState {
     pub jev: Option<Arc<crate::jev::Gateway>>,
     /// the pages' event streams and the browsers they say they are
     pub presence: Presence,
+    pub helpers: crate::helpers::Helpers,
+    pub caller_streams: crate::caller_streams::CallerStreams,
     pub history: crate::settings_reads::HistoryCache,
     /// quick notes, whose reminders the trigger tick delivers
     pub notes: Arc<Notes>,
+    /// The workspace Library's lazy Python adapter and HTTP proxy.
+    pub library: std::sync::OnceLock<Arc<crate::library::Library>>,
+    /// The Library's cross-backend metadata sync, kept separate from the
+    /// lazy worker so seed/adopt can run before a page opens the Library.
+    pub library_sync: Arc<crate::libsync::LibrarySync>,
+    pub launcher: canopy_core::launcher::Launcher,
+    /// The local reader's one-time startup key state for `/api/secrets`.
+    pub(crate) secret_writer: Option<crate::secret_writer::Relay>,
+    pub secret_reader: Arc<crate::secret_reader::SecretReader>,
+    pub(crate) ranger: crate::ranger::Ranger,
+    pub(crate) awake: crate::awake::KeepAwake,
+    pub(crate) pulses: crate::pulse::Pulses,
+    pub(crate) registry: crate::registry::Registry,
+    pub(crate) broker: crate::broker::Broker,
+    /// Peer sync's FIFO and the state it lays onto repository cards.
+    pub peer_hub: Arc<crate::peers::PeerHub>,
     /// the screen layout profiles and their changed built-ins
     pub layouts: Arc<crate::layouts::Layouts>,
     /// the trigger engine (`triggers.rs`), which keeps its events while
@@ -128,13 +168,13 @@ pub fn read_config() -> Result<CanopyConfig, String> {
 }
 
 /// The config's scan settings, as the Bun server reads them.
-pub fn scan_options(cfg: &CanopyConfig) -> ScanOptions {
+fn scan_options(cfg: &CanopyConfig, own: Arc<crate::activity::OwnRemotes>) -> ScanOptions {
     let mut ignore: Vec<String> = DEFAULT_IGNORE.iter().map(|s| s.to_string()).collect();
     ignore.extend(cfg.ignore.iter().cloned());
     ScanOptions {
         max_depth: Some(cfg.max_depth),
         ignore: Some(ignore),
-        tip_remotes: None,
+        tip_remotes: Some(Box::new(move |path| Some(own.tips(path)))),
     }
 }
 
@@ -182,6 +222,16 @@ fn default_gateway() -> Option<String> {
 }
 
 impl AppState {
+    pub(crate) fn repo_owner(&self) -> OwnRepoFn {
+        let access = self.access.clone();
+        let root = self.root.clone();
+        Arc::new(move |repo| {
+            let access = access.clone();
+            let root = root.clone();
+            Box::pin(async move { access.owns_repo(&root, &repo).await })
+        })
+    }
+
     /// The first tree built; a launch root that will not scan fails the
     /// start, as the Bun server's does.
     pub async fn start(s: Setup) -> Result<Self, String> {
@@ -208,13 +258,17 @@ impl AppState {
         let cfg = (s.config)()?;
         stages.install_git_hooks(&s.root);
         let backend = backend_caps(&(s.harnesses)());
-        let result = build_tree(
+        canopy_core::store::remember_root_at(&s.config_dir, &s.root)?;
+        let own_remotes = Arc::new(crate::activity::OwnRemotes::default());
+        own_remotes.note_peers(&crate::peers::configured_settings(&cfg.raw)?.peers);
+        let mut result = build_tree(
             &s.root,
             &s.config_dir,
             &cfg.raw,
-            &scan_options(&cfg),
+            &scan_options(&cfg, own_remotes.clone()),
             backend,
             None,
+            ScanSelection::All,
         )
         .await;
         if let Some(e) = result
@@ -224,6 +278,16 @@ impl AppState {
             .and_then(|x| x.error.clone())
         {
             return Err(e);
+        }
+        if canopy_core::store::harness_paths(&cfg.raw).is_none() {
+            let found = result
+                .repos
+                .iter()
+                .filter(|r| r.harness == Some(true))
+                .map(|r| r.path.clone())
+                .collect::<Vec<_>>();
+            let paths = canopy_core::store::seed_harness_at(&s.config_dir, &found)?;
+            canopy_core::repo_marks::Mark::Harness.link(&mut result.repos, &paths);
         }
         if stages.has_runner() {
             let (runtime, root, dir, raw) = (
@@ -265,16 +329,27 @@ impl AppState {
         #[cfg(not(test))]
         let _ = group_deps;
         let branches = crate::branches::Branches::new(me.clone(), &s.config_dir, events.clone());
+        let hostname = hostname();
         let backend = canopy_core::backends::self_name(
             canopy_core::backends::config_self(&cfg.raw).as_deref(),
-            &hostname(),
+            &hostname,
         );
+        let secret_reader = Arc::new(
+            crate::secret_reader::SecretReader::new(&s.config_dir, &backend)
+                .with_board(result.clone()),
+        );
+        let secret_writer = crate::secret_writer::Relay::from_env(&backend);
+        let awake = crate::awake::KeepAwake::new(
+            cfg.raw["awake"].as_str().unwrap_or("off"),
+            events.clone(),
+        );
+        let ranger = crate::ranger::Ranger::new(&backend, &cfg.raw, &s.config_dir);
         let coordinator = crate::coordrunner::CoordServer::from_env(me.clone());
         let runs = Arc::new(crate::runs::Runs::new(
             &s.root,
             &s.config_dir,
             events.clone(),
-            backend,
+            backend.clone(),
             crate::runs::status_hook(me.clone()),
             stages.clone(),
             crate::runs::RunWire {
@@ -314,10 +389,7 @@ impl AppState {
         let inc_keeper = crate::keeper::Keeper::new(crate::keeper::KeeperSetup {
             root: s.root.clone(),
             config_dir: s.config_dir.clone(),
-            backend: canopy_core::backends::self_name(
-                canopy_core::backends::config_self(&cfg.raw).as_deref(),
-                &hostname(),
-            ),
+            backend: backend.clone(),
             events: events.clone(),
             me: me.clone(),
             stages: stages.clone(),
@@ -330,23 +402,114 @@ impl AppState {
             .slots
             .workflow
             .set(Arc::new(move |repo: &str| seen.verb_for(repo)));
+        let sync_root = s.root.clone();
+        let sync_config = s.config_dir.clone();
+        let settings_dir = sync_config.clone();
+        let sync_settings: crate::libsync::SettingsFn = Arc::new(move || {
+            canopy_core::store::load_config_at(&settings_dir)
+                .map(|cfg| crate::libsync::LibrarySyncSettings::from_config(&cfg))
+                .map_err(|error| error.to_string())
+        });
+        let library_sync = crate::libsync::LibrarySync::new(sync_root, sync_config, sync_settings);
+        let launcher_events = events.clone();
+        let launcher = canopy_core::launcher::Launcher::new(move |frame| {
+            let _ = launcher_events.send(canopy_core::jsjson::stringify_compact(&frame));
+        });
+        let task_tmux = if s.gates.tmux {
+            canopy_core::tmux::find_tmux().map(|bin| {
+                canopy_core::tmux::tmux_argv(
+                    &bin,
+                    &canopy_core::pathx::join(&s.config_dir, "tmux.sock"),
+                    &canopy_core::pathx::join(&canopy_dir(), "lib/tmux.conf"),
+                )
+            })
+        } else {
+            None
+        };
+        let config_dir = s.config_dir.clone();
+        let ports = tokio::task::spawn_blocking(move || {
+            let pool = crate::portpool::PortPool::from_env();
+            pool.seed_tree_records(&config_dir);
+            Arc::new(pool)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        let tasks = Arc::new(tokio::sync::Mutex::new(crate::tasks::TaskHub::new(
+            crate::tasks::TaskHubDeps::production(s.config_dir.clone(), task_tmux, ports.clone()),
+        )));
+        let preview = crate::port_routes::PreviewSettings::from_env();
+        preview.set_persist_path(&s.config_dir);
+        let server_start = s
+            .about
+            .get("startedAt")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| now_ms().max(0) as f64);
+        let sweep = crate::sweep::SweepHub::new(crate::sweep::production_deps(
+            &s.config_dir,
+            server_start,
+            me.clone(),
+        ));
+        let understand = Arc::new(crate::understand::UnderstandHub::new(&s.config_dir));
+        let push_subject = canopy_core::types::normalize_push(cfg.raw.get("push"))
+            .get("subject")
+            .and_then(Value::as_str)
+            .unwrap_or(canopy_core::types::PUSH_SUBJECT)
+            .to_string();
+        let push = crate::push::PushHub::new(
+            canopy_core::pathx::join(&s.config_dir, "push"),
+            push_subject,
+            backend.clone(),
+            std::sync::Weak::new(),
+        );
+        let kit = Arc::new(crate::kit::KitHub::new(backend.clone(), s.root.clone()));
+        let clips = crate::clips::ClipsHub::new(s.config_dir.clone(), events.clone());
         Ok(Self {
             root: s.root,
             config_dir: s.config_dir,
             card_trees: Default::default(),
-            hostname: hostname(),
+            preview,
+            ports,
+            own_remotes,
+            access: Default::default(),
+            tasks,
+            sweep,
+            hostname,
+            backend_name: backend,
             config: s.config,
             harnesses: s.harnesses,
             result,
+            scan_turn: Default::default(),
+            pull_counts: Default::default(),
+            mark_revision: 0.into(),
             about: s.about,
             events,
             people: s.people,
             gateway: default_gateway(),
+            voice: crate::voice::Voice::configured(s.gates.voice),
+            understand,
+            push,
+            asks: Default::default(),
+            tailchan: Default::default(),
+            kit,
+            clips,
             gates: s.gates,
             jev,
             presence: Presence::default(),
+            helpers: Default::default(),
+            caller_streams: Default::default(),
             history: Default::default(),
             notes,
+            library: std::sync::OnceLock::new(),
+            library_sync,
+            launcher,
+            secret_reader,
+            secret_writer,
+            ranger,
+            broker: Default::default(),
+            registry: Default::default(),
+            awake,
+            pulses: Default::default(),
+            peer_hub: Arc::new(crate::peers::PeerHub::new()),
             layouts,
             triggers,
             flows_lock: std::sync::Mutex::new(None),
@@ -393,23 +556,21 @@ impl AppState {
                 // the trigger events waiting on both
                 self.branches.work.adopt().await;
                 let dir = self.config_dir.clone();
-                let landing = tokio::task::spawn_blocking(move || {
-                    crate::landing::keeps_records(&dir)
-                })
-                .await
-                .unwrap_or(false);
+                let landing =
+                    tokio::task::spawn_blocking(move || crate::landing::keeps_records(&dir))
+                        .await
+                        .unwrap_or(false);
                 if landing {
                     self.landing.adopt_records().await;
                     // A restored branch flow may settle and open a PR during adoption.
                     self.prs.adopt_records().await;
                 } else {
-                    if crate::routes::has_json(&canopy_core::pathx::join(
-                        &self.config_dir,
-                        "prs",
-                    )) || crate::routes::has_json(&canopy_core::pathx::join(
-                        &self.config_dir,
-                        "landing/runs",
-                    )) {
+                    if crate::routes::has_json(&canopy_core::pathx::join(&self.config_dir, "prs"))
+                        || crate::routes::has_json(&canopy_core::pathx::join(
+                            &self.config_dir,
+                            "landing/runs",
+                        ))
+                    {
                         self.prs.mark_unsure("landing records were not kept");
                     }
                     if crate::routes::has_json(&canopy_core::pathx::join(
@@ -443,6 +604,7 @@ impl AppState {
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
+                self.card_trees.start_follow(&self.me);
                 return true;
             }
             Ok(Ok(FlowsLock::NotOwner { holder })) => {
@@ -477,6 +639,28 @@ impl AppState {
     /// the records keep what was running for the next server; then every
     /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
+        self.sweep.stop();
+        self.card_trees.stop_follow();
+        self.preview.stop().await;
+        // Abort the task listing loop before the longer-lived hubs stop. This
+        // is deliberately synchronous under the guard: shutdown must not
+        // await the supervisor while retaining the same mutex.
+        {
+            let mut task_hub = self.tasks.lock().await;
+            task_hub.shutdown();
+        }
+        self.awake.stop();
+        self.push.stop();
+        self.asks.stop();
+        self.tailchan.stop();
+        self.registry.stop();
+        self.pulses.stop();
+        self.ranger.stop();
+        if let Some(library) = self.library.get() {
+            library.stop().await;
+        }
+        self.library_sync.stop();
+        self.launcher.shutdown().await;
         // before the flows stop, so their ends park no sprout
         self.inc_keeper.stop();
         self.flows.detach().await;
@@ -513,21 +697,72 @@ impl AppState {
 
     /// Scan again and tell every stream.
     pub async fn rescan(&self) -> Result<(), String> {
+        self.scan(ScanSelection::All).await
+    }
+
+    pub(crate) async fn scan(&self, selection: ScanSelection<'_>) -> Result<(), String> {
+        let turn = self.scan_turn.lock().await;
+        self.scan_locked(selection, &turn).await
+    }
+
+    /// Source edits hold the same turn across their config change and resulting scan.
+    pub(crate) async fn scan_locked(
+        &self,
+        selection: ScanSelection<'_>,
+        _turn: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<(), String> {
+        let revision = self
+            .mark_revision
+            .load(std::sync::atomic::Ordering::Relaxed);
         let cfg = (self.config)()?;
         let last = self.result.read().await.clone();
         let result = build_tree(
             &self.root,
             &self.config_dir,
             &cfg.raw,
-            &scan_options(&cfg),
+            &scan_options(&cfg, self.own_remotes.clone()),
             self.backend(),
             Some(&last),
+            selection,
         )
         .await;
         // a seed whose read was refused keeps its last status, and is read later
-        let result = self.stages.keep_held(self, &last, result);
+        let mut result = self.stages.keep_held(self, &last, result);
+        let mut board = self.result.write().await;
+        selection.keep_live_status(&mut result, &board);
+        // A card can be starred, archived or marked while git is scanning.
+        // Reapply changes made since this scan read its config before publishing.
+        if revision
+            != self
+                .mark_revision
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let dir = self.config_dir.clone();
+            let latest =
+                tokio::task::spawn_blocking(move || canopy_core::store::load_config_at(&dir))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+            use canopy_core::repo_marks::Mark;
+            for mark in [Mark::Archived, Mark::Favorite, Mark::Harness] {
+                let key = mark.config_key();
+                if latest[key] != cfg.raw[key] {
+                    mark.link(
+                        &mut result.repos,
+                        &canopy_core::store::paths_of(&latest, key),
+                    );
+                }
+            }
+        }
+        {
+            let counts = self.pull_counts.lock().unwrap();
+            for repo in &mut result.repos {
+                crate::github::apply_pulls(repo, &counts);
+            }
+        }
+        result.repos = self.peer_hub.link(result.repos).await;
         let frame = json!({ "type": "scan", "result": &result }).to_string();
-        *self.result.write().await = result;
+        *board = result;
         // no stream listening is not an error
         let _ = self.events.send(frame);
         Ok(())
@@ -539,7 +774,7 @@ pub async fn rescan_every(state: Arc<AppState>, every: std::time::Duration) {
     tick.tick().await;
     loop {
         tick.tick().await;
-        if let Err(e) = state.rescan().await {
+        if let Err(e) = state.scan(ScanSelection::Local).await {
             eprintln!("canopy-server: rescan failed: {e}");
         }
     }
@@ -616,10 +851,6 @@ async fn about_route(State(s): State<Arc<AppState>>) -> Json<Value> {
         m.insert("coordinator".into(), json!(s.coordinator.about_flag()));
     }
     Json(about)
-}
-
-async fn sources(State(s): State<Arc<AppState>>) -> Json<Value> {
-    Json(serde_json::to_value(&s.result.read().await.sources).unwrap_or(Value::Null))
 }
 
 /// The people list as every page gets it (`publish()`): `{ type, people, teams }`.
@@ -750,6 +981,7 @@ async fn events(
     let stream_caller = caller
         .and_then(|Extension(GateCaller(c, _))| c)
         .map(|c| c.id);
+    let token = s.caller_streams.subscribe(&book, stream_caller.as_deref());
     let baseline = Arc::new(stream_scope(&s, &book, stream_caller.as_deref()).await);
     let heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let closer = Arc::new(closer);
@@ -759,9 +991,12 @@ async fn events(
         let caller_id = stream_caller.clone();
         let baseline = baseline.clone();
         let _closer = closer.clone();
+        let token = token.clone();
         async move {
             loop {
                 tokio::select! {
+                    biased;
+                    _ = token.closed() => return None,
                     received = rx.recv() => {
                         let data = match received {
                             Ok(data) => data,
@@ -806,14 +1041,52 @@ async fn events(
 
 pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Router {
     let _ = state.me.set(Arc::downgrade(&state));
+    let _ = state.library.get_or_init(|| {
+        Arc::new(crate::library::Library::new(
+            state.root.clone(),
+            state.config_dir.clone(),
+            canopy_dir(),
+            keeper.policy.clone(),
+        ))
+    });
+    if let Some(library) = state.library.get() {
+        state.library_sync.set_library(library.clone());
+    }
+    let stream_state = Arc::downgrade(&state);
+    keeper.gate.book.set_on_drop(Arc::new(move |ids| {
+        if let Some(s) = stream_state.upgrade() {
+            s.caller_streams.revoke(ids);
+            s.helpers.revoke(ids, &s.events);
+        }
+    }));
     let page = ServeDir::new(web).fallback(ServeFile::new(format!("{web}/index.html")));
     Router::new()
         .route("/api/tree", get(tree))
         .route("/api/rescan", axum::routing::post(rescan_route))
         .route("/api/about", get(about_route))
-        .route("/api/sources", get(sources))
+        .route("/api/sources", axum::routing::any(crate::sources::handle))
+        .route(
+            "/api/sources/rescan",
+            axum::routing::any(crate::sources::handle),
+        )
         .route("/api/events", get(events))
+        .route("/api/library", axum::routing::any(crate::library::route))
+        .route("/library", axum::routing::any(crate::library::route))
+        .route("/library/", axum::routing::any(crate::library::route))
+        .route(
+            "/library/{*rest}",
+            axum::routing::any(crate::library::route),
+        )
+        .merge(crate::libsync::routes())
+        .merge(crate::going::routes())
+        .merge(crate::voice::routes())
+        .merge(crate::push::routes())
+        .merge(crate::asks::routes())
+        .merge(crate::tailchan::routes())
+        .merge(crate::kit::routes())
+        .merge(crate::clips::routes())
         .merge(first_load())
+        .merge(crate::helpers::routes())
         .merge(crate::settings_reads::routes())
         .merge(crate::work_reads::routes())
         .merge(crate::incubator::routes())
@@ -827,6 +1100,8 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::loadouts::routes())
         .merge(crate::flows::routes())
         .merge(crate::terms::routes(&state, &keeper))
+        .merge(crate::tasks::routes())
+        .merge(crate::sweep::routes())
         .merge(crate::selfcheck::routes())
         .merge(crate::capacity::routes())
         .merge(crate::coordrunner::routes())
@@ -843,10 +1118,14 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use canopy_auth::rights::CallerKind;
     use canopy_auth::{CallerBook, CallerGate, CallersMode, MintOpts, OriginPolicy};
-    use axum::http::StatusCode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    mod helper_http {
+        include!("helpers/http_tests.rs");
+    }
 
     struct Served {
         addr: String,
@@ -978,6 +1257,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn peers_sync_route_accepts_a_background_pass() {
+        let s = serve(CallersMode::Log, &[]).await;
+        let reply = send(&s.addr, "POST", "/api/peers/sync", "{}").await;
+        assert!(reply.starts_with("HTTP/1.1 202"), "{reply}");
+        assert_eq!(body(&reply), json!({}));
+    }
+
+    #[tokio::test]
     async fn a_stream_that_names_its_browser_is_on_the_devices_list_while_open() {
         let s = serve(CallersMode::Log, &[]).await;
         let addr = s.addr.clone();
@@ -1043,6 +1330,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_card_marks_match_the_persisted_lists_and_repo_frames() {
+        let s = serve(CallersMode::Log, &[]).await;
+        let mut events = s.state.events.subscribe();
+        let (star, archive) = tokio::join!(
+            send(
+                &s.addr,
+                "POST",
+                "/api/repos/favorite?id=a%2Frepo",
+                r#"{"favorite":true}"#
+            ),
+            send(
+                &s.addr,
+                "POST",
+                "/api/repos/archive?id=a%2Frepo",
+                r#"{"archived":true}"#
+            ),
+        );
+        assert!(star.starts_with("HTTP/1.1 200") && archive.starts_with("HTTP/1.1 200"));
+        let mut cards = Vec::new();
+        while let Ok(frame) = events.try_recv() {
+            let event: Value = serde_json::from_str(&frame).unwrap();
+            if event["type"] == "repo" {
+                cards.push(event["repo"].clone());
+            }
+        }
+        assert_eq!(cards.len(), 2);
+        let card = cards.last().unwrap();
+        assert_eq!(card["favorite"], true);
+        assert_eq!(card["archived"], "canopy");
+        let cfg = canopy_core::store::load_config_at(&s.state.config_dir).unwrap();
+        assert_eq!(cfg["archived"], json!([card["path"]]));
+        assert_eq!(cfg["favorites"], cfg["archived"]);
+        let tree = body(&get(&s.addr, "/api/tree", 1 << 16).await);
+        assert!(tree["repos"].as_array().unwrap().contains(card));
+    }
+
+    #[tokio::test]
     async fn serves_the_page_the_tree_and_the_stream() {
         let s = serve(CallersMode::Log, &[]).await;
         let addr = s.addr.as_str();
@@ -1099,7 +1423,13 @@ mod tests {
         let s = serve_with(CallersMode::Log, &[], tmux).await;
         let addr = s.addr.as_str();
         let r = get(addr, "/api/agents/pulse", 1 << 14).await;
-        assert!(r.starts_with("HTTP/1.1 501"), "{r}");
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert_eq!(body(&r), json!({"pulses":[]}));
+        let no_broker = get(addr, "/api/registry", 1 << 14).await;
+        assert!(no_broker.starts_with("HTTP/1.1 503"), "{no_broker}");
+        assert_eq!(body(&no_broker), json!({"error":gated::NO_BROKER}));
+        let post = send(addr, "POST", "/api/registry", "{}").await;
+        assert!(post.starts_with("HTTP/1.1 404"), "{post}");
         // a gateway key is an evaluator the flows can ask (jev.rs)
         assert_eq!(
             body(&get(addr, "/api/verdict", 1 << 14).await),
@@ -1185,7 +1515,8 @@ mod tests {
             1 << 14,
         )
         .await;
-        assert!(join.starts_with("HTTP/1.1 501"), "{join}");
+        assert!(join.starts_with("HTTP/1.1 400"), "{join}");
+        assert_eq!(body(&join), json!({ "error": "a join needs a label" }));
     }
 
     #[tokio::test]
@@ -1445,7 +1776,10 @@ mod tests {
             roster(&outside).to_string(),
         )
         .unwrap();
-        s.state.events.send(frame(&inside, "scope changed")).unwrap();
+        s.state
+            .events
+            .send(frame(&inside, "scope changed"))
+            .unwrap();
         let eof = tokio::time::timeout(Duration::from_secs(2), async {
             while events.chunk().await.unwrap().is_some() {}
         })
@@ -1482,9 +1816,8 @@ mod tests {
             "{moved}"
         );
 
-        // A revoked token is looked up again and hears no subsequent data.
+        // Revocation wakes an otherwise idle event stream immediately.
         s.keeper.gate.book.revoke(&minted.caller.id).unwrap();
-        s.state.events.send(frame(&outside, "revoked")).unwrap();
         let eof = tokio::time::timeout(Duration::from_secs(2), async {
             while replacement.chunk().await.unwrap().is_some() {}
         })
@@ -1589,9 +1922,12 @@ mod tests {
                         "expectsChange":false,"chat":false,"harness":"claude","note":"",
                         "status":"done","startedAt":10,"endedAt":20,"steps":[],"prompt":null
                     });
-                    std::fs::write(folder.join("run.json"),run.to_string()).unwrap();
-                    let res = call(reqwest::Method::GET, &format!("/api/runs/{id}")).send().await.unwrap();
-                    assert_eq!(res.status().as_u16(),status);
+                    std::fs::write(folder.join("run.json"), run.to_string()).unwrap();
+                    let res = call(reqwest::Method::GET, &format!("/api/runs/{id}"))
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(res.status().as_u16(), status);
                 }
                 // Body-key rules run before the handler receives the original JSON.
                 let reply = call(reqwest::Method::POST, "/api/runs/stop")
@@ -1759,10 +2095,9 @@ mod tests {
         let mut events = s.state.events.subscribe();
         let mine = r#"{"name":"desk","device":"Studio Display","width":5120,"height":2880,"dpr":2,"layout":{"arrange":"columns","columnWidth":640}}"#;
 
-        let initial: Value = serde_json::from_str(
-            &local_layout_request(&s, "GET", "/api/layouts", "").await.1,
-        )
-        .unwrap();
+        let initial: Value =
+            serde_json::from_str(&local_layout_request(&s, "GET", "/api/layouts", "").await.1)
+                .unwrap();
         assert_eq!(initial["profiles"].as_array().unwrap().len(), 16);
 
         let created = local_layout_request(
@@ -1774,10 +2109,7 @@ mod tests {
         .await;
         assert_eq!(created.0, StatusCode::CREATED, "{created:?}");
         let created_body: Value = serde_json::from_str(&created.1).unwrap();
-        let id = created_body["profile"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let id = created_body["profile"]["id"].as_str().unwrap().to_string();
         assert!(id.starts_with("p-") && id.len() == 14, "{id}");
         assert_eq!(created_body["profile"]["layout"]["columnWidth"], 640);
         let frame = tokio::time::timeout(Duration::from_secs(1), events.recv())
@@ -1786,7 +2118,13 @@ mod tests {
             .unwrap();
         let frame: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(frame["type"], "layouts");
-        assert!(frame["profiles"].as_array().unwrap().iter().any(|p| p["id"] == id));
+        assert!(
+            frame["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == id)
+        );
 
         let file = s.root.path().join("config/screen-layouts.json");
         let expected = format!(
@@ -1812,7 +2150,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(frame["type"], "layouts");
-        assert_eq!(frame["profiles"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["name"], "desk, left");
+        assert_eq!(
+            frame["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()["name"],
+            "desk, left"
+        );
 
         let bad = local_layout_request(
             &s,
@@ -1823,20 +2169,23 @@ mod tests {
         .await;
         assert_eq!(bad.0, StatusCode::BAD_REQUEST, "{bad:?}");
         assert!(bad.1.contains("a profile needs a name"), "{bad:?}");
-        let preset_delete = local_layout_request(&s, "DELETE", "/api/layouts?id=preset-1920x1080", "").await;
-        assert_eq!(preset_delete.0, StatusCode::BAD_REQUEST, "{preset_delete:?}");
-        let own_reset = local_layout_request(
-            &s,
-            "POST",
-            &format!("/api/layouts/reset?id={id}"),
-            "",
-        )
-        .await;
+        let preset_delete =
+            local_layout_request(&s, "DELETE", "/api/layouts?id=preset-1920x1080", "").await;
+        assert_eq!(
+            preset_delete.0,
+            StatusCode::BAD_REQUEST,
+            "{preset_delete:?}"
+        );
+        let own_reset =
+            local_layout_request(&s, "POST", &format!("/api/layouts/reset?id={id}"), "").await;
         assert_eq!(own_reset.0, StatusCode::BAD_REQUEST, "{own_reset:?}");
 
         let gone = local_layout_request(&s, "DELETE", &format!("/api/layouts?id={id}"), "").await;
         assert_eq!(gone.0, StatusCode::OK, "{gone:?}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"profiles\": [],\n  \"presets\": {}\n}\n");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"profiles\": [],\n  \"presets\": {}\n}\n"
+        );
     }
 
     #[tokio::test]
@@ -1872,13 +2221,8 @@ mod tests {
             "{\n  \"profiles\": [],\n  \"presets\": {\n    \"preset-1920x1080\": {\n      \"name\": \"full HD alt\",\n      \"device\": \"monitor\",\n      \"width\": 1920,\n      \"height\": 1080,\n      \"dpr\": 1,\n      \"layout\": {\n        \"arrange\": \"tabs\"\n      }\n    }\n  }\n}\n"
         );
 
-        let reset = local_layout_request(
-            &s,
-            "POST",
-            "/api/layouts/reset?id=preset-1920x1080",
-            "",
-        )
-        .await;
+        let reset =
+            local_layout_request(&s, "POST", "/api/layouts/reset?id=preset-1920x1080", "").await;
         assert_eq!(reset.0, StatusCode::OK, "{reset:?}");
         let reset_body: Value = serde_json::from_str(&reset.1).unwrap();
         assert_eq!(reset_body["profiles"][4]["builtin"], true);
@@ -1889,13 +2233,9 @@ mod tests {
             "{\n  \"profiles\": [],\n  \"presets\": {}\n}\n"
         );
 
-        let copied = local_layout_request(
-            &s,
-            "POST",
-            "/api/layouts",
-            r#"{"from":"preset-1920x1080"}"#,
-        )
-        .await;
+        let copied =
+            local_layout_request(&s, "POST", "/api/layouts", r#"{"from":"preset-1920x1080"}"#)
+                .await;
         assert_eq!(copied.0, StatusCode::CREATED, "{copied:?}");
         let copied_body: Value = serde_json::from_str(&copied.1).unwrap();
         assert_eq!(copied_body["profile"]["name"], "full HD copy");
@@ -1907,12 +2247,18 @@ mod tests {
         assert!(bad_json.1.contains("the body is not JSON"), "{bad_json:?}");
         let not_object = local_layout_request(&s, "POST", "/api/layouts", "[]").await;
         assert_eq!(not_object.0, StatusCode::BAD_REQUEST, "{not_object:?}");
-        assert!(not_object.1.contains("the body is an object"), "{not_object:?}");
+        assert!(
+            not_object.1.contains("the body is an object"),
+            "{not_object:?}"
+        );
         let unsupported = local_layout_request(&s, "PATCH", "/api/layouts", "").await;
         assert_eq!(unsupported.0, StatusCode::NOT_FOUND, "{unsupported:?}");
-        let unsupported_reset =
-            local_layout_request(&s, "GET", "/api/layouts/reset", "").await;
-        assert_eq!(unsupported_reset.0, StatusCode::NOT_FOUND, "{unsupported_reset:?}");
+        let unsupported_reset = local_layout_request(&s, "GET", "/api/layouts/reset", "").await;
+        assert_eq!(
+            unsupported_reset.0,
+            StatusCode::NOT_FOUND,
+            "{unsupported_reset:?}"
+        );
         assert!(events.try_recv().is_err());
 
         let unknown_put = local_layout_request(
@@ -1925,14 +2271,13 @@ mod tests {
         assert_eq!(unknown_put.0, StatusCode::NOT_FOUND, "{unknown_put:?}");
         let unknown_delete =
             local_layout_request(&s, "DELETE", "/api/layouts?id=p-000000000000", "").await;
-        assert_eq!(unknown_delete.0, StatusCode::NOT_FOUND, "{unknown_delete:?}");
-        let unknown_reset = local_layout_request(
-            &s,
-            "POST",
-            "/api/layouts/reset?id=preset-1x1",
-            "",
-        )
-        .await;
+        assert_eq!(
+            unknown_delete.0,
+            StatusCode::NOT_FOUND,
+            "{unknown_delete:?}"
+        );
+        let unknown_reset =
+            local_layout_request(&s, "POST", "/api/layouts/reset?id=preset-1x1", "").await;
         assert_eq!(unknown_reset.0, StatusCode::NOT_FOUND, "{unknown_reset:?}");
         assert!(std::fs::read_to_string(&file).unwrap().contains(&copied_id));
     }
@@ -1957,10 +2302,14 @@ mod tests {
         req.extensions_mut().insert(ConnectInfo(
             "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
         ));
-        let response = router(s.state.clone(), s.keeper.clone(), s.web.path().to_str().unwrap())
-            .oneshot(req)
-            .await
-            .unwrap();
+        let response = router(
+            s.state.clone(),
+            s.keeper.clone(),
+            s.web.path().to_str().unwrap(),
+        )
+        .oneshot(req)
+        .await
+        .unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())

@@ -569,7 +569,7 @@ pub fn routes() -> Router<Arc<crate::app::AppState>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsFault {
     pub error: String,
-    pub not_json: bool,
+    pub unheld: bool,
 }
 
 /// `readScenarioSettings()`: `.canopy/scenarios.json` in the main
@@ -580,11 +580,11 @@ pub async fn read_scenario_settings(main_path: &str) -> Result<ScenarioSettings,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ScenarioSettings::default()),
         Err(e) => Err(SettingsFault {
             error: bun_message(&e, "open", &file),
-            not_json: false,
+            unheld: false,
         }),
         Ok(b) => parse_scenarios_file(&String::from_utf8_lossy(&b)).map_err(|e| SettingsFault {
             error: e.error,
-            not_json: e.not_json,
+            unheld: e.unheld,
         }),
     }
 }

@@ -19,7 +19,6 @@
 //!   rule and tells the pages.
 
 use axum::extract::State;
-use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -35,6 +34,7 @@ use crate::app::AppState;
 use crate::routes::not_ported;
 
 /// the header a browser's answer key rides in (`ANSWER_KEY_HEADER`)
+#[cfg(test)]
 pub const ANSWER_KEY_HEADER: &str = "x-canopy-answer-key";
 
 fn refuse(status: u16, error: impl Into<String>) -> Response {
@@ -88,17 +88,22 @@ pub fn factory(rules: Arc<RememberedRules>) -> RememberFactory {
     })
 }
 
+#[cfg(test)]
+use axum::http::HeaderMap;
+
 /// What `asks.keyHolds` would say of this request.
+#[cfg(test)]
 pub enum KeyHolds {
     /// no broker, no key, or a key `answerKeyOf` refuses: the rule is kept
     /// unkeyed, as the Bun server keeps it
     No,
-    /// a key the broker would have to try, which this port cannot
+    /// a key the broker would have to try
     Unported,
 }
 
 /// `keyHolds`, as far as it goes without tailchan: false wherever the Bun
 /// server answers false without asking the broker.
+#[cfg(test)]
 pub fn key_holds(chan: bool, headers: &HeaderMap) -> KeyHolds {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let raw = header(ANSWER_KEY_HEADER).unwrap_or("");

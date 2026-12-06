@@ -2,9 +2,8 @@
 # Starts a scratch Bun server and a scratch canopy-server side by side, each
 # on a free port with its own copy of one seeded config dir and the same
 # scan root, asks both for every route the page reads on its first load,
-# and diffs the answers. Exits 1 when a route canopy-server answers says
-# something other than what the Bun server says; a route it does not answer
-# yet (501) is listed and passes.
+# and diffs the answers. All first-load reads in this fixture are ported.
+# A difference or a 501 on any of them fails the check.
 #
 # The seed holds something for each ported route to read: backends (one of
 # them not a URL), workspaces, launchers, agent profiles and roles, quick
@@ -66,7 +65,6 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 bun=$(command -v bun)
-server="$here/rust/target/debug/canopy-server"
 rs_cli="$here/rust/target/debug/canopy-rs"
 (cd "$here/rust" && cargo build -q -p canopy-server -p canopy-cli)
 # the clocks this run makes are masked, and nothing older
@@ -89,10 +87,15 @@ fi
 mkdir -p "$S/root" "$S/home/.claude" "$S/seed"
 for r in app web; do
   git init -q -b main "$S/root/$r"
-  git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
+  # git log prints relative age. A historical fixture keeps both servers in the same unit.
+  GIT_AUTHOR_DATE=2024-01-15T12:00:00Z GIT_COMMITTER_DATE=2024-01-15T12:00:00Z \
+    git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 done
+printf '%s\n' '{"name":"canopy"}' > "$S/root/web/package.json"
+printf '<html>viewer</html>' > "$S/root/app/view.html"
 cat >"$S/seed/config.json" <<JSON
 {"self": "scratch", "keepShells": true, "historyBin": "$S/no/claude-history",
+ "recentRoots": ["/previous", "$S/root", "/old", "$S/root"],
  "ranger": {"on": true, "telegram": true, "handle": "ranger-scratch", "profile": "Bad", "fresh": {"daily": null, "maxMb": 40.4}},
  "peers": [{"name": "mini", "alias": "eric@mini", "root": "/srv/dev", "role": "mirror", "repos": ["app", ""]}, {"name": "mini", "alias": "x", "root": "/y"}, {"name": "nb", "alias": "gpd", "root": "/a/../b"}],
  "backends": [{"name": "mini", "tailnet": "http://127.0.0.1:1"}, {"name": "bad name!"}, {"name": "pub", "public": "http://not-https.example"}],
@@ -305,7 +308,7 @@ env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun" CANOPY_GATEWAY_URL="http
   "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun.log" 2>&1 &
 pids+=($!)
 env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs" CANOPY_GATEWAY_URL="http://127.0.0.1:$grp/v4/ai" \
-  "$server" "$S/root" --port "$rp" --web "$here/dist/web" >"$S/rs.log" 2>&1 &
+  "$rs_cli" ui "$S/root" --port "$rp" --no-open >"$S/rs.log" 2>&1 &
 pids+=($!)
 up=0
 for _ in $(seq 1 120); do
@@ -320,6 +323,16 @@ if [ $up = 0 ]; then
   tail -5 "$S/bun.log" "$S/rs.log" >&2
   exit 1
 fi
+# Exercise the native CLI entry point. Both print the same startup banner;
+# the runtime on /api/about proves the Rust CLI stayed native.
+curl -fsS "http://127.0.0.1:$rp/api/about" | python3 -c 'import json,sys; assert json.load(sys.stdin)["bun"].startswith("rust ")'
+for side in bun rs; do
+  port=$bp
+  [ "$side" = rs ] && port=$rp
+  grep -F "canopy → http://127.0.0.1:$port (root: $S/root, " "$S/$side.log" | \
+    sed "s/127.0.0.1:$port/127.0.0.1:<port>/" > "$S/$side.ui-banner"
+done
+cmp "$S/bun.ui-banner" "$S/rs.ui-banner"
 # a page's stream on each, so the devices list and the people have a
 # browser on, and the repos that browser says it has open; what each
 # stream hears is kept for the notes frames
@@ -339,7 +352,7 @@ sleep 5
 
 routes="backends tree auth runs flows fleets agents helpers verdict jobs terms client devices terms/kept
   workspaces launchers tasks tailchan history peers registry asks incubator/stages incubator/advice incubator
-  ranger agents/pulse health capacity kit landing trees prs triggers people work clips notes secrets layouts
+  ranger ranger/wakes agents/pulse health capacity kit landing trees prs triggers people work clips notes secrets secrets/audit layouts
   about worktrees voice sources work?repo=app work?state=dropped work?state=nope work?repo=nope
   clips?ids=c-dddddddd,c-bbbbbbbb,nope history?window=90d&refresh=1"
 same=0
@@ -372,6 +385,11 @@ compare() {
     diff "$S/bun.$1" "$S/rs.$1" | head -20 || true
   fi
 }
+# A first launch remembers the root and seeds the harness from package.json.
+for side in bun rs; do
+  cp "$S/config-$side/config.json" "$S/$side.startup-config"
+done
+compare startup-config
 # notesframes <side>: the notes frames that side's stream heard, masked
 notesframes() {
   grep '^data: {"type":"notes"' "$S/$1.events" >"$S/$1.frames.raw" || true
@@ -502,6 +520,90 @@ expectstep() {
     differ+=("$name-status")
   fi
 }
+# Start the Library worker through the same HTTP routes the page uses.
+expectstep 200 library-ready GET /api/library
+expectstep 200 library-state GET /library/api/dev/state
+expectstep 405 library-method DELETE /library/
+# Both Library workers have migrated their files. Give the seed passes the
+# same file values and mtimes, then compare sync.json with only the join
+# time masked. Each config tree still belongs to its own scratch backend.
+expectstep 200 sync-not-ready GET /api/library/sync
+expectstep 200 sync-status GET /api/library/sync/status
+expectstep 400 sync-invalid POST /api/library/sync '{"action":"accept"}'
+expectstep 409 sync-pull-off POST /api/library/sync '{"action":"pull"}'
+expectstep 404 sync-no-backend POST /api/library/sync '{"action":"adopt","backend":"absent"}'
+libroot=$(python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:24])' "$S/root")
+python3 - "$S" "$libroot" <<'FIXTURE'
+import json, os, pathlib, sys
+for side in ("bun", "rs"):
+    state = pathlib.Path(sys.argv[1], "config-" + side, "library", sys.argv[2])
+    (state / "tags.json").write_text(json.dumps({"app":["alpha","kept"]}) + "\n")
+    for file in state.glob("*.json"):
+        os.utime(file, (1590000000, 1590000000))
+FIXTURE
+expectstep 200 sync-seed POST /api/library/sync '{"action":"seed"}'
+expectstep 200 sync-seeded-doc GET /api/library/sync
+expectstep 409 sync-seed-again POST /api/library/sync '{"action":"seed"}'
+for side in bun rs; do
+  mask "$S/config-$side/library/$libroot/sync.json" > "$S/$side.library-sync-file"
+done
+compare library-sync-file
+hash=$(git -C "$S/root/app" rev-parse HEAD)
+expectstep 200 git-log GET '/api/repos/log?id=app'
+expectstep 200 git-commit GET "/api/repos/commit?id=app&hash=$hash"
+expectstep 400 git-invalid-hash GET '/api/repos/commit?id=app&hash=a!'
+expectstep 404 git-unknown-commit GET '/api/repos/commit?id=app&hash=1234567'
+expectstep 200 git-diff GET '/api/repos/diff?id=app&untracked=1&file=view.html'
+expectstep 404 git-diff-worktree GET '/api/repos/diff?id=app&worktree=/tmp&file=view.html'
+expectstep 400 git-elsewhere GET '/api/repos/elsewhere?id=app'
+expectstep 404 git-elsewhere-branch GET '/api/repos/elsewhere?id=app&branch=absent'
+expectstep 200 file-list GET '/api/repos/ls?id=app'
+expectstep 200 file-dir GET '/api/repos/dir?id=app'
+expectstep 400 file-bad-dir GET '/api/repos/dir?id=app&path=../other'
+expectstep 413 file-cap GET '/api/repos/raw?id=app&path=view.html&max=1'
+expectstep 404 file-missing GET '/api/repos/raw?id=app&path=missing'
+for side in bun rs; do
+  port=$bp
+  [ "$side" = rs ] && port=$rp
+  curl -fsS -D "$S/$side.raw-headers" "http://127.0.0.1:$port/api/repos/raw?id=app&path=view.html" > "$S/$side.raw-file"
+  awk 'BEGIN{IGNORECASE=1} {line=tolower($0); if(line ~ /^(content-type|content-length|content-disposition|content-security-policy|cache-control|x-content-type-options|last-modified):/) print line}' "$S/$side.raw-headers" | LC_ALL=C sort > "$S/$side.file-headers"
+done
+compare raw-file
+compare file-headers
+
+expectstep 200 launcher-save POST '/api/repos/launcher?id=app' '{"build":"  bun run build\r\n","run":3,"asset":"*.zip"}'
+expectstep 200 launcher-second POST '/api/repos/launcher?id=web' '{"launch":"open {file}"}'
+expectstep 200 launcher-clear POST '/api/repos/launcher?id=app' 'null'
+expectstep 404 launcher-missing POST '/api/repos/launcher?id=unknown' '{}'
+expectstep 200 launchers-saved GET /api/launchers
+for side in bun rs; do
+  cp "$S/config-$side/config.json" "$S/$side.launcher-config"
+  grep '^data: {"type":"launchers"' "$S/$side.events" > "$S/$side.launcher-frames"
+  [ "$(wc -l < "$S/$side.launcher-frames")" -eq 3 ]
+done
+compare launcher-config
+compare launcher-frames
+
+for pair in archive:archived favorite:favorite harness:harness; do
+  action=${pair%:*}
+  field=${pair#*:}
+  expectstep 400 "bad-$action" POST "/api/repos/$action?id=app" '{}'
+  for on in true false; do
+    expectstep 200 "$action-$on" POST "/api/repos/$action?id=app" "{\"$field\":$on}"
+  done
+done
+expectstep 200 ws-create POST /api/workspaces '{"name":"pair","repos":["web","app","web"]}'
+expectstep 400 ws-bad-look PATCH /api/workspaces '{"name":"pair","color":"blue"}'
+expectstep 200 ws-primary PATCH /api/workspaces '{"name":"pair","primary":"app","color":"rust"}'
+expectstep 404 ws-no-member POST /api/workspaces '{"name":"pair","repos":["missing"]}'
+expectstep 404 ws-no-workspace PATCH /api/workspaces '{"name":"missing"}'
+expectstep 200 ws-rm-primary DELETE /api/workspaces '{"name":"pair","repo":"app"}'
+expectstep 400 ws-nonmember PATCH /api/workspaces '{"name":"pair","primary":"app"}'
+expectstep 200 ws-clear-color PATCH /api/workspaces '{"name":"pair","color":null}'
+expectstep 200 ws-list GET /api/workspaces
+expectstep 200 ws-delete DELETE /api/workspaces '{"name":"pair"}'
+expectstep 500 ws-null POST /api/workspaces 'null'
+expectstep 500 ws-malformed-members POST /api/workspaces '{"name":"pair","repos":5}'
 expectstep 200 empty-watch GET /api/prs
 expectstep 400 bad-body POST /api/prs/open 'not json'
 expectstep 400 missing-run POST /api/prs/open '{}'
@@ -617,21 +719,77 @@ ccheck unknown note done n-zzzzzzzz
 ccheck norepo note add "x" --repo nosuch
 ccheck sometime note add "x" --at someday
 
+# Sync is disabled in this fixture. A requested pass still returns immediately.
+expectstep 202 peer-background-pass POST /api/peers/sync '{}'
+expectstep 409 peer-sync-disabled POST '/api/repos/peer?id=web' '{"action":"sync"}'
+expectstep 400 peer-array-action POST '/api/repos/peer?id=web' '{"action":["sync"]}'
+expectstep 404 peer-unknown-repo POST '/api/repos/peer?id=missing' '{"action":"sync"}'
+
+# Headless servers refuse desktop builds and launches before parsing the body.
+expectstep 400 launcher-build-headless POST '/api/repos/build?id=web' '{}'
+expectstep 400 launcher-run-headless POST '/api/repos/launch?id=web' '{}'
+expectstep 400 launcher-halt-no-key POST '/api/repos/halt?id=web' '{}'
+expectstep 200 launcher-halt-idle POST '/api/repos/halt?id=web' '{"build":"local"}'
+expectstep 400 launcher-keep-checkout POST '/api/repos/uninstall?id=web' '{"build":"local"}'
+expectstep 400 launcher-uninstall-no-key POST '/api/repos/uninstall?id=web' '{}'
+expectstep 400 launcher-stop-no-id POST /api/jobs/stop '{}'
+expectstep 404 launcher-stop-unknown POST /api/jobs/stop '{"id":"absent"}'
+expectstep 200 launcher-dismiss-unknown DELETE '/api/jobs?id=absent'
+
+# Run launcher reads against a stand-in gh. Git's rewrite keeps fetches on
+# a local bare repo even if a background refresh runs during this fixture.
+expectstep 400 releases-no-remote GET '/api/repos/releases?id=web'
+expectstep 400 pulls-no-remote GET '/api/repos/pulls?id=web'
+
+# These checks compare health for checkouts with no remotes. Run them
+# before the launcher gives web an upstream that a periodic rescan can see.
+before_health_same=$nsame
+before_health_steps=$nsteps
+health_steps
+health_same=$((nsame - before_health_same))
+health_count=$((nsteps - before_health_steps))
+
+git init --bare -q "$S/forge.git"
+git -C "$S/root/web" config "url.file://$S/forge.git.insteadOf" https://github.com/fixture/web.git
+git -C "$S/root/web" remote add origin https://github.com/fixture/web.git
+cat > "$S/bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2" in
+  'api repos/fixture/web/releases?per_page=30') echo '[{"tag_name":"v1","name":"First","published_at":"2024-01-01T00:00:00Z","assets":[{"name":"web.zip","size":123,"browser_download_url":"https://example.invalid/web.zip"}]},{"tag_name":"draft","draft":true}]' ;;
+  'api repos/fixture/web/pulls?state=open&per_page=50') echo '[{"number":7,"title":"Work","head":{"ref":"topic"},"user":{"login":"fixture"},"updated_at":"2024-02-02T10:30:00Z"}]' ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$S/bin/gh"
+for side in bun rs; do
+  dir="$S/config-$side/builds/fixture/web"
+  mkdir -p "$dir/release/v1" "$dir/pr/7"
+  echo '{"builds":{"pr:7":{"at":3,"head":"abc"},"release:v1":{"at":1,"target":{"kind":"app","name":"My App.app"}},"release:missing":{"at":4}},"launches":{"release:v1":{"count":2,"last":5}}}' > "$dir/state.json"
+done
+expectstep 200 launcher-releases GET '/api/repos/releases?id=web'
+expectstep 200 launcher-pulls GET '/api/repos/pulls?id=web'
+expectstep 200 launcher-builds GET '/api/repos/builds?id=web'
+for side in bun rs; do
+  runner=("$bun" "$here/bin/canopy.ts")
+  [ "$side" = rs ] && runner=("$rs_cli")
+  env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-$side" CANOPY_TS_CLI="$S/no-fallback.ts" \
+    "${runner[@]}" launch "$S/root/web" > "$S/$side.launch-list.raw"
+  mask "$S/$side.launch-list.raw" > "$S/$side.launch-list"
+done
+compare launch-list
+
 # what each server asked its stand-in gateway, as logged: nothing here has
 # a gate to ask, and neither log may hold a request the other lacks
 compare gateway
 
-hs0=$nsteps
-hsame0=$nsame
-health_steps
-
 echo "same: $same"
-echo "reminder, trigger file, PR, group and notes steps same: $hsame0 of $hs0"
-echo "health and capacity steps same: $((nsame - hsame0)) of $((nsteps - hs0))"
+echo "reminder, trigger file, PR, group and notes steps same: $((nsame - health_same)) of $((nsteps - health_count))"
+echo "health and capacity steps same: $health_same of $health_count"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2
   exit 1
 fi
+[ ${#unported[@]} -eq 0 ] || exit 1
 [ "${CANOPY_PARITY_KEEP:-}" = 1 ] && echo "bun on :$bp, canopy-server on :$rp"
 exit 0

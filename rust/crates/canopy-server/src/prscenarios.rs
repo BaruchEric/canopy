@@ -130,7 +130,7 @@ impl PrScenarios {
         let settings = match read_scenario_settings(&repo_path).await {
             Ok(settings) => settings,
             Err(fault) => {
-                if fault.not_json
+                if fault.unheld
                     && let Some(cb) = &self.on_unsure
                 {
                     cb(&format!("{repo_path}'s scenarios.json is not JSON"));
@@ -240,7 +240,10 @@ fn without_checking(w: &Value) -> Value {
 
 fn with_checking(w: &Value, head: &str, since: f64) -> Value {
     let mut m = w.as_object().cloned().unwrap_or_default();
-    m.insert("checking".into(), json!({ "head": head, "since": num(since) }));
+    m.insert(
+        "checking".into(),
+        json!({ "head": head, "since": num(since) }),
+    );
     Value::Object(m)
 }
 
@@ -291,10 +294,7 @@ mod tests {
             let cwd = cwd.to_string();
             let line = line.to_string();
             Box::pin(async move {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push((cwd.clone(), line.clone()));
+                self.calls.lock().unwrap().push((cwd.clone(), line.clone()));
                 let wait = self.wait.lock().unwrap().clone();
                 if let Some(n) = wait {
                     n.notified().await;
@@ -412,7 +412,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_repo_with_no_set_may_go_at_once_and_a_running_mark_no_pass_stands_behind_is_dropped() {
+    async fn a_repo_with_no_set_may_go_at_once_and_a_running_mark_no_pass_stands_behind_is_dropped()
+    {
         let t = Rig::new(&[], None);
         let mut w = t.w();
         w["checking"] = json!({ "head": "h1", "since": 1 });
@@ -517,7 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_broken_scenarios_json_holds_with_its_own_words_a_pass_that_throws_holds_with_fixed_ones()
-    {
+     {
         let c = cmd("checkout", "e2e checkout");
         let bad = Rig::new(&[("checkout.md", &c)], Some(r#"{"timeout": 99999}"#));
         assert_eq!(

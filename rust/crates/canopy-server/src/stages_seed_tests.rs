@@ -340,14 +340,13 @@ async fn a_seed_s_mirror_follows_its_run_s_outcome_made_through_the_runner_a_see
     .await;
     assert_eq!(last_subject(&mirror).await, "scout: beta");
     assert!(t.gits().contains(&beta));
-    // The TypeScript answers 400 here: a seed takes no peer action. The
-    // peer routes are not in this port, so the answer says that instead.
+    // A seed served through the stage runner takes no peer action.
     let ask = json!({ "action": "sync", "peer": "mac" });
     let res = post_json(&t.s.addr, "/api/repos/peer?id=_incubator%2Fbeta", &ask).await;
-    assert_eq!(res.status, 501);
+    assert_eq!(res.status, 400);
     assert_eq!(
         res.error(),
-        "POST /api/repos/peer is not in the Rust port yet"
+        "peer sync covers local repos under the launch root"
     );
     t.s.stop().await;
     t.runner.stop().await;

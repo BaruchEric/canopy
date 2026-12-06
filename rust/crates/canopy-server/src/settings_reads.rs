@@ -11,15 +11,9 @@
 //!   `?ids=` as there. A file that will not read for a reason other than
 //!   not being there answers 501, since the Bun server's 500 carries Node's
 //!   own words for it.
-//! - `GET /api/secrets` (server/secrets.ts): the reader's info while it can
-//!   do nothing, with no secrets service's socket and no mini key and remote
-//!   pinned in `secrets-config.json`, so it pulls nothing. A key on disk
-//!   reads as locked; on a Mac the keychain may open it at the start, so
-//!   that case answers 501. The relay to the service, and a reader that
-//!   pulls from Forgejo, answer 501.
-//! - `GET /api/ranger` (server/ranger.ts): its info on a backend without
-//!   tmux, where the hub never starts it and only reads its settings, record
-//!   and wakes. Where tmux runs, the hub watches a live session, so 501.
+//! - `GET /api/secrets` serves signed checkout metadata and public key state
+//!   on a reader. Writer info and audit reads relay to its Unix socket.
+//! - The ranger routes read and change the native supervisor and its persisted wake queue.
 //! - `GET /api/kit` (server/kit.ts): the scan's answer when kit.json is not
 //!   there, which names the file in Bun's words. Any kit.json that is there
 //!   answers 501: a parse error carries JavaScriptCore's words, and a kit
@@ -31,24 +25,24 @@
 //!   keeps warm trees for (which the pool would start cutting). The root
 //!   must be there unless no repo is local, since the Bun server holding the
 //!   flows lock makes it at its start and answers its volume's free bytes.
-//!   A gates file that is not JSON answers 501 (JavaScriptCore's words).
+//!   A malformed gates file reports its JSON.parse error.
 //!
 //! Not here: `/api/capacity`, the readings and their routes, is
 //! `capacity.rs`'s, and `/api/triggers` is the trigger engine's own
 //! (`triggers.rs`).
 
 use axum::extract::State;
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use canopy_core::backends::{config_self, self_name};
+#[cfg(test)]
 use canopy_core::clips::{CLIP_FILES_BUDGET, is_clip_id, parse_clips, prune_clips};
 use canopy_core::gates::read_gates;
 use canopy_core::history::{RING_DAYS, history_bin, history_overview, locate_history};
-use canopy_core::pathx::{join, normalize, resolve};
-use canopy_core::ranger::{
-    TELEGRAM_PLUGIN, normalize_ranger, parse_record, parse_wake, ranger_handle, ranger_term_id,
-};
+#[cfg(test)]
+use canopy_core::pathx::normalize;
+use canopy_core::pathx::{join, resolve};
+use canopy_core::ranger::{TELEGRAM_PLUGIN, ranger_handle, ranger_term_id};
 use canopy_core::types::{Repo, now_ms};
 use canopy_core::warm::{WARM_RECORD, free_bytes, holds_nothing, warm_for};
 use serde_json::{Map, Value, json};
@@ -56,22 +50,19 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::routes::{config, not_ported, read};
+#[cfg(test)]
+use crate::secret_reader::SecretReader;
 
 /// What a read comes to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Body(StatusCode, Value),
-    /// a 200 the Bun server sends with `cache-control: no-store`
-    NoStore(Value),
     NotPorted,
 }
 
 async fn reply(a: Answer, method: Method, uri: Uri) -> Response {
     match a {
         Answer::Body(status, body) => (status, Json(body)).into_response(),
-        Answer::NoStore(body) => {
-            ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
-        }
         Answer::NotPorted => not_ported(method, uri).await,
     }
 }
@@ -239,10 +230,47 @@ async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
     reply(a, method, uri).await
 }
 
+pub(crate) async fn ranger_harness_share(s: &AppState) -> Option<String> {
+    use canopy_core::harnessshare::{
+        HARNESS_SHARE_MAX, WEEKS, cards_of, harness_slot, harness_weeks,
+    };
+    let (repos, scanned) = {
+        let board = s.result.read().await;
+        (board.repos.clone(), board.scanned_at)
+    };
+    let report = s
+        .history
+        .load(RING_DAYS, scanned, false, async {
+            let raw = (s.config)().map(|c| c.raw).unwrap_or_default();
+            history_answer(
+                &raw,
+                &home(),
+                crate::harnesses::which,
+                &repos,
+                now_ms() as f64,
+                RING_DAYS,
+            )
+            .await
+        })
+        .await;
+    let Answer::Body(StatusCode::OK, history) = report else {
+        return None;
+    };
+    let rows: Vec<_> = repos
+        .iter()
+        .filter_map(|repo| serde_json::to_value(repo).ok())
+        .collect();
+    harness_slot(
+        &harness_weeks(Some(&history), &cards_of(&rows), WEEKS),
+        HARNESS_SHARE_MAX,
+    )
+}
+
 /* ---------- clips ---------- */
 
 /// `GET /api/clips[?ids=a,b]`: the clips past neither the age nor the cap,
 /// newest first; with `ids`, only those.
+#[cfg(test)]
 pub fn clips_answer(config_dir: &str, query: &str, now: f64) -> Answer {
     let raw = match read_text(&join(config_dir, "clips.json")) {
         Ok(t) => t,
@@ -275,97 +303,16 @@ pub fn clips_answer(config_dir: &str, query: &str, now: f64) -> Answer {
     Answer::Body(StatusCode::OK, json!({ "clips": clips }))
 }
 
-async fn clips(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let dir = s.config_dir.clone();
-    let query = uri.query().unwrap_or("").to_string();
-    let a = blocking(move || clips_answer(&dir, &query, now_ms() as f64)).await;
-    reply(a, method, uri).await
-}
-
 /* ---------- secrets ---------- */
 
 /// `PIN` in core/secretlocal.ts: a raw ed25519 key in base64, 32 bytes.
-fn is_pin(v: &str) -> bool {
+pub(super) fn is_pin(v: &str) -> bool {
     let b = v.as_bytes();
     b.len() == 44
         && b[43] == b'='
         && b[..43]
             .iter()
             .all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
-}
-
-/// `readLocalConfig()`: whether a mini key and a remote are pinned, the two
-/// a reader pulls with.
-fn pinned(config_dir: &str) -> bool {
-    let Some(v) = read_json(&join(config_dir, "secrets-config.json")) else {
-        return false;
-    };
-    let pin = v.get("pin").and_then(Value::as_str).is_some_and(is_pin);
-    let remote = v
-        .get("remote")
-        .and_then(Value::as_str)
-        .is_some_and(|r| !r.is_empty());
-    pin && remote
-}
-
-/// `GET /api/secrets` from a reader with nothing pinned (`SecretsReader.info`
-/// after `start` found no pin): no file, no sinks, the lock as the key on
-/// disk leaves it.
-pub fn secrets_answer(
-    config_dir: &str,
-    backend: &str,
-    env: &dyn Fn(&str) -> Option<String>,
-    mac: bool,
-) -> Answer {
-    // the relay to the secrets service
-    if env("CANOPY_SECRETS_SOCKET").is_some_and(|s| !s.is_empty()) {
-        return Answer::NotPorted;
-    }
-    // a reader that pulls from Forgejo and verifies what it gets
-    if pinned(config_dir) {
-        return Answer::NotPorted;
-    }
-    let has_key = std::path::Path::new(&join(config_dir, "secrets-key.age")).exists();
-    // a Mac's keychain may hold the passphrase that opens it at the start
-    if has_key && mac {
-        return Answer::NotPorted;
-    }
-    let origin = env("CANOPY_SECRETS_ORIGIN").unwrap_or_else(|| "https://canopy.beric.ca".into());
-    Answer::NoStore(json!({
-        "ok": false,
-        "error": "no mini signing key pinned yet; run canopy secrets pin <key> --remote <url>",
-        "backend": backend,
-        "role": "reader",
-        "head": null,
-        "sinksAt": null,
-        "refused": null,
-        "lock": if has_key { "locked" } else { "none" },
-        "recipient": null,
-        "secrets": [],
-        "sinks": [],
-        "proposals": [],
-        "passkeys": [],
-        "session": false,
-        "firstPasskey": false,
-        "gate": format!("{origin}/?view=secrets"),
-        "unpushed": 0,
-    }))
-}
-
-fn backend_name(s: &AppState, raw: &Value) -> String {
-    self_name(config_self(raw).as_deref(), &s.hostname)
-}
-
-async fn secrets(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let raw = match config(&s).await {
-        Ok(raw) => raw,
-        Err(e) => return e.into_response(),
-    };
-    let backend = backend_name(&s, &raw);
-    let dir = s.config_dir.clone();
-    let a =
-        blocking(move || secrets_answer(&dir, &backend, &env_raw, cfg!(target_os = "macos"))).await;
-    reply(a, method, uri).await
 }
 
 /* ---------- ranger ---------- */
@@ -381,18 +328,51 @@ pub struct RangerHere<'a> {
     pub broker: bool,
 }
 
+#[cfg(test)]
+fn ranger_wakes(config_dir: &str) -> Vec<Value> {
+    read_json(&join(config_dir, "ranger/wakes.json"))
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(canopy_core::ranger::parse_wake)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// `RangerHub.info()` on a backend without tmux, as `start` leaves it:
 /// off, or `no-tmux` when turned on; never running, so no transcript size,
 /// start, retry or viewer.
-pub fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
-    let settings = normalize_ranger(raw.get("ranger"));
+#[cfg(test)]
+fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
+    let settings = canopy_core::ranger::normalize_ranger(raw.get("ranger"));
+    let rec = canopy_core::ranger::parse_record(
+        read_json(&join(here.config_dir, "ranger/state.json")).as_ref(),
+    );
+    let mut view = crate::ranger::supervisor::Supervisor::new(settings.clone()).view;
+    if settings["on"] == true {
+        view.state = "no-tmux";
+    }
+    ranger_info(
+        settings,
+        &rec,
+        view,
+        here,
+        ranger_wakes(here.config_dir),
+        Vec::new(),
+    )
+}
+
+fn ranger_info(
+    settings: Value,
+    rec: &Value,
+    view: crate::ranger::supervisor::View,
+    here: &RangerHere,
+    wakes: Vec<Value>,
+    viewers: Vec<String>,
+) -> Answer {
     let dir = join(here.config_dir, "ranger");
-    let rec = parse_record(read_json(&join(&dir, "state.json")).as_ref());
-    let wakes: Vec<Value> = read_json(&join(&dir, "wakes.json"))
-        .as_ref()
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(parse_wake).collect())
-        .unwrap_or_default();
     let contested = read_json(&join(here.claude_home, "settings.json")).is_some_and(|s| {
         s.get("enabledPlugins").and_then(|p| p.get(TELEGRAM_PLUGIN)) == Some(&Value::Bool(true))
     });
@@ -404,7 +384,10 @@ pub fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
     };
     let mut info = Map::new();
     info.insert("on".into(), json!(on));
-    info.insert("state".into(), json!(if on { "no-tmux" } else { "off" }));
+    info.insert("state".into(), json!(view.state));
+    if let Some(why) = view.why {
+        info.insert("why".into(), json!(why));
+    }
     info.insert("term".into(), json!(ranger_term_id(here.backend)));
     info.insert("handle".into(), json!(ranger_handle(&settings)));
     info.insert("backend".into(), json!(here.backend));
@@ -415,11 +398,19 @@ pub fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
     if let Some(at) = rec.get("sessionAt") {
         info.insert("sessionAt".into(), at.clone());
     }
+    if view.live
+        && let Some(at) = rec.get("startedAt")
+    {
+        info.insert("startedAt".into(), at.clone());
+    }
+    if let Some(at) = view.retry_at {
+        info.insert("retryAt".into(), json!(at));
+    }
     info.insert(
         "fails".into(),
         rec.get("fails").cloned().unwrap_or(json!(0)),
     );
-    info.insert("restarts".into(), json!(0));
+    info.insert("restarts".into(), json!(view.restarts));
     if let Some(at) = rec.get("exitedAt") {
         let code = rec.get("exitCode").cloned().unwrap_or(Value::Null);
         info.insert("lastExit".into(), json!({ "at": at, "code": code }));
@@ -432,50 +423,193 @@ pub fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
     info.insert("telegram".into(), json!(telegram));
     info.insert("settings".into(), settings);
     info.insert("wakes".into(), Value::Array(wakes));
-    info.insert("viewers".into(), json!([]));
+    info.insert("viewers".into(), json!(viewers));
     info.insert("broker".into(), json!(here.broker));
+    if let (Some(size), Some(session)) = (view.bytes, rec["session"].as_str()) {
+        let folder =
+            canopy_core::sessions::project_folder(rec["home"].as_str().unwrap_or(here.root));
+        let path = std::path::Path::new(here.claude_home)
+            .join("projects")
+            .join(folder)
+            .join(format!("{session}.jsonl"));
+        info.insert("transcript".into(), json!(path));
+        info.insert("transcriptBytes".into(), json!(size));
+    }
     Answer::Body(StatusCode::OK, Value::Object(info))
 }
 
 /// `claudeHome()`: `CLAUDE_CONFIG_DIR` when it is not empty, else `~/.claude`.
-fn claude_home() -> String {
+pub(crate) fn claude_home() -> String {
     std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| join(&home(), ".claude"))
 }
 
-async fn ranger(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if s.gates.tmux {
-        return not_ported(method, uri).await;
+const RANGER_UNAVAILABLE: &str =
+    "the ranger's settings and wakes could not be read; see the server log";
+
+async fn current_ranger(s: &AppState, wakes: Vec<Value>) -> Answer {
+    let (settings, rec, mut view) = s
+        .ranger
+        .supervisor
+        .lock()
+        .await
+        .snapshot(&s.ranger.dir)
+        .await;
+    if !s.gates.tmux && view.state == "starting" {
+        view.state = "no-tmux";
     }
-    // the hub reads its settings at its start; a config that will not read
-    // leaves it unloaded, and every route says so
-    let Ok(raw) = config(&s).await else {
-        let error = "the ranger's settings and wakes could not be read; see the server log";
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": error })),
-        )
-            .into_response();
-    };
-    let backend = backend_name(&s, &raw);
+    let backend = s.ranger.backend.clone();
+    let term = &s.ranger.term;
+    let viewers = s
+        .shells
+        .get()
+        .map(|t| t.ranger_viewers(term, s))
+        .unwrap_or_default();
     let (dir, root, broker) = (s.config_dir.clone(), s.root.clone(), s.gates.chan);
-    let a = blocking(move || {
-        let claude = claude_home();
-        ranger_answer(
-            &raw,
+    blocking(move || {
+        ranger_info(
+            settings,
+            &rec,
+            view,
             &RangerHere {
                 config_dir: &dir,
                 root: &root,
                 backend: &backend,
-                claude_home: &claude,
+                claude_home: &claude_home(),
                 broker,
             },
+            wakes,
+            viewers,
         )
     })
-    .await;
-    reply(a, method, uri).await
+    .await
+}
+
+pub(crate) async fn tell_ranger(s: &AppState) {
+    let Ok(wakes) = s.ranger.wakes.list().await else {
+        return;
+    };
+    if let Answer::Body(StatusCode::OK, ranger) = current_ranger(s, wakes).await {
+        let mut told = s.ranger.told.lock().unwrap_or_else(|e| e.into_inner());
+        if told.as_ref() != Some(&ranger) {
+            let _ = s
+                .events
+                .send(json!({"type":"ranger","ranger":&ranger}).to_string());
+            if let Some(health) = s.health.get() {
+                health.hub.report(
+                    "canopy:ranger",
+                    crate::health::ranger_result(
+                        ranger["on"] == true,
+                        ranger["state"].as_str().unwrap_or("off"),
+                        ranger["why"].as_str(),
+                    ),
+                );
+            }
+            *told = Some(ranger);
+        }
+    }
+}
+
+async fn ranger(
+    State(s): State<Arc<AppState>>,
+    method: Method,
+    uri: Uri,
+    caller: Option<axum::Extension<crate::gate::GateCaller>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let error = |status, message: &str| (status, Json(json!({"error":message}))).into_response();
+    let Ok(wakes) = s.ranger.wakes.list().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, RANGER_UNAVAILABLE);
+    };
+    if uri.path() == "/api/ranger/wakes" {
+        match method {
+            Method::GET => return Json(wakes).into_response(),
+            Method::POST => {
+                let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let from = caller
+                    .as_ref()
+                    .and_then(|c| c.0.0.as_ref())
+                    .filter(|c| c.kind == canopy_auth::rights::CallerKind::Run)
+                    .map(|c| c.run.as_deref().unwrap_or(""));
+                match s
+                    .ranger
+                    .wakes
+                    .add(&body, from, &s.ranger.backend, |id| {
+                        s.runs.runner.get(id).is_some()
+                    })
+                    .await
+                {
+                    Ok(w) => {
+                        tell_ranger(&s).await;
+                        if w["run"].is_string() {
+                            let state = s.clone();
+                            tokio::spawn(async move { crate::ranger::deliver(&state, None).await });
+                        }
+                        return (StatusCode::CREATED, Json(w)).into_response();
+                    }
+                    Err(e) => {
+                        return error(
+                            StatusCode::from_u16(e.status)
+                                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                            &e.message,
+                        );
+                    }
+                }
+            }
+            Method::DELETE => {
+                let id = crate::routes::param(&uri, "id").unwrap_or_default();
+                if let Err(e) = s.ranger.wakes.remove(&id).await {
+                    return error(
+                        StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &e.message,
+                    );
+                }
+                tell_ranger(&s).await;
+                let Ok(remaining) = s.ranger.wakes.list().await else {
+                    return error(StatusCode::SERVICE_UNAVAILABLE, RANGER_UNAVAILABLE);
+                };
+                return reply(current_ranger(&s, remaining).await, method, uri).await;
+            }
+            _ => return error(StatusCode::NOT_FOUND, "not found"),
+        }
+    }
+    use crate::ranger::supervisor::Launch;
+    match (method.as_str(), uri.path()) {
+        ("GET", "/api/ranger") => {}
+        ("POST", "/api/ranger") => {
+            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            if let Err((code, message)) = crate::ranger::supervisor::patch(&s, &body).await {
+                return error(
+                    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &message,
+                );
+            }
+            s.ranger.changed.notify_one();
+            tell_ranger(&s).await;
+        }
+        ("POST", "/api/ranger/restart" | "/api/ranger/fresh") => {
+            let kind = if uri.path().ends_with("/fresh") {
+                Launch::Fresh
+            } else {
+                Launch::Restart
+            };
+            let mut runtime = s.ranger.supervisor.lock().await;
+            if runtime.settings["on"] != true {
+                return error(StatusCode::CONFLICT, "the ranger is off; turn it on first");
+            }
+            if let Err(e) = runtime.launch(&s, kind).await {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
+            drop(runtime);
+            s.ranger.changed.notify_one();
+            tell_ranger(&s).await;
+        }
+        _ => return error(StatusCode::NOT_FOUND, "not found"),
+    }
+    let wakes = s.ranger.wakes.list().await.unwrap_or(wakes);
+    reply(current_ranger(&s, wakes).await, method, uri).await
 }
 
 /* ---------- kit ---------- */
@@ -488,6 +622,7 @@ pub(crate) fn kit_path() -> String {
 
 /// `GET /api/kit` once the scan has read kit.json: the error the Bun server
 /// keeps when the file is not there, and 501 for any other.
+#[cfg(test)]
 pub fn kit_answer(path: &str) -> Answer {
     // a path Bun would name otherwise than as given is not answered
     if !path.starts_with('/') || normalize(path) != path {
@@ -511,6 +646,8 @@ pub fn kit_answer(path: &str) -> Answer {
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 async fn kit(method: Method, uri: Uri) -> Response {
     let a = blocking(move || kit_answer(&kit_path())).await;
     reply(a, method, uri).await
@@ -570,7 +707,7 @@ pub fn worktrees_answer(raw: &Value, config_dir: &str, repos: &[Repo]) -> Answer
     for r in local {
         let gates = match read_gates(&r.path) {
             Ok(g) => g,
-            Err(e) if e.not_json => return Answer::NotPorted,
+            Err(e) if e.unheld => return Answer::NotPorted,
             Err(e) => {
                 return Answer::Body(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -613,10 +750,11 @@ async fn worktrees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/history", read(history))
-        .route("/api/clips", read(clips))
-        .route("/api/secrets", read(secrets))
-        .route("/api/ranger", read(ranger))
-        .route("/api/kit", read(kit))
+        .merge(crate::secret_writer::routes())
+        .route("/api/ranger", axum::routing::any(ranger))
+        .route("/api/ranger/restart", axum::routing::any(ranger))
+        .route("/api/ranger/fresh", axum::routing::any(ranger))
+        .route("/api/ranger/wakes", axum::routing::any(ranger))
         .route("/api/worktrees", read(worktrees))
 }
 
@@ -651,7 +789,7 @@ mod tests {
 
     fn body(a: Answer) -> Value {
         match a {
-            Answer::Body(StatusCode::OK, v) | Answer::NoStore(v) => v,
+            Answer::Body(StatusCode::OK, v) => v,
             other => panic!("not a 200: {other:?}"),
         }
     }
@@ -739,77 +877,22 @@ mod tests {
         assert_eq!(clips_answer(&cfg, "", now), Answer::NotPorted);
     }
 
-    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
-        move |k: &str| {
-            pairs
-                .iter()
-                .find(|(n, _)| *n == k)
-                .map(|(_, v)| v.to_string())
-        }
-    }
-
-    #[test]
-    fn with_nothing_pinned_it_says_what_to_run() {
-        let (_d, cfg) = dir();
-        let a = secrets_answer(&cfg, "mini", &env_of(&[]), false);
-        let Answer::NoStore(info) = a else {
-            panic!("{a:?}")
-        };
+    #[tokio::test]
+    async fn unpinned_reader_reports_the_key_and_gate_url() {
+        let (_dir, cfg) = dir();
+        write(&join(&cfg, "secrets-key.age"), "wrapped");
+        let reader = SecretReader::with_keeper(&cfg, None);
+        reader.start().await;
+        let info = reader.info("mini", "");
+        assert_eq!(info["gate"], "/?view=secrets");
+        assert_eq!(info["lock"], "locked");
         assert!(
             info["error"]
                 .as_str()
                 .unwrap()
                 .contains("canopy secrets pin")
         );
-        assert_eq!(
-            serde_json::to_string(&info).unwrap(),
-            r#"{"ok":false,"error":"no mini signing key pinned yet; run canopy secrets pin <key> --remote <url>","backend":"mini","role":"reader","head":null,"sinksAt":null,"refused":null,"lock":"none","recipient":null,"secrets":[],"sinks":[],"proposals":[],"passkeys":[],"session":false,"firstPasskey":false,"gate":"https://canopy.beric.ca/?view=secrets","unpushed":0}"#
-        );
-        // a pin without a remote pulls nothing either
-        let pin = format!("{}=", "A".repeat(43));
-        write(
-            &join(&cfg, "secrets-config.json"),
-            &json!({ "pin": pin, "remote": null }).to_string(),
-        );
-        let origin = env_of(&[("CANOPY_SECRETS_ORIGIN", "")]);
-        assert_eq!(
-            body(secrets_answer(&cfg, "mini", &origin, false))["gate"],
-            "/?view=secrets"
-        );
-    }
-
-    #[test]
-    fn a_key_on_disk_reads_locked_and_what_pulls_or_relays_is_not_answered_here() {
-        let (_d, cfg) = dir();
-        write(&join(&cfg, "secrets-key.age"), "wrapped");
-        assert_eq!(
-            body(secrets_answer(&cfg, "mini", &env_of(&[]), false))["lock"],
-            "locked"
-        );
-        // a Mac's keychain may open it at the start
-        assert_eq!(
-            secrets_answer(&cfg, "mac", &env_of(&[]), true),
-            Answer::NotPorted
-        );
-        let relay = env_of(&[("CANOPY_SECRETS_SOCKET", "/run/secrets.sock")]);
-        assert_eq!(
-            secrets_answer(&cfg, "mini", &relay, false),
-            Answer::NotPorted
-        );
-        let empty = env_of(&[("CANOPY_SECRETS_SOCKET", "")]);
-        assert!(matches!(
-            secrets_answer(&cfg, "mini", &empty, false),
-            Answer::NoStore(_)
-        ));
-        let pin = format!("{}=", "A".repeat(43));
-        write(
-            &join(&cfg, "secrets-config.json"),
-            &json!({ "pin": pin, "remote": "ssh://git@forge/eric/secrets.git" }).to_string(),
-        );
-        assert_eq!(
-            secrets_answer(&cfg, "mini", &env_of(&[]), false),
-            Answer::NotPorted
-        );
+        assert_eq!(info["head"], Value::Null);
     }
 
     fn here<'a>(cfg: &'a str, claude: &'a str) -> RangerHere<'a> {
@@ -970,9 +1053,15 @@ mod tests {
         // a landing run on record
         held(&|| write(&join(&cfg, "landing/runs/r-1.json"), "{}"));
         std::fs::remove_dir_all(join(&cfg, "landing")).unwrap();
-        // a gates file that is not JSON (JavaScriptCore's words), and one
-        // that is wrong, which the Bun server answers 500 with
-        held(&|| write(&join(&app, ".canopy/gates.json"), "{"));
+        write(&join(&app, ".canopy/gates.json"), "{");
+        assert_eq!(
+            worktrees_answer(&json!({}), &cfg, &list),
+            Answer::Body(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": ".canopy/gates.json is not JSON: JSON Parse error: Expected '}'"})
+            )
+        );
+        held(&|| write(&join(&app, ".canopy/gates.json"), "😀"));
         write(&join(&app, ".canopy/gates.json"), "[]");
         assert_eq!(
             worktrees_answer(&json!({}), &cfg, &list),

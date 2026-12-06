@@ -137,6 +137,14 @@ pub fn trailer_line(id: &str) -> String {
     format!("{WORK_TRAILER}: {id}")
 }
 
+/// The last whole work-id trailer in a commit message.
+pub fn trailer_of(message: &str) -> Option<&str> {
+    message.lines().rev().find_map(|line| {
+        let id = line.strip_prefix(WORK_TRAILER)?.strip_prefix(": ")?;
+        is_work_id(id).then_some(id)
+    })
+}
+
 /// `WorkNote`: one dated line on an item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkNote {
@@ -680,6 +688,26 @@ mod tests {
         assert_eq!(work_id_of(Some("run/w-abcdefg2-Fix")), None);
         assert_eq!(work_id_of(Some("main")), None);
         assert_eq!(work_id_of(None), None);
+    }
+
+    #[test]
+    fn last_whole_work_trailer_accepts_lf_and_crlf() {
+        let message =
+            "subject\r\n\r\nCanopy-Work: w-test2345\r\nCanopy-Work: w-other234\r\nOther: value\r\n";
+        assert_eq!(trailer_of(message), Some("w-other234"));
+        assert_eq!(trailer_of(&trailer_line("w-test2345")), Some("w-test2345"));
+        assert_eq!(
+            trailer_of("Canopy-Work: w-test2345\nCanopy-Work: nope"),
+            Some("w-test2345")
+        );
+        for message in [
+            "subject",
+            "see Canopy-Work: w-test2345",
+            "Canopy-Work: w-test2345 ",
+            "Canopy-Work: w-test2345\r",
+        ] {
+            assert_eq!(trailer_of(message), None);
+        }
     }
 
     #[test]

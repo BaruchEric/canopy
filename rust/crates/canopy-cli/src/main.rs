@@ -81,6 +81,9 @@ mod understand;
 mod webpush;
 mod work;
 mod workflow;
+mod workspaces;
+mod ui;
+mod launch;
 mod worktrees;
 
 use canopy_core::git::{StatusOptions, get_status};
@@ -227,6 +230,10 @@ enum Plan {
         token: Option<String>,
         home_base: Option<String>,
     },
+    Open(Vec<String>),
+    Workspace(Vec<String>),
+    Ui(Vec<String>),
+    Launch(launch::LaunchArgs),
     Delegate,
 }
 
@@ -366,6 +373,10 @@ fn plan(args: &[String]) -> Plan {
                 home_base: pointed.and_then(|i| rest.get(i + 1).cloned()),
             };
         }
+        Some("open") => return Plan::Open(rest.to_vec()),
+        Some("ws") => return Plan::Workspace(rest.to_vec()),
+        Some("ui") => return Plan::Ui(rest.to_vec()),
+        Some("launch") => return Plan::Launch(launch::parse(rest.to_vec())),
         Some("helper") => {
             return Plan::Helper {
                 token,
@@ -885,7 +896,7 @@ fn delegate(args: &[String]) -> ExitCode {
 /// sends it to the TypeScript CLI rather than moving it aside.
 fn reads_config(p: &Plan) -> bool {
     match p {
-        Plan::Tree { .. } | Plan::Sources { .. } => true,
+        Plan::Tree { .. } | Plan::Sources { .. } | Plan::Open(_) | Plan::Workspace(_) | Plan::Ui(_) | Plan::Launch(_) => true,
         Plan::Suggest { .. } => true,
         Plan::Commit { ai, .. } => *ai,
         Plan::Spec { rest, .. } => rest.first().is_none_or(|s| s == "status"),
@@ -926,6 +937,19 @@ async fn main() -> ExitCode {
     }
     match planned {
         Plan::Delegate => delegate(&args),
+        // The shared config still belongs to Bun until the coordinated cutover.
+        Plan::Ui(_) if !canopy_server::has_config_dir() => delegate(&args),
+        Plan::Ui(rest) => ui::command(rest, &args).await.unwrap_or_else(|e| finish(Err(e))),
+        Plan::Launch(args) => finish_lines(launch::command(args, render::Paint { color: use_color() }).await),
+        Plan::Open(rest) => finish(workspaces::open(&canopy_core::desk::Here, rest).await),
+        Plan::Workspace(rest) => finish_lines(
+            workspaces::command(
+                &canopy_core::desk::Here,
+                rest,
+                render::Paint { color: use_color() },
+            )
+            .await,
+        ),
         Plan::Version => {
             println!("canopy {}", version_line(&read_build(&canopy_dir())));
             ExitCode::SUCCESS
@@ -1020,13 +1044,27 @@ mod tests {
             "the token goes, as index.ts takes it"
         );
         assert_eq!(plan(&args(&["tree", "a", "b"])), Plan::Delegate);
-        assert_eq!(plan(&args(&["ui"])), Plan::Delegate);
-        assert_eq!(plan(&args(&["ui", "--token", "t"])), Plan::Delegate);
+        assert_eq!(plan(&args(&["ui"])), Plan::Ui(vec![]));
+        assert_eq!(plan(&args(&["ui", "--token", "t"])), Plan::Ui(vec![]));
         assert_eq!(plan(&args(&["version", "--json"])), Plan::Delegate);
         assert_eq!(
             plan(&args(&["tree", "--backend", "http://x"])),
             Plan::Delegate
         );
+    }
+
+    #[test]
+    fn launch_jobs_and_edits_use_the_native_launcher() {
+        assert!(matches!(
+            plan(&args(&["launch", "repo", "--run", "start here"])),
+            Plan::Launch(native) if native.lines["run"] == "start here"
+        ));
+        assert!(matches!(plan(&args(&["launch", "repo", "--run", "start here", "v1"])),Plan::Launch(_)));
+        for job in [&["--pr", "12"][..], &["--here"], &["--rm", "pr:3"]] {
+            let mut command = vec!["launch", "repo", "--run", "start here"];
+            command.extend_from_slice(job);
+            assert!(matches!(plan(&args(&command)), Plan::Launch(_)));
+        }
     }
 
     #[test]
@@ -1038,7 +1076,7 @@ mod tests {
         assert_eq!(plan(&args(&["runs", "start", "-h"])), help(Some("runs")));
         assert_eq!(
             plan(&args(&["ui", "x", "--", "-h"])),
-            Plan::Delegate,
+            Plan::Ui(args(&["x", "--", "-h"])),
             "after -- it belongs to another program"
         );
         assert_eq!(
@@ -1175,7 +1213,7 @@ mod tests {
                 "{verb}"
             );
         }
-        assert_eq!(plan(&args(&["ui"])), Plan::Delegate);
+        assert_eq!(plan(&args(&["ui"])), Plan::Ui(vec![]));
         assert_eq!(
             plan(&args(&["peers", "gate", "--root", "dev", "--token", "t"])),
             Plan::Http {

@@ -15,8 +15,8 @@ use std::sync::LazyLock;
 
 pub use crate::coordinator::NO_LOADOUT;
 pub const DEFAULT_PROVIDER: &str = "default";
+pub use crate::treewords::TREES_SOURCE;
 pub use crate::types::LAUNCH_SOURCE;
-pub const TREES_SOURCE: &str = "trees";
 
 pub const AGENT_LAYERS: [&str; 10] = [
     "explicit",

@@ -2,17 +2,17 @@
 //! src/server/index.ts): the launch root, the config's extra folders and
 //! the kept worktrees' folder, each scanned as a source of its own, sorted
 //! by source and id, with the archived, favorite and harness marks laid on
-//! from the config. A forge source, pull request counts and peer states
-//! are not ported yet.
+//! from the config. Forgejo cards are linked to their scanned clones.
 
 use canopy_core::pathx::{basename, join};
+use canopy_core::repo_marks::Mark;
 use canopy_core::scan::{ScanOptions, launch_source, scan_source};
 use canopy_core::store::{harness_paths, paths_of, stored_sources};
 use canopy_core::types::{Repo, ScanResult, Source, SourcePlace, SourceState, now_ms};
 use serde_json::Value;
 
 /// the kept worktrees' source id (`TREES_SOURCE` in core/treewords.ts)
-pub const TREES_SOURCE: &str = "trees";
+pub use canopy_core::treewords::TREES_SOURCE;
 
 /// The trees folder as a source (`treesSource`).
 pub fn trees_source(config_dir: &str) -> Source {
@@ -108,17 +108,9 @@ pub fn dress_tree_cards(tree_repos: Vec<Repo>, others: &[Repo], root: &str) -> V
         .collect()
 }
 
-/// Lay a mark on the repos whose path a list holds.
-fn mark(repos: &mut [Repo], paths: &[String], set: impl Fn(&mut Repo, bool)) {
-    for r in repos.iter_mut() {
-        let on = paths.contains(&r.path);
-        set(r, on);
-    }
-}
-
 /// The harness mark while the config has no list yet: local repos whose
 /// root package is named canopy, as the first scan's seed would pick them.
-/// The Bun server saves that list to the config; this port does not write.
+/// The startup scan persists the result, including an empty selection.
 fn seeded_harness(repos: &[Repo]) -> Vec<String> {
     repos
         .iter()
@@ -133,15 +125,62 @@ fn seeded_harness(repos: &[Repo]) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ScanSelection<'a> {
+    All,
+    Local,
+    Forges,
+    One(&'a str),
+}
+
+impl ScanSelection<'_> {
+    fn includes(self, src: &Source) -> bool {
+        match self {
+            Self::All => true,
+            Self::Local => matches!(src.place, SourcePlace::Local { .. }),
+            Self::Forges => matches!(src.place, SourcePlace::Forgejo { .. }),
+            Self::One(id) => src.id == id,
+        }
+    }
+
+    /// A card refresh can finish while another source is being scanned.
+    /// Use that reading for every source whose cards came from the previous board.
+    pub(crate) fn keep_live_status(self, next: &mut ScanResult, live: &ScanResult) {
+        use std::collections::{HashMap, HashSet};
+        let kept: HashSet<_> = next
+            .sources
+            .iter()
+            .filter(|s| !self.includes(&s.source) || s.error.is_some())
+            .map(|s| s.source.id.as_str())
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
+        let current: HashMap<_, _> = live
+            .repos
+            .iter()
+            .filter(|r| kept.contains(r.source.as_str()))
+            .map(|r| ((&r.id, &r.path), r))
+            .collect();
+        for repo in &mut next.repos {
+            if let Some(latest) = current.get(&(&repo.id, &repo.path)) {
+                repo.status.clone_from(&latest.status);
+                repo.error.clone_from(&latest.error);
+            }
+        }
+    }
+}
+
 /// Every source scanned and the tree built. A source whose scan fails keeps
 /// the repos and counts of the last good tree and says why.
-pub async fn build_tree(
+pub(crate) async fn build_tree(
     root: &str,
     config_dir: &str,
     raw: &Value,
     opts: &ScanOptions,
     backend: Value,
     last: Option<&ScanResult>,
+    selection: ScanSelection<'_>,
 ) -> ScanResult {
     let mut sources = vec![launch_source(root)];
     sources.extend(stored_sources(raw));
@@ -151,10 +190,33 @@ pub async fn build_tree(
         _ => String::new(),
     };
     sources.push(trees);
+    if let Some(last) = last {
+        // Sources added while running come after the existing source runtimes.
+        sources.sort_by_key(|s| {
+            last.sources
+                .iter()
+                .position(|old| old.source.id == s.id)
+                .unwrap_or(usize::MAX)
+        });
+    }
     let mut states: Vec<SourceState> = vec![];
     let mut found: Vec<(String, Vec<Repo>)> = vec![];
     for src in &sources {
         let before = last.and_then(|l| l.sources.iter().find(|s| s.source.id == src.id));
+        if let (Some(last), Some(before)) = (last, before)
+            && !selection.includes(src)
+        {
+            states.push(before.clone());
+            found.push((
+                src.id.clone(),
+                last.repos
+                    .iter()
+                    .filter(|repo| repo.source == src.id)
+                    .cloned()
+                    .collect(),
+            ));
+            continue;
+        }
         // the Bun server makes the trees folder at its start; this port
         // writes nothing, so a folder not made yet holds no trees
         let unmade = src.id == TREES_SOURCE && !std::path::Path::new(&trees_root).exists();
@@ -217,27 +279,11 @@ pub async fn build_tree(
             .cmp(&at(&b.source))
             .then_with(|| locale_cmp(&a.id, &b.id))
     });
-    let archived = paths_of(raw, "archived");
-    mark(&mut repos, &archived, |r, on| {
-        let github = r
-            .pulls
-            .as_ref()
-            .and_then(|p| p.get("archived"))
-            .and_then(Value::as_bool)
-            == Some(true);
-        r.archived = if on {
-            Some("canopy".into())
-        } else if github {
-            Some("github".into())
-        } else {
-            None
-        };
-    });
-    mark(&mut repos, &paths_of(raw, "favorites"), |r, on| {
-        r.favorite = on.then_some(true);
-    });
+    canopy_core::forge::link_forge_clones(&mut repos);
+    Mark::Archived.link(&mut repos, &paths_of(raw, "archived"));
+    Mark::Favorite.link(&mut repos, &paths_of(raw, "favorites"));
     let harness = harness_paths(raw).unwrap_or_else(|| seeded_harness(&repos));
-    mark(&mut repos, &harness, |r, on| r.harness = on.then_some(true));
+    Mark::Harness.link(&mut repos, &harness);
     ScanResult {
         root: root.into(),
         sources: states,
@@ -288,6 +334,7 @@ mod tests {
             &ScanOptions::default(),
             json!({ "labels": true }),
             None,
+            ScanSelection::All,
         )
         .await;
         assert_eq!(
@@ -306,6 +353,13 @@ mod tests {
         assert_eq!(t.repos[0].archived.as_deref(), Some("canopy"));
         assert_eq!(t.repos[1].favorite, None);
         assert_eq!(t.backend, json!({ "labels": true }));
+        let mut current = t.clone();
+        current.repos[0].error = Some("git refresh during forge scan".into());
+        let mut next = t;
+        ScanSelection::All.keep_live_status(&mut next, &current);
+        assert_ne!(next.repos[0].error, current.repos[0].error);
+        ScanSelection::Forges.keep_live_status(&mut next, &current);
+        assert_eq!(next.repos[0].error, current.repos[0].error);
     }
 
     #[test]

@@ -189,11 +189,17 @@ pub fn normalize_checks(list: &Value) -> (Vec<Value>, Vec<String>) {
 }
 
 /// `parseHealthFile()`: `{ "checks": [...] }`. A file that is not JSON
-/// says so with serde's words, where the TypeScript gives the engine's.
+/// carries the JSON.parse diagnostic shown by the settings editor.
 pub fn parse_health_file(text: &str) -> (Vec<Value>, Vec<String>) {
     let parsed: Value = match serde_json::from_str(text) {
         Ok(v) => v,
-        Err(e) => return (Vec::new(), vec![format!("{HEALTH_FILE} is not JSON: {e}")]),
+        Err(e) => {
+            let words = crate::jsjson::syntax_error_text(text).unwrap_or_else(|| e.to_string());
+            return (
+                Vec::new(),
+                vec![format!("{HEALTH_FILE} is not JSON: {words}")],
+            );
+        }
     };
     let Some(o) = parsed.as_object() else {
         return (

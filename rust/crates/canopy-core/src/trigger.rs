@@ -23,8 +23,7 @@
 //! harness's stdin) and as U+FFFD in text, and a reader shows it as U+FFFD.
 //! So the cut keeps the TypeScript's length and what a reader sees, though
 //! not the escape's bytes.
-//! `triggers.json` that is not JSON is named by `TRIGGERS_NOT_JSON`
-//! without JavaScriptCore's words, which the server does not copy.
+//! Malformed triggers.json carries the JSON.parse diagnostic in the problems list.
 
 use crate::actions::check_when;
 use crate::cron::{CRON_MAX, next_fire_in, parse_cron};
@@ -274,9 +273,15 @@ pub fn parse_rules(text: Option<&str>) -> (Vec<TriggerRule>, Vec<String>) {
     let Some(text) = text.filter(|t| !js_trim(t).is_empty()) else {
         return (vec![], vec![]);
     };
-    let raw = match crate::jsjson::parse(text) {
-        Ok(Some(v)) => v,
-        _ => return (vec![], vec![TRIGGERS_NOT_JSON.into()]),
+    let raw = match serde_json::from_str::<Value>(text) {
+        Ok(v) => v,
+        Err(_) => {
+            let error = crate::jsjson::syntax_error_text(text).map_or_else(
+                || TRIGGERS_NOT_JSON.to_owned(),
+                |why| format!("{TRIGGERS_NOT_JSON}: {why}"),
+            );
+            return (vec![], vec![error]);
+        }
     };
     let Some(list) = raw
         .as_object()

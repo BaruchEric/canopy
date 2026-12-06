@@ -131,10 +131,15 @@ scratch = pathlib.Path(sys.argv[1])
 token = secrets.token_urlsafe(32)
 now = int(time.time() * 1000)
 team, user = "t-aaaaaaaa", "p-cccccccc"
+detachable = secrets.token_urlsafe(32)
+(scratch / "detach-token").write_text(detachable)
 (scratch / "member-token").write_text(token)
 (scratch / "seed" / "callers.json").write_text(json.dumps([{
     "hash": hashlib.sha256(token.encode()).hexdigest(), "id": "member-page",
     "label": "scope check", "kind": "page", "created": now, "used": now, "user": user
+}, {
+    "hash": hashlib.sha256(detachable.encode()).hexdigest(), "id": "detach-page",
+    "label": "revocable second view", "kind": "page", "created": now, "used": now
 }]))
 (scratch / "seed" / "people.json").write_text(json.dumps({
     "teams": [{"id": team, "name": "App", "folders": [str(scratch / "root" / "app")], "created": now}],
@@ -278,6 +283,24 @@ async function file(step: string, path: string) {
   await save(step, 0, (await f.exists()) ? await f.text() : "<no file>");
 }
 
+// Revoke a second viewer of a live shell. Its connection closes and the
+// first viewer stays on the same shell. Each backend has its own callers book.
+async function revokeViewer(term: string, prefix: string) {
+  const token = await Bun.file(join(config, "..", "detach-token")).text();
+  const init = post({ for: "term" });
+  const headers = new Headers(init.headers);
+  headers.set("x-canopy-token", token);
+  const res = await fetch(base + "/api/auth/ticket", { ...init, headers });
+  assert.equal(res.status, 200);
+  const viewer = open({ id: "app", term, attach: "1", cols: "100", rows: "30", ticket: (await res.json()).ticket });
+  await until(() => viewer.text().includes("CANOPY-PARITY>"), "the second viewer's prompt");
+  const signedOut = await fetch(base + "/api/auth/signout", { ...post({}), headers });
+  assert.equal(signedOut.status, 200);
+  await until(() => viewer.closed() !== null, "revoked viewer to disconnect");
+  assert.equal(viewer.closed()?.code, 1008);
+  await save(prefix + "-revoked", viewer.closed()!.code, viewer.closed()!.reason);
+}
+
 // A shell on a plain pty, on the pair of servers that run with tmux off.
 if (mode === "pty") {
   const P = "5555555555555555555555555555555e";
@@ -285,6 +308,7 @@ if (mode === "pty") {
   await until(() => sh.text().includes("CANOPY-PARITY>"), "the plain shell's prompt");
   sh.ws.send(enc("printf 'plain-%s\\n' ok\n"));
   await until(() => sh.text().includes("plain-ok"), "the plain shell's line");
+  await revokeViewer(P, "pty");
   await Bun.sleep(300);
   await call("pty-terms", "/api/terms", undefined, 200);
   await call("pty-kept", "/api/terms/kept", undefined, 200);
@@ -336,12 +360,17 @@ await until(() => shell.text().includes("CANOPY-PARITY>"), "the prompt");
 shell.ws.send(new TextEncoder().encode("printf 'parity-%s\\n' ok\n"));
 await until(() => shell.text().includes("parity-ok"), "the shell's line");
 await Bun.sleep(500);
+await revokeViewer(ID, "tmux");
 await call("terms", "/api/terms");
 await call("kept", "/api/terms/kept");
 await call("text", `/api/terms/text?term=${ID}`);
 await call("screen", `/api/terms/screen?term=${ID}`);
 await call("watched", `/api/terms/watched?term=${ID}`);
 await call("agent", `/api/terms/agent?term=${ID}`);
+const shellFile = "/api/repos/openshellfile?id=app";
+await call("shell-file-relative", shellFile, post({ term: ID, file: ".claude/commands/check-branch.md", line: 5, column: 3, helper: "absent" }), 200);
+await call("shell-file-wrong-repo", "/api/repos/openshellfile?id=web", post({ term: ID, file: "some.txt" }), 404);
+await call("shell-file-ended", shellFile, post({ term: GONE, file: "some.txt" }), 404);
 const mentions = await fetch(base + "/api/repos/mentions?id=app");
 checkJson(mentions, 200);
 const words = await mentions.json();
@@ -561,7 +590,7 @@ for side in bun rs; do
   fi
 done
 
-steps="member-mentions member-resumable-outside member-duplicate-id member-clip member-paste mentions resumable resumable-empty shell-paste design-clip paste-missing paste-type clip-type clip-empty clip-large clip-cleanup-directory terms kept text screen watched agent transcript-fallback agent-codex transcript-pane transcript-no-agent transcript-task transcript-remote label place terms-after terms-left terms-rejoined delete exit
+steps="tmux-revoked pty-revoked shell-file-relative shell-file-wrong-repo shell-file-ended member-mentions member-resumable-outside member-duplicate-id member-clip member-paste mentions resumable resumable-empty shell-paste design-clip paste-missing paste-type clip-type clip-empty clip-large clip-cleanup-directory terms kept text screen watched agent transcript-fallback agent-codex transcript-pane transcript-no-agent transcript-task transcript-remote label place terms-after terms-left terms-rejoined delete exit
   terms-ended kept-ended delete-again text-gone keys-gone label-bad bad-name bad-repo rejoin-gone start-kept
   say-blank say-no-text say-array say-gone say-task-gone say say-text say-choice say-escape say-delete
   keep-bad keep-on keep-config keep-record keep-history keep-files keep-kept restore-held keep-off keep-config-off kept-lost restore-running

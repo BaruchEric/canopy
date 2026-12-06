@@ -1397,7 +1397,12 @@ describe("a goal from the top", () => {
     s = await up("goal", fakeRunner(state), COORD_ENV, 0, ["claude"], root, { autostart: false, stage: null, transcribe: null, notes: null, ship: null, takesProjects: () => projectsSay });
   });
   afterEach(async () => {
-    for (const id of live.splice(0).reverse()) await postAs(s, "/api/runs/stop", { id }, s.page);
+    const ids = live.splice(0).reverse();
+    const goals = (await runs()).filter((run) => run.repoId === "~goal" && ids.includes(run.id));
+    for (const id of ids) await postAs(s, "/api/runs/stop", { id }, s.page);
+    for (const goal of goals) {
+      await until(async () => !(await exists(join(s.seeds, goal.id))), "the stopped goal folder to go");
+    }
   });
   afterAll(() => s.stop());
 

@@ -7,6 +7,19 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+/// A date string as JavaScript's Date.parse reads the ISO forms used by the
+/// history archive. Date-only values are UTC dates; date-times without a zone
+/// use the backend's local zone.
+pub fn parse_date_ms(text: &str) -> Option<f64> {
+    crate::cron::parse_date_time(text, &TimeZone::system()).or_else(|| {
+        let date = text.parse::<jiff::civil::Date>().ok()?;
+        date.at(0, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .ok()
+            .map(|z| z.timestamp().as_millisecond() as f64)
+    })
+}
+
 /// `new Date(ms).toLocaleString()` in the system's zone.
 pub fn locale_string(ms: f64) -> String {
     locale_string_in(ms, &TimeZone::system())

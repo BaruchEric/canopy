@@ -5,11 +5,9 @@
 //! switch says, and the restore that starts a kept shell again under its
 //! own name with what it had ahead of it.
 //!
-//! The conversation a record names (`session`) comes off the registry's
-//! cards, and the registry is not in this port. So while a broker is set a
-//! shell is not kept here: the pass reports itself down and the sweep's end
-//! leaves the shell running, where the Bun server would write a record
-//! this port cannot. The refresh behind a pass runs either way.
+//! When a broker is set, a record's optional `session` comes from the live
+//! registry card for its terminal and harness. A missing or stale card does
+//! not prevent the shell from being kept; it only leaves that field absent.
 
 use super::{
     Json, Live, SEED_AGENT_REFUSAL, TYPE_BEAT, TermInfo, Terms, body_null, lock, pane_agent, q,
@@ -23,9 +21,9 @@ use canopy_core::health::ProbeResult;
 use canopy_core::host::parse_locator;
 use canopy_core::jsdate::locale_string;
 use canopy_core::keep::{
-    KEEP_BYTES, KEEP_DAYS, KEEP_LINES, KeptShell, clip, continue_line, count_lines, expired_shells,
-    forget_kept, list_kept, lost_shells, read_kept_history, replay_command, replay_file,
-    restored_banner, resume_line, write_kept,
+    KEEP_BYTES, KEEP_DAYS, KEEP_LINES, KeptShell, card_session, clip, continue_line, count_lines,
+    expired_shells, forget_kept, list_kept, lost_shells, read_kept_history, replay_command,
+    replay_file, restored_banner, resume_line, write_kept,
 };
 use canopy_core::route::{LaunchPick, Routing, resolve_agent};
 use canopy_core::scan::is_seed_path;
@@ -48,10 +46,62 @@ pub(crate) enum SweepEnd {
     Unkept,
 }
 
-/// why this port keeps no shell while a broker is set
-const NO_CARDS: &str = "keeping a shell while a broker is set is not in the Rust port yet: the conversation a record names comes off the registry";
-
 impl Terms {
+    /// Fresh shell facts used by the sweep planner.  The live map is private
+    /// to the terminal service because a shell can be ended while a tmux read
+    /// is in flight; snapshot it before awaiting pane/activity commands.
+    pub(crate) async fn sweep_shells(&self, s: &AppState) -> Option<Vec<Value>> {
+        let base = self.tmux.clone()?;
+        let activity = canopy_core::tmux::list_activity(&base).await.ok()?;
+        let entries: Vec<(TermInfo, Option<i64>)> = lock(&self.live)
+            .values()
+            .filter(|live| !live.info.ranger && !live.ending())
+            .map(|live| (live.info.clone(), live.last_input))
+            .collect();
+        let cards = s.registry.list();
+        let mut out = Vec::with_capacity(entries.len());
+        for (info, last_input) in entries {
+            let mut item = match serde_json::to_value(&info) {
+                Ok(value) => value,
+                Err(_) => json!({
+                    "id": info.id.clone(),
+                    "repoId": info.repo_id.clone(),
+                    "path": info.path.clone(),
+                    "place": info.place.clone(),
+                    "startedAt": info.started_at
+                }),
+            };
+            let last_output = activity.get(&info.id).copied().unwrap_or(info.started_at);
+            item["lastOutput"] = json!(last_output);
+            if let Some(last_input) = last_input {
+                item["lastInput"] = json!(last_input);
+            }
+            if let Some(pane) = self.pane_info(&base, &info.id).await
+                && !pane.command.is_empty()
+            {
+                item["command"] = json!(pane.command);
+            }
+            if let Some(card) = cards.iter().find(|card| {
+                card.where_
+                    .canopy
+                    .as_ref()
+                    .and_then(|where_| where_.term.as_deref())
+                    == Some(info.id.as_str())
+                    || card.where_.term.as_deref() == Some(info.id.as_str())
+            }) {
+                let mut agent = json!({"state": card.state.as_str()});
+                if let Some(session) = &card.session {
+                    agent["session"] = json!(session);
+                }
+                item["agent"] = agent;
+            } else {
+                item["agent"] = Value::Null;
+            }
+            out.push(item);
+        }
+        Some(out)
+    }
+
     /// Waits out a pass that is running (`await state.keeping`).
     pub(super) async fn kept_settled(&self) {
         drop(self.keeping.lock().await);
@@ -70,12 +120,13 @@ impl Terms {
         held: &Arc<AtomicBool>,
         swept: bool,
     ) -> bool {
-        // the registry's card names the conversation, and there is none here
-        if s.gates.chan {
-            return false;
-        }
         let own = |l: &&Live| Arc::ptr_eq(&l.ending, held);
-        let Some(info) = lock(&self.live).get(id).filter(own).map(|l| l.info.clone()) else {
+        let Some(info) = lock(&self.live)
+            .get(id)
+            .filter(|l| !l.info.ranger)
+            .filter(own)
+            .map(|l| l.info.clone())
+        else {
             return false;
         };
         let argv = snapshot_args(base, id, HISTORY_LINES);
@@ -96,6 +147,13 @@ impl Terms {
         }
         let history = clip(&text.stdout, KEEP_LINES, KEEP_BYTES);
         let agent = pane_agent(&pane).await;
+        let cards: Vec<Value> = s
+            .registry
+            .list()
+            .into_iter()
+            .filter_map(|card| serde_json::to_value(card).ok())
+            .collect();
+        let session = card_session(&cards, id, agent);
         let mut rec = json!({
             "id": info.id,
             "repoId": info.repo_id,
@@ -109,6 +167,9 @@ impl Terms {
         if let Some(label) = &info.label {
             rec["label"] = json!(label);
         }
+        if let Some(session) = session {
+            rec["session"] = json!(session);
+        }
         if swept {
             rec["swept"] = json!(true);
         }
@@ -120,7 +181,7 @@ impl Terms {
     async fn snapshot_shells(&self, s: &AppState, base: &[String]) {
         let mut shells: Vec<(u64, String, Arc<AtomicBool>)> = lock(&self.live)
             .values()
-            .filter(|l| l.info.task.is_none())
+            .filter(|l| !l.info.ranger && l.info.task.is_none())
             .map(|l| (l.order, l.info.id.clone(), l.ending.clone()))
             .collect();
         shells.sort_by_key(|(order, _, _)| *order);
@@ -185,17 +246,11 @@ impl Terms {
             },
             Ok(cfg) => {
                 let on = flag(&cfg.raw, "keepShells", false);
-                let unkept = on && s.gates.chan && self.tmux.is_some();
-                if let (true, false, Some(base)) = (on, unkept, &self.tmux) {
+                if on && let Some(base) = &self.tmux {
                     self.snapshot_shells(s, base).await;
                 }
                 self.refresh_kept(s).await;
-                if unkept {
-                    ProbeResult::Down {
-                        why: NO_CARDS.into(),
-                        detail: None,
-                    }
-                } else if on {
+                if on {
                     ProbeResult::Ok { detail: None }
                 } else {
                     ProbeResult::off()
@@ -221,7 +276,7 @@ impl Terms {
         let (held, done) = {
             let mut live = lock(&self.live);
             // ending already, under some other end that forgets the record
-            let Some(l) = live.get_mut(id).filter(|l| !l.ending()) else {
+            let Some(l) = live.get_mut(id).filter(|l| !l.info.ranger && !l.ending()) else {
                 return SweepEnd::Unkept;
             };
             if l.last_input.unwrap_or(0) > typed_after {
@@ -402,6 +457,7 @@ impl Terms {
             attached: false,
             viewers: vec![],
             started_at: at,
+            ranger: false,
             restored_at: Some(at),
             handle,
             task: None,

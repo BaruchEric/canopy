@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HISTORY_MAX } from "../core/health";
 import type { HealthCheck, HealthEvent } from "../core/types";
-import { HealthHub, type CheckDef } from "./health";
+import { HealthHub, type CheckDef, type HealthRecordStore } from "./health";
 import { HealthRecords, parseRecords, SETTLE } from "./healthstore";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -41,7 +41,7 @@ const check = (id: string, history: HealthEvent[], over: Partial<HealthCheck> = 
   ...over,
 });
 
-function hub(records: HealthRecords) {
+function hub(records: HealthRecordStore) {
   const h = new HealthHub({ broadcast: () => {}, debounce: 5, records });
   hubs.push(h);
   return h;
@@ -126,11 +126,19 @@ describe("the hub over a restart", () => {
 
   test("changes before a stop are there after a start", async () => {
     const file = scratch();
-    const first = hub(new HealthRecords(file));
+    const records = new HealthRecords(file);
+    const written = Promise.withResolvers<void>();
+    const first = hub({
+      restore: (id) => records.restore(id),
+      save: async (checks) => {
+        await records.save(checks);
+        written.resolve();
+      },
+    });
     first.add(def("canopy:a"));
     first.report("canopy:a", { state: "ok" });
     first.report("canopy:a", { state: "down", why: "refused" });
-    await sleep(30);
+    await written.promise;
     first.stop();
 
     const second = hub(new HealthRecords(file));

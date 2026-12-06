@@ -371,6 +371,8 @@ impl TriggerOutside for Outside {
             .push(format!("{secret}:{code}:{redirect}"));
         fut(Ok(LinearInstall {
             organization_id: "org-1".into(),
+            organization_url_key: None,
+            app_id: "viewer".into(),
             organization_name: "Acme".into(),
             app_name: "canopy".into(),
         }))

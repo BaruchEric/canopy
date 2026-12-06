@@ -1,13 +1,7 @@
-//! The read routes the page calls on its first load (src/server/index.ts),
-//! in three kinds. The config's own lists (backends, workspaces, launchers,
-//! agent routing, kept shells, people) are read the way the Bun server
-//! reads them; quick notes have a module of their own (`notes.rs`). The devices list and where each browser is come
-//! from the pages' event streams, as they do there. The other live lists
-//! (jobs, helpers, agent pulses) are state the Bun server holds for the
-//! work it runs; this port runs none of those yet, so they answer what a
-//! Bun server that runs nothing answers, and any other method on these
-//! paths is 501. The runs are `runs.rs`'s, the flows and fleets
-//! `flows.rs`'s, the shells and the kept shells `terms.rs`'s.
+//! First-load reads from `src/server/index.ts`. Configuration supplies the
+//! backend and workspace lists, while connected browser streams supply the
+//! devices. Feature modules own their live state, including launcher jobs,
+//! helpers, runs, flows, shells and agent pulses.
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -28,7 +22,6 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::gate::GateCaller;
 
-/// An API path this port does not answer yet: say so plainly.
 /// `Response.json(body, { status })`: a JSON answer with the content type
 /// Bun gives it, `application/json;charset=utf-8`.
 pub fn bun_json(status: StatusCode, body: Value) -> Response {
@@ -38,11 +31,37 @@ pub fn bun_json(status: StatusCode, body: Value) -> Response {
             axum::http::header::CONTENT_TYPE,
             "application/json;charset=utf-8",
         )],
-        body.to_string(),
+        canopy_core::jsjson::stringify_compact(&body),
     )
         .into_response()
 }
 
+/// Bun's `Request.json()` uses a distinct error for an empty body. Ordinary
+/// syntax errors can contain an isolated UTF-16 unit, so encode them directly.
+pub(crate) fn request_json_error(text: &str, empty: bool) -> Option<Response> {
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    if empty {
+        return Some(bun_json(
+            status,
+            json!({"error":"Unexpected end of JSON input"}),
+        ));
+    }
+    let message = canopy_core::jsjson::syntax_error(text)?;
+    let quoted = canopy_core::jsjson::quote_units(&message);
+    Some(
+        (
+            status,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/json;charset=utf-8",
+            )],
+            format!("{{\"error\":{}}}", quoted.get()),
+        )
+            .into_response(),
+    )
+}
+
+/// An API path this port does not answer yet.
 pub async fn not_ported(method: Method, uri: Uri) -> Response {
     let body = json!({ "error": format!("{method} {} is not in the Rust port yet", uri.path()) });
     (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
@@ -120,8 +139,8 @@ async fn agents(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusal> 
 }
 
 /// The empty list a backend that runs nothing answers.
-async fn none() -> Json<Value> {
-    Json(json!([]))
+async fn jobs(State(s): State<Arc<AppState>>) -> Response {
+    bun_json(StatusCode::OK, Value::Array(s.launcher.jobs.list()))
 }
 
 /// `flows.hasEvaluator`: whether the flows have a gateway to ask, which
@@ -130,13 +149,9 @@ async fn verdict(State(s): State<Arc<AppState>>) -> Response {
     Json(json!({ "ready": s.flows.flows.has_evaluator() })).into_response()
 }
 
-/// The agents' pulses read the broker's cards; without a broker there are
-/// none, and with one this port does not read them yet.
-async fn pulse(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if s.gates.chan {
-        return not_ported(method, uri).await;
-    }
-    Json(json!({ "pulses": [] })).into_response()
+/// Transcript activity for live registry agents on this backend.
+async fn pulse(State(s): State<Arc<AppState>>) -> Response {
+    bun_json(StatusCode::OK, json!({ "pulses": s.pulses.list() }))
 }
 
 /// Whether a folder lists an entry ending in `.json`: a record some keeper
@@ -148,9 +163,9 @@ pub(crate) fn has_json(dir: &str) -> bool {
     })
 }
 
-/// Any method but POST on a people path: the Bun server's 404.
-async fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response()
+/// An otherwise unhandled API request.
+pub(crate) async fn not_found() -> Response {
+    bun_json(StatusCode::NOT_FOUND, json!({ "error": "not found" }))
 }
 
 /// `clientKey`: an IPv4-mapped IPv6 address as the IPv4 it carries.
@@ -185,6 +200,10 @@ fn loopback_host(headers: &HeaderMap) -> bool {
         })
 }
 
+pub(crate) fn on_this_machine(key: &str, headers: &HeaderMap) -> bool {
+    is_loopback(key) && loopback_host(headers)
+}
+
 /// What the backend knows of this browser (`clientInfo`): its address,
 /// whether it is on this machine with a desktop, and whether the address is
 /// the container gateway every client arrives from. The simulator list a
@@ -195,7 +214,7 @@ async fn client(
     headers: HeaderMap,
 ) -> Json<Value> {
     let key = client_key(&peer.ip().to_string());
-    let here = is_loopback(&key) && loopback_host(&headers);
+    let here = on_this_machine(&key, &headers);
     let local = here && crate::harnesses::host_openers();
     let shared = s.gateway.as_deref() == Some(key.as_str());
     Json(json!({ "address": key, "local": local, "shared": shared }))
@@ -235,23 +254,6 @@ async fn place(
     (status, Json(r.body)).into_response()
 }
 
-/// `GET /api/peers` while peer sync is off: the config's peers and nothing
-/// seen, since only a pass fills that in. With sync on or dry the Bun server
-/// runs passes this port does not, so the route is not ported then.
-async fn peers(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let raw = match config(&s).await {
-        Ok(raw) => raw,
-        Err(e) => return e.into_response(),
-    };
-    let sync = canopy_core::peers::peer_sync(&raw);
-    if sync != "off" {
-        return not_ported(method, uri).await;
-    }
-    let list = canopy_core::peers::normalize_peers(raw.get("peers").unwrap_or(&Value::Null));
-    let body = json!({ "self": config_self(&raw), "peers": list, "seen": [], "sync": sync, "root": s.root });
-    Json(body).into_response()
-}
-
 fn scope_refusal() -> Response {
     bun_json(
         StatusCode::FORBIDDEN,
@@ -266,7 +268,7 @@ fn scope_refusal() -> Response {
 /// resolves the id before it considers the action, so an absent id is the
 /// same unknown-repo 404 as any other missing card. A scoped caller must name
 /// exactly one id and it must be under one of their team's folders.
-async fn repo_of(
+pub(crate) async fn repo_of(
     s: &AppState,
     uri: &Uri,
     caller: Option<&Extension<GateCaller>>,
@@ -308,7 +310,7 @@ async fn repo_of(
 }
 
 /// Map the core finder refusal to the JSON error the Bun route sends.
-fn finder_error(error: FinderError) -> Response {
+pub(crate) fn finder_error(error: FinderError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     bun_json(status, json!({ "error": error.message }))
 }
@@ -316,7 +318,7 @@ fn finder_error(error: FinderError) -> Response {
 /// A forge-only card has no checkout on this backend. The shared repo
 /// dispatcher rejects every repo action with this message before the action's
 /// own lookup (archive/favorite/harness are the only marks that precede it).
-fn forge_refusal(repo: &Repo, action: &str) -> Option<Response> {
+pub(crate) fn forge_refusal(repo: &Repo, action: &str) -> Option<Response> {
     let forge = repo.forge.as_ref()?;
     let clone = forge.get("clonedAs").and_then(Value::as_str);
     let error = match clone {
@@ -330,6 +332,30 @@ fn forge_refusal(repo: &Repo, action: &str) -> Option<Response> {
         ),
     };
     Some(bun_json(StatusCode::BAD_REQUEST, json!({ "error": error })))
+}
+
+/// Push access on any of the configured remotes. GitHub identity and
+/// permission results are cached for the lifetime of this server.
+async fn access(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    method: Method,
+    uri: Uri,
+) -> Response {
+    let repo = match repo_of(&s, &uri, caller.as_ref()).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if let Some(r) = forge_refusal(&repo, "access") {
+        return r;
+    }
+    if method != Method::GET {
+        return not_found().await;
+    }
+    bun_json(
+        StatusCode::OK,
+        json!({"access":s.access.push_access(&repo.path).await}),
+    )
 }
 
 /// `GET /api/repos/resumable?id=`: local Claude Code and Codex conversations
@@ -387,24 +413,145 @@ async fn mentions(
 
 pub fn first_load() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/peers", read(peers))
+        .route(
+            "/api/peers",
+            axum::routing::get(crate::peers::get).fallback(not_ported),
+        )
+        .route(
+            "/api/peers/sync",
+            axum::routing::post(crate::peers::sync).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/peer",
+            axum::routing::post(crate::peers::repo_peer).fallback(not_ported),
+        )
+        .route(
+            "/api/ports",
+            get(crate::port_routes::get)
+                .head(not_found)
+                .fallback(not_found),
+        )
+        .route(
+            "/api/preview",
+            axum::routing::post(crate::port_routes::preview).fallback(not_found),
+        )
         .route("/api/backends", read(backends))
-        .route("/api/workspaces", read(workspaces_route))
+        .route(
+            "/api/workspaces",
+            get(workspaces_route)
+                .post(crate::workspaces::write)
+                .delete(crate::workspaces::write)
+                .patch(crate::workspaces::write)
+                .fallback(not_found),
+        )
+        .route(
+            "/api/workspaces/run",
+            axum::routing::post(crate::workspaces::run).fallback(not_found),
+        )
         .route("/api/launchers", read(launchers))
+        .route("/api/repos/releases", read(crate::launcher::read))
+        .route("/api/repos/pulls", read(crate::launcher::read))
+        .route("/api/repos/builds", read(crate::launcher::read))
+        .route(
+            "/api/repos/floorplan",
+            axum::routing::any(crate::floorplan::route),
+        )
+        .route(
+            "/api/repos/archify",
+            axum::routing::any(crate::archify::route),
+        )
+        .route(
+            "/api/repos/diagnosis",
+            axum::routing::any(crate::diagnosis::route),
+        )
+        .route(
+            "/api/repos/understand",
+            axum::routing::any(crate::understand::route),
+        )
+        .route(
+            "/api/repos/install",
+            axum::routing::post(crate::launcher::action).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/build",
+            axum::routing::post(crate::launcher::action).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/launch",
+            axum::routing::post(crate::launcher::action).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/halt",
+            axum::routing::post(crate::launcher::action).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/uninstall",
+            axum::routing::post(crate::launcher::action).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/launcher",
+            axum::routing::post(crate::launcher::write).fallback(not_ported),
+        )
         .route("/api/agents", read(agents))
-        .route("/api/people", read(people))
+        .route("/api/people", get(people).fallback(not_found))
         .route("/api/client", read(client))
         .route("/api/verdict", read(verdict))
+        .route(
+            "/api/awake",
+            get(crate::awake::read)
+                .post(crate::awake::write)
+                .fallback(not_ported),
+        )
+        .route("/api/registry", axum::routing::any(crate::registry::handle))
         .route("/api/agents/pulse", read(pulse))
-        .route("/api/jobs", read(none))
-        .route("/api/helpers", read(none))
+        .route(
+            "/api/jobs",
+            get(jobs)
+                .delete(crate::launcher::dismiss)
+                .fallback(not_ported),
+        )
+        .route(
+            "/api/jobs/stop",
+            axum::routing::post(crate::launcher::stop).fallback(not_ported),
+        )
         .route("/api/devices", read(devices))
+        .route("/api/repos/access", axum::routing::any(access))
         .route("/api/repos/resumable", read(resumable))
         .route("/api/repos/mentions", read(mentions))
+        .route(
+            "/api/repos/archive",
+            axum::routing::post(crate::repo_marks::write).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/favorite",
+            axum::routing::post(crate::repo_marks::write).fallback(not_ported),
+        )
+        .route(
+            "/api/repos/harness",
+            axum::routing::post(crate::repo_marks::write).fallback(not_ported),
+        )
+        .route("/api/repos/log", read(crate::git_reads::read))
+        .route("/api/repos/commit", read(crate::git_reads::read))
+        .route("/api/repos/elsewhere", read(crate::git_reads::read))
+        .route("/api/repos/diff", read(crate::git_reads::read))
+        .route("/api/repos/ls", read(crate::files::read))
+        .route(
+            "/api/repos/tasks/log",
+            axum::routing::any(crate::task_logs::read),
+        )
+        .route("/api/repos/grep", axum::routing::any(crate::search::one))
+        .route(
+            "/api/grep",
+            axum::routing::post(crate::search::many).fallback(not_found),
+        )
+        .route("/api/repos/dir", read(crate::files::read))
+        .route("/api/repos/raw", read(crate::files::read))
         .route(
             "/api/people/at",
             axum::routing::post(place).fallback(not_found),
         )
+        .merge(crate::browse::routes())
+        .merge(crate::people::routes())
 }
 
 #[cfg(test)]

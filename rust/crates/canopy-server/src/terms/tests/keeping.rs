@@ -1,8 +1,7 @@
 //! Kept shells against a real server on a scratch tmux, as
-//! src/server/keep.test.ts and the part of keep-sweep.test.ts that needs
-//! neither the registry nor the sweep's hub drive the Bun server. Each test
-//! has a root, a config dir and a tmux server of its own, where the Bun
-//! server's tests share one.
+//! src/server/keep.test.ts and keep-sweep.test.ts against a scratch server.
+//! Most tests need neither a broker nor the sweep's hub; the broker case uses
+//! a loopback registry and the same disposable tmux approach as the others.
 
 use super::*;
 use crate::terms::keeping::SweepEnd;
@@ -605,7 +604,7 @@ async fn a_plain_end_during_a_keep_end_waits_for_it_then_forgets_the_record() {
 }
 
 #[tokio::test]
-async fn with_a_broker_set_no_shell_is_kept_here() {
+async fn with_a_broker_set_a_registry_card_names_the_saved_session_and_sweep_keeps_it() {
     let Some(tmux) = Tmux::new() else { return };
     let root = Root::new();
     let s = serve_with(
@@ -617,17 +616,56 @@ async fn with_a_broker_set_no_shell_is_kept_here() {
         },
     );
     let id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1";
+    let session = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let broker_addr = listener.local_addr().unwrap();
+    let card = json!({
+        "id": "broker-card",
+        "node": "loopback",
+        "state": "idle",
+        "seenAt": 1,
+        "harness": "claude",
+        "session": session,
+        "where": { "canopy": { "backend": "here", "term": id } }
+    });
+    let broker_app = axum::Router::new().route(
+        "/v1/agents",
+        axum::routing::get(move || {
+            let card = card.clone();
+            async move { axum::Json(json!([card])) }
+        }),
+    );
+    let broker_server = tokio::spawn(async move {
+        axum::serve(listener, broker_app).await.unwrap();
+    });
+    let broker = crate::broker::Broker::new(Some(crate::broker::BrokerConfig {
+        url: format!("http://{broker_addr}"),
+        identity: "human".into(),
+        bot: "canopy".into(),
+        channel: "canopy".into(),
+    }));
+    s.state
+        .registry
+        .relist(&broker, &s.state.events)
+        .await
+        .unwrap();
+    assert_eq!(s.state.registry.list().len(), 1);
     keep(&s.addr, true).await;
     shell_with(&s.addr, id, "marker-with-a-broker").await;
     keep(&s.addr, true).await;
-    // the record would name the conversation off the registry's card
-    assert!(!on_disk(&root, id));
+    let record =
+        std::fs::read_to_string(format!("{}/{id}.json", keep_dir(&root.path("config")))).unwrap();
+    let record: Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(record["session"], session);
     assert_eq!(
         s.terms.sweep_shell(&s.state, id, None).await,
-        SweepEnd::Unkept
+        SweepEnd::Ended
     );
-    assert_eq!(ids(&terms_on(&s.addr).await), [id]);
-    assert_eq!(delete(&s.addr, id).await, 200);
+    let kept = offered(&kept_list(&s.addr).await, id).unwrap();
+    assert_eq!(kept["session"], session);
+    assert_eq!(kept["swept"], true);
+    assert_eq!(pane(&tmux, id), "");
+    broker_server.abort();
 }
 
 // These three take the tmux server down, which the Bun server's tests keep

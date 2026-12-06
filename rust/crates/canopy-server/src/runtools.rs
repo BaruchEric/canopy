@@ -17,6 +17,7 @@
 //! is the same file under either server. The cutover to `canopy-rs mcp` is
 //! the port's last step, not this module's.
 
+use crate::harnesses::bun_path;
 use canopy_auth::CallerBook;
 use canopy_core::pathx::join;
 use canopy_core::runtools::{McpLaunch, mcp_config_json};
@@ -48,19 +49,6 @@ pub fn mcp_config_path(id: &str, dir: &str) -> String {
 /// `settingsPath`.
 pub fn settings_path(id: &str, dir: &str) -> String {
     join(dir, &format!("{id}{SETTINGS_SUFFIX}"))
-}
-
-/// `process.execPath` under the Bun server: this machine's `bun`, by its
-/// real path, found once.
-fn bun_path() -> String {
-    static BUN: OnceLock<String> = OnceLock::new();
-    BUN.get_or_init(|| {
-        let found = crate::harnesses::find_binary("bun").unwrap_or_else(|| "bun".into());
-        std::fs::canonicalize(&found)
-            .ok()
-            .map_or(found, |real| real.to_string_lossy().into_owned())
-    })
-    .clone()
 }
 
 /// `canopyMcpCommand`: the server a run starts, canopy's own MCP entry under

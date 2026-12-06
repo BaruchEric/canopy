@@ -973,7 +973,7 @@ async fn new_goal(
 /// cannot be represented by the Rust port.
 pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -> Option<String> {
     if let Some(repo) = repo
-        && let Some(what) = crate::branches::branch_refusal(raw, repo, "", false)
+        && let Some(what) = crate::branches::branch_refusal(raw, repo, "")
     {
         return Some(what.into());
     }
@@ -1216,15 +1216,7 @@ fn tree_card_in(s: &AppState, dir: &str) -> Option<Repo> {
         .ok()?
         .repos
         .iter()
-        .find(|r| {
-            (r.source == crate::tree::TREES_SOURCE
-                || r.source.ends_with(&format!(
-                    "{}{}",
-                    canopy_core::backendid::SEP,
-                    crate::tree::TREES_SOURCE
-                )))
-                && r.path == dir
-        })
+        .find(|r| canopy_core::treewords::is_tree_card(&r.source) && r.path == dir)
         .cloned()
 }
 
@@ -1308,7 +1300,9 @@ async fn start_tree_run(s: &Arc<AppState>, args: TreeRunArgs<'_>) -> Result<Chil
     } else {
         message.to_string()
     };
-    if resume.is_none() && let Some(line) = line {
+    if resume.is_none()
+        && let Some(line) = line
+    {
         note.push_str("\n\n");
         note.push_str(&line);
     }
@@ -2312,7 +2306,10 @@ impl CoordDeps for ServerCoord {
     ) -> Option<Fut<'a, Result<ChildResume, String>>> {
         Some(Box::pin(async move {
             let s = self.state().ok_or(STOPPING)?;
-            let message = note.map(js_trim).filter(|note| !note.is_empty()).unwrap_or(CARRY_ON);
+            let message = note
+                .map(js_trim)
+                .filter(|note| !note.is_empty())
+                .unwrap_or(CARRY_ON);
             follow_coord_tree(&s, coord_id, task, message, priority).await
         }))
     }
@@ -2434,14 +2431,8 @@ impl CoordDeps for ServerCoord {
 
     /// `isTreeCard`: a repo of the kept worktrees' source.
     fn tree_card(&self, repo: &str) -> bool {
-        self.repo(repo).is_some_and(|r| {
-            r.source == crate::tree::TREES_SOURCE
-                || r.source.ends_with(&format!(
-                    "{}{}",
-                    canopy_core::backendid::SEP,
-                    crate::tree::TREES_SOURCE
-                ))
-        })
+        self.repo(repo)
+            .is_some_and(|r| canopy_core::treewords::is_tree_card(&r.source))
     }
 
     fn set_cards(&self, coord_id: &str, tasks: Vec<Value>, next_card: Option<i64>) {

@@ -74,7 +74,7 @@ for h in claude codex agy; do
   fi
 done
 
-for r in app web; do
+for r in app web gh-fixture fj-fixture; do
   git init -q -b main "$S/root/$r"
   git -C "$S/root/$r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 done
@@ -118,26 +118,107 @@ ev() { printf '{"rule": "%s", "source": "%s", "service": "%s", "note": "n", "cou
   ev shop manual '"id": "seed-queuegone", "key": "manual-x", "title": "queued on a repo that is gone", "repoId": "gone", "workflow": "sentry-fix", "status": "queued", "firstAt": 1764300000000, "lastAt": 1764300001000, "count": 2.0'
   echo ']}'
 } >"$S/seed/triggers/events.json"
+# Complete an install through a local token and GraphQL server. A request
+# with any other credentials, code or operation fails the comparison.
+cat >"$S/linear-fixture.js" <<'JS'
+import { appendFileSync } from "node:fs";
+const fixture = Bun.serve({
+  hostname: "127.0.0.1", port: 0,
+  async fetch(req) {
+    const path = new URL(req.url).pathname;
+    const broker = /^\/(bun|rs)\/v1\/(.*)$/.exec(path);
+    if (broker) {
+      if (req.method === "POST" && broker[2] === "messages") {
+        const body = await req.json();
+        const capture = body.body?.startsWith("[digest]") ? "ranger-dm"
+          : body.body?.startsWith("[wake ") ? "ranger-wake" : null;
+        if (capture) {
+          appendFileSync(process.argv[4] + "/" + broker[1] + "." + capture,
+            JSON.stringify({ as: req.headers.get("x-tailchan-as"), ...body }) + "\n");
+        }
+        return Response.json({ id: 1, channel: "@guide", handle: "canopy", node: "fixture", kind: "text", body: body.body, ts: 1 });
+      }
+      return Response.json(req.method === "GET" ? [] : {});
+    }
+    if (req.method === "GET" && path === "/api/v1/repos/demo/fj-fixture/issues"
+      && new URL(req.url).searchParams.get("labels") === "fixture" && req.headers.get("authorization") === "token local-token") {
+      appendFileSync(process.argv[3], "list\n");
+      return Response.json([]);
+    }
+    if (req.method === "POST" && path === "/oauth/token") {
+      const form = new URLSearchParams(await req.text());
+      if (form.get("grant_type") === "authorization_code" && form.get("client_id") === "local-client"
+        && form.get("client_secret") === "local-secret" && form.get("code") === "local-code") {
+        return Response.json({ access_token: "local-grant" });
+      }
+    }
+    if (req.method === "POST" && path === "/graphql" && req.headers.get("authorization") === "Bearer local-grant"
+      && (await req.json()).query === "query { viewer { id name } organization { id name urlKey } }") {
+      return Response.json({ data: { viewer: { id: "viewer", name: "Fixture App" }, organization: { id: "local-org", name: "Fixture Workspace" } } });
+    }
+    return new Response(null, { status: 400 });
+  }
+});
+await Bun.write(process.argv[2], String(fixture.port));
+JS
+"$bun" "$S/linear-fixture.js" "$S/linear-port" "$S/fj-calls" "$S" >"$S/linear-fixture.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 100); do [ ! -s "$S/linear-port" ] || break; sleep 0.05; done
+git -C "$S/root/gh-fixture" config protocol.allow never
+git -C "$S/root/gh-fixture" remote add origin https://github.com/demo/gh-fixture.git
+git -C "$S/root/fj-fixture" config protocol.allow never
+git -C "$S/root/fj-fixture" remote add origin "http://127.0.0.1:$(cat "$S/linear-port")/demo/fj-fixture.git"
+cat >"$S/bin/gh" <<'SH'
+#!/bin/sh
+case "$*" in
+  "issue list -R demo/gh-fixture --label fixture --state open --search sort:created-asc --limit 500 --json number,title,body,url,labels,createdAt")
+    echo list >>"$HOME/gh-calls"
+    echo '[]'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$S/bin/gh"
+python3 - "$S/seed/triggers.json" "$S/linear-port" <<'PYTHON'
+import json, pathlib, sys
+rules = pathlib.Path(sys.argv[1])
+config = json.loads(rules.read_text())
+port = int(pathlib.Path(sys.argv[2]).read_text())
+config["rules"].append({"name":"local-linear","repo":"web","source":"linear","secretEnv":"CANOPY_TRIGGER_LIN_SECRET",
+                        "clientId":"local-client","clientSecretEnv":"CANOPY_TRIGGER_LOCAL_APP","api":f"http://127.0.0.1:{port}"})
+config["rules"].extend([
+    {"name":"local-github","repo":"gh-fixture","source":"github","secretEnv":"CANOPY_TRIGGER_GH_SECRET","labels":["fixture"]},
+    {"name":"local-forgejo","repo":"fj-fixture","source":"forgejo","secretEnv":"CANOPY_TRIGGER_FJ_SECRET","labels":["fixture"],
+     "tokenEnv":"CANOPY_TRIGGER_LOCAL_FORGE","api":f"http://127.0.0.1:{port}"}
+])
+rules.write_text(json.dumps(config))
+PYTHON
 for side in bun rs; do cp -R "$S/seed" "$S/config-$side"; done
 
 free() { "$bun" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);'; }
 zone=Asia/Tokyo
-common=(HOME="$S/home" PATH="$path" SHELL=/bin/bash LANG=C.UTF-8 TZ=$zone
+common=(HOME="$S/home" PATH="$path" GIT_ALLOW_PROTOCOL=file CANOPY_TRIGGER_LOCAL_FORGE=local-token SHELL=/bin/bash LANG=C.UTF-8 TZ=$zone
   CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off CANOPY_TMUX=0
-  CANOPY_TRIGGER_SHOP_SECRET=s3cret CANOPY_TRIGGER_LIN_SECRET=l1n CANOPY_TRIGGER_GH_SECRET=g1t CANOPY_TRIGGER_FJ_SECRET=fj0)
+  CANOPY_TRIGGER_LOCAL_APP=local-secret CANOPY_TRIGGER_SHOP_SECRET=s3cret CANOPY_TRIGGER_LIN_SECRET=l1n CANOPY_TRIGGER_GH_SECRET=g1t CANOPY_TRIGGER_FJ_SECRET=fj0)
 # start <tag>: a Bun server and a canopy-server on config-bun<tag> and
 # config-rs<tag>; their ports land in bp and rp
 start() {
+  local bun_broker=off rs_broker=off tmux=0
+  if [ -n "${2:-}" ]; then
+    bun_broker="$2/bun"
+    rs_broker="$2/rs"
+    tmux=1
+  fi
   bp=$(free)
   rp=$(free)
   if [ "$bp" = 7850 ] || [ "$rp" = 7850 ]; then
     echo "a free port came back as 7850" >&2
     exit 1
   fi
-  env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-bun$1" \
+  env -i "${common[@]}" CANOPY_TMUX="$tmux" CANOPY_TAILCHAN_URL="$bun_broker" CANOPY_CONFIG_DIR="$S/config-bun$1" \
     "$bun" "$here/bin/canopy.ts" ui "$S/root" --port "$bp" --no-open >"$S/bun$1.log" 2>&1 &
   pids+=($!)
-  env -i "${common[@]}" CANOPY_CONFIG_DIR="$S/config-rs$1" \
+  env -i "${common[@]}" CANOPY_TMUX="$tmux" CANOPY_TAILCHAN_URL="$rs_broker" CANOPY_CONFIG_DIR="$S/config-rs$1" \
     "$server" "$S/root" --port "$rp" --web "$here/dist/web" >"$S/rs$1.log" 2>&1 &
   pids+=($!)
   local up=0
@@ -362,6 +443,11 @@ step fire-schedule-workflow POST /api/triggers/fire '{"rule": "weekly"}'
 # polls that refuse or find no repo
 step poll-no-rule POST /api/triggers/poll '{}'
 step poll-unknown POST /api/triggers/poll '{"rule": "nope"}'
+step poll-github-local POST /api/triggers/poll '{"rule":"local-github"}'
+step poll-forgejo-local POST /api/triggers/poll '{"rule":"local-forgejo"}'
+for calls in "$S/home/gh-calls" "$S/fj-calls"; do
+  if [ ! -f "$calls" ] || [ "$(wc -l <"$calls")" -ne 2 ]; then echo "expected one listing from each backend in $calls" >&2; exit 1; fi
+done
 step poll-sentry POST /api/triggers/poll '{"rule": "shop"}'
 step poll-schedule POST /api/triggers/poll '{"rule": "nightly"}'
 step poll-no-repo POST /api/triggers/poll '{"rule": "fjgone"}'
@@ -401,6 +487,10 @@ step callback-refused GET '/api/linear/callback?state=@A&error=access_denied&err
 step callback-again GET '/api/linear/callback?state=@A&code=x' ''
 step callback-no-code GET '/api/linear/callback?state=@B' ''
 step callback-no-secret GET '/api/linear/callback?state=@C&code=c0de' ''
+step install-local GET '/api/linear/install?rule=local-linear' ''
+for side in bun rs; do state_of "$side" install-local >"$S/$side.idA"; done
+step callback-local GET '/api/linear/callback?state=@A&code=local-code' ''
+for side in bun rs; do grep -q 'Fixture Workspace' "$S/$side.callback-local"; done
 
 rules get-end
 for side in bun rs; do
@@ -572,6 +662,88 @@ PY
 done
 compare fire-events-file
 compare fire-frames
+
+# Let both servers adopt a marked, already-running ranger pane. Its daily
+# line is due on the first tick. Only the loopback broker sees the post.
+ranger_term=$(python3 -c 'import hashlib; print(hashlib.sha256(b"ranger\x00fixture").hexdigest()[:32])')
+cat >"$S/bin/tmux" <<SH
+#!/bin/sh
+case "\$*" in
+  *'@canopy_ranger'*'pane_dead_status'*) printf '%s\t1\t0\t\t1\t1\n' 'canopy-$ranger_term' ;;
+  *capture-pane*) echo ready ;;
+  *list-sessions*) exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$S/bin/tmux"
+for side in bun rs; do
+  dir="$S/config-$side-digest"
+  mkdir -p "$dir/triggers" "$dir/ranger"
+  echo '[{"id":"1777aaaa","by":"eric","prompt":"read the report","created":1,"at":2,"next":2}]' >"$dir/ranger/wakes.json"
+  echo '{"self":"fixture","ranger":{"on":true,"handle":"guide"}}' >"$dir/config.json"
+  printf '{"digested":%s}\n' "$((t0 - 3 * 86400000))" >"$dir/triggers/digest.json"
+  printf '{"events":[{"id":"stopped","rule":"local","source":"github","service":"github","key":"22","short":"#22","repoId":"local","note":"test","title":"a fixture","workflow":"issue-fix","status":"stopped","firstAt":%s,"lastAt":%s,"count":1}]}\n' "$t0" "$t0" >"$dir/triggers/events.json"
+done
+start "-digest" "http://127.0.0.1:$(cat "$S/linear-port")"
+for _ in $(seq 1 140); do
+  if [ -s "$S/bun.ranger-dm" ] && [ -s "$S/rs.ranger-dm" ]; then break; fi
+  sleep 0.5
+done
+python3 - "$S" <<'PYTHON'
+import json, pathlib, sys
+base = pathlib.Path(sys.argv[1])
+line = "1 issue needs you: #22 stopped; none merged yesterday"
+for side in ("bun", "rs"):
+    file = base / f"{side}.ranger-dm"
+    posts = [json.loads(post) for post in file.read_text().splitlines()]
+    assert posts == [{"as":"canopy", "to":"guide", "kind":"text", "body":"[digest] canopy's daily line on trigger issues: " + line, "meta":{}}], posts
+    saved = json.loads((base / f"config-{side}-digest/triggers/digest.json").read_text())
+    assert saved["digest"]["text"] == line and saved["digest"]["ids"] == ["stopped"], saved
+PYTHON
+compare ranger-dm
+
+# The same marked pane receives a due wake from the saved queue. Exercise
+# HTTP creation, deletion and the restart-loaded wake on the actual clock.
+python3 - "$S" "$bp" "$rp" <<'PYTHON'
+import json, pathlib, re, sys, time
+from urllib.error import HTTPError
+from urllib.request import Request, ProxyHandler, build_opener
+
+base = pathlib.Path(sys.argv[1])
+http = build_opener(ProxyHandler({}))
+def ask(port, path, method="GET", body=None, status=200):
+    try:
+        response = http.open(Request(f"http://127.0.0.1:{port}/api/ranger{path}", method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"content-type":"application/json"}), timeout=10)
+    except HTTPError as exc:
+        response = exc
+    with response:
+        data = json.loads(response.read())
+        assert response.status == status, (method, path, status, response.status, data)
+        return data
+
+for side, port in zip(("bun","rs"),sys.argv[2:]):
+    info = ask(port, "")
+    assert info["state"] == "running" and info["handle"] == "guide", info
+    assert ask(port, "/wakes", "POST", {}, 400)["error"] == "a wake needs a prompt"
+    after = int(time.time()*1000) + 3600000
+    created = ask(port, "/wakes", "POST", {"prompt":"  check later  ","at":after,"by":"eric"}, 201)
+    assert re.fullmatch("[0-9a-f]{8}",created["id"]) and created["by"]=="eric" and created["prompt"]=="check later", created
+    assert created in ask(port,"/wakes")
+    deleted = ask(port, "/wakes?id="+created["id"], "DELETE")
+    assert deleted["state"] == "running" and created not in deleted["wakes"], deleted
+    assert ask(port,"/wakes?id="+created["id"],"DELETE", status=404)["error"] == "no wake "+created["id"]
+    end = time.monotonic()+25
+    path = base / f"{side}.ranger-wake"
+    while not path.exists() or any(w["id"]=="1777aaaa" for w in ask(port,"/wakes")):
+        if time.monotonic() > end: raise AssertionError(f"{side} did not deliver the scheduled wake")
+        time.sleep(.1)
+    posts = [json.loads(line) for line in path.read_text().splitlines()]
+    assert posts == [{"as":"canopy","to":"guide","kind":"text","body":"[wake 1777aaaa] read the report","meta":{}}], posts
+    assert json.loads((base / f"config-{side}-digest/ranger/wakes.json").read_text()) == []
+PYTHON
+compare ranger-wake
 
 echo "trigger steps same: $same of $steps"
 if [ ${#differ[@]} -gt 0 ]; then

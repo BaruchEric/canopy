@@ -1,6 +1,5 @@
 //! harnessshare.test.ts, the cases on what `canopy costs --share` prints.
-//! `barWidths`, `cardsOf`, `harnessSlot` and `weekKey` are not ported, so
-//! their asserts are not here.
+//! including the small browser-safe helpers used by the ranger hub.
 
 use super::*;
 use crate::costsheet::CostLine;
@@ -110,6 +109,14 @@ fn percentage_and_warning_tone_use_the_displayed_whole_percent() {
     assert_eq!(share_tone(Some(0.244), 25.0), Some(ShareTone::Moss));
     assert_eq!(share_tone(Some(0.9), 0.0), None);
     assert_eq!(share_tone(None, 25.0), None);
+    assert_eq!(
+        bar_widths(Some(0.754)),
+        Some(BarWidths {
+            harness: "75%".into(),
+            rest: "25%".into(),
+        })
+    );
+    assert_eq!(bar_widths(None), None);
 }
 
 #[test]
@@ -256,6 +263,26 @@ fn an_absent_or_unavailable_overview_has_no_weeks() {
 }
 
 #[test]
+fn harness_slot_uses_the_newest_full_week_against_the_line() {
+    let h = history();
+    let weeks = harness_weeks(Some(&h), &cards(), WEEKS);
+    assert_eq!(
+        harness_slot(&weeks, 25.0).as_deref(),
+        Some("75%, over the 25% line")
+    );
+    assert_eq!(
+        harness_slot(&weeks, 80.0).as_deref(),
+        Some("75%, under the 80% line")
+    );
+    assert_eq!(harness_slot(&weeks[weeks.len() - 1..], 25.0), None);
+    let partial = weeks.last().unwrap().clone();
+    assert_eq!(
+        harness_slot(&[week("2026-10-19", 0.0, 0.0, None), partial,], 25.0),
+        None
+    );
+}
+
+#[test]
 fn reads_local_mondays() {
     assert_eq!(week_from("2026-10-10"), "2026-10-05");
     assert_eq!(week_from("2026-10-26"), "2026-10-26");
@@ -263,9 +290,37 @@ fn reads_local_mondays() {
     assert_eq!(week_from("2027-01-01"), "2026-12-28");
     assert_eq!(week_from("2024-03-01"), "2024-02-26");
     assert_eq!(week_from("nope"), "NaN-NaN-NaN");
+    assert_eq!(week_key("2026-10-19"), "2026-W43");
+    assert_eq!(week_key("2026-10-25"), "2026-W43");
+    assert_eq!(week_key("2026-10-26"), "2026-W44");
+    assert_eq!(week_key("2025-12-29"), "2026-W01");
+    assert_eq!(week_key("2027-01-01"), "2026-W53");
 }
 
 #[test]
 fn names_marked_cards() {
     assert_eq!(harness_names(&cards()), ["canopy"]);
+}
+
+#[test]
+fn cards_of_builds_one_card_per_backend_repo() {
+    let repos = vec![repo("canopy", true), repo("web", false)];
+    let shape: Vec<(String, String, usize, bool)> = cards_of(&repos)
+        .iter()
+        .map(|card| {
+            (
+                card.key.clone(),
+                card.name.clone(),
+                card.checkouts.len(),
+                is_harness_card(card),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("canopy".into(), "canopy".into(), 1, true),
+            ("web".into(), "web".into(), 1, false),
+        ]
+    );
 }

@@ -151,6 +151,7 @@ pub enum Ask {
         path: String,
         file: String,
         line: i64,
+        column: Option<i64>,
     },
     /// a workspace of repos as one unit
     Group {
@@ -188,8 +189,17 @@ impl Ask {
                 agent,
                 tab,
             } => json!({ "open": { "app": app, "path": path, "agent": agent, "tab": tab } }),
-            Ask::File { path, file, line } => {
-                json!({ "file": { "path": path, "file": file, "line": line } })
+            Ask::File {
+                path,
+                file,
+                line,
+                column,
+            } => {
+                let mut f = json!({ "path": path, "file": file, "line": line });
+                if let Some(column) = column {
+                    f["column"] = json!(column);
+                }
+                json!({ "file": f })
             }
             Ask::Group {
                 app,
@@ -233,7 +243,9 @@ impl Ask {
     pub fn what(&self) -> String {
         match self {
             Ask::Open { app, path, .. } => format!("{app} at {path}"),
-            Ask::File { path, file, line } => format!("{file}:{line} in {path}"),
+            Ask::File {
+                path, file, line, ..
+            } => format!("{file}:{line} in {path}"),
             Ask::Group { app, repos, .. } => format!("{app} for {} repos", repos.len()),
             Ask::Emulator {
                 kind, device, url, ..
@@ -312,6 +324,13 @@ pub fn helper_refusal(name: &str, harnesses: Option<&[String]>, ask: &Ask) -> Op
 fn whole(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_f64)
         .filter(|n| n.is_finite() && n.fract() == 0.0)
+}
+
+/// A positive, exact JavaScript integer, used for file locations.
+pub fn positive_safe_integer(v: Option<&Value>) -> Option<i64> {
+    whole(v)
+        .filter(|n| (1.0..=9_007_199_254_740_991.0).contains(n))
+        .map(|n| n as i64)
 }
 
 /// `parseHelperReply()`: a reply frame from the helper, or None for
@@ -395,6 +414,7 @@ pub fn parse_helper_intent(text: &str) -> Option<Intent> {
             path,
             file,
             line: line as i64,
+            column: positive_safe_integer(field(x, "column")),
         }
     } else if let Some(x) = js_object(o.get("group")) {
         let app = opener(field(x, "app"))?;

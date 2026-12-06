@@ -21,16 +21,10 @@
 //! "getaddrinfo ENOTFOUND <host>"; other connection failures carry this
 //! port's words.
 //!
-//! Behind parameters the next wave wires (`RepoHealthDeps`): a task's
-//! status and its restart (`task_status`, `restart_task`; the task hub is
-//! not ported, so a task check, or one with `while`, probes as down and its
-//! restart is a heal that answers 501), whether a repo is the user's (`own`;
-//! the GitHub access check is not ported, so a repo with a remote reads as
-//! not the user's, and `selfcheck.rs` answers 501 where that matters), and
-//! the config writes behind `POST` and `DELETE /api/repos/health`
-//! (`config_writes`; `saveConfig` is not ported byte for byte, so with none
-//! wired a valid write answers 501 after the refusals the Bun server gives
-//! first).
+//! Repository ownership comes from the shared access checker. The task hub
+//! supplies the status for task and conditional probes. Machine overrides
+//! are saved to config.json on POST and DELETE. A task restart uses the same
+//! action as a restart from the task panel.
 
 use axum::http::StatusCode;
 use canopy_core::exec::{ExecOptions, ExecResult, exec, on_host};
@@ -74,11 +68,10 @@ pub type RestartFn =
 /// `checkEnv()`: the variables a check gets beside the server's own. The
 /// Bun server's `CANOPY_BUN` is its own bun; this one's is the bun it finds.
 pub fn check_env() -> Vec<(String, String)> {
-    let dir = canopy_core::version::canopy_dir();
-    let bun = crate::harnesses::find_binary("bun").unwrap_or_else(|| "bun".into());
+    let dir = canopy_core::pathx::resolve(&canopy_core::version::canopy_dir());
     vec![
         ("CANOPY_CLI".into(), format!("{dir}/bin/canopy-check")),
-        ("CANOPY_BUN".into(), bun),
+        ("CANOPY_BUN".into(), crate::harnesses::bun_path()),
     ]
 }
 
@@ -466,13 +459,6 @@ fn probe_timeout(c: &Value) -> Duration {
     })
 }
 
-/// The config writes behind `POST` and `DELETE /api/repos/health`
-/// (`setHealthCheck` and `removeHealthCheck` in core/store.ts).
-pub trait ConfigWrites: Send + Sync {
-    fn set_health_check(&self, path: &str, check: &Value) -> Result<(), String>;
-    fn remove_health_check(&self, path: &str, name: &str) -> Result<(), String>;
-}
-
 pub type ReposFn = Arc<dyn Fn() -> BoxFuture<'static, Vec<Repo>> + Send + Sync>;
 pub type ConfigFn = Arc<dyn Fn() -> Result<Value, String> + Send + Sync>;
 pub type ReadFileFn = Arc<dyn Fn(Repo) -> BoxFuture<'static, Option<String>> + Send + Sync>;
@@ -482,14 +468,14 @@ pub struct RepoHealthDeps {
     pub hub: Arc<HealthHub>,
     pub probes: ProbeDeps,
     pub repos: ReposFn,
-    pub own: Arc<dyn Fn(&Repo) -> bool + Send + Sync>,
+    pub own: crate::app::OwnRepoFn,
     pub seed: Arc<dyn Fn(&Repo) -> bool + Send + Sync>,
     /// the config's raw JSON, whose `health` is canopy's layer
     pub config: ConfigFn,
     /// a repo's health file's text, or None; the default reads it from disk
     /// or over ssh
     pub read_file: Option<ReadFileFn>,
-    pub config_writes: Option<Arc<dyn ConfigWrites>>,
+    pub config_dir: Option<String>,
 }
 
 /// `{ checks, errors }`: a repo's merged checks and its file's errors.
@@ -686,7 +672,7 @@ impl RepoHealth {
             }
             repo_ids.push(repo.id.clone());
             let ctx = CheckContext {
-                own: (self.deps.own)(&repo),
+                own: (self.deps.own)(repo.clone()).await,
                 local: repo.host.is_none() && repo.forge.is_none(),
                 seed: (self.deps.seed)(&repo),
             };
@@ -772,32 +758,35 @@ impl RepoHealth {
             ));
         };
         let known = |info: RepoHealthInfo| -> Option<(StatusCode, Value)> {
-            // a file that is not JSON is worded by JavaScriptCore there
+            // Retain the unsupported response when valid input or a diagnostic
+            // contains a value the wire model cannot represent.
             let unworded = info
                 .errors
                 .iter()
-                .any(|e| e.starts_with(&format!("{HEALTH_FILE} is not JSON: ")));
+                .filter_map(|e| e.strip_prefix(&format!("{HEALTH_FILE} is not JSON: ")))
+                .any(|detail| !detail.starts_with("JSON Parse error: "));
             (!unworded).then(|| (StatusCode::OK, info.to_json()))
         };
         match method {
             "GET" => known(self.of(&repo.id)),
-            "POST" => {
-                let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-                let check = match normalize_check(&parsed) {
-                    Ok(c) => c,
-                    Err(e) => return Some((StatusCode::BAD_REQUEST, json!({ "error": e }))),
+            "POST" | "DELETE" => {
+                let (name, check) = if method == "POST" {
+                    let parsed = serde_json::from_slice(body).unwrap_or(Value::Null);
+                    match normalize_check(&parsed) {
+                        Ok(c) => (word(&c, "name").unwrap_or_default().to_owned(), Some(c)),
+                        Err(e) => return Some((StatusCode::BAD_REQUEST, json!({"error":e}))),
+                    }
+                } else {
+                    (query.get("name").cloned().unwrap_or_default(), None)
                 };
-                let writes = self.deps.config_writes.clone()?;
-                if let Err(e) = writes.set_health_check(&repo.path, &check) {
-                    return Some((StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e })));
-                }
-                self.sync().await;
-                known(self.of(&repo.id))
-            }
-            "DELETE" => {
-                let name = query.get("name").cloned().unwrap_or_default();
-                let writes = self.deps.config_writes.clone()?;
-                if let Err(e) = writes.remove_health_check(&repo.path, &name) {
+                let config = self.deps.config_dir.clone()?;
+                let saved = tokio::task::spawn_blocking(move || {
+                    canopy_core::store::set_health_check_at(&config, &repo.path, &name, check)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+                if let Err(e) = saved {
                     return Some((StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e })));
                 }
                 self.sync().await;

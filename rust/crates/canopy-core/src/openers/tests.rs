@@ -483,7 +483,7 @@ fn a_terminal_tab_presses_cmd_t_in_the_front_window_or_opens_one_when_there_is_n
 #[test]
 fn a_local_file_opens_in_vs_code_at_its_line_through_g() {
     assert_eq!(
-        file_open_args(None, "/Users/me/dev/app", "src/a b.ts", 12),
+        file_open_args(None, "/Users/me/dev/app", "src/a b.ts", 12, None),
         s(&["code", "-g", "/Users/me/dev/app/src/a b.ts:12"])
     );
 }
@@ -491,13 +491,13 @@ fn a_local_file_opens_in_vs_code_at_its_line_through_g() {
 #[test]
 fn a_remote_file_goes_through_the_hosts_remote_ssh_window() {
     assert_eq!(
-        file_open_args(Some("wsl"), "/home/me/dev/app", "src/a.ts", 3),
+        file_open_args(Some("wsl"), "/home/me/dev/app/", "src/a.ts", 3, Some(8)),
         s(&[
             "code",
             "--remote",
             "ssh-remote+wsl",
             "-g",
-            "/home/me/dev/app/src/a.ts:3"
+            "/home/me/dev/app/src/a.ts:3:8"
         ])
     );
 }
@@ -679,7 +679,9 @@ async fn on_linux_each_opener_runs_its_command_and_a_missing_one_is_named() {
     open_in(&d, "code", "/r", &default_agent(), false)
         .await
         .unwrap();
-    open_file(&d, "ssh://mini/r", "a.ts", 7).await.unwrap();
+    open_file(&d, "ssh://mini/r", "a.ts", 7, None)
+        .await
+        .unwrap();
     let mut kitty = s(&["kitty", "--detach"]);
     kitty.extend(kitty_instance_args(&format!("{cfg}/kitty.sock")));
     kitty.extend(s(&["--directory", "/r"]));
@@ -701,7 +703,7 @@ async fn on_linux_each_opener_runs_its_command_and_a_missing_one_is_named() {
         Err("xdg-open is not on PATH here".into())
     );
     assert_eq!(
-        open_file(&bare, "/r", "a.ts", 1).await,
+        open_file(&bare, "/r", "a.ts", 1, None).await,
         Err("the code CLI is not on PATH; opening a file needs it".into())
     );
     assert_eq!(

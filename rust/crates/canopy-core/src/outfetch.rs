@@ -1,8 +1,8 @@
-//! The server's outbound HTTP client: what stands in for Bun's `fetch`
+//! Canopy's outbound HTTP client: what stands in for Bun's `fetch`
 //! behind `shipper::FetchFn` (the Vercel API and the smoke GET in
 //! `shipper.rs`, the memory gateway in `vault.rs`) and behind
 //! `transcribe::SpeechFetch` (a voice memo's multipart POST). canopy-core
-//! has no HTTP, so each of those takes its client from here.
+//! also uses this client to scan Forgejo repository sources.
 //!
 //! One reqwest client on rustls with ring, shared by every call. https
 //! checks a certificate against the platform's trust store, where Bun
@@ -50,8 +50,8 @@
 //! body. `transcribe.ts` awaits `res.text()` bare, so `speech_fetch()`
 //! answers the failure's words.
 
-use canopy_core::shipper::{BoxFuture, FetchFn, HttpRequest, HttpResponse, RedirectMode};
-use canopy_core::transcribe::{SpeechFetch, SpeechRequest, multipart_body};
+use crate::shipper::{BoxFuture, FetchFn, HttpRequest, HttpResponse, RedirectMode};
+use crate::transcribe::{SpeechFetch, SpeechRequest, multipart_body};
 use reqwest::header::{
     AUTHORIZATION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LOCATION, CONTENT_TYPE, COOKIE,
     HeaderMap, HeaderName, HeaderValue, LOCATION, PROXY_AUTHORIZATION,
@@ -92,15 +92,7 @@ pub fn fetch() -> FetchFn {
     Arc::new(
         |req: HttpRequest| -> BoxFuture<Result<HttpResponse, String>> {
             Box::pin(async move {
-                let sent = send(Outbound {
-                    url: req.url,
-                    method: req.method,
-                    headers: req.headers,
-                    body: req.body.map(String::into_bytes),
-                    redirect: req.redirect,
-                    timeout_ms: req.timeout_ms,
-                })
-                .await;
+                let sent = request(req).await;
                 match sent {
                     Ok(res) => Ok(res),
                     Err(Failed::Head(why)) => Err(why),
@@ -156,8 +148,22 @@ struct Outbound {
     timeout_ms: u64,
 }
 
+/// Fetch the whole body, preserving the distinction between a connection
+/// failure and a body that stopped arriving after the headers.
+pub async fn request(req: HttpRequest) -> Result<HttpResponse, Failed> {
+    send(Outbound {
+        url: req.url,
+        method: req.method,
+        headers: req.headers,
+        body: req.body.map(String::into_bytes),
+        redirect: req.redirect,
+        timeout_ms: req.timeout_ms,
+    })
+    .await
+}
+
 /// Why no whole answer came.
-enum Failed {
+pub enum Failed {
     /// no head arrived: `fetch()` itself rejected
     Head(String),
     /// the head arrived and the body did not: `res.text()` rejected
@@ -246,7 +252,7 @@ async fn open(req: Outbound) -> Result<reqwest::Response, String> {
     loop {
         // the request to send on, kept only where a redirect is followed
         let again = match req.redirect {
-            RedirectMode::Follow => request.try_clone(),
+            RedirectMode::Follow | RedirectMode::SameOrigin => request.try_clone(),
             RedirectMode::Manual => None,
         };
         let at = request.url().clone();
@@ -264,6 +270,9 @@ async fn open(req: Outbound) -> Result<reqwest::Response, String> {
         let to = at
             .join(&String::from_utf8_lossy(location.as_bytes()))
             .map_err(|_| REDIRECT_INVALID.to_string())?;
+        if req.redirect == RedirectMode::SameOrigin && to.origin() != start.origin() {
+            return Ok(res);
+        }
         if !matches!(to.scheme(), "http" | "https") {
             return Err(format!(
                 "UnsupportedRedirectProtocol fetching \"{start}\". {VERBOSE}"
@@ -729,6 +738,30 @@ mod tests {
             lines[1..],
             ["GET /start HTTP/1.1", "GET /next HTTP/1.1"].map(String::from)
         );
+    }
+
+    #[tokio::test]
+    async fn a_credential_form_follows_a_local_redirect_and_stops_at_another_origin() {
+        let far = stand(|_, _| Reply::Close(answer(200, &[], "far"))).await;
+        let destination = format!("location: {}", far.url("/grant"));
+        let origin = stand(move |seen, _| {
+            let location = if seen.line.contains("/start ") {
+                "location: /next"
+            } else {
+                &destination
+            };
+            Reply::Close(answer(307, &[location], "moved"))
+        })
+        .await;
+        let response = fetch()(HttpRequest {
+            redirect: RedirectMode::SameOrigin,
+            ..post(&origin.url("/start"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.status, 307);
+        assert_eq!(origin.seen().len(), 2);
+        assert!(far.seen().is_empty());
     }
 
     #[tokio::test]

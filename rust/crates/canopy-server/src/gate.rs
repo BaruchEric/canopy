@@ -4,7 +4,7 @@
 //! the origin check and the route.
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -15,6 +15,8 @@ use canopy_auth::{
     library_origin_allowed, loopback_auth_wanted_env, loopback_bypass, open_bind_env,
     parse_origins, return_leg,
 };
+use canopy_core::people::activity_words;
+use futures_util::{StreamExt as _, stream};
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -23,6 +25,106 @@ use crate::people::People;
 
 /// The largest body an auth route takes; they carry a label or a code.
 const AUTH_BODY_MAX: usize = 64 * 1024;
+const ACTIVITY_BODY_MAX: usize = 64 * 1024;
+
+/// The small set of request fields `src/server/index.ts` uses when it names
+/// the repo behind a write.  Query parameters are considered first, followed
+/// by JSON fields in a body whose declared size is within the activity cap.
+fn activity_refs(uri: &axum::http::Uri, body: &[u8]) -> Vec<String> {
+    let mut refs = Vec::new();
+    for key in ["id", "repo", "repoId"] {
+        if let Some(value) = crate::routes::param(uri, key).filter(|value| !value.is_empty()) {
+            refs.push(value);
+        }
+    }
+    if !body.is_empty()
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(body)
+        && let Some(object) = value.as_object()
+    {
+        for key in ["id", "repo", "repoId", "primary", "run"] {
+            if let Some(value) = object.get(key).and_then(serde_json::Value::as_str)
+                && !value.is_empty()
+            {
+                refs.push(value.to_string());
+            }
+        }
+    }
+    refs
+}
+
+/// Resolve the repo named by a write, first as a scanned repo and then as a
+/// live run's repo, matching the Bun server's `repoNamed` helper.
+async fn repo_named(
+    state: &crate::app::AppState,
+    uri: &axum::http::Uri,
+    body: &[u8],
+) -> Option<(String, String)> {
+    let refs = activity_refs(uri, body);
+    let result = state.result.read().await;
+    for reference in &refs {
+        if let Some(repo) = result.repos.iter().find(|repo| &repo.id == reference) {
+            return Some((repo.id.clone(), repo.name.clone()));
+        }
+    }
+    for reference in &refs {
+        if let Some(run) = state.runs.runner.get(reference)
+            && let Some(repo) = result.repos.iter().find(|repo| repo.id == run.repo_id)
+        {
+            return Some((repo.id.clone(), repo.name.clone()));
+        }
+    }
+    None
+}
+
+/// Read a JSON body for `repo_named` and rebuild the request for the route.
+/// Bun only clones a body after a positive, bounded content length; requests
+/// without that declaration (or over the cap) are not prebuffered here, so the
+/// handler retains its normal body limit.  A mismatched or failed stream is
+/// replayed from the chunks already read rather than replaced with an empty
+/// body.
+async fn prepare_activity_body(req: Request) -> (Request, Option<Vec<u8>>) {
+    let Some(length) = req
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|length| *length > 0 && *length <= ACTIVITY_BODY_MAX)
+    else {
+        return (req, None);
+    };
+    if !(req
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("json")))
+    {
+        return (req, None);
+    }
+    let (parts, body) = req.into_parts();
+    let mut incoming = body.into_data_stream();
+    let mut chunks = Vec::<Bytes>::new();
+    let mut captured = Vec::with_capacity(length);
+    while let Some(chunk) = incoming.next().await {
+        match chunk {
+            Ok(chunk) => {
+                if captured.len().saturating_add(chunk.len()) > ACTIVITY_BODY_MAX {
+                    chunks.push(chunk);
+                    let replay = stream::iter(chunks.into_iter().map(Ok)).chain(incoming);
+                    return (Request::from_parts(parts, Body::from_stream(replay)), None);
+                }
+                captured.extend_from_slice(&chunk);
+                chunks.push(chunk);
+            }
+            Err(error) => {
+                let replay = stream::iter(chunks.into_iter().map(Ok))
+                    .chain(stream::iter(std::iter::once(Err(error))));
+                return (Request::from_parts(parts, Body::from_stream(replay)), None);
+            }
+        }
+    }
+    let copy = captured.clone();
+    (Request::from_parts(parts, Body::from(captured)), Some(copy))
+}
 
 pub struct Gatekeeper {
     pub gate: CallerGate,
@@ -181,6 +283,12 @@ pub async fn check(
     {
         caller = Some(book.local_caller());
     }
+    if caller
+        .as_ref()
+        .is_some_and(|c| c.kind == canopy_auth::CallerKind::Page)
+    {
+        state.push.saw_page();
+    }
     if let Some(r) = keeper.gate.lane(&areq, caller.as_ref(), &addr, on_lane) {
         return reply(r);
     }
@@ -226,20 +334,32 @@ pub async fn check(
         ),
         None => library_origin_allowed(&return_leg(&areq), &keeper.policy),
     };
-    if api && !allowed {
+    // The Library checks its own origin before starting Python. Its worker
+    // routes do not use the coordinator's extra API host.
+    if api && path != "/api/library" && !allowed {
         return foreign();
     }
-    // an invite is spent by writing people.json, which this port does not do
-    if path == "/api/auth/join" {
-        return reply(Reply::json(
-            501,
-            json!({ "error": format!("{} {path} is not in the Rust port yet", req.method()) }),
-        ));
-    }
-    let mut req = req;
+    let did = activity_words(req.method().as_str(), &path);
+    let activity_uri = req.uri().clone();
+    let (mut req, activity_body) = if did.is_some() {
+        prepare_activity_body(req).await
+    } else {
+        (req, None)
+    };
+    let named = if did.is_some() {
+        repo_named(
+            &state,
+            &activity_uri,
+            activity_body.as_deref().unwrap_or_default(),
+        )
+        .await
+    } else {
+        None
+    };
     req.extensions_mut()
         .insert(GateCaller(caller.clone(), keeper.gate.mode));
     let who = crate::actor::Actor::from_caller(caller.as_ref());
+    let activity_who = who.clone();
     let mut res = crate::actor::as_actor(who, async {
         if path == "/api/auth" || path.starts_with("/api/auth/") {
             let (parts, body) = req.into_parts();
@@ -252,7 +372,14 @@ pub async fn check(
             };
             let people = keeper.people.as_deref().map(|p| p as &dyn AuthPeople);
             match auth_route(&keeper.gate, &areq, &bytes, caller.as_ref(), &addr, people) {
-                Some(r) => reply(r),
+                Some(r) => {
+                    let joined = path == "/api/auth/join" && r.status == 200;
+                    let response = reply(r);
+                    if joined {
+                        crate::app::tell_people(&state, &state.presence.devices());
+                    }
+                    response
+                }
                 None => {
                     next.run(Request::from_parts(parts, Body::from(bytes)))
                         .await
@@ -263,6 +390,14 @@ pub async fn check(
         }
     })
     .await;
+    if let Some(what) = did
+        && res.status().is_success()
+    {
+        let repo = named
+            .as_ref()
+            .map(|(id, name)| (id.as_str(), name.as_str()));
+        state.people.note(&activity_who, what, repo);
+    }
     if let Some(view) = filter {
         res = crate::scope::cut(&path, &view, res).await;
     }

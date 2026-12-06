@@ -330,7 +330,10 @@ async fn settled(s: &AppState, rt: &RepoTrees, waits: &mut HashMap<String, Strin
             && let Some(at) = rev_of(&rt.repo.path, &t.base).await
             && t.synced_to.as_deref() != Some(at.as_str())
         {
-            if let Some(work) = crate::cardtrees::working(s, &dir).await {
+            if let Some(work) = crate::cardtrees::working(s, &dir)
+                .await
+                .or_else(|| s.card_trees.waiting(&dir))
+            {
                 waits.insert(dir, work);
             } else {
                 return false;
@@ -478,6 +481,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/api/trees/clean",
+            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+        )
+        .route(
+            "/api/trees/sync",
+            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+        )
+        .route(
+            "/api/trees/auto",
             axum::routing::post(crate::cardtrees::route).fallback(not_ported),
         )
 }

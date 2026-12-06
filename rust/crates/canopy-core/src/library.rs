@@ -2,7 +2,7 @@
 //! `src/core/library.ts`): where its Python adapter sits in canopy's
 //! checkout, the state folder kept for a workspace root, and the arguments
 //! every adapter call starts with. The origin gate from the same file is in
-//! canopy-auth; the worker the server keeps (`Library`) is not ported.
+//! canopy-auth and the worker lives in canopy-server.
 //!
 //! The TypeScript finds the adapter from its own file
 //! (`import.meta.dir/../../lib/devhub/canopy.py`, so `<checkout>/lib/devhub`).
@@ -12,6 +12,9 @@
 
 use crate::pathx::join;
 use crate::spec::sha256;
+
+pub const NO_PYTHON: &str =
+    "Library features require Python 3.10 or newer. Install python3 and retry.";
 
 /// The adapter script in a canopy checkout.
 pub fn adapter_path(canopy_dir: &str) -> String {

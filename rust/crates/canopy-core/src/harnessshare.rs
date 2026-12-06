@@ -1,8 +1,7 @@
 //! The share of dollars and Claude sessions that went into repos marked as
 //! the harness (`src/core/harnessshare.ts`), in the part `canopy costs
 //! --share` prints: the percent and its tone, the marked cards, the share
-//! over the window and the weeks table with its local Mondays. `barWidths`,
-//! `cardsOf`, `harnessSlot` and `weekKey` are not here yet.
+//! over the window and the weeks table with its local Mondays.
 
 use crate::cards::RepoCard;
 use crate::costsheet::{CostLine, window_from};
@@ -43,6 +42,28 @@ pub fn share_tone(share: Option<f64>, max: f64) -> Option<ShareTone> {
         ShareTone::Rust
     } else {
         ShareTone::Moss
+    })
+}
+
+/// The two whole-percent widths used by the share bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarWidths {
+    pub harness: String,
+    pub rest: String,
+}
+
+/// `barWidths()`: whole-percent spans whose widths always fill the strip.
+pub fn bar_widths(share: Option<f64>) -> Option<BarWidths> {
+    let share = share?;
+    let rounded = round(share * 100.0);
+    let harness = if rounded.is_nan() {
+        f64::NAN
+    } else {
+        rounded.clamp(0.0, 100.0)
+    };
+    Some(BarWidths {
+        harness: format!("{}%", crate::store::js_number(harness)),
+        rest: format!("{}%", crate::store::js_number(100.0 - harness)),
     })
 }
 
@@ -91,6 +112,18 @@ pub fn harness_names(cards: &[RepoCard]) -> Vec<String> {
         .iter()
         .filter(|c| is_harness_card(c))
         .map(|c| c.name.clone())
+        .collect()
+}
+
+/// `cardsOf()`: one card per backend repo, keyed by its id.
+pub fn cards_of(repos: &[Value]) -> Vec<RepoCard> {
+    repos
+        .iter()
+        .map(|repo| RepoCard {
+            key: template(repo.get("id")),
+            name: template(repo.get("name")),
+            checkouts: vec![repo.clone()],
+        })
         .collect()
 }
 
@@ -243,6 +276,22 @@ pub fn harness_weeks(
         .collect()
 }
 
+/// `harnessSlot()`: the newest full week's figure for the ranger, with the
+/// warning line. The last row is the current (partial) week, so the row just
+/// before it is the newest complete one.
+pub fn harness_slot(weeks: &[HarnessWeek], max: f64) -> Option<String> {
+    let week = weeks.get(weeks.len().checked_sub(2)?)?;
+    let share = week.share?;
+    let percent = round(share * 100.0);
+    let line = if percent >= max { "over" } else { "under" };
+    Some(format!(
+        "{}%, {} the {}% line",
+        crate::store::js_number(percent),
+        line,
+        crate::store::js_number(max)
+    ))
+}
+
 /// `Number(part)` for a part of a YYYY-MM-DD, truncated as a Date's fields
 /// are: empty is 0, a word NaN.
 fn date_part(s: &str) -> f64 {
@@ -308,6 +357,27 @@ pub fn week_from(day: &str) -> String {
     let weekday = (days + 4).rem_euclid(7);
     let (y, m, d) = civil_from_days(days - (weekday + 6) % 7);
     format!("{y}-{m:02}-{d:02}")
+}
+
+/// `weekKey()`: the ISO-style week key whose year is supplied by Thursday.
+pub fn week_key(day: &str) -> String {
+    let from = week_from(day);
+    let mut parts = from.split('-');
+    let (Some(year), Some(month), Some(date)) = (parts.next(), parts.next(), parts.next()) else {
+        return "NaN-WNaN".into();
+    };
+    let (Ok(year), Ok(month), Ok(date)) = (
+        year.parse::<i64>(),
+        month.parse::<i64>(),
+        date.parse::<i64>(),
+    ) else {
+        return "NaN-WNaN".into();
+    };
+    let thursday = days_from_civil(year, month, date) + 3;
+    let (thursday_year, _, _) = civil_from_days(thursday);
+    let elapsed = thursday - days_from_civil(thursday_year, 1, 1);
+    let week = ((elapsed + 1) as f64 / 7.0).ceil() as i64;
+    format!("{thursday_year}-W{week:02}")
 }
 
 #[cfg(test)]

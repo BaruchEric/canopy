@@ -91,13 +91,7 @@ pub fn sprout_flow(flow_id: &str, repo_id: &str, owns: impl Fn(&str) -> bool) ->
     owns(flow_id) || canopy_core::trigger::is_seed_repo_id(repo_id)
 }
 
-/// `githubSlug` (core/github.ts): a GitHub remote's `owner/name`, in lower
-/// case.
-fn github_slug(url: &str) -> Option<String> {
-    let remote = canopy_core::remote::parse_remote(url)?;
-    canopy_core::remote::is_github(&remote.host)
-        .then(|| format!("{}/{}", remote.owner, remote.name).to_lowercase())
-}
+use canopy_core::github::github_slug;
 
 /// `canopyRepoOf`: the repo a bundled workflow's advice opens a chat on.
 /// It is canopy's own checkout in the scan, by its real path, else by a
@@ -258,6 +252,7 @@ async fn accept_advice(
                 &dirname(path),
                 &basename(path),
                 1,
+                None,
             )
             .await
             .is_ok();

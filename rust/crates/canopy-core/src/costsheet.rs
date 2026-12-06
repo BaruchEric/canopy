@@ -10,6 +10,7 @@ use crate::costs::service_name;
 use crate::js::{num_at, slice_units, sort_order, str_at, template, to_fixed, truthy, truthy_at};
 use crate::pathx::{js_len, js_squash_ws, js_trim};
 use crate::store::js_number;
+use crate::jsdate::parse_date_ms;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -336,19 +337,6 @@ fn push_unique(map: &mut HashMap<String, Vec<String>>, key: &str, value: String)
     if !values.iter().any(|v| v == &value) {
         values.push(value);
     }
-}
-
-/// A date string as JavaScript's Date.parse reads the ISO forms used by the
-/// history archive. Date-only values are UTC dates; date-times without a zone
-/// use the backend's local zone.
-fn parse_date_ms(text: &str) -> Option<f64> {
-    crate::cron::parse_date_time(text, &TimeZone::system()).or_else(|| {
-        let date = text.parse::<Date>().ok()?;
-        date.at(0, 0, 0, 0)
-            .to_zoned_datetime(TimeZone::UTC)
-            .ok()
-            .map(|z| z.timestamp().as_millisecond() as f64)
-    })
 }
 
 /// The archive's Claude sessions that began in the window, costliest first.

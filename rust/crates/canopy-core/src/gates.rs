@@ -7,9 +7,7 @@
 //! `touches_lockfile` whether a rebase changed a lockfile, which runs the
 //! gates file's `setup` again.
 //!
-//! A gates file that is not JSON says so with JavaScriptCore's own words for
-//! why, which this port cannot give; `GatesError::not_json` marks that case
-//! so a caller that must answer as the Bun server does can decline.
+//! Malformed gates files carry the JSON.parse message shown by Bun.
 
 use crate::warm::WARM_MAX;
 use serde_json::{Map, Value, json};
@@ -27,15 +25,14 @@ pub const PACKAGE_GATES: [&str; 4] = ["typecheck", "lint", "test", "build"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatesError {
     pub message: String,
-    /// the file is not JSON, and `message` carries serde's words, not
-    /// JavaScriptCore's
-    pub not_json: bool,
+    /// The input or its diagnostic contains a value this wire model cannot retain.
+    pub unheld: bool,
 }
 
 fn bad(message: String) -> GatesError {
     GatesError {
         message,
-        not_json: false,
+        unheld: false,
     }
 }
 
@@ -51,9 +48,15 @@ pub fn is_gate_name(v: &str) -> bool {
 /// `parseGatesFile()`: the file's text as `{ gates, setup?, warm? }`, in the
 /// TypeScript's key order, or why it cannot be.
 pub fn parse_gates_file(text: &str) -> Result<Value, GatesError> {
-    let raw: Value = serde_json::from_str(text).map_err(|e| GatesError {
-        message: format!("{GATES_FILE} is not JSON: {e}"),
-        not_json: true,
+    let raw: Value = serde_json::from_str(text).map_err(|e| {
+        let words = crate::jsjson::syntax_error_text(text);
+        GatesError {
+            unheld: words.is_none(),
+            message: format!(
+                "{GATES_FILE} is not JSON: {}",
+                words.unwrap_or_else(|| e.to_string())
+            ),
+        }
     })?;
     let Some(raw) = raw.as_object() else {
         return Err(bad(format!("{GATES_FILE} must be an object")));
@@ -276,10 +279,16 @@ mod tests {
     #[test]
     fn a_bad_file_says_why() {
         let e = |t: &str| parse_gates_file(t).unwrap_err();
-        assert!(e("{").not_json);
+        assert_eq!(
+            e("{"),
+            bad(format!(
+                "{GATES_FILE} is not JSON: JSON Parse error: Expected '}}'"
+            ))
+        );
+        assert!(e("😀").unheld);
         assert_eq!(e("[]").message, ".canopy/gates.json must be an object");
         assert_eq!(e("{}").message, ".canopy/gates.json needs a gates list");
-        assert!(!e(r#"{"gates":[{"name":"a b","run":"x"}]}"#).not_json);
+        assert!(!e(r#"{"gates":[{"name":"a b","run":"x"}]}"#).unheld);
         assert_eq!(
             e(r#"{"gates":[{"name":"a","run":" "}]}"#).message,
             ".canopy/gates.json: gate a needs a run line"
@@ -355,7 +364,7 @@ mod tests {
             ("package.json", r#"{"scripts":{"test":"x"}}"#),
         ]);
         let e = read(&dir).unwrap_err();
-        assert!(e.not_json && e.message.contains("not JSON"), "{e:?}");
+        assert!(!e.unheld && e.message.contains("not JSON"), "{e:?}");
     }
 
     #[test]

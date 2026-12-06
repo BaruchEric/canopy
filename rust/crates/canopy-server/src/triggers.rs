@@ -31,11 +31,9 @@
 //!   writes back (a comment, a close, Sentry's resolve, Linear's comment,
 //!   done and agent session), the Linear app's token and install, the
 //!   ranger's DM, the health checks a poll reports to and the work ledger.
-//!   canopy-server hands in `triggerwork.rs`'s `ServerOutside`: a call that
-//!   would reach a service fails with "... is not in the Rust port yet"
-//!   (`UnwiredOutside`), the ledger's notes and links go to the work ledger,
-//!   the ranger's DM is not sent, and the rules and their poll reports are
-//!   health checks, one per rule, as index.ts keeps them.
+//!   The server supplies those services through `ServerOutside`. It writes
+//!   notes and links to the work ledger and reports each poll under its
+//!   rule's health check.
 //!
 //! How each route goes:
 //!
@@ -51,16 +49,13 @@
 //!   /api/triggers/events` and the hooks answer what the engine did: a
 //!   delivery that reaches a start records its event and answers `queued`,
 //!   which it is here.
-//! - `POST /api/triggers/poll` answers 501 once a poll would list a repo's
-//!   issues; its refusals before that are the Bun server's. The tick's
-//!   polls mark the rule polled and report that the listing is not here.
+//! - `POST /api/triggers/poll` lists through the rule's issue provider
+//!   and reports failed listings on the rule's health check.
 //! - `POST /api/triggers/resume` answers its refusals, then picks the flow
 //!   up or starts the fix run through `TriggerWork` (501 only for a part
 //!   the fix needs that this port does not have).
-//! - A Linear agent session's hook answers its skips and refusals, then 501:
-//!   the session hears canopy through Linear's API.
-//! - `GET /api/linear/install` and `/callback` answer as the Bun server
-//!   does, up to the code trade, which reaches Linear and fails here.
+//! - Linear agent session hooks publish activities and links. The install and
+//!   callback routes exchange the one-time code and identify the workspace.
 
 use axum::Router;
 use axum::body::Body;
@@ -232,6 +227,8 @@ impl From<String> for OutsideError {
 pub struct LinearInstall {
     pub organization_id: String,
     pub organization_name: String,
+    pub organization_url_key: Option<String>,
+    pub app_id: String,
     pub app_name: String,
 }
 
@@ -838,7 +835,7 @@ impl Triggers {
             .is_some_and(|l| l.iter().any(|p| p.as_str() == Some(TRIGGERS_NOT_JSON)))
             || info["rules"].as_array().is_some_and(|l| {
                 l.iter()
-                    .any(|r| model::s(r, "problem").is_some_and(|p| p.starts_with(MODES_NOT_JSON)))
+                    .any(|r| model::s(r, "problem").is_some_and(|p| p == MODES_NOT_JSON))
             });
         waits || unworded
     }
@@ -2995,7 +2992,7 @@ pub fn followable(e: &Value) -> bool {
 /// issue once its PR merged.
 #[cfg_attr(not(test), allow(dead_code))]
 fn fixed_comment(number: &Value) -> String {
-    format!("Fixed by #{}.", canopy_core::js::template(Some(number)))
+    canopy_core::forgejoissues::fixed_comment_value(number)
 }
 
 /// `landedComment()`: the comment that closes the issue once its branch
@@ -3003,21 +3000,13 @@ fn fixed_comment(number: &Value) -> String {
 /// lacks it.
 #[cfg_attr(not(test), allow(dead_code))]
 fn landed_comment(head: &str, target: &str, unpushed: Option<&str>) -> String {
-    let short: String = head.chars().take(7).collect();
-    let more = unpushed
-        .filter(|u| !u.is_empty())
-        .map(|u| format!(", not yet pushed to {u}"))
-        .unwrap_or_default();
-    format!("Fixed by {short} on {target}{more}.")
+    canopy_core::forgejoissues::landed_comment(head, target, unpushed)
 }
 
 /// `openedComment()`: the comment a GitHub issue gets when its PR opens.
 #[cfg_attr(not(test), allow(dead_code))]
 fn opened_comment(number: &Value, branch: &str) -> String {
-    format!(
-        "Opened #{} from {branch}.",
-        canopy_core::js::template(Some(number))
-    )
+    canopy_core::forgejoissues::opened_comment_value(number, branch)
 }
 
 /// One answer a route gives.

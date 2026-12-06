@@ -108,8 +108,8 @@ impl LandingDeps for TestDeps {
             Ok(lock(&self.stop_lines).clone())
         })
     }
-    fn tree_busy(&self, dir: &str) -> bool {
-        lock(&self.busy).contains(dir)
+    fn tree_busy<'a>(&'a self, dir: &'a str) -> Fut<'a, bool> {
+        Box::pin(async move { lock(&self.busy).contains(dir) })
     }
     fn sides_in(&self, dir: &str) -> usize {
         lock(&self.sides).get(dir).copied().unwrap_or(0)
@@ -1135,9 +1135,11 @@ async fn a_broken_gates_file_holds_the_queue_with_its_reason() {
     land(&w, "jj11").await.unwrap();
     w.hub.idle().await;
     assert_eq!(st(&entry_of(&w, "jj11")), "waiting");
-    assert!(field(&entry_of(&w, "jj11").unwrap(), "reason").contains("not JSON"));
-    // the words are serde's, so the routes stop answering
-    assert!(w.hub.unsure());
+    assert_eq!(
+        field(&entry_of(&w, "jj11").unwrap(), "reason"),
+        ".canopy/gates.json is not JSON: JSON Parse error: Expected '}'"
+    );
+    assert!(!w.hub.unsure());
 }
 
 #[tokio::test]

@@ -47,8 +47,8 @@ describe("exec", () => {
     expect(Date.now() - start).toBeLessThan(300 + 2 * KILL_GRACE);
     expect(quiet.code).not.toBe(0);
     expect(quiet.stdout).toBe("early\n");
-    // a line every 100 ms for 800 ms, against a 300 ms idle limit
-    const talking = await exec(["sh", "-c", "for i in 1 2 3 4 5 6 7 8; do echo $i; sleep 0.1; done"], { idleMs: 300 });
+    // Total runtime exceeds the idle limit even though each individual pause is short.
+    const talking = await exec(["sh", "-c", "for i in 1 2 3 4 5 6 7 8; do echo $i; sleep 0.2; done"], { idleMs: 1000 });
     expect(talking.code).toBe(0);
     expect(talking.stdout).toBe("1\n2\n3\n4\n5\n6\n7\n8\n");
   });

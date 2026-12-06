@@ -75,7 +75,7 @@ fn hub(dir: &tempfile::TempDir, o: Opts) -> Hub {
     let (every, idle) = o.timings.unwrap_or((20.0, 10_000.0));
     let h = CapacityHub::new(CapacityDeps {
         events: tx,
-        ledger: Arc::new(move |_| rows.clone()),
+        ledger: Arc::new(move |_| Box::pin(std::future::ready(rows.clone()))),
         config: o.config.unwrap_or_else(|| Arc::new(move || Ok(settings))),
         file: o
             .file
@@ -154,7 +154,7 @@ fn win(used: f64, resets_at: Option<f64>, read_at: f64) -> Option<Window> {
 async fn post(h: &CapacityHub, path: &str, body: Option<Value>) -> (u16, Value) {
     let bytes = body.map(|b| b.to_string()).unwrap_or_default();
     match h.handle("POST", path, bytes.as_bytes()).await {
-        Some(Some(r)) => r,
+        Some(r) => r,
         other => panic!("no answer for {path}: {other:?}"),
     }
 }
@@ -405,7 +405,7 @@ async fn get_api_capacity_answers_the_info_with_no_held_starts_other_paths_are_n
         },
     );
     x.h.start().await.expect("a start");
-    let Some(Some((status, info))) = x.h.handle("GET", "/api/capacity", b"").await else {
+    let Some((status, info)) = x.h.handle("GET", "/api/capacity", b"").await else {
         panic!("no answer");
     };
     assert_eq!(status, 200);
@@ -559,15 +559,18 @@ async fn a_valid_settings_patch_with_no_config_writer_is_not_answered_here() {
     let bytes = json!({ "lowHold": 0.5 }).to_string();
     assert_eq!(
         x.h.handle("POST", "/api/capacity", bytes.as_bytes()).await,
-        Some(None)
+        Some((
+            501,
+            json!({"error":"this backend cannot change the capacity settings"})
+        ))
     );
     assert_eq!(
         x.h.handle("PUT", "/api/capacity", b"").await,
-        Some(Some((405, json!({ "error": "method not allowed" }))))
+        Some((405, json!({ "error": "method not allowed" })))
     );
     assert_eq!(
         x.h.handle("GET", "/api/capacity/read", b"").await,
-        Some(Some((405, json!({ "error": "method not allowed" }))))
+        Some((405, json!({ "error": "method not allowed" })))
     );
 }
 
@@ -1166,7 +1169,7 @@ async fn a_runs_rate_limit_event_is_the_backends_reading_and_capacity_json_keeps
         .and_then(|r| r.windows)
         .expect("windows");
     x.h.on_heard("claude", &windows);
-    let Some(Some((_, info))) = x.h.handle("GET", "/api/capacity", b"").await else {
+    let Some((_, info)) = x.h.handle("GET", "/api/capacity", b"").await else {
         panic!("no answer");
     };
     let read = &info["capacity"][0];
@@ -1187,42 +1190,28 @@ async fn a_runs_rate_limit_event_is_the_backends_reading_and_capacity_json_keeps
 }
 
 #[test]
-fn the_routes_answer_only_while_no_record_brings_a_held_start_back_and_no_ledger_estimate_is_asked()
-{
+fn only_unowned_records_that_may_hold_starts_block_capacity_routes() {
     let dir = tempfile::tempdir().expect("a folder");
     let d = dir.path().to_string_lossy().into_owned();
-    assert_eq!(unknown_why(&d, &json!({}), false, false, false), None);
-    std::fs::create_dir_all(dir.path().join("costs")).expect("a folder");
-    std::fs::write(dir.path().join("costs/2026-11.jsonl"), "{}\n").expect("a write");
-    assert_eq!(unknown_why(&d, &json!({}), false, false, false), None);
-    assert_eq!(
-        unknown_why(
-            &d,
-            &json!({ "capacity": { "observedFiveHourUsd": 40 } }),
-            false,
-            false,
-            false,
-        ),
-        Some("the cost ledger's rows are not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&d, false, false, false), None);
     // a landing record is known while the landing hub here keeps it
     std::fs::create_dir_all(dir.path().join("landing/runs")).expect("a folder");
     std::fs::write(dir.path().join("landing/runs/r.json"), "{}").expect("a write");
-    assert_eq!(unknown_why(&d, &json!({}), true, false, false), None);
+    assert_eq!(unknown_why(&d, true, false, false), None);
     assert_eq!(
-        unknown_why(&d, &json!({}), false, false, false),
+        unknown_why(&d, false, false, false),
         Some("the starts the work hubs hold are not in the Rust port yet")
     );
     // a PR watch is known while the PR hub here keeps it and is not unsure
     std::fs::create_dir_all(dir.path().join("prs")).expect("a folder");
     std::fs::write(dir.path().join("prs/x.json"), "{}").expect("a write");
-    assert_eq!(unknown_why(&d, &json!({}), true, true, false), None);
+    assert_eq!(unknown_why(&d, true, true, false), None);
     assert_eq!(
-        unknown_why(&d, &json!({}), true, false, false),
+        unknown_why(&d, true, false, false),
         Some("the starts the work hubs hold are not in the Rust port yet")
     );
     assert_eq!(
-        unknown_why(&d, &json!({}), true, true, true),
+        unknown_why(&d, true, true, true),
         Some("the starts the work hubs hold are not in the Rust port yet")
     );
 }

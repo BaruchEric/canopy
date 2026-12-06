@@ -3,6 +3,7 @@
 //! reports, and the session reads that sit behind a repo's history view.
 
 use crate::exec::{ExecOptions, exec, first_line};
+use crate::js::encode_uri_component as encode_component;
 use crate::js::{iso_string, num};
 use crate::types::Repo;
 use jiff::civil::Date;
@@ -273,23 +274,6 @@ pub async fn history_search(
         limit.to_string(),
     ];
     report(bin, &args).await
-}
-
-fn encode_component(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-        {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 /// Open a note through an explicit opener. The production wrapper below uses

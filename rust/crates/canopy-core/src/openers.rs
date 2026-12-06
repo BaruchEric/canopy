@@ -16,17 +16,52 @@
 //! another here; every member still runs, and the first error in the
 //! list's order is the answer.
 //!
-//! Not ported: the login shell's harness probe (`probeScript`,
-//! `parseProbe`, `probeLoginShell`, `harnessesFrom`, `LoginHarnesses`),
-//! `availableHarnesses`, `backendCaps`, `hostOpeners`, `findBinary`,
-//! `hasBinary` and `missingHarness`. They are the server's, which reads
-//! them to say what this backend can start, and wait for its port.
+//! The server adds a cached login-shell probe to the binaries visible here.
 
 use crate::desk::Desk;
 use crate::harness::{agent_argv, with_provider_file};
 use crate::host::{parse_locator, shell_line, shell_quote};
 use crate::pathx::join;
 use serde_json::{Value, json};
+
+/// where a harness's installer puts its binary, under HOME
+const HARNESS_DIRS: [&str; 3] = [".local/bin", ".bun/bin", ".npm-global/bin"];
+const SYSTEM_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// Where a harness's binary is: on PATH, or where its installers put it.
+pub fn find_binary(binary: &str) -> Option<String> {
+    if let Some(p) = crate::exec::which(binary) {
+        return Some(p);
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    HARNESS_DIRS
+        .iter()
+        .map(|d| join(&join(&home, d), binary))
+        .chain(SYSTEM_DIRS.iter().map(|d| join(d, binary)))
+        .find(|full| std::path::Path::new(full).exists())
+}
+
+pub fn has_binary(binary: &str) -> bool {
+    find_binary(binary).is_some()
+}
+
+/// Agent harnesses visible to an ordinary local scan.
+pub fn available_harnesses() -> Vec<&'static str> {
+    crate::harness::present_harnesses(has_binary)
+}
+
+/// `hostOpeners`: a desktop to open apps on, on a Mac not told otherwise.
+pub fn host_openers() -> bool {
+    std::env::var("CANOPY_NO_DESKTOP").ok().as_deref() != Some("1") && cfg!(target_os = "macos")
+}
+
+/// What the tree says this backend can do (`backendCaps`).
+pub fn backend_caps(harnesses: &[&str]) -> Value {
+    let ssh = std::env::var("CANOPY_SSH_HOST")
+        .ok()
+        .filter(|s| !s.is_empty());
+    json!({ "openers": host_openers(), "sshHost": ssh, "harnesses": harnesses, "labels": true })
+}
 
 /// how long one opener's command may take
 const OPEN_TIMEOUT: u64 = 15_000;
@@ -122,8 +157,18 @@ pub fn remote_folder_uri(host: &str, path: &str) -> String {
 
 /// `fileOpenArgs()`: VS Code at one file and line, `-g path:line` here and
 /// behind `--remote` for a repo on another host.
-pub fn file_open_args(host: Option<&str>, repo_path: &str, file: &str, line: i64) -> Vec<String> {
-    let target = format!("{repo_path}/{file}:{line}");
+pub fn file_open_args(
+    host: Option<&str>,
+    repo_path: &str,
+    file: &str,
+    line: i64,
+    column: Option<i64>,
+) -> Vec<String> {
+    let repo = repo_path.strip_suffix('/').unwrap_or(repo_path);
+    let target = match column {
+        Some(c) => format!("{repo}/{file}:{line}:{c}"),
+        None => format!("{repo}/{file}:{line}"),
+    };
     match host {
         None => vec!["code".into(), "-g".into(), target],
         Some(h) => vec![
@@ -138,14 +183,20 @@ pub fn file_open_args(host: Option<&str>, repo_path: &str, file: &str, line: i64
 
 /// `openFile()`: a file of a repo at a line in VS Code, wherever the repo
 /// lives.
-pub async fn open_file(d: &dyn Desk, repo_path: &str, file: &str, line: i64) -> Result<(), String> {
+pub async fn open_file(
+    d: &dyn Desk,
+    repo_path: &str,
+    file: &str,
+    line: i64,
+    column: Option<i64>,
+) -> Result<(), String> {
     if d.which("code").is_none() {
         return Err("the code CLI is not on PATH; opening a file needs it".into());
     }
     let loc = parse_locator(repo_path);
     let r = d
         .exec(
-            file_open_args(loc.host.as_deref(), &loc.path, file, line),
+            file_open_args(loc.host.as_deref(), &loc.path, file, line, column),
             OPEN_TIMEOUT,
         )
         .await;

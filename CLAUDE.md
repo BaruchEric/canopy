@@ -16,9 +16,13 @@ bun test src/core/git.test.ts -t "name"  # one test by name
 bun run build              # vite builds of ui/ and its service worker into dist/web
 cd rust && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings   # the Rust port
 bash scripts/rust-parity.sh [folder]   # canopy-rs against the TypeScript CLI, byte for byte
+python3 scripts/rust-launch-parity.py  # launcher CLI, server jobs, install rollback and event frames against scratch assets
 bash scripts/rust-server-parity.sh     # canopy-server's first-load routes, quick notes, health and capacity against a scratch Bun server
 bash scripts/rust-incubator-reader-parity.sh  # incubator reads and write refusals while another server holds the flows lock
 bash scripts/rust-stage-parity.sh        # stage runner integration (/api/incubator/stages, canopy:stages/stage-login health, seed git, stage runs & flows) against startStageRunner
+python3 scripts/rust-stage-runner-parity.py  # Bun and Rust stage binaries on a scratch Unix socket
+python3 scripts/rust-stage-linux-check.py /path/to/linux/canopy-stage-runner  # child identity, socket access and settings in a disposable container
+python3 scripts/rust-ranger-parity.py   # ranger startup, restart and adoption on a private tmux stand-in
 bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fires, polls, stop, dismiss) on both servers, step by step
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
 python3 scripts/rust-move-parity.py    # moves a shell between scratch peers on Bun and Rust (needs tmux)

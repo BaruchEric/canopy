@@ -449,13 +449,6 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
             "{body}"
         );
     }
-    for body in [
-        json!({"action": "ask", "note": "x", "branch": true, "devTask": true}),
-        json!({"action": "ask", "note": "#12 fix it", "branch": true}),
-    ] {
-        let (got, text) = call(&s.addr, "POST", "/api/repos/run?id=app", &body.to_string()).await;
-        assert_eq!(got, 501, "{body}: {text}");
-    }
     // nothing was written for a start this port declined
     assert!(!std::path::Path::new(&format!("{}/work", s.state.config_dir)).exists());
     let (got, text) = call(
@@ -473,12 +466,33 @@ async fn a_start_this_port_cannot_make_answers_501_and_the_rest_refuse_as_the_bu
     // a branch run, a propose run (on a branch by default) and a low
     // priority run start, the capacity hub saying go
     for body in [
-        json!({"action": "ask", "note": "x", "branch": true}),
+        // A bare issue reference in a repo without a GitHub remote stays a normal note.
+        json!({"action": "ask", "note": "#12 fix it", "branch": true, "devTask":true}),
         json!({"action": "propose", "note": "x"}),
         json!({"action": "ask", "note": "x", "priority": "low"}),
     ] {
         let run = start(&s, "app", body.clone()).await;
         assert_eq!(run["status"], json!("working"), "{body}");
+        if body["devTask"] == true {
+            let id = run["id"].as_str().unwrap();
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    if let Some(now) = s.state.runs.runner.get(id)
+                        && now.steps.iter().any(|step| {
+                            step.text.as_deref()
+                                == Some(
+                                    "the dev task did not start: tasks need tmux on this backend",
+                                )
+                        })
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the dev task failure is recorded without failing the branch run");
+        }
     }
     let runs = s.state.runs.runner.list();
     assert_eq!(runs.iter().filter(|r| r.branch.is_some()).count(), 2);
@@ -829,8 +843,8 @@ async fn saved_wire_replay_redacts_current_secrets_and_refuses_missing_wire() {
     );
 }
 
-mod remember;
-mod tools;
-mod loadout;
 mod defaults;
 mod fork;
+mod loadout;
+mod remember;
+mod tools;

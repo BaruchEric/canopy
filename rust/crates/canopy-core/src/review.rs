@@ -13,9 +13,8 @@
 //! sorted"), rather than guessing a class.
 //!
 //! A rules file that is not JSON makes every run need approval with the
-//! parser's words for why. Those words are JavaScriptCore's in the
-//! TypeScript and serde's here, so `Rules::Error` carries `not_json` for a
-//! caller that must answer as the Bun server does.
+//! JSON.parse diagnostic. An error containing an isolated UTF-16 unit
+//! is flagged for callers that need the exact wire response.
 
 use crate::exec::{ExecOptions, GitTimeout, exec, git_with};
 use crate::explain::guarded_why;
@@ -44,10 +43,10 @@ pub enum Rules {
     },
     None,
     /// a file that does not parse: every run then needs approval.
-    /// `not_json` when the words are serde's, where Bun gives its own.
+    /// `unheld` marks a value or diagnostic the JSON wire model cannot retain.
     Error {
         error: String,
-        not_json: bool,
+        unheld: bool,
     },
 }
 
@@ -55,13 +54,13 @@ pub enum Rules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RulesError {
     pub error: String,
-    pub not_json: bool,
+    pub unheld: bool,
 }
 
 fn bad(error: String) -> RulesError {
     RulesError {
         error,
-        not_json: false,
+        unheld: false,
     }
 }
 
@@ -95,18 +94,16 @@ fn glob_fault(g: &str) -> Option<&'static str> {
 /// `parseRules()`: `.canopy/review.json`'s text as `(autoLand, approve)`,
 /// or why it cannot be. Unknown keys are refused.
 pub fn parse_rules(text: &str) -> Result<(Vec<String>, Vec<String>), RulesError> {
-    let raw: Value = match crate::jsjson::parse(text) {
-        Ok(Some(v)) => v,
-        Ok(None) | Err(_) => {
-            let why = serde_json::from_str::<Value>(text)
-                .err()
-                .map_or_else(String::new, |e| e.to_string());
-            return Err(RulesError {
-                error: format!("{REVIEW_FILE} is not JSON: {why}"),
-                not_json: true,
-            });
+    let raw: Value = serde_json::from_str(text).map_err(|e| {
+        let words = crate::jsjson::syntax_error_text(text);
+        RulesError {
+            unheld: words.is_none(),
+            error: format!(
+                "{REVIEW_FILE} is not JSON: {}",
+                words.unwrap_or_else(|| e.to_string())
+            ),
         }
-    };
+    })?;
     let Some(obj) = raw.as_object() else {
         return Err(bad(format!("{REVIEW_FILE} must be an object")));
     };
@@ -186,7 +183,7 @@ pub async fn read_rules(main_path: &str) -> Rules {
         Ok((auto_land, approve)) => Rules::File { auto_land, approve },
         Err(e) => Rules::Error {
             error: e.error,
-            not_json: e.not_json,
+            unheld: e.unheld,
         },
     }
 }

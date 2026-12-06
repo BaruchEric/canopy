@@ -15,8 +15,8 @@
 //!
 //! A command scenario without a run line runs the set's default. The repo
 //! may tune the set in `.canopy/scenarios.json`. A settings file that is
-//! not JSON is refused with serde's words for why, where the TypeScript
-//! gives JavaScriptCore's; `SettingsError::not_json` marks that case.
+//! not JSON carries the JSON.parse diagnostic; `SettingsError::unheld` marks
+//! a value or diagnostic the wire model cannot retain.
 
 use crate::gates::is_gate_name;
 use crate::js::{number_string, truthy_at};
@@ -174,32 +174,30 @@ pub fn parse_scenario_set(files: &[(String, String)]) -> ScenarioSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsError {
     pub error: String,
-    /// the file is not JSON, and `error` carries serde's words
-    pub not_json: bool,
+    /// The input or diagnostic exceeds what the JSON wire model can retain.
+    pub unheld: bool,
 }
 
 fn bad(error: String) -> SettingsError {
     SettingsError {
         error,
-        not_json: false,
+        unheld: false,
     }
 }
 
 /// `parseScenariosFile()`: the settings, the defaults for what it leaves
 /// out, or why it cannot be.
 pub fn parse_scenarios_file(text: &str) -> Result<ScenarioSettings, SettingsError> {
-    let raw: Value = match crate::jsjson::parse(text) {
-        Ok(Some(v)) => v,
-        _ => {
-            let why = serde_json::from_str::<Value>(text)
-                .err()
-                .map_or_else(String::new, |e| e.to_string());
-            return Err(SettingsError {
-                error: format!("{SCENARIOS_FILE} is not JSON: {why}"),
-                not_json: true,
-            });
+    let raw: Value = serde_json::from_str(text).map_err(|e| {
+        let words = crate::jsjson::syntax_error_text(text);
+        SettingsError {
+            unheld: words.is_none(),
+            error: format!(
+                "{SCENARIOS_FILE} is not JSON: {}",
+                words.unwrap_or_else(|| e.to_string())
+            ),
         }
-    };
+    })?;
     let Some(obj) = raw.as_object() else {
         return Err(bad(format!("{SCENARIOS_FILE} must be an object")));
     };
@@ -491,7 +489,11 @@ mod tests {
             ".canopy/scenarios.json: run must not name a CANOPY_ variable"
         );
         assert_eq!(e("[]"), ".canopy/scenarios.json must be an object");
-        assert!(parse_scenarios_file("{").unwrap_err().not_json);
+        assert_eq!(
+            e("{"),
+            ".canopy/scenarios.json is not JSON: JSON Parse error: Expected '}'"
+        );
+        assert!(parse_scenarios_file("😀").unwrap_err().unheld);
     }
 
     #[test]

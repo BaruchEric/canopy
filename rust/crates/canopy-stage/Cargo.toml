@@ -1,0 +1,32 @@
+[package]
+name = "canopy-stage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "canopy-stage-runner"
+path = "src/main.rs"
+
+[[bin]]
+name = "canopy-stage-fence-check"
+path = "src/bin/fence_check.rs"
+
+[dependencies]
+toml = { version = "0.5.11", features = ["preserve_order"] }
+hyper = "1.13.0"
+canopy-core = { path = "../canopy-core" }
+base64 = "0.22.1"
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["full"] }
+rustix = { version = "1.1.6", features = ["process", "fs"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
+tempfile = "3.27.0"

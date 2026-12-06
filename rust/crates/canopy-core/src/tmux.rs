@@ -148,8 +148,25 @@ pub fn place_args(base: &[String], id: &str, place: &str) -> Vec<String> {
     )
 }
 
-pub fn attach_args(base: &[String], id: &str) -> Vec<String> {
-    with(base, &["attach-session", "-t", &session_name(id)])
+pub fn supports_hyperlinks(version: &str) -> bool {
+    static VERSION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^tmux\s+([0-9]+)\.([0-9]+)").unwrap());
+    let Some(v) = VERSION.captures(crate::pathx::js_trim(version)) else {
+        return false;
+    };
+    let (Ok(major), Ok(minor)) = (v[1].parse::<f64>(), v[2].parse::<f64>()) else {
+        return false;
+    };
+    major.is_finite() && minor.is_finite() && (major > 3.0 || (major == 3.0 && minor >= 4.0))
+}
+
+pub fn attach_args(base: &[String], id: &str, hyperlinks: bool) -> Vec<String> {
+    let mut args = base.to_vec();
+    if hyperlinks {
+        args.extend(["-T", "hyperlinks"].map(String::from));
+    }
+    args.extend(["attach-session".into(), "-t".into(), session_name(id)]);
+    args
 }
 
 pub fn kill_args(base: &[String], id: &str) -> Vec<String> {
@@ -1187,6 +1204,16 @@ mod tests {
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
 
+    #[test]
+    fn hyperlink_clients_need_tmux_3_4() {
+        for version in ["tmux 3.4", "tmux 3.8", "tmux 4.0", "tmux 3.4a"] {
+            assert!(supports_hyperlinks(version));
+        }
+        for version in ["tmux 3.3", "tmux 3.1", "unknown"] {
+            assert!(!supports_hyperlinks(version));
+        }
+    }
+
     fn base() -> Vec<String> {
         tmux_argv(
             "/opt/homebrew/bin/tmux",
@@ -1248,7 +1275,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            after(&attach_args(&b, ID), 6),
+            after(&attach_args(&b, ID, true), 6),
+            ["-T", "hyperlinks", "attach-session", "-t", &name]
+        );
+        assert_eq!(
+            after(&attach_args(&b, ID, false), 6),
             ["attach-session", "-t", &name]
         );
         assert_eq!(after(&kill_args(&b, ID), 6), ["kill-session", "-t", &name]);

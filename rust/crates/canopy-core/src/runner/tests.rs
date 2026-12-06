@@ -1151,6 +1151,36 @@ async fn shutdown_drains(how: &str) {
 }
 
 #[tokio::test]
+async fn shutdown_stops_every_logged_driver_before_waiting_for_the_first_exit() {
+    let d = disk();
+    let first = WireDriver::slow();
+    let second = WireDriver::slow();
+    let drivers = StdMutex::new(vec![second.clone(), first.clone()]);
+    let runner = Runner::new(
+        hooks(),
+        RunnerOptions {
+            log: Some(d.log.clone()),
+            driver: Some(Arc::new(move |_| drivers.lock().unwrap().pop().unwrap())),
+            ..Default::default()
+        },
+    );
+    for driver in [&first, &second] {
+        runner.start(args(&log_repo(), "ask", "inspect")).unwrap();
+        driver.turn(None);
+    }
+    let owner = runner.clone();
+    let drain = tokio::spawn(async move { owner.stop_logged_and_wait().await });
+    until(
+        || first.stops.load(Ordering::Relaxed) > 0 && second.stops.load(Ordering::Relaxed) > 0,
+        "both stop requests",
+    )
+    .await;
+    first.exit();
+    second.exit();
+    drain.await.unwrap();
+}
+
+#[tokio::test]
 async fn shutdown_drains_a_dismissed_transcript_through_actual_exit() {
     shutdown_drains("dismissed").await;
 }

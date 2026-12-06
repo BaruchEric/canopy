@@ -7,41 +7,31 @@
 use canopy_core::exec::{ExecOptions, exec};
 use canopy_core::harness::{HARNESSES, harness};
 use canopy_core::host::shell_quote;
-use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+pub use canopy_core::openers::{backend_caps, find_binary, has_binary, host_openers};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// how long the login shell gets to answer
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// how long its answer holds before it is asked again
 pub const PROBE_EVERY: Duration = Duration::from_secs(10 * 60);
+/// how soon a start refused for a missing harness may ask again
+pub const PROBE_AGAIN: Duration = Duration::from_secs(30);
 const PROBE_MARK: &str = "canopy-has:";
-/// where a harness's installer puts its binary, under HOME
-const HARNESS_DIRS: [&str; 3] = [".local/bin", ".bun/bin", ".npm-global/bin"];
-const SYSTEM_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
-
 /// `Bun.which`, kept in canopy-core for the CLI's Library too.
 pub(crate) use canopy_core::exec::which;
 
-/// Where a harness's binary is: on PATH, or where its installers put it.
-pub fn find_binary(binary: &str) -> Option<String> {
-    if let Some(p) = which(binary) {
-        return Some(p);
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    HARNESS_DIRS
-        .iter()
-        .map(|d| canopy_core::pathx::join(&canopy_core::pathx::join(&home, d), binary))
-        .chain(
-            SYSTEM_DIRS
-                .iter()
-                .map(|d| canopy_core::pathx::join(d, binary)),
-        )
-        .find(|full| std::path::Path::new(full).exists())
-}
-
-pub fn has_binary(binary: &str) -> bool {
-    find_binary(binary).is_some()
+/// `process.execPath` under the Bun server: this machine's `bun`, by its
+/// real path, found once.
+pub(crate) fn bun_path() -> String {
+    static BUN: OnceLock<String> = OnceLock::new();
+    BUN.get_or_init(|| {
+        let found = find_binary("bun").unwrap_or_else(|| "bun".into());
+        std::fs::canonicalize(&found)
+            .ok()
+            .map_or(found, |real| real.to_string_lossy().into_owned())
+    })
+    .clone()
 }
 
 /// The script the probe runs: one marker line per harness the shell can
@@ -150,10 +140,13 @@ pub fn harnesses_from(has: impl Fn(&str) -> bool, probe: Option<&LoginProbe>) ->
 }
 
 /// The harnesses this backend offers, kept fresh: `list` answers at once
-/// from the last probe and asks again in the background once it is old.
+/// from the last probe and asks again in the background once it is old,
+/// and `missing` asks again first when the last answer says a harness is
+/// not there and is older than `PROBE_AGAIN`.
 pub struct LoginHarnesses {
     shell: String,
     state: Mutex<(Option<LoginProbe>, bool)>,
+    pending: tokio::sync::Mutex<()>,
 }
 
 impl LoginHarnesses {
@@ -161,6 +154,7 @@ impl LoginHarnesses {
         Arc::new(LoginHarnesses {
             shell,
             state: Mutex::new((None, false)),
+            pending: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -171,31 +165,43 @@ impl LoginHarnesses {
             st.1 = true;
             let me = Arc::clone(self);
             tokio::spawn(async move {
-                let p = probe_login_shell(&me.shell).await;
-                if let (None, Some(why)) = (&p.found, &p.why) {
-                    eprintln!(
-                        "canopy: could not ask the login shell which agents it has ({why}); no start is refused for a missing one"
-                    );
-                }
-                let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
-                *st = (Some(p), false);
+                let _ = me.refresh().await;
             });
         }
         harnesses_from(has_binary, st.0.as_ref())
     }
-}
 
-/// `hostOpeners`: a desktop to open apps on, on a Mac not told otherwise.
-pub fn host_openers() -> bool {
-    std::env::var("CANOPY_NO_DESKTOP").ok().as_deref() != Some("1") && cfg!(target_os = "macos")
-}
+    /// Asks the login shell again; concurrent callers share one probe.
+    pub async fn refresh(self: &Arc<Self>) -> LoginProbe {
+        let _guard = self.pending.lock().await;
+        let p = probe_login_shell(&self.shell).await;
+        if let (None, Some(why)) = (&p.found, &p.why) {
+            eprintln!(
+                "canopy: could not ask the login shell which agents it has ({why}); no start is refused for a missing one"
+            );
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *st = (Some(p.clone()), false);
+        p
+    }
 
-/// What the tree says this backend can do (`backendCaps`).
-pub fn backend_caps(harnesses: &[&str]) -> Value {
-    let ssh = std::env::var("CANOPY_SSH_HOST")
-        .ok()
-        .filter(|s| !s.is_empty());
-    json!({ "openers": host_openers(), "sshHost": ssh, "harnesses": harnesses, "labels": true })
+    /// Whether `h` is known to be missing here: not on this process's PATH,
+    /// and the login shell answered without it, asked again first when its
+    /// answer is older than `PROBE_AGAIN`.
+    #[allow(dead_code)]
+    pub async fn missing(self: &Arc<Self>, h: &str) -> bool {
+        if self.list().contains(&h) {
+            return false;
+        }
+        let stale = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.0.as_ref().is_none_or(|p| p.at.elapsed() >= PROBE_AGAIN)
+        };
+        if stale {
+            let _ = self.refresh().await;
+        }
+        !self.list().contains(&h)
+    }
 }
 
 #[cfg(test)]

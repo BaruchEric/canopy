@@ -13,6 +13,7 @@ name = "canopy-rs"
 path = "src/main.rs"
 
 [dependencies]
+canopy-server = { path = "../canopy-server" }
 canopy-auth = { path = "../canopy-auth" }
 canopy-core = { path = "../canopy-core" }
 jiff = "1.0.3"

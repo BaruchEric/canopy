@@ -172,6 +172,7 @@ describe("dry to on: state.inited gates a non-dry initRepo", () => {
     await git(join(root, "lib"), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one");
     await mkdir(other, { recursive: true });
     await Bun.$`git clone -q ${join(root, "lib")} ${join(other, "lib")}`.quiet();
+    process.env["CANOPY_PEERS_JSON"] = peersConfig("dry");
     await fetch(url("/api/rescan"), { method: "POST" });
 
     const hasPeers = async (): Promise<boolean> => {
@@ -181,11 +182,13 @@ describe("dry to on: state.inited gates a non-dry initRepo", () => {
     const remoteUrl = () => Bun.$`git -C ${join(root, "lib")} remote get-url mini`.quiet().nothrow();
     const pushUrl = () => Bun.$`git -C ${join(root, "lib")} config --get remote.mini.pushurl`.quiet().nothrow();
 
-    process.env["CANOPY_PEERS_JSON"] = peersConfig("dry");
-    await fetch(url("/api/peers/sync"), { method: "POST" });
-    const dryStart = Date.now();
-    while (!(await hasPeers()) && Date.now() - dryStart < 10_000) await Bun.sleep(50);
-    expect(await hasPeers()).toBe(true);
+    const before = await seenAt();
+    expect((await fetch(url("/api/peers/sync"), { method: "POST" })).status).toBe(202);
+    await waitFor(async () => (await seenAt()) > before && await hasPeers());
+    // Repo actions share the pass queue. Wait behind the accepted dry pass
+    // before requesting another whole-tree pass, which coalesces while busy.
+    const queued = await fetch(url("/api/repos/peer?id=app"), { method: "POST", body: JSON.stringify({ action: "sync" }) });
+    expect(queued.status).toBe(200);
     expect((await remoteUrl()).exitCode).not.toBe(0);
 
     process.env["CANOPY_PEERS_JSON"] = peersConfig("on");

@@ -531,6 +531,7 @@ fn a_helper_older_than_harnesses_is_not_sent_a_codex_start_it_would_run_claude_w
         path: "/r".into(),
         file: "a.ts".into(),
         line: 1,
+        column: None,
     };
     assert_eq!(helper_refusal("mbp", None, &file), None);
 }

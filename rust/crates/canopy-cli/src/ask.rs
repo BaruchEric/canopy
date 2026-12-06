@@ -599,23 +599,7 @@ pub fn has(args: &mut Vec<String>, name: &str) -> bool {
     }
 }
 
-/// `encodeURIComponent()`.
-pub fn encode_component(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if keep {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+pub use canopy_core::js::encode_uri_component as encode_component;
 
 /// `new URLSearchParams(pairs).toString()`: form encoding, a space as `+`
 /// and only `*-._` kept among the marks.

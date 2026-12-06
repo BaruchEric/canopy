@@ -21,8 +21,9 @@ pub trait AuthPeople {
     fn id_of(&self, caller: Option<&Caller>) -> String;
     /// why `actor` may not give a device to `person`, or None
     fn hand_refusal(&self, actor: Option<&Caller>, person: &str) -> Option<String>;
-    /// an invite spent: its person, or None for a wrong, used or expired code
-    fn redeem(&self, code: &str) -> Option<Invited>;
+    /// an invite spent: None for a wrong, used or expired code; an error means
+    /// the backing roster could not be persisted and must become a 500.
+    fn redeem(&self, code: &str) -> Result<Option<Invited>, String>;
     /// the folders a caller's person is held to, or None for the whole backend
     fn scope_of(&self, caller: Option<&Caller>) -> Option<Vec<String>>;
 }
@@ -288,12 +289,30 @@ pub fn auth_route(
             let Some(kind) = kind else {
                 return Some(Reply::error(400, "kind is page or cli"));
             };
-            let Some(got) = code.and_then(|c| people.redeem(&c)) else {
-                gate.missed(route, addr);
-                return Some(Reply::error(
-                    403,
-                    "that invite is not one: it was used, has expired, or was typed wrong",
-                ));
+            let got = match code {
+                Some(code) => match people.redeem(&code) {
+                    Ok(Some(got)) => got,
+                    Ok(None) => {
+                        gate.missed(route, addr);
+                        return Some(Reply::error(
+                            403,
+                            "that invite is not one: it was used, has expired, or was typed wrong",
+                        ));
+                    }
+                    Err(error) => {
+                        return Some(Reply::error(
+                            500,
+                            format!("people.json could not be written: {error}"),
+                        ));
+                    }
+                },
+                None => {
+                    gate.missed(route, addr);
+                    return Some(Reply::error(
+                        403,
+                        "that invite is not one: it was used, has expired, or was typed wrong",
+                    ));
+                }
             };
             let minted = book.mint(
                 kind,

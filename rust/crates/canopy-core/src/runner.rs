@@ -1930,9 +1930,7 @@ impl Runner {
     /// `stopLoggedAndWait`: drains owned transcripts.
     pub async fn stop_logged_and_wait(&self) {
         let ids: Vec<String> = lock(&self.me.logged).keys().cloned().collect();
-        for id in ids {
-            self.stop_and_wait(&id).await;
-        }
+        futures_util::future::join_all(ids.iter().map(|id| self.stop_and_wait(id))).await;
     }
 
     /// `stopAll`: stops everything, for server shutdown.

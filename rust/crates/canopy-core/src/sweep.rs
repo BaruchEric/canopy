@@ -4,7 +4,7 @@
 use crate::cron::{is_cron, parse_cron, CRON_MAX};
 use crate::js::{num, num_at, str_at, template, truthy, truthy_at};
 use crate::pathx::{js_len, js_trim};
-use crate::remote::{is_github, parse_remote};
+use crate::github::github_slug;
 use crate::shellname::is_shell_command;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -284,11 +284,6 @@ where
         json!(auto_for(settings, plan.kind) && !plan.hand_only),
     );
     items.push(Value::Object(item));
-}
-
-fn github_slug(url: &str) -> Option<String> {
-    let remote = parse_remote(url)?;
-    is_github(&remote.host).then(|| format!("{}/{}", remote.owner, remote.name).to_lowercase())
 }
 
 /// The pure sweep planner. Inputs are the JSON shapes already held by the

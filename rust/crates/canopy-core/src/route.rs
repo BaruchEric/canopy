@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
-use crate::agent::{default_agent, normalize_agent, same_agent};
+use crate::agent::{default_agent, is_default_agent, normalize_agent};
 
 /// the kinds of work canopy starts an agent for, in the TS's order
 pub const AGENT_ROLES: [&str; 6] = ["shell", "chat", "job", "flow", "suggest", "coordinate"];
@@ -85,7 +85,7 @@ pub fn normalize_profiles(v: &Value) -> Map<String, Value> {
                 continue;
             }
             let a = normalize_agent(raw);
-            if name == DEFAULT_PROFILE && same_agent(&a, &default_agent()) {
+            if name == DEFAULT_PROFILE && is_default_agent(&a) {
                 continue;
             }
             out.insert(name.clone(), a);

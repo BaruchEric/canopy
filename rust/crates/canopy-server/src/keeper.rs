@@ -202,9 +202,8 @@ impl IncubatorFlows for KeptFlows {
             hub.settled().await;
             let name = workflow["name"].as_str().unwrap_or("").to_string();
             let route = crate::flows::step_agent_for(&raw, &repo.path);
-            let agent: StepAgent = Arc::new(move |profile, _workflow, _role| {
-                route(profile, &name, "flow")
-            });
+            let agent: StepAgent =
+                Arc::new(move |profile, _workflow, _role| route(profile, &name, "flow"));
             let flow = hub.flows.start(
                 repo,
                 workflow,
@@ -301,6 +300,21 @@ impl Keeper {
         sync_mirror(&self.mirrors, &self.places.root, path);
     }
 
+    /// Wait for the seed mirrors before the activity pass fetches ordinary clones.
+    pub(crate) async fn sync_seed_mirrors(&self, paths: &[String]) {
+        futures_util::future::join_all(
+            paths
+                .iter()
+                .filter(|path| is_seed_path(&self.places.root, path))
+                .map(|path| async move {
+                    if let Err(err) = self.mirrors.sync(path).await {
+                        eprintln!("canopy: mirror of {path}: {err}");
+                    }
+                }),
+        )
+        .await;
+    }
+
     /// Made inside the tokio runtime, before the server is served. It keeps
     /// nothing until `AppState::keep_flows` takes the flows lock.
     pub fn new(s: KeeperSetup) -> Arc<Keeper> {
@@ -308,11 +322,13 @@ impl Keeper {
         let store_dir = join(&s.config_dir, "incubator");
         let sprouts = Arc::new(SproutFiles::new(&s.root, &store_dir));
         let advice_events = s.events.clone();
-        let advice = Arc::new(AdviceFiles::new(store_dir.clone()).with_on_change(move |offers| {
-            let offers: Vec<Value> = offers.iter().map(|o| o.to_value()).collect();
-            let frame = json!({ "type": "advice", "advice": offers });
-            let _ = advice_events.send(canopy_core::jsjson::stringify_compact(&frame));
-        }));
+        let advice = Arc::new(
+            AdviceFiles::new(store_dir.clone()).with_on_change(move |offers| {
+                let offers: Vec<Value> = offers.iter().map(|o| o.to_value()).collect();
+                let frame = json!({ "type": "advice", "advice": offers });
+                let _ = advice_events.send(canopy_core::jsjson::stringify_compact(&frame));
+            }),
+        );
         let mirrors = SeedMirrors::new(&s.root);
         let committed = |mirrors: &SeedMirrors, root: &str| {
             let (mirrors, root) = (mirrors.clone(), root.to_string());
@@ -504,8 +520,7 @@ impl Keeper {
         let sweep = {
             let keeper = Arc::downgrade(self);
             tokio::spawn(async move {
-                let mut every =
-                    tokio::time::interval(Duration::from_millis(LEFTOVER_EVERY as u64));
+                let mut every = tokio::time::interval(Duration::from_millis(LEFTOVER_EVERY as u64));
                 every.tick().await;
                 loop {
                     every.tick().await;

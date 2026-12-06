@@ -1,5 +1,5 @@
 //! Finding repos under a folder, here or over ssh, and reading each one into
-//! a card (`src/core/scan.ts`). Forgejo sources are not ported yet.
+//! a card (`src/core/scan.ts`). Forgejo sources are listed through their API.
 
 use crate::exec::{ExecOptions, on_host};
 use crate::git::{StatusOptions, futures_join_all, get_status};
@@ -416,19 +416,28 @@ pub fn launch_source(root: &str) -> Source {
     }
 }
 
-fn source_root(source: &Source) -> Result<(Option<String>, String), String> {
-    match &source.place {
-        SourcePlace::Local { path } => Ok((None, path.clone())),
-        SourcePlace::Ssh { host, path } => Ok((Some(host.clone()), path.clone())),
-        SourcePlace::Forgejo { .. } => Err("forgejo sources are not in the Rust port yet".into()),
-    }
-}
-
 /// Every repo under one source, with status and meta read. Fails when the
 /// root cannot be listed; a repo that will not read becomes a card with an
 /// error instead.
 pub async fn scan_source(source: &Source, opts: &ScanOptions) -> Result<Vec<Repo>, String> {
-    let (host, root) = source_root(source)?;
+    let (host, root) = match &source.place {
+        SourcePlace::Local { path } => (None, path.clone()),
+        SourcePlace::Ssh { host, path } => (Some(host.clone()), path.clone()),
+        SourcePlace::Forgejo { url, token_file } => {
+            let listed = crate::forge::list_forge_repos(
+                url,
+                token_file.as_deref(),
+                20_000,
+                &crate::outfetch::fetch(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            return Ok(listed
+                .into_iter()
+                .map(|api| crate::forge::forge_repo(source, api))
+                .collect());
+        }
+    };
     let dirs = match &host {
         // the walk is blocking file work, kept off the async workers
         None => {
@@ -505,8 +514,7 @@ pub async fn scan(root: &str, opts: &ScanOptions) -> Result<ScanResult, String> 
         }],
         repos,
         scanned_at,
-        // what this backend can do; openers.ts is not ported yet
-        backend: serde_json::Value::Null,
+        backend: crate::openers::backend_caps(&crate::openers::available_harnesses()),
     })
 }
 
@@ -857,6 +865,11 @@ mod tests {
         )
         .await;
         let result = scan(&root, &ScanOptions::default()).await.unwrap();
+        assert_eq!(result.backend["labels"], true);
+        assert_eq!(
+            result.backend["harnesses"],
+            serde_json::json!(crate::openers::available_harnesses())
+        );
         let r1 = result.repos.iter().find(|r| r.id == "a/repo1").unwrap();
         assert_eq!(
             r1.status

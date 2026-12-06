@@ -1,0 +1,27 @@
+[package]
+name = "canopy-secrets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+canopy-core = { path = "../canopy-core" }
+base64 = "0.22.1"
+ciborium = "0.2.2"
+passkey-auth = { version = "0.3.2", features = ["pqc"] }
+rand = "0.10.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["full"] }
+url = "2.5.9"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
+p256 = { version = "0.14.0", features = ["ecdsa"] }
+sha2 = "0.11.2"

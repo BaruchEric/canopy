@@ -9,6 +9,9 @@
 //! `stringify_pretty` writes a whole state file as `JSON.stringify(v, null,
 //! 2)` does, for the files canopy writes from the Rust side too.
 
+mod syntax;
+pub use syntax::syntax_error;
+
 use crate::js::num as js_num;
 use serde_json::{Map, Value};
 
@@ -22,21 +25,15 @@ pub struct Unheld;
 pub fn parse(text: &str) -> Result<Option<Value>, Unheld> {
     match serde_json::from_str::<Value>(text) {
         Ok(v) => Ok(Some(v)),
-        Err(e) => {
-            let words = e.to_string();
-            // a high surrogate with no low one after it is "unexpected end
-            // of hex escape", a low one alone "lone leading surrogate"
-            let unheld = [
-                "surrogate",
-                "end of hex escape",
-                "recursion limit",
-                "out of range",
-            ]
-            .iter()
-            .any(|w| words.contains(w));
-            if unheld { Err(Unheld) } else { Ok(None) }
-        }
+        Err(_) if syntax_error(text).is_some() => Ok(None),
+        Err(_) => Err(Unheld),
     }
+}
+
+/// A JSON.parse diagnostic that fits a Rust string. Callers whose wire
+/// format supports isolated UTF-16 units can use `syntax_error` directly.
+pub fn syntax_error_text(text: &str) -> Option<String> {
+    String::from_utf16(&syntax_error(text)?).ok()
 }
 
 /// A file as Node's `readFile(path, "utf8")` reads it: bytes that are not
@@ -160,6 +157,31 @@ fn render(v: &Value, pretty: bool) -> String {
     out
 }
 
+/// JSON.stringify for a JavaScript string, including lone surrogates left
+/// when a UTF-16 slice splits a pair.
+pub fn quote_units(units: &[u16]) -> Box<serde_json::value::RawValue> {
+    use std::fmt::Write;
+    let mut encoded = String::from("\"");
+    let mut part = String::new();
+    let flush = |out: &mut String, part: &str| {
+        let quoted = serde_json::to_string(part).expect("string serialization");
+        out.push_str(&quoted[1..quoted.len() - 1]);
+    };
+    for decoded in char::decode_utf16(units.iter().copied()) {
+        match decoded {
+            Ok(ch) => part.push(ch),
+            Err(error) => {
+                flush(&mut encoded, &part);
+                part.clear();
+                write!(encoded, "\\u{:04x}", error.unpaired_surrogate()).unwrap();
+            }
+        }
+    }
+    flush(&mut encoded, &part);
+    encoded.push('"');
+    serde_json::value::RawValue::from_string(encoded).expect("encoded JSON string")
+}
+
 /// `s.slice(0, n)` in UTF-16 code units, or None when the cut halves a
 /// pair: `JSON.stringify` writes the half left as an escape a Rust string
 /// cannot hold.
@@ -185,6 +207,8 @@ mod tests {
         );
         assert_eq!(parse(r#"["\u12"]"#), Ok(None));
         assert_eq!(parse("[1e400]"), Err(Unheld));
+        assert_eq!(parse("[1e400,]"), Ok(None));
+        assert_eq!(parse(r#"["\ud800",#"#), Ok(None));
         assert_eq!(
             parse(&format!("{}1{}", "[".repeat(200), "]".repeat(200))),
             Err(Unheld)

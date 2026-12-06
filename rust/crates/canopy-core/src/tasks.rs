@@ -1,21 +1,21 @@
-//! A repo's named processes (`src/core/tasks.ts`, in part). Ported: task
-//! names and `cwdError`, a patch checked field by field
-//! (`normalizeTaskPatch`), the repo's `.canopy/tasks.json`
-//! (`parseTaskFile`), and detection from package.json, Cargo.toml and a
-//! Makefile (`parseScripts`, `parseCargo`, `parseMakeTargets`,
-//! `TASK_FILES`, `parseTaskFiles`, `detectTasks`), which `canopy health
-//! init` reads. Not yet: env slots filled at a start, merging the layers,
-//! backoff, status, log text and the sweep, which the server owns.
+//! A repo's named processes (`src/core/tasks.ts`). This contains the pure
+//! task definitions and all deterministic supervisor decisions: validation,
+//! manifest detection, layer merging, env slots, backoff/status, log text,
+//! state filtering and sweep predicates. Process and tmux ownership remains
+//! in the server task hub.
 //!
 //! A patch and a task are the JSON the TypeScript makes, keys in its order.
 
+use crate::js::truthy;
 use crate::pathx::{js_trim, js_ws};
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::sync::LazyLock;
 
 /// `TASK_NAME`: `^[a-z0-9][a-z0-9._-]{0,39}$`.
-fn task_name(s: &str) -> bool {
+pub fn task_name(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= 40
@@ -112,6 +112,68 @@ fn env_error(v: &Value) -> Option<String> {
         }
     }
     None
+}
+
+fn port_slot_index(slot: &str) -> Option<usize> {
+    match slot.strip_prefix("PORT") {
+        Some("") => Some(0),
+        Some(rest) if rest.len() == 2 && rest.as_bytes()[0] == b'_' => {
+            let digit = rest.as_bytes()[1];
+            (b'2'..=b'9')
+                .contains(&digit)
+                .then_some((digit - b'1') as usize)
+        }
+        _ => None,
+    }
+}
+
+/// `portSlots()`: the highest numbered port slot an environment asks for.
+pub fn port_slots(env: Option<&Map<String, Value>>) -> usize {
+    env.into_iter()
+        .flat_map(|env| env.values())
+        .filter_map(Value::as_str)
+        .flat_map(|value| SLOT.captures_iter(value))
+        .filter_map(|capture| capture.get(1).map(|slot| slot.as_str()))
+        .filter_map(port_slot_index)
+        .max()
+        .map_or(0, |slot| slot + 1)
+}
+
+/// `fillEnv()`: replace each known slot, leaving an unprovided port slot as
+/// its original `${PORT_n}` text.  The map is kept as a serde map so its
+/// insertion order remains the JavaScript object's order.
+pub fn fill_env<T: Display>(
+    env: Option<&Map<String, Value>>,
+    ports: &[T],
+    dir: &str,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(env) = env else { return out };
+    for (key, value) in env {
+        let Some(value) = value.as_str() else {
+            continue;
+        };
+        let mut filled = String::new();
+        let mut at = 0;
+        for capture in SLOT.captures_iter(value) {
+            let Some(whole) = capture.get(0) else {
+                continue;
+            };
+            filled.push_str(&value[at..whole.start()]);
+            let slot = capture.get(1).map_or("", |slot| slot.as_str());
+            if slot == "WORKTREE" {
+                filled.push_str(dir);
+            } else if let Some(index) = port_slot_index(slot).and_then(|index| ports.get(index)) {
+                filled.push_str(&index.to_string());
+            } else {
+                filled.push_str(whole.as_str());
+            }
+            at = whole.end();
+        }
+        filled.push_str(&value[at..]);
+        out.insert(key.clone(), Value::String(filled));
+    }
+    out
 }
 
 /// `normalizeTaskPatch()`: one layer's word on a task, checked field by
@@ -381,6 +443,9 @@ pub const TASK_FILES: [(&str, &str); 5] = [
     ("gates", ".canopy/gates.json"),
 ];
 
+/// The one remote shell line used to read all task files in one round trip.
+pub const TASK_FILES_SCRIPT: &str = r#"for f in package.json Cargo.toml Makefile .canopy/tasks.json .canopy/gates.json; do if [ -f "$f" ]; then printf '\036%s\n' "$f"; cat "$f"; fi; done"#;
+
 /// `TaskFiles`: each file's text, when it is there.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TaskFiles {
@@ -448,6 +513,545 @@ pub fn detect_tasks(files: &TaskFiles) -> Vec<Value> {
         }
     }
     out
+}
+
+const AUTO_FLAGS: [&str; 2] = ["keep", "withPanel"];
+
+fn task_source_rank(source: &str) -> i32 {
+    match source {
+        "canopy" => 2,
+        "repo" => 1,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MergedAcc {
+    fields: Map<String, Value>,
+    suggested: Map<String, Value>,
+}
+
+/// The merged tasks and the validation errors produced while merging them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MergeResult {
+    pub tasks: Vec<Value>,
+    pub errors: Vec<String>,
+}
+
+/// `mergeTasks()`: detected definitions, then the repo's file, then canopy's
+/// per-machine answers, merged field by field in JavaScript insertion order.
+pub fn merge_tasks(detected: &[Value], repo: &[Value], canopy: &[Value], own: bool) -> MergeResult {
+    let mut order: Vec<String> = Vec::new();
+    let mut acc: HashMap<String, MergedAcc> = HashMap::new();
+    let mut dev_rank: HashMap<String, i32> = HashMap::new();
+
+    let mut layer = |list: &[Value], source: &str| {
+        let rank = task_source_rank(source);
+        for patch in list {
+            let Some(patch) = patch.as_object() else {
+                continue;
+            };
+            let Some(name) = patch.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if patch.contains_key("dev") {
+                dev_rank.insert(name.to_owned(), rank);
+            }
+            if !acc.contains_key(name) {
+                order.push(name.to_owned());
+            }
+            let mut next = acc.remove(name).unwrap_or_default();
+            for (key, value) in patch {
+                if source == "repo" && !own && AUTO_FLAGS.contains(&key.as_str()) {
+                    if truthy(Some(value)) {
+                        next.suggested.insert(key.clone(), json!(true));
+                    }
+                    continue;
+                }
+                next.fields.insert(key.clone(), value.clone());
+            }
+            next.fields
+                .insert("source".into(), Value::String(source.into()));
+            acc.insert(name.to_owned(), next);
+        }
+    };
+    layer(detected, "detected");
+    layer(repo, "repo");
+    layer(canopy, "canopy");
+
+    let top = order
+        .iter()
+        .filter_map(|name| acc.get(name))
+        .filter(|entry| truthy(entry.fields.get("dev")) && truthy(entry.fields.get("cmd")))
+        .filter_map(|entry| entry.fields.get("name").and_then(Value::as_str))
+        .filter_map(|name| dev_rank.get(name).copied())
+        .max()
+        .unwrap_or(-1);
+    let mut result = MergeResult::default();
+    let mut dev: Option<String> = None;
+    for name in order {
+        let Some(entry) = acc.get(&name) else {
+            continue;
+        };
+        let Some(cmd) = entry.fields.get("cmd").cloned() else {
+            result.errors.push(format!("{name}: no command"));
+            continue;
+        };
+        if !truthy(Some(&cmd)) {
+            result.errors.push(format!("{name}: no command"));
+            continue;
+        }
+        let mut task = entry.fields.clone();
+        task.remove("cmd");
+        task.insert("cmd".into(), cmd);
+        let mut suggested = Map::new();
+        for flag in AUTO_FLAGS {
+            if entry
+                .suggested
+                .get(flag)
+                .is_some_and(|value| truthy(Some(value)))
+                && !task.contains_key(flag)
+            {
+                suggested.insert(flag.into(), json!(true));
+            }
+        }
+        if !suggested.is_empty() {
+            task.insert("suggested".into(), Value::Object(suggested));
+        }
+        if truthy(task.get("dev")) {
+            let rank = dev_rank.get(&name).copied().unwrap_or(0);
+            if rank < top {
+                task.remove("dev");
+            } else if let Some(first) = &dev {
+                result
+                    .errors
+                    .push(format!("{name}: only one dev task; {first} is it"));
+                task.remove("dev");
+            } else {
+                dev = Some(name.clone());
+            }
+        }
+        result.tasks.push(Value::Object(task));
+    }
+    result
+}
+
+/// `overrideOf()`: only fields whose canopy answer differs from the layer
+/// beneath it are retained in the machine-local patch.
+pub fn override_of(want: &Value, below: Option<&Value>) -> Value {
+    let Some(want) = want.as_object() else {
+        return json!({});
+    };
+    let below = below.and_then(Value::as_object);
+    let mut out = Map::new();
+    let name = want.get("name").cloned().unwrap_or(Value::Null);
+    out.insert("name".into(), name);
+    if let Some(value) = want.get("cmd")
+        && below.and_then(|b| b.get("cmd")) != Some(value)
+    {
+        out.insert("cmd".into(), value.clone());
+    }
+    if let Some(value) = want.get("cwd") {
+        let base = below
+            .and_then(|b| b.get("cwd"))
+            .cloned()
+            .unwrap_or_else(|| json!("."));
+        if *value != base {
+            out.insert("cwd".into(), value.clone());
+        }
+    }
+    if let Some(value) = want.get("env") {
+        let base = below
+            .and_then(|b| b.get("env"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if serde_json::to_string(value).ok() != serde_json::to_string(&base).ok() {
+            out.insert("env".into(), value.clone());
+        }
+    }
+    for flag in FLAGS {
+        let Some(value) = want.get(flag) else {
+            continue;
+        };
+        let base = below
+            .and_then(|b| b.get(flag))
+            .cloned()
+            .unwrap_or(Value::Bool(false));
+        if *value != base {
+            out.insert(flag.into(), value.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// The timing knobs used by the task supervisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskTimings {
+    pub tick: u64,
+    pub grace: u64,
+    pub reap: u64,
+    pub uptime: u64,
+    pub sweep: u64,
+    pub backoff: u64,
+    pub backoff_cap: u64,
+    pub give_up: u64,
+    pub log_cap: u64,
+    pub log_age: u64,
+    pub no_server_grace: u64,
+    pub read_back: u64,
+}
+
+pub const TASK_TIMINGS: TaskTimings = TaskTimings {
+    tick: 2_000,
+    grace: 5_000,
+    reap: 60 * 60_000,
+    uptime: 60_000,
+    sweep: 60 * 60_000,
+    backoff: 1_000,
+    backoff_cap: 60_000,
+    give_up: 5,
+    log_cap: 2 * 1024 * 1024,
+    log_age: 7 * 86_400_000,
+    no_server_grace: 30_000,
+    read_back: 10_000,
+};
+
+/// `nextDelay()`: the wait before the n-th restart in a row.
+pub fn next_delay(fails: u64) -> u64 {
+    next_delay_with(fails, TASK_TIMINGS.backoff, TASK_TIMINGS.backoff_cap)
+}
+
+pub fn next_delay_with(fails: u64, base: u64, cap: u64) -> u64 {
+    let shift = fails.saturating_sub(1).min(63);
+    base.saturating_mul(1u64 << shift).min(cap)
+}
+
+/// The information the supervisor uses to name a task's current state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusInput<'a> {
+    pub live: bool,
+    pub dead: bool,
+    pub want: Option<&'a str>,
+    pub exited_at: Option<u64>,
+    pub exit_code: Option<f64>,
+    pub retry_at: Option<u64>,
+    pub gave_up: bool,
+}
+
+/// `taskStatus()`: a stopped task stays stopped regardless of the shell code.
+pub fn task_status(input: &StatusInput<'_>) -> &'static str {
+    if input.live && !input.dead {
+        "running"
+    } else if input.gave_up {
+        "gave-up"
+    } else if input.retry_at.is_some() {
+        "backoff"
+    } else if input.exited_at.is_none() {
+        "idle"
+    } else if input.want == Some("stopped") {
+        "stopped"
+    } else if input.exit_code == Some(0.0) {
+        "exited"
+    } else {
+        "failed"
+    }
+}
+
+pub fn listed_task(status: &str) -> bool {
+    status != "idle"
+}
+
+/// The three outcomes of a tmux pane listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneInput<P> {
+    List(Vec<P>),
+    NoServer,
+    NoAnswer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneReadingResult<P> {
+    pub panes: Option<Vec<P>>,
+    pub since: Option<u64>,
+}
+
+/// `paneReading()`: do not mark a task dead while its shells container is
+/// restarting immediately after a live pane list.
+pub fn pane_reading<P>(
+    got: PaneInput<P>,
+    had_live: bool,
+    since: Option<u64>,
+    now: u64,
+    grace: u64,
+) -> PaneReadingResult<P> {
+    match got {
+        PaneInput::NoAnswer => PaneReadingResult { panes: None, since },
+        PaneInput::List(panes) => PaneReadingResult {
+            panes: Some(panes),
+            since: None,
+        },
+        PaneInput::NoServer if !had_live => PaneReadingResult {
+            panes: Some(Vec::new()),
+            since: None,
+        },
+        PaneInput::NoServer => {
+            let from = since.unwrap_or(now);
+            if now.saturating_sub(from) >= grace {
+                PaneReadingResult {
+                    panes: Some(Vec::new()),
+                    since: None,
+                }
+            } else {
+                PaneReadingResult {
+                    panes: None,
+                    since: Some(from),
+                }
+            }
+        }
+    }
+}
+
+pub fn start_mark(at: u64, cmd: &str) -> String {
+    format!("--- started {at} · {cmd} ---")
+}
+
+static ANSI: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+        .expect("valid ANSI expression")
+});
+static CONTROL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\x00-\x08\x0b-\x1f\x7f]").expect("valid control expression"));
+static MARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^--- started ([0-9]+) · [^\r\n\u{2028}\u{2029}]* ---$").expect("valid task mark")
+});
+
+/// `plainLines()`: strip terminal escapes and keep the last carriage-return
+/// state of a progress line.
+pub fn plain_lines(raw: &str) -> Vec<String> {
+    let text = ANSI.replace_all(raw, "");
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|line| {
+            let cut = line.trim_end_matches('\r');
+            let state = cut.rfind('\r').map_or(cut, |at| &cut[at + 1..]);
+            CONTROL.replace_all(state, "").into_owned()
+        })
+        .collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct TaskLogLine {
+    pub n: usize,
+    pub text: String,
+    pub at: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mark: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct TaskLogPage {
+    pub lines: Vec<TaskLogLine>,
+    pub more: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LogPageOptions<'a> {
+    pub q: Option<&'a str>,
+    pub before: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// `logPage()`: return the last matching page while carrying the run marker
+/// over ordinary lines.
+pub fn log_page(raw: &str, opts: LogPageOptions<'_>) -> TaskLogPage {
+    let query = opts
+        .q
+        .map_or_else(String::new, |q| js_trim(q).to_lowercase());
+    let mut at: Option<f64> = None;
+    let mut all = Vec::new();
+    for (index, text) in plain_lines(raw).into_iter().enumerate() {
+        let mut mark = false;
+        if let Some(capture) = MARK.captures(&text)
+            && let Some(value) = capture.get(1).and_then(|value| value.as_str().parse().ok())
+        {
+            at = Some(value);
+            mark = true;
+        }
+        let line = TaskLogLine {
+            n: index + 1,
+            text,
+            at,
+            mark,
+        };
+        if opts.before.is_none_or(|before| line.n < before)
+            && (query.is_empty() || line.text.to_lowercase().contains(&query))
+        {
+            all.push(line);
+        }
+    }
+    let limit = opts.limit.unwrap_or(500);
+    let more = all.len() > limit;
+    let lines = if limit == 0 {
+        all
+    } else {
+        all.split_off(all.len().saturating_sub(limit))
+    };
+    TaskLogPage { lines, more }
+}
+
+fn valid_task_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn integer_number(value: &Value) -> bool {
+    value.as_i64().is_some()
+        || value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && number.fract() == 0.0)
+}
+
+/// `parseTaskState()`: retain only records safe for the task supervisor to
+/// use.  Values are returned as a map to preserve the JSON object's order.
+pub fn parse_task_state(text: &str) -> Map<String, Value> {
+    let Ok(Value::Object(raw)) = serde_json::from_str::<Value>(text) else {
+        return Map::new();
+    };
+    let mut out = Map::new();
+    for (id, value) in raw {
+        if !valid_task_id(&id) {
+            continue;
+        }
+        let Some(record) = value.as_object() else {
+            continue;
+        };
+        let (Some(repo_id), Some(path), Some(name), Some(want)) = (
+            record.get("repoId").and_then(Value::as_str),
+            record.get("path").and_then(Value::as_str),
+            record.get("name").and_then(Value::as_str),
+            record.get("want").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if !task_name(name) || !matches!(want, "running" | "stopped") {
+            continue;
+        }
+        let mut clean = Map::new();
+        clean.insert("repoId".into(), Value::String(repo_id.into()));
+        clean.insert("path".into(), Value::String(path.into()));
+        clean.insert("name".into(), Value::String(name.into()));
+        clean.insert("want".into(), Value::String(want.into()));
+        for field in ["startedAt", "exitedAt"] {
+            if let Some(value) = record.get(field).filter(|value| value.is_number()) {
+                clean.insert(field.into(), value.clone());
+            }
+        }
+        if let Some(value) = record.get("exitCode")
+            && (value.is_null() || value.is_number())
+        {
+            clean.insert("exitCode".into(), value.clone());
+        }
+        if let Some(value) = record.get("fails")
+            && integer_number(value)
+            && value.as_f64().is_some_and(|number| number > 0.0)
+        {
+            clean.insert("fails".into(), value.clone());
+        }
+        if record.get("gaveUp") == Some(&Value::Bool(true)) {
+            clean.insert("gaveUp".into(), Value::Bool(true));
+        }
+        if let Some(tree) = record.get("tree").and_then(Value::as_object)
+            && let (Some(id), Some(dir), Some(branch)) = (
+                tree.get("id").and_then(Value::as_str),
+                tree.get("dir").and_then(Value::as_str),
+                tree.get("branch").and_then(Value::as_str),
+            )
+        {
+            let mut clean_tree = Map::new();
+            clean_tree.insert("id".into(), Value::String(id.into()));
+            clean_tree.insert("dir".into(), Value::String(dir.into()));
+            clean_tree.insert("branch".into(), Value::String(branch.into()));
+            clean.insert("tree".into(), Value::Object(clean_tree));
+        }
+        if let Some(ports) = record.get("ports").and_then(Value::as_array)
+            && !ports.is_empty()
+            && ports.iter().all(integer_number)
+        {
+            clean.insert("ports".into(), Value::Array(ports.clone()));
+        }
+        if record.get("stack") == Some(&Value::Bool(true)) {
+            clean.insert("stack".into(), Value::Bool(true));
+        }
+        out.insert(id, Value::Object(clean));
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogFile {
+    pub term_id: String,
+    pub mtime: f64,
+}
+
+/// `definedFrom()`: an unlooked-up id is gone, while a host lookup that could
+/// not be answered remains unknown (`None`).
+pub fn defined_from(known: &HashMap<String, Option<bool>>, id: &str) -> Option<bool> {
+    known.get(id).copied().unwrap_or(Some(false))
+}
+
+/// Logs are removable only when their task has no live session, no definition
+/// and has been untouched longer than the configured age.
+pub fn expired_task_logs<F>(
+    logs: &[LogFile],
+    live: &HashSet<String>,
+    defined: F,
+    now: f64,
+    age: f64,
+) -> Vec<String>
+where
+    F: Fn(&str) -> Option<bool>,
+{
+    logs.iter()
+        .filter(|log| {
+            !live.contains(&log.term_id)
+                && defined(&log.term_id) == Some(false)
+                && now - log.mtime > age
+        })
+        .map(|log| log.term_id.clone())
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReapInput {
+    pub dead: bool,
+    pub exited_at: Option<u64>,
+    pub viewers: u64,
+}
+
+pub fn reapable(input: ReapInput, now: u64, reap_ms: u64) -> bool {
+    input.dead
+        && input
+            .exited_at
+            .is_some_and(|at| now.saturating_sub(at) > reap_ms)
+        && input.viewers == 0
+}
+
+/// Records for tasks that are gone and have no session.
+pub fn stale_wants<F>(state: &Map<String, Value>, live: &HashSet<String>, defined: F) -> Vec<String>
+where
+    F: Fn(&str) -> Option<bool>,
+{
+    state
+        .keys()
+        .filter(|id| !live.contains(*id) && defined(id) == Some(false))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -659,5 +1263,404 @@ mod tests {
             .map(|t| t["name"].clone())
             .collect();
         assert_eq!(names, [json!("2"), json!("10"), json!("b"), json!("02")]);
+    }
+
+    #[test]
+    fn ports_are_counted_and_filled_in_slot_order() {
+        let env = json!({
+            "PORT": "${PORT}",
+            "URL": "http://localhost:${PORT}/${WORKTREE}",
+            "API": "${PORT_2}",
+            "THIRD": "${PORT_3}",
+            "DEBUG": "1"
+        });
+        let env = env.as_object().unwrap();
+        assert_eq!(port_slots(Some(env)), 3);
+        assert_eq!(
+            fill_env(Some(env), &[7901, 7902], "/w"),
+            json!({
+                "PORT": "7901",
+                "URL": "http://localhost:7901//w",
+                "API": "7902",
+                "THIRD": "${PORT_3}",
+                "DEBUG": "1"
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        );
+        assert_eq!(port_slots(None), 0);
+        assert!(fill_env::<u16>(None, &[], "/w").is_empty());
+    }
+
+    #[test]
+    fn merge_layers_and_diff_overrides_match_bun() {
+        let detected = vec![
+            json!({"name": "dev", "cmd": "bun run dev", "dev": true}),
+            json!({"name": "test", "cmd": "bun run test"}),
+        ];
+        let merged = merge_tasks(
+            &detected,
+            &[json!({"name": "test", "cmd": "bun test --bail"})],
+            &[json!({"name": "dev", "keep": true})],
+            true,
+        );
+        assert_eq!(
+            merged.tasks,
+            vec![
+                json!({"name":"dev","cmd":"bun run dev","dev":true,"source":"canopy","keep":true}),
+                json!({"name":"test","cmd":"bun test --bail","source":"repo"}),
+            ]
+        );
+        assert_eq!(
+            merge_tasks(
+                &detected,
+                &[json!({"name":"dev","keep":true,"withPanel":true})],
+                &[],
+                false,
+            )
+            .tasks,
+            vec![
+                json!({
+                    "name":"dev",
+                    "cmd":"bun run dev",
+                    "dev":true,
+                    "source":"repo",
+                    "suggested":{"keep":true,"withPanel":true}
+                }),
+                json!({"name":"test","cmd":"bun run test","source":"detected"})
+            ]
+        );
+        let moved = merge_tasks(
+            &detected,
+            &[json!({"name":"web","cmd":"x","dev":true})],
+            &[],
+            true,
+        );
+        assert_eq!(moved.tasks.iter().filter(|t| t["dev"] == true).count(), 1);
+        assert!(moved.errors.is_empty());
+        let duplicate = merge_tasks(
+            &detected,
+            &[
+                json!({"name":"web","cmd":"x","dev":true}),
+                json!({"name":"api","cmd":"y","dev":true}),
+            ],
+            &[],
+            true,
+        );
+        assert_eq!(
+            duplicate.errors,
+            vec!["api: only one dev task; web is it".to_string()]
+        );
+        assert_eq!(
+            merge_tasks(&[], &[json!({"name":"a","keep":true})], &[], true).errors,
+            vec!["a: no command".to_string()]
+        );
+
+        let below = json!({"name":"dev","cmd":"bun run dev","dev":true});
+        assert_eq!(
+            override_of(
+                &json!({"name":"dev","cmd":"bun run dev","dev":true,"keep":false,"withPanel":false}),
+                Some(&below),
+            ),
+            json!({"name":"dev"})
+        );
+        assert_eq!(
+            override_of(
+                &json!({"name":"dev","cmd":"vite","dev":true,"keep":false}),
+                Some(&below),
+            ),
+            json!({"name":"dev","cmd":"vite"})
+        );
+        assert_eq!(
+            override_of(&json!({"name":"x","cmd":"a","cwd":"."}), None),
+            json!({"name":"x","cmd":"a"})
+        );
+    }
+
+    #[test]
+    fn timing_status_and_pane_reading_match_bun() {
+        assert_eq!(
+            (1..=8).map(next_delay).collect::<Vec<_>>(),
+            vec![1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]
+        );
+        assert_eq!(next_delay_with(3, 100, 250), 250);
+        let base = StatusInput::default();
+        assert_eq!(
+            task_status(&StatusInput {
+                live: true,
+                ..base.clone()
+            }),
+            "running"
+        );
+        assert_eq!(
+            task_status(&StatusInput {
+                live: true,
+                dead: true,
+                want: Some("running"),
+                exited_at: Some(1),
+                ..base.clone()
+            }),
+            "failed"
+        );
+        assert_eq!(
+            task_status(&StatusInput {
+                want: Some("stopped"),
+                exited_at: Some(1),
+                ..base.clone()
+            }),
+            "stopped"
+        );
+        assert_eq!(
+            task_status(&StatusInput {
+                retry_at: Some(5),
+                exited_at: Some(1),
+                ..base.clone()
+            }),
+            "backoff"
+        );
+        for (exit_code, expected) in [(Some(0.0), "exited"), (Some(1.0), "failed")] {
+            assert_eq!(
+                task_status(&StatusInput {
+                    exited_at: Some(1),
+                    exit_code,
+                    ..base.clone()
+                }),
+                expected
+            );
+        }
+        assert_eq!(task_status(&base), "idle");
+        assert!(listed_task("stopped"));
+        assert!(!listed_task("idle"));
+
+        let live = vec![1u8];
+        assert_eq!(
+            pane_reading(PaneInput::List(live.clone()), true, Some(5), 10, 30),
+            PaneReadingResult {
+                panes: Some(live),
+                since: None
+            }
+        );
+        assert_eq!(
+            pane_reading::<u8>(PaneInput::NoAnswer, true, None, 10, 30),
+            PaneReadingResult {
+                panes: None,
+                since: None
+            }
+        );
+        assert_eq!(
+            pane_reading::<u8>(PaneInput::NoServer, true, Some(10), 39, 30),
+            PaneReadingResult {
+                panes: None,
+                since: Some(10)
+            }
+        );
+        assert_eq!(
+            pane_reading::<u8>(PaneInput::NoServer, true, Some(10), 40, 30),
+            PaneReadingResult {
+                panes: Some(Vec::new()),
+                since: None
+            }
+        );
+        assert_eq!(
+            pane_reading::<u8>(PaneInput::NoServer, false, None, 10, 30),
+            PaneReadingResult {
+                panes: Some(Vec::new()),
+                since: None
+            }
+        );
+    }
+
+    #[test]
+    fn logs_are_cleaned_and_paged_with_run_markers() {
+        assert_eq!(
+            plain_lines("\x1b[32mok\x1b[0m\r\n10%\r50%\r100%\nend"),
+            ["ok", "100%", "end"]
+        );
+        assert_eq!(plain_lines("\x1b]0;title\x07x"), ["x"]);
+        let raw = [
+            "before".to_string(),
+            start_mark(1000, "a"),
+            "one".into(),
+            start_mark(2000, "b"),
+            "two".into(),
+        ]
+        .join("\n");
+        let page = log_page(&raw, LogPageOptions::default());
+        assert_eq!(
+            page.lines
+                .iter()
+                .map(|line| (line.n, line.text.as_str(), line.at, line.mark))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, "before", None, false),
+                (2, "--- started 1000 · a ---", Some(1000.), true),
+                (3, "one", Some(1000.), false),
+                (4, "--- started 2000 · b ---", Some(2000.), true),
+                (5, "two", Some(2000.), false),
+            ]
+        );
+        let hits = log_page(
+            "Error a\nfine\nerror b\nERROR c",
+            LogPageOptions {
+                q: Some("error"),
+                limit: Some(2),
+                ..LogPageOptions::default()
+            },
+        );
+        assert_eq!(
+            hits.lines.iter().map(|line| line.n).collect::<Vec<_>>(),
+            [3, 4]
+        );
+        assert!(hits.more);
+        assert_eq!(
+            log_page(
+                "Error a\nfine\nerror b\nERROR c",
+                LogPageOptions {
+                    q: Some("error"),
+                    before: Some(3),
+                    ..LogPageOptions::default()
+                },
+            )
+            .lines
+            .iter()
+            .map(|line| line.n)
+            .collect::<Vec<_>>(),
+            [1]
+        );
+    }
+
+    #[test]
+    fn task_log_json_keeps_markers_and_javascript_query_whitespace() {
+        let raw = "--- started 9007199254740993 · build ---\n\u{feff}Result\n--- started 42 · bad\u{2028}mark ---";
+        let page = log_page(raw, LogPageOptions::default());
+        assert!(page.lines[0].mark);
+        assert_eq!(page.lines[2].at, Some(9007199254740992.0));
+        let page = log_page(
+            raw,
+            LogPageOptions {
+                q: Some("\u{feff}result\u{feff}"),
+                ..Default::default()
+            },
+        );
+        let body = serde_json::to_value(page).unwrap();
+        assert_eq!(body["lines"].as_array().unwrap().len(), 1);
+        assert!(body["lines"][0].get("mark").is_none());
+    }
+
+    #[test]
+    fn state_and_sweep_discard_bad_records() {
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let c = "c".repeat(32);
+        let mut raw = Map::new();
+        raw.insert(
+            a.clone(),
+            json!({
+                "repoId":"r", "path":"/p", "name":"dev", "want":"running",
+                "exitCode":1, "exitedAt":5, "fails":2, "gaveUp":true
+            }),
+        );
+        raw.insert(
+            b,
+            json!({"repoId":"r","path":"/p","name":"Bad","want":"running"}),
+        );
+        raw.insert(c, json!("nope"));
+        raw.insert(
+            "short".into(),
+            json!({"repoId":"r","path":"/p","name":"dev","want":"running"}),
+        );
+        let text = Value::Object(raw).to_string();
+        let clean = parse_task_state(&text);
+        assert_eq!(clean.len(), 1);
+        assert_eq!(clean[&a]["fails"], 2);
+        let mut tree_raw = Map::new();
+        tree_raw.insert(
+            a.clone(),
+            json!({
+                "repoId":"r","path":"/p","name":"dev","want":"running",
+                "tree":{"id":"t","dir":"/w/t","branch":"run/t"},
+                "ports":[7901],
+                "stack":true
+            }),
+        );
+        let tree_state = parse_task_state(&Value::Object(tree_raw).to_string());
+        assert_eq!(tree_state[&a]["stack"], true);
+        assert_eq!(tree_state[&a]["tree"]["branch"], "run/t");
+
+        let known = HashMap::from([("host".to_string(), None), ("yes".to_string(), Some(true))]);
+        assert_eq!(
+            [
+                defined_from(&known, "host"),
+                defined_from(&known, "yes"),
+                defined_from(&known, "nobody")
+            ],
+            [None, Some(true), Some(false)]
+        );
+        let logs = vec![
+            LogFile {
+                term_id: "live".into(),
+                mtime: 0.0,
+            },
+            LogFile {
+                term_id: "defined".into(),
+                mtime: 0.0,
+            },
+            LogFile {
+                term_id: "unknown".into(),
+                mtime: 0.0,
+            },
+            LogFile {
+                term_id: "fresh".into(),
+                mtime: 8.0 * 86_400_000.0 - 1.0,
+            },
+            LogFile {
+                term_id: "gone".into(),
+                mtime: 0.0,
+            },
+        ];
+        let live = HashSet::from(["live".to_string()]);
+        let defined = |id: &str| match id {
+            "defined" => Some(true),
+            "unknown" => None,
+            _ => Some(false),
+        };
+        assert_eq!(
+            expired_task_logs(
+                &logs,
+                &live,
+                defined,
+                8.0 * 86_400_000.0,
+                7.0 * 86_400_000.0
+            ),
+            ["gone"]
+        );
+        assert!(reapable(
+            ReapInput {
+                dead: true,
+                exited_at: Some(0),
+                viewers: 0
+            },
+            3_600_001,
+            3_600_000
+        ));
+        assert!(!reapable(
+            ReapInput {
+                dead: true,
+                exited_at: Some(0),
+                viewers: 1
+            },
+            3_600_001,
+            3_600_000
+        ));
+        let mut state = Map::new();
+        state.insert("a".into(), json!({"name":"a"}));
+        state.insert("b".into(), json!({"name":"b"}));
+        assert_eq!(
+            stale_wants(&state, &HashSet::from(["a".to_string()]), |id| {
+                if id == "b" { Some(true) } else { Some(false) }
+            }),
+            Vec::<String>::new()
+        );
     }
 }

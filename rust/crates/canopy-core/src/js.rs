@@ -11,6 +11,19 @@ use crate::pathx::js_trim;
 use crate::store::js_number;
 use serde_json::{Value, json};
 
+/// ECMA-262 `encodeURIComponent`: leave `A-Za-z0-9-_.!~*'()` unescaped.
+pub fn encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// `${x}` for a JSON value, `undefined` for a missing one.
 pub fn template(v: Option<&Value>) -> String {
     match v {
@@ -244,6 +257,28 @@ pub fn stringify(v: &Value) -> String {
     serde_json::to_string(&js(v)).unwrap_or_default()
 }
 
+/// `{ ...parsed }`'s own keys: an object's, an array's indexes, a string's
+/// characters one UTF-16 unit each; nothing for the other values.
+pub fn spread(parsed: &Value) -> Vec<(String, Value)> {
+    match parsed {
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v.clone()))
+            .collect(),
+        Value::String(s) => s
+            .encode_utf16()
+            .enumerate()
+            .map(|(i, u)| {
+                let c = String::from_utf16(&[u]).unwrap_or_else(|_| "\u{fffd}".into());
+                (i.to_string(), Value::String(c))
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
 /// `Object.keys()`: the keys that read as array indexes first, by number,
 /// then the rest in the order the JSON gave them. Anything but an object
 /// has none.
@@ -251,17 +286,28 @@ pub fn keys(o: Option<&Value>) -> Vec<&String> {
     let Some(map) = o.and_then(Value::as_object) else {
         return vec![];
     };
+    key_order(map.keys())
+}
+
+/// JavaScript's own-property key order for an insertion-ordered key source.
+/// This is the shared primitive for `Object.keys()` and ports that hold their
+/// records in `IndexMap` rather than in a `serde_json::Value` object.
+pub fn key_order<'a, I>(keys: I) -> Vec<&'a String>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let keys: Vec<&String> = keys.into_iter().collect();
     let index = |k: &str| -> Option<u32> {
         let n: u32 = k.parse().ok()?;
         (n < u32::MAX && n.to_string() == k).then_some(n)
     };
-    let mut indexed: Vec<(u32, &String)> = map
-        .keys()
-        .filter_map(|k| index(k).map(|n| (n, k)))
+    let mut indexed: Vec<(u32, &String)> = keys
+        .iter()
+        .filter_map(|k| index(k).map(|n| (n, *k)))
         .collect();
     indexed.sort_by_key(|(n, _)| *n);
     let mut out: Vec<&String> = indexed.into_iter().map(|(_, k)| k).collect();
-    out.extend(map.keys().filter(|k| index(k).is_none()));
+    out.extend(keys.into_iter().filter(|k| index(k).is_none()));
     out
 }
 

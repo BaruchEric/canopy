@@ -29,9 +29,8 @@
 //!   What this port does not do yet answers 501 before the upgrade, never
 //!   a shell that differs from the Bun server's: a shell in a kept worktree
 //!   while the keeper's adopt or follow pass would change a record (the
-//!   keeper is not ported, so what its records would hold is not known),
-//!   and a join onto the ranger's session while the ranger is on where tmux
-//!   runs (its hub holds that session, and is not ported). The ranger's
+//!   keeper is not ported, so what its records would hold is not known).
+//!   The native ranger supervisor holds its marked session. The ranger's
 //!   name without `attach=1` is refused 400, and with the ranger off a join
 //!   closes 4404, as nothing holds a session under it.
 //! - `GET /api/terms`: tmux's sessions, the map brought in line with them
@@ -43,9 +42,9 @@
 //!   /api/terms/restore` starts a kept shell again under its name, its
 //!   history replayed ahead of the shell and, with `resume`, the agent that
 //!   ran in it typed back in. The pass runs each minute off health's timer
-//!   and reports `canopy:keep`. While a broker is set no shell is kept: a
-//!   record names the conversation off the registry's card, and the
-//!   registry is not ported.
+//!   and reports `canopy:keep`. When a broker is set, a matching live
+//!   registry card adds its conversation session to the kept record; a
+//!   missing card leaves that optional field absent.
 //! - `DELETE /api/terms`: ends a shell (`endTerm`), refused while an agent
 //!   runs in it unless `force=1`, as the Bun server does. A task's session
 //!   and the ranger's name are refused 400 in the Bun server's words; any
@@ -81,8 +80,8 @@
 //! The sweep's end of a shell is here (`sweep_shell`) with nothing to call
 //! it yet: the sweep's hub is not ported.
 //!
-//! Left out: with a broker set the keep pass and a steer, which read the
-//! registry. The tmux client's
+//! Left out: with a broker set a steer, which reads the registry's asks. The
+//! tmux client's
 //! environment also goes without `TMUX` and `TMUX_PANE`, where the Bun
 //! server passes its own on: a server started inside a tmux pane would
 //! otherwise find every attach refused as nested.
@@ -90,6 +89,7 @@
 use axum::Router;
 mod images;
 mod keeping;
+pub(crate) use keeping::SweepEnd;
 mod move_routes;
 mod plain;
 mod trees;
@@ -109,7 +109,6 @@ use canopy_core::keep::{
     KEEP_DAYS, agent_in, clean_label, expired_shells, forget_kept, list_kept, lost_shells,
 };
 use canopy_core::openers::agent_line;
-use canopy_core::ranger::normalize_ranger;
 use canopy_core::route::{LaunchPick, Routing, is_profile_name, resolve_agent};
 use canopy_core::scan::is_seed_path;
 use canopy_core::sessions::newest_transcript;
@@ -210,6 +209,9 @@ pub struct TermInfo {
     pub attached: bool,
     pub viewers: Vec<String>,
     pub started_at: i64,
+    /// the ranger's own tmux session; never a shell or task
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ranger: bool,
     /// when a restore brought it back (`restoredAt`)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored_at: Option<i64>,
@@ -303,6 +305,7 @@ pub struct Terms {
     live: Mutex<HashMap<String, Live>>,
     next_socket: AtomicU64,
     loaded: OnceCell<()>,
+    hyperlinks: OnceCell<bool>,
     /// the records offered for a restore as the last refresh left them
     /// (`state.kept`); None until the first refresh
     kept: Mutex<Option<Vec<canopy_core::keep::KeptShell>>>,
@@ -311,10 +314,6 @@ pub struct Terms {
     /// source-side move records, by shell id.  The route keeps the record
     /// through stop/snapshot so a lost page can still finish or undo it.
     pub(crate) moving: Mutex<HashMap<String, MoveRecord>>,
-    /// one peer-changing move action at a time on this server.  The core
-    /// peer pass has its own per-repo coalescing, but taking/resetting a WIP
-    /// must also be serialized against another move route here.
-    pub(crate) move_peer: tokio::sync::Mutex<()>,
     /// in-flight target loads, by shell id.  A retry after a lost response
     /// joins the first load instead of landing the work twice.
     pub(crate) move_loads:
@@ -392,10 +391,10 @@ impl Terms {
             live: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(1),
             loaded: OnceCell::new(),
+            hyperlinks: OnceCell::new(),
             kept: Mutex::new(None),
             keeping: tokio::sync::Mutex::new(()),
             moving: Mutex::new(HashMap::new()),
-            move_peer: tokio::sync::Mutex::new(()),
             move_loads: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
@@ -428,8 +427,15 @@ impl Terms {
         t
     }
 
-    /// the argv front for canopy's tmux server, None without one (health's
-    /// tmux check runs `list-sessions` on it)
+    /// The launch directory of a live shell belonging to this repo.
+    pub(crate) fn shell_path(&self, id: &str, repo_id: &str) -> Option<String> {
+        lock(&self.live)
+            .get(id)
+            .filter(|live| live.info.repo_id == repo_id)
+            .map(|live| live.info.path.clone())
+    }
+
+    /// Arguments selecting this backend's tmux server, if enabled.
     pub fn tmux_base(&self) -> Option<Vec<String>> {
         self.tmux.clone()
     }
@@ -437,7 +443,123 @@ impl Terms {
     /// how many shells the server holds on tmux, which health's tmux check
     /// counts when the tmux server is gone
     pub fn held(&self) -> usize {
-        lock(&self.live).len()
+        lock(&self.live)
+            .values()
+            .filter(|live| !live.info.ranger)
+            .count()
+    }
+
+    /// Adopt the ranger's already-running tmux session into the same live
+    /// table as ordinary shells.  A reconcile may have created a placeholder
+    /// for the id; update it in place so existing socket identity and ordering
+    /// remain intact.
+    pub(crate) fn hold_ranger(&self, id: &str, home: &str, handle: &str, started_at: i64) {
+        let info = TermInfo {
+            id: id.to_string(),
+            repo_id: String::new(),
+            path: home.to_string(),
+            place: "strip".into(),
+            attached: false,
+            viewers: vec![],
+            started_at,
+            ranger: true,
+            restored_at: None,
+            handle: Some(handle.to_string()),
+            task: None,
+            label: None,
+            who: None,
+        };
+        let mut live = lock(&self.live);
+        if let Some(existing) = live.get_mut(id) {
+            existing.info = info;
+        } else {
+            live.insert(id.to_string(), Live::new(info));
+        }
+    }
+
+    /// Make a task pane attachable without replacing its current viewers or socket.
+    pub(crate) fn hold_task(&self, pane: &canopy_core::tmux::TaskPane) {
+        let mut live = lock(&self.live);
+        live.entry(pane.term_id.clone()).or_insert_with(|| {
+            let info = TermInfo {
+                id: pane.term_id.clone(),
+                repo_id: pane.repo_id.clone(),
+                path: pane.path.clone(),
+                place: "strip".into(),
+                attached: false,
+                viewers: Vec::new(),
+                started_at: pane.created_at,
+                ranger: false,
+                restored_at: None,
+                handle: None,
+                task: Some(pane.task.clone()),
+                label: None,
+                who: None,
+            };
+            Live::new(info)
+        });
+    }
+
+    /// Drop the adopted ranger and revoke the token tied to its id.  This is
+    /// intentionally narrower than `drop_live`: a stale or ordinary shell id
+    /// cannot be removed by a ranger shutdown.
+    pub(crate) fn drop_ranger(&self, id: &str) {
+        if lock(&self.live)
+            .get(id)
+            .is_some_and(|live| live.info.ranger)
+        {
+            self.drop_live(id, None);
+        }
+    }
+
+    /// Device names currently attached to a live term, if it is held here.
+    pub(crate) fn viewers(&self, id: &str, s: &AppState) -> Vec<String> {
+        let devices = s.presence.devices();
+        let live = lock(&self.live);
+        live.get(id)
+            .map(|live| self.info_of(live, &devices).viewers)
+            .unwrap_or_default()
+    }
+
+    /// Device names currently attached to the adopted ranger session.
+    pub(crate) fn ranger_viewers(&self, id: &str, s: &AppState) -> Vec<String> {
+        let devices = s.presence.devices();
+        let live = lock(&self.live);
+        live.get(id)
+            .filter(|live| live.info.ranger)
+            .map(|live| self.info_of(live, &devices).viewers)
+            .unwrap_or_default()
+    }
+
+    /// The last browser keystroke on the adopted ranger, for fresh-session
+    /// quiet checks. Terminal output does not update this value.
+    pub(crate) fn ranger_last_input(&self, id: &str) -> Option<i64> {
+        lock(&self.live)
+            .get(id)
+            .filter(|live| live.info.ranger)
+            .and_then(|live| live.last_input)
+    }
+
+    /// Environment for the ranger process. Its token is minted afresh on
+    /// every launch/adoption, as a shell token is, and the old id is revoked
+    /// before minting so a restart never leaves two usable ranger tokens.
+    pub(crate) fn ranger_env(&self, id: &str, backend: &str) -> Vec<(String, String)> {
+        let _ = self.book.drop_term(id);
+        let minted = self
+            .book
+            .mint(CallerKind::Ranger, MintOpts::label("ranger").term(id));
+        let mut env = vec![
+            ("CANOPY_TERM".into(), id.to_string()),
+            ("CANOPY_TOKEN".into(), minted.token),
+            ("CANOPY_BACKEND".into(), backend.to_string()),
+        ];
+        if let Some(api) = self.api_url() {
+            env.push(("CANOPY_API".into(), api));
+        }
+        if let Some(tz) = lock(&self.tz).clone() {
+            env.push(("TZ".into(), tz));
+        }
+        env
     }
 
     /// The repo named by a shell or task id for the folder scope lane.  Live
@@ -577,6 +699,7 @@ impl Terms {
                         attached: false,
                         viewers: vec![],
                         started_at: s.created_at,
+                        ranger: false,
                         restored_at: None,
                         handle: s.handle.clone(),
                         task: s.task.clone(),
@@ -585,8 +708,10 @@ impl Terms {
                     })
                 });
             }
-            live.retain(|id, _| {
-                let seen = sessions.iter().any(|s| &s.id == id);
+            live.retain(|id, entry| {
+                // `parse_sessions` intentionally omits the repo-less ranger;
+                // its supervisor owns its liveness and drops it explicitly.
+                let seen = sessions.iter().any(|s| &s.id == id) || entry.info.ranger;
                 if !seen {
                     gone.push(id.clone());
                 }
@@ -645,7 +770,7 @@ impl Terms {
         let live = lock(&self.live);
         let mut list: Vec<&Live> = live
             .values()
-            .filter(|l| l.info.task.is_none() && (with_ending || !l.ending()))
+            .filter(|l| !l.info.ranger && l.info.task.is_none() && (with_ending || !l.ending()))
             .collect();
         list.sort_by_key(|l| l.order);
         list.into_iter()
@@ -659,6 +784,13 @@ impl Terms {
         let _ = s
             .events
             .send(json!({ "type": "terms", "terms": terms }).to_string());
+        if let Some(weak) = s.me.get().cloned() {
+            tokio::spawn(async move {
+                if let Some(s) = weak.upgrade() {
+                    s.tasks.lock().await.viewers_changed(&s).await;
+                }
+            });
+        }
     }
 
     /// How many shells sit in a folder (`shellsIn`), for a kept tree's row;
@@ -667,7 +799,7 @@ impl Terms {
         self.ensure_loaded().await;
         lock(&self.live)
             .values()
-            .filter(|l| l.info.path == dir && l.info.task.is_none())
+            .filter(|l| l.info.path == dir && !l.info.ranger && l.info.task.is_none())
             .count()
     }
 
@@ -929,7 +1061,7 @@ async fn end(
     let task = lock(&t.live)
         .get(&term)
         .is_some_and(|l| l.info.task.is_some());
-    if task {
+    if task || crate::scope_refs::task_repo(&s, &term).await.is_some() {
         return refuse(400, "that is a task; stop it from its repo's tasks");
     }
     if crate::scope_refs::ranger_ref(&s, &term) {
@@ -1011,7 +1143,11 @@ async fn watched(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Json<Value> {
 }
 
 /// `GET /api/terms/agent`: the agent running in a shell, or null.
-async fn agent(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Response {
+async fn agent(
+    State(s): State<Arc<AppState>>,
+    Extension(t): Extension<Arc<Terms>>,
+    uri: Uri,
+) -> Response {
     t.ensure_loaded().await;
     let qs = query(&uri);
     let term = q(&qs, "term").unwrap_or("");
@@ -1019,11 +1155,11 @@ async fn agent(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Response {
         let live = lock(&t.live);
         let l = live.get(term);
         (
-            l.is_some_and(|l| !l.ending()),
+            l.is_some_and(|l| l.info.task.is_none() && !l.ending()),
             l.is_some_and(|l| l.info.task.is_some()),
         )
     };
-    if task {
+    if task || crate::scope_refs::task_repo(&s, term).await.is_some() {
         return refuse(400, "that is a task, not a shell");
     }
     let Some(base) = t.tmux.as_ref().filter(|_| held) else {
@@ -1039,10 +1175,17 @@ async fn agent(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Response {
 /// `GET /api/terms/transcript`: the newest transcript for the agent in a
 /// shell, for handing it off to another harness. A pane's own harness wins;
 /// when tmux cannot name one, the requested harness is the fallback.
-async fn transcript(Extension(t): Extension<Arc<Terms>>, uri: Uri) -> Response {
+async fn transcript(
+    State(s): State<Arc<AppState>>,
+    Extension(t): Extension<Arc<Terms>>,
+    uri: Uri,
+) -> Response {
     t.ensure_loaded().await;
     let qs = query(&uri);
     let term = q(&qs, "term").unwrap_or("");
+    if crate::scope_refs::task_repo(&s, term).await.is_some() {
+        return refuse(400, "that is a task, not a shell");
+    }
     let path = {
         let live = lock(&t.live);
         let Some(l) = live.get(term) else {
@@ -1103,7 +1246,7 @@ fn body_object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
 fn named_shell(t: &Terms, term: &str) -> bool {
     lock(&t.live)
         .get(term)
-        .is_some_and(|l| !l.ending() && l.info.task.is_none())
+        .is_some_and(|l| !l.info.ranger && !l.ending() && l.info.task.is_none())
 }
 
 /// `POST /api/terms/label`: names a shell by hand, or takes the name off.
@@ -1187,7 +1330,7 @@ async fn steerable_shell(
 ) -> Result<Vec<String>, (u16, &'static str)> {
     let known = lock(&t.live).get(term).is_some_and(|l| !l.ending())
         || crate::scope_refs::ranger_ref(s, term);
-    if !known {
+    if !known && crate::scope_refs::task_repo(s, term).await.is_none() {
         return Err((404, "no such shell"));
     }
     let Some(base) = t.tmux.clone() else {
@@ -1282,12 +1425,15 @@ async fn keys(
 
 /// What a terminal socket carries from the upgrade to its task.
 struct Socket {
+    caller_token: crate::caller_streams::Subscription,
     repo_id: String,
     repo_name: String,
     path: String,
     id: String,
     place: String,
     attach: bool,
+    /// this is the ranger's already-held session, never a shell to create
+    ranger: bool,
     /// the agent a new shell has typed in (`start=agent`), by its settings
     start: Option<Value>,
     /// why that start is refused before any shell starts
@@ -1332,25 +1478,49 @@ async fn term_socket(
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let qs = query(&uri);
-    // The ranger's session has no repo: its id alone, and only to join. The
-    // ranger's hub is what holds it, and this port has none: with the
-    // ranger off nothing holds a session under its name, which the Bun
-    // server says after the upgrade; with it on the session is the hub's.
+    let caller = caller.and_then(|Extension(GateCaller(c, _))| c);
+    // The supervisor reserves this repo-less session. A browser may join it once held.
     if let Some(term) = q(&qs, "term")
         && crate::scope_refs::ranger_ref(&s, term)
     {
         if q(&qs, "attach") != Some("1") {
             return refuse(400, "the ranger's session is only joined (attach=1)");
         }
-        let raw = (s.config)().map(|c| c.raw).unwrap_or(Value::Null);
-        if s.gates.tmux && normalize_ranger(raw.get("ranger"))["on"] == Value::Bool(true) {
-            return refuse(501, "the ranger's session is not in the Rust port yet");
-        }
+        let id = term.to_string();
+        let (path, place) = lock(&t.live)
+            .get(term)
+            .filter(|live| live.info.ranger)
+            .map(|live| (live.info.path.clone(), live.info.place.clone()))
+            .unwrap_or_default();
+        let size = term_size(q(&qs, "cols"), q(&qs, "rows"));
+        let device = q(&qs, "client")
+            .filter(|d| d.len() == 16 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .map(String::from);
+        let ctx = Socket {
+            caller_token: s
+                .caller_streams
+                .subscribe(&t.book, caller.as_ref().map(|c| c.id.as_str())),
+            repo_id: String::new(),
+            repo_name: "ranger".into(),
+            path,
+            id,
+            place,
+            attach: true,
+            ranger: true,
+            start: None,
+            refused: None,
+            prompt: String::new(),
+            label: None,
+            size,
+            device,
+            actor: Actor {
+                person: AuthPeople::id_of(&*s.people, caller.as_ref()),
+                kind: caller.as_ref().map_or(CallerKind::None, |c| c.kind),
+            },
+            tree_env: vec![],
+        };
         return match ws {
-            Ok(ws) => ws.on_upgrade(|socket| async move {
-                let (mut sink, _) = socket.split();
-                close(&mut sink, TERM_GONE, "that shell is gone").await;
-            }),
+            Ok(ws) => ws.on_upgrade(move |socket| join(s, t, ctx, socket)),
             Err(_) => refuse(426, "a websocket is expected here"),
         };
     }
@@ -1431,14 +1601,17 @@ async fn term_socket(
     } else {
         clean_label(q(&qs, "label").unwrap_or(""))
     };
-    let caller = caller.and_then(|Extension(GateCaller(c, _))| c);
     let ctx = Socket {
+        caller_token: s
+            .caller_streams
+            .subscribe(&t.book, caller.as_ref().map(|c| c.id.as_str())),
         repo_id: repo.id.clone(),
         repo_name: repo.name.clone(),
         path,
         id: id.to_string(),
         place: term_place(q(&qs, "place")).to_string(),
         attach,
+        ranger: false,
         start,
         refused,
         prompt,
@@ -1512,6 +1685,9 @@ async fn type_agent(s: Arc<AppState>, t: Arc<Terms>, id: String, agent: Value, p
 async fn join(s: Arc<AppState>, t: Arc<Terms>, ctx: Socket, socket: WebSocket) {
     let (mut sink, stream) = socket.split();
     t.ensure_loaded().await;
+    if ctx.caller_token.revoked() {
+        return close(&mut sink, 1008, "caller revoked").await;
+    }
     let id = ctx.id.clone();
     let (held, task, existing_repo) = {
         let live = lock(&t.live);
@@ -1524,7 +1700,9 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, ctx: Socket, socket: WebSocket) {
     };
     // A socket may finish upgrading after another client creates this session.
     // Check the actual session before sending scrollback or attaching the pty.
-    if let Some(folders) = s.people.caller_folders(Some(&ctx.actor.person)).await {
+    if !ctx.ranger
+        && let Some(folders) = s.people.caller_folders(Some(&ctx.actor.person)).await
+    {
         let repo_id = existing_repo.as_deref().unwrap_or(&ctx.repo_id);
         let allowed = s
             .result
@@ -1538,7 +1716,7 @@ async fn join(s: Arc<AppState>, t: Arc<Terms>, ctx: Socket, socket: WebSocket) {
         }
     }
     // a task's session belongs to its hub: only an attach-only socket joins it
-    if !ctx.attach && task {
+    if !ctx.attach && (task || crate::scope_refs::task_repo(&s, &id).await.is_some()) {
         return close(&mut sink, TERM_GONE, "that is a task, not a shell").await;
     }
     // a name a lost shell was kept under comes back through a restore
@@ -1606,6 +1784,7 @@ async fn join_tmux(
                 attached: false,
                 viewers: vec![],
                 started_at: now_ms(),
+                ranger: false,
                 restored_at: None,
                 handle,
                 task: None,
@@ -1637,9 +1816,18 @@ async fn join_tmux(
     {
         return;
     }
+    let hyperlinks = t
+        .hyperlinks
+        .get_or_init(|| async {
+            let mut cmd = base.clone();
+            cmd.push("-V".into());
+            let probe = t.run(&cmd, 3_000).await;
+            probe.code == 0 && canopy_core::tmux::supports_hyperlinks(&probe.stdout)
+        })
+        .await;
     let client = spawn_on_pty(
         &PtyCommand {
-            argv: attach_args(&base, &id),
+            argv: attach_args(&base, &id, *hyperlinks),
             cwd: None,
             env: term_env(&t.env),
         },
@@ -1658,7 +1846,12 @@ async fn join_tmux(
         kept = Some(l.kept.clone());
     }
     t.tell_terms(&s);
+    if ctx.ranger {
+        s.ranger.changed.notify_one();
+    }
     let on = Held {
+        ranger: ctx.ranger,
+        caller_token: ctx.caller_token,
         id,
         key,
         held,
@@ -1669,6 +1862,8 @@ async fn join_tmux(
 
 /// The shell a socket's client is on.
 struct Held {
+    ranger: bool,
+    caller_token: crate::caller_streams::Subscription,
     id: String,
     /// the socket's key on the shell
     key: u64,
@@ -1690,6 +1885,8 @@ async fn relay(
     mut stream: SplitStream<WebSocket>,
 ) {
     let Held {
+        ranger,
+        caller_token,
         id,
         key,
         held,
@@ -1699,10 +1896,19 @@ async fn relay(
         if let Some(l) = lock(&t.live).get_mut(&id) {
             l.sockets.remove(&key);
         }
+        if ranger {
+            s.ranger.changed.notify_one();
+        }
     };
     // the browser going away leaves the shell running; only its client goes
+    let revoked = caller_token.closed();
+    tokio::pin!(revoked);
     let code = loop {
         tokio::select! {
+            _ = &mut revoked => {
+                close(&mut sink, 1008, "caller revoked").await;
+                break (client.hang_up().await, false);
+            }
             ev = client.next() => match ev {
                 PtyEvent::Data(d) => {
                     if sink.send(Message::Binary(d.into())).await.is_err() {
@@ -2832,6 +3038,70 @@ mod tests {
         assert_eq!(closed, Some((TERM_GONE, "that shell is gone".to_string())));
     }
 
+    #[tokio::test]
+    async fn an_adopted_ranger_is_joinable_but_never_a_plain_shell() {
+        let Some(tmux) = Tmux::new() else { return };
+        let root = Root::new();
+        let s = serve(&root, Some(&tmux));
+        let backend = self_name(None, &crate::app::hostname());
+        let id = canopy_core::ranger::ranger_term_id(&backend);
+        let home = root.path("root");
+        let args = canopy_core::tmux::ranger_session_args(
+            &tmux.base,
+            &id,
+            &home,
+            TermSize { cols: 80, rows: 24 },
+        );
+        let made = std::process::Command::new(&args[0])
+            .args(&args[1..])
+            .env_clear()
+            .envs(tmux.env.iter().cloned())
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+
+        s.terms.hold_ranger(&id, &home, "guide", 123);
+        let env = s.terms.ranger_env(&id, &backend);
+        assert_eq!(
+            env.iter()
+                .find(|(key, _)| key == "CANOPY_TERM")
+                .map(|(_, value)| value.as_str()),
+            Some(id.as_str())
+        );
+        assert_eq!(
+            env.iter()
+                .find(|(key, _)| key == "CANOPY_BACKEND")
+                .map(|(_, value)| value.as_str()),
+            Some(backend.as_str())
+        );
+        assert!(
+            env.iter()
+                .find(|(key, _)| key == "CANOPY_TOKEN")
+                .is_some_and(|(_, value)| value.len() > 20)
+        );
+        assert_eq!(s.terms.ranger_last_input(&id), None);
+        assert_eq!(s.terms.ranger_viewers(&id, &s.state), Vec::<String>::new());
+
+        let c = connect_with(&s.addr, &[("term", &id), ("attach", "1")]).await;
+        c.send("printf 'ranger-adopted\\n'");
+        until_text(&c, "ranger-adopted").await;
+        assert!(s.terms.ranger_last_input(&id).is_some());
+        assert_eq!(terms_on(&s.addr).await, json!([]));
+
+        c.close();
+        c.closed().await;
+        s.terms.drop_ranger(&id);
+        let gone = connect_with(&s.addr, &[("term", &id), ("attach", "1")]).await;
+        assert_eq!(
+            gone.closed().await,
+            (TERM_GONE, "that shell is gone".into())
+        );
+    }
+
     // src/server/runtools-route.test.ts, "typing into a shell takes the
     // page's shell right: words checked first, an unknown shell is a 404",
     // as far as the route itself goes (the rights are the gate's)
@@ -3212,6 +3482,7 @@ mod tests {
                 attached: false,
                 viewers: vec![],
                 started_at: 0,
+                ranger: false,
                 restored_at: None,
                 handle: None,
                 task: None,
