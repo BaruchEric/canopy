@@ -2939,6 +2939,14 @@ impl LandingHub {
         self.st().entries.iter().any(working)
     }
 
+    /// `busy(repoPath)`: whether `repo_path` has a mid-turn queue entry.
+    pub fn busy_repo(&self, repo_path: &str) -> bool {
+        self.st()
+            .entries
+            .iter()
+            .any(|e| str_at(e, "repoPath") == Some(repo_path) && working(e))
+    }
+
     /// The entry for a branch by its record's id or its own.
     fn entry_for_branch(&self, origin: &str) -> Option<Value> {
         self.st()
@@ -3196,6 +3204,12 @@ impl LandingDeps for ServerDeps {
     fn judge(&self) -> Option<&dyn ScenarioJudge> {
         self.jev.as_deref()
     }
+
+    fn tree_removed(&self, repo_path: &str) {
+        if let Some(s) = self.state() {
+            s.warm.poke(repo_path);
+        }
+    }
 }
 
 /* ---------- whether canopy-server keeps the records ---------- */
@@ -3230,9 +3244,6 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
                 return Some("a PR watch holds what serde cannot read");
             }
         }
-    }
-    if push_subscribed(config_dir) {
-        return Some("the push hub tells subscribed browsers of what comes back");
     }
     match jsjson::read_text(&join(config_dir, "landing/notices.json")) {
         Ok(t) if !matches!(jsjson::parse(&t), Ok(Some(_))) => {
@@ -3269,14 +3280,6 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-/// Whether `push/subscriptions.json` names a browser to push to.
-fn push_subscribed(config_dir: &str) -> bool {
-    let Ok(text) = jsjson::read_text(&join(config_dir, "push/subscriptions.json")) else {
-        return false;
-    };
-    !matches!(jsjson::parse(&text), Ok(Some(Value::Array(ref l))) if l.is_empty())
 }
 
 /// The hub as canopy-server makes it at its start, keeping nothing yet.

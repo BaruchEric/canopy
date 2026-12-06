@@ -35,7 +35,7 @@ use tokio::task::JoinHandle;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{not_ported, repo_of};
+use crate::routes::{not_found, repo_of};
 
 use crate::app::OwnRepoFn;
 pub type ViewersFn = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
@@ -233,8 +233,15 @@ impl TaskHub {
                         if hub.stopped { break; }
                         if hub.started { hub.tick().await; } else { hub.start().await; }
                         delay = interval;
-                        if hub.answering && let Some(at) = hub.retry_at.values().min() {
-                            let now = canopy_core::types::now_ms().max(0) as u64;
+                        let now = canopy_core::types::now_ms().max(0) as u64;
+                        if !hub.answering {
+                            let bump = now.saturating_add(interval.as_millis() as u64);
+                            for at in hub.retry_at.values_mut() {
+                                if *at <= now {
+                                    *at = bump;
+                                }
+                            }
+                        } else if let Some(at) = hub.retry_at.values().min() {
                             delay = interval.min(Duration::from_millis(at.saturating_sub(now)));
                         }
                     }
@@ -577,10 +584,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/repos/tasks/def",
             axum::routing::any(definitions::route),
         )
-        .route("/api/tasks", get(read).fallback(not_ported))
+        .route("/api/tasks", get(read).fallback(not_found))
         .route(
             "/api/repos/tasks",
-            get(read).post(actions::route).fallback(not_ported),
+            get(read).post(actions::route).fallback(not_found),
         )
 }
 

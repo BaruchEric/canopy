@@ -507,6 +507,128 @@ async fn open(
     }
 }
 
+async fn emulator(
+    State(s): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    caller: Option<Extension<GateCaller>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let repo = match crate::routes::repo_of(&s, &uri, caller.as_ref()).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let kind_str = b.get("kind").and_then(Value::as_str).unwrap_or("");
+    let device = b.get("device").and_then(Value::as_str).unwrap_or("");
+    if !canopy_core::emulators::EMULATOR_KINDS.contains(&kind_str)
+        || !canopy_core::emulators::emulator_id_ok(kind_str, device)
+    {
+        return bad("a simulator or emulator is needed: kind ios or android, and its device id")
+            .into_response();
+    }
+    if repo.host.is_some() || repo.forge.is_some() {
+        return bad(format!(
+            "{} is not on this backend, so neither is its dev server",
+            repo.name
+        ))
+        .into_response();
+    }
+    let reserved = s.preview.reserved();
+    let Some(port) = b
+        .get("port")
+        .and_then(|p| canopy_core::preview::previewable(p, &reserved))
+    else {
+        return bad("a dev server's port is needed (not canopy's own)").into_response();
+    };
+    let sub_path = b
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| p.starts_with('/') && p.len() <= 1000)
+        .unwrap_or("/");
+    let turned = b.get("turned").and_then(Value::as_bool);
+    let local = crate::routes::on_this_machine(&client_key(&peer.ip().to_string()), &headers);
+    let target = match s.helpers.destination(local, b.get("helper")) {
+        Ok(t) => t,
+        Err(e) => return e.into_response(),
+    };
+    let opened = async {
+        match target {
+            None => {
+                let url = format!("http://localhost:{port}{sub_path}");
+                let opts = canopy_core::emulatord::EmulatorOpts {
+                    turned,
+                    ..Default::default()
+                };
+                let note = canopy_core::emulatord::open_in_emulator(
+                    Arc::new(Here),
+                    kind_str,
+                    device,
+                    &url,
+                    opts,
+                )
+                .await
+                .map_err(|m| Failure(StatusCode::BAD_GATEWAY, m))?;
+                Ok::<(String, Option<String>), Failure>((url, note))
+            }
+            Some(peer) => {
+                let name = peer.info["name"].as_str().unwrap_or("");
+                let listed = peer
+                    .info
+                    .get("emulators")
+                    .and_then(Value::as_array)
+                    .is_some_and(|list| {
+                        list.iter().any(|e| {
+                            e.get("kind").and_then(Value::as_str) == Some(kind_str)
+                                && e.get("id").and_then(Value::as_str) == Some(device)
+                        })
+                    });
+                if !listed {
+                    return Err(bad(format!(
+                        "the helper on {name} does not list that device; restart canopy helper there to list it again"
+                    )));
+                }
+                let is_local = peer
+                    .info
+                    .get("local")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let place = if is_local {
+                    canopy_core::emulators::Where::Local
+                } else {
+                    let slot = if s.preview.enabled() {
+                        s.preview.serve(port).await.map(u32::from)
+                    } else {
+                        None
+                    };
+                    canopy_core::emulators::Where::Remote {
+                        host: s.preview.host().map(str::to_owned),
+                        slot,
+                    }
+                };
+                let url = canopy_core::emulators::emulator_target(&place, u32::from(port), sub_path)
+                    .map_err(bad)?;
+                let note = peer
+                    .ask(Ask::Emulator {
+                        kind: kind_str.into(),
+                        device: device.into(),
+                        url: url.clone(),
+                        turned,
+                    })
+                    .await?;
+                Ok((url, note))
+            }
+        }
+    }
+    .await;
+    match opened {
+        Ok((url, Some(note))) => bun_json(StatusCode::OK, json!({ "ok": true, "url": url, "note": note })),
+        Ok((url, None)) => bun_json(StatusCode::OK, json!({ "ok": true, "url": url })),
+        Err(e) => e.into_response(),
+    }
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/helper", any(socket))
@@ -514,5 +636,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/repos/open", post(open))
         .route("/api/repos/openfile", post(open))
         .route("/api/repos/openshellfile", post(open))
+        .route("/api/repos/emulator", post(emulator))
         .route("/api/workspaces/open", post(open))
 }

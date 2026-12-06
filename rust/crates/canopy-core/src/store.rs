@@ -561,6 +561,128 @@ pub fn set_launch_at(dir: &str, path: &str, settings: &Value) -> Result<Value, S
     with_config_at(dir, |cfg| Ok(store_launch(cfg, path, settings)))
 }
 
+/// `setProfile`: saves or deletes a named profile and returns the full `AgentRoutes`.
+pub fn set_profile_at(dir: &str, name: &str, settings: Option<Value>) -> Result<Value, String> {
+    with_config_at(dir, |cfg| {
+        let mut next = cfg["profiles"].as_object().cloned().unwrap_or_default();
+        match settings {
+            Some(s) => {
+                next.insert(name.into(), s);
+            }
+            None => {
+                next.shift_remove(name);
+            }
+        }
+        cfg["profiles"] = Value::Object(crate::route::normalize_profiles(&Value::Object(next)));
+        Ok(crate::route::Routing::from_config(cfg).routes())
+    })
+}
+
+/// `setRole`: points a role at a pick, or clears it with `None`.
+pub fn set_role_at(dir: &str, role: &str, pick: Option<Value>) -> Result<Value, String> {
+    with_config_at(dir, |cfg| {
+        let mut next = cfg["agentRoles"].as_object().cloned().unwrap_or_default();
+        match pick.and_then(|p| crate::route::normalize_pick(&p)) {
+            Some(p) => {
+                next.insert(role.into(), p);
+            }
+            None => {
+                next.shift_remove(role);
+            }
+        }
+        cfg["agentRoles"] = Value::Object(next);
+        Ok(crate::route::Routing::from_config(cfg).routes())
+    })
+}
+
+/// `setAgentScope`: points a workflow or task scope at a pick, or clears it with `None`.
+pub fn set_agent_scope_at(
+    dir: &str,
+    kind: &str,
+    name: &str,
+    pick: Option<Value>,
+) -> Result<Value, String> {
+    with_config_at(dir, |cfg| {
+        let key = if kind == "workflow" {
+            "agentWorkflows"
+        } else {
+            "agentTasks"
+        };
+        let mut next = cfg[key].as_object().cloned().unwrap_or_default();
+        match pick {
+            Some(p) => {
+                next.insert(name.into(), p);
+            }
+            None => {
+                next.shift_remove(name);
+            }
+        }
+        cfg[key] = Value::Object(crate::route::normalize_named_picks(&Value::Object(next)));
+        Ok(crate::route::Routing::from_config(cfg).routes())
+    })
+}
+
+/// `setRepoAgent`: stores a repo's override; an empty one removes the entry.
+pub fn set_repo_agent_at(dir: &str, path: &str, agent: &Value) -> Result<Value, String> {
+    with_config_at(dir, |cfg| {
+        let a = crate::route::normalize_repo_agent(agent);
+        let agents = cfg["agents"].as_object_mut().expect("normalized agents");
+        if crate::route::is_empty_repo_agent(&a) {
+            agents.shift_remove(path);
+        } else {
+            agents.insert(path.into(), Value::Object(a));
+        }
+        Ok(crate::route::Routing::from_config(cfg).routes())
+    })
+}
+
+/// `setRepoAll`: sets (or clears) only a repo's whole-repo pick, keeping per-role picks.
+pub fn set_repo_all_at(dir: &str, path: &str, all: Option<Value>) -> Result<Value, String> {
+    with_config_at(dir, |cfg| {
+        let mut rest = crate::route::normalize_repo_agent(
+            cfg["agents"].as_object().and_then(|m| m.get(path)).unwrap_or(&Value::Null),
+        );
+        match all {
+            Some(a) => {
+                rest.insert("all".into(), a);
+            }
+            None => {
+                rest.shift_remove("all");
+            }
+        }
+        let a = crate::route::normalize_repo_agent(&Value::Object(rest));
+        let agents = cfg["agents"].as_object_mut().expect("normalized agents");
+        if crate::route::is_empty_repo_agent(&a) {
+            agents.shift_remove(path);
+        } else {
+            agents.insert(path.into(), Value::Object(a));
+        }
+        Ok(crate::route::Routing::from_config(cfg).routes())
+    })
+}
+
+/// `setWarm`: sets or clears a repo's warm worktree count (0..=WARM_MAX).
+pub fn set_warm_at(dir: &str, path: &str, n: Option<u32>) -> Result<u32, String> {
+    let max = crate::warm::WARM_MAX as u32;
+    if let Some(v) = n
+        && v > max
+    {
+        return Err(format!("warm must be a whole number from 0 to {max}"));
+    }
+    with_config_at(dir, |cfg| {
+        let warm = cfg["warm"].as_object_mut().expect("normalized warm");
+        match n {
+            None | Some(0) => {
+                warm.shift_remove(path);
+            }
+            Some(v) => {
+                warm.insert(path.into(), json!(v));
+            }
+        }
+        Ok(crate::warm::warm_for(cfg, path) as u32)
+    })
+}
+
 /// The local CLI may set any subset of the four lines. Merge against the
 /// same locked config that is written, keeping changes from another command.
 pub fn patch_launch_at(dir: &str, path: &str, lines: Map<String, Value>) -> Result<(), String> {

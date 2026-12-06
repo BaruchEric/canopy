@@ -37,13 +37,15 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 #[cfg(test)]
 use canopy_core::clips::{CLIP_FILES_BUDGET, is_clip_id, parse_clips, prune_clips};
+#[cfg(test)]
 use canopy_core::gates::read_gates;
 use canopy_core::history::{RING_DAYS, history_bin, history_overview, locate_history};
+use canopy_core::pathx::join;
 #[cfg(test)]
-use canopy_core::pathx::normalize;
-use canopy_core::pathx::{join, resolve};
+use canopy_core::pathx::{normalize, resolve};
 use canopy_core::ranger::{TELEGRAM_PLUGIN, ranger_handle, ranger_term_id};
 use canopy_core::types::{Repo, now_ms};
+#[cfg(test)]
 use canopy_core::warm::{WARM_RECORD, free_bytes, holds_nothing, warm_for};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -57,6 +59,7 @@ use crate::secret_reader::SecretReader;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Body(StatusCode, Value),
+    #[cfg_attr(not(test), allow(dead_code))]
     NotPorted,
 }
 
@@ -228,6 +231,88 @@ async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
         })
         .await;
     reply(a, method, uri).await
+}
+
+pub(crate) async fn history_context(
+    s: &AppState,
+    repo: &Repo,
+) -> Result<(String, String), (StatusCode, String)> {
+    let scanned_at = s.result.read().await.scanned_at;
+    let raw = match config(s).await {
+        Ok(raw) => raw,
+        Err((status, Json(body))) => {
+            return Err((
+                status,
+                body.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("config error")
+                    .to_string(),
+            ));
+        }
+    };
+    let repos = s.result.read().await.repos.clone();
+    let configured = history_bin(&raw).map(str::to_owned);
+    let base = home();
+    let located = tokio::task::spawn_blocking(move || {
+        locate_history(configured.as_deref(), &crate::harnesses::which, &base)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let report = s
+        .history
+        .load(RING_DAYS, scanned_at, false, async {
+            history_answer(
+                &raw,
+                &home(),
+                crate::harnesses::which,
+                &repos,
+                now_ms() as f64,
+                RING_DAYS,
+            )
+            .await
+        })
+        .await;
+    let body = match report {
+        Answer::Body(StatusCode::OK, v) => v,
+        Answer::Body(status, v) => {
+            return Err((
+                status,
+                v.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("history unavailable")
+                    .to_string(),
+            ));
+        }
+        Answer::NotPorted => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "claude-history is not available".into(),
+            ));
+        }
+    };
+    if body.get("available").and_then(Value::as_bool) != Some(true) {
+        let reason = body
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("claude-history is not available")
+            .to_string();
+        return Err((StatusCode::SERVICE_UNAVAILABLE, reason));
+    }
+    let bin = located
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "claude-history is not available".into()))?;
+    let project = body
+        .get("repos")
+        .and_then(|r| r.get(&repo.id))
+        .and_then(|h| h.get("project"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "no Claude sessions recorded for this repo".to_string(),
+            )
+        })?
+        .to_string();
+    Ok((bin, project))
 }
 
 pub(crate) async fn ranger_harness_share(s: &AppState) -> Option<String> {
@@ -655,11 +740,10 @@ async fn kit(method: Method, uri: Uri) -> Response {
 
 /* ---------- worktrees ---------- */
 
+#[cfg(test)]
 use crate::routes::has_json;
 
-/// Whether the worktrees root holds anything the pool or the landing queue
-/// would list: a folder under a repo's key (a run's tree, an orphan or a
-/// warm slot), or a warm record with entries.
+#[cfg(test)]
 fn root_holds_work(root: &str) -> bool {
     let Ok(keys) = std::fs::read_dir(root) else {
         return false;
@@ -689,6 +773,7 @@ fn root_holds_work(root: &str) -> bool {
 /// repo with its count from the config, its gates file's `warm`, and no
 /// runs, warm trees, refill, fails or orphans; the root and its volume's
 /// free bytes.
+#[cfg(test)]
 pub fn worktrees_answer(raw: &Value, config_dir: &str, repos: &[Repo]) -> Answer {
     let local: Vec<&Repo> = repos
         .iter()
@@ -736,17 +821,6 @@ pub fn worktrees_answer(raw: &Value, config_dir: &str, repos: &[Repo]) -> Answer
     )
 }
 
-async fn worktrees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    let raw = match config(&s).await {
-        Ok(raw) => raw,
-        Err(e) => return e.into_response(),
-    };
-    let repos = s.result.read().await.repos.clone();
-    let dir = s.config_dir.clone();
-    let a = blocking(move || worktrees_answer(&raw, &dir, &repos)).await;
-    reply(a, method, uri).await
-}
-
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/history", read(history))
@@ -755,7 +829,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/ranger/restart", axum::routing::any(ranger))
         .route("/api/ranger/fresh", axum::routing::any(ranger))
         .route("/api/ranger/wakes", axum::routing::any(ranger))
-        .route("/api/worktrees", read(worktrees))
 }
 
 #[cfg(test)]

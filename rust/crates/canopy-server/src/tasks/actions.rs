@@ -275,8 +275,9 @@ impl TaskHub {
                 }
                 self.retry_at.remove(&id);
                 self.deaths.remove(&id);
-                self.launch_one(repo, definition, &defs, false, None)
-                    .await?;
+                if let Err(error) = self.launch_one(repo, definition, &defs, false, None).await {
+                    eprintln!("tasks: could not start {task} with panel: {}", error.message);
+                }
             }
             return Ok(self.tasks_of(repo, false, own).await);
         }
@@ -422,6 +423,16 @@ impl TaskHub {
         if crate::stacks::is_canopy_stack(&repo.name, &repo.path, &self.self_path).await {
             return Err(TaskActionError::forbidden(OWN_STACK));
         }
+        let runs = worktrees_root(&self.deps.config_dir);
+        let kept = canopy_core::pathx::join(&self.deps.config_dir, "trees");
+        let roots = ComposeRoots {
+            runs: &runs,
+            kept: &kept,
+        };
+        let project = project_name(dir, &roots);
+        if project.is_none() {
+            return Ok((compose, None));
+        }
         if let Some(error) = compose_cmd_error(cmd) {
             return Err(TaskActionError::bad(format!(
                 "{name}: {error}",
@@ -431,16 +442,7 @@ impl TaskHub {
                     .unwrap_or("task")
             )));
         }
-        let runs = worktrees_root(&self.deps.config_dir);
-        let kept = canopy_core::pathx::join(&self.deps.config_dir, "trees");
-        let roots = ComposeRoots {
-            runs: &runs,
-            kept: &kept,
-        };
-        let project = project_name(dir, &roots);
-        if project.is_some()
-            && let Some(error) = self.compose.missing().await
-        {
+        if let Some(error) = self.compose.missing().await {
             return Err(TaskActionError::new(StatusCode::SERVICE_UNAVAILABLE, error));
         }
         Ok((compose, project))
@@ -448,6 +450,11 @@ impl TaskHub {
 
     async fn down_stack(&self, repo: &Repo, dir: &str) -> Result<(), TaskActionError> {
         let lines = self.down_stack_lines(repo, dir, false).await?;
+        for line in &lines {
+            if !crate::stacks::not_down(line) {
+                eprintln!("tasks: {line}");
+            }
+        }
         if let Some(line) = lines.iter().find(|line| crate::stacks::not_down(line)) {
             return Err(TaskActionError::bad_gateway(line.clone()));
         }
@@ -492,6 +499,65 @@ impl TaskHub {
             .any(|pane| !pane.dead && pane.tree.as_deref().unwrap_or(&pane.path) == dir)
     }
 
+    /// The task a worktree holds, the first running one, for `GET /api/worktrees`
+    /// (`TaskHub.taskIn` in `src/server/tasks.ts:552-562`).
+    pub(crate) fn task_in(&self, dir: &str) -> Option<Value> {
+        let mut ids = Vec::new();
+        for (id, record) in &self.state {
+            if folder_for_record(record) == Some(dir) {
+                ids.push(id.clone());
+            }
+        }
+        for (id, pane) in &self.panes {
+            if pane.tree.as_deref().unwrap_or(&pane.path) == dir
+                && !ids.iter().any(|known| known == id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        let is_up = |id: &str| {
+            self.panes.get(id).is_some_and(|p| !p.dead)
+                || self
+                    .state
+                    .get(id)
+                    .is_some_and(|r| r.get("stack").is_some_and(|v| !v.is_null()) && r.get("want").and_then(Value::as_str) == Some("running"))
+        };
+        let id = ids.iter().find(|id| is_up(id)).or_else(|| ids.first())?;
+        let rec = self.state.get(id)?;
+        let name = string_field(rec, "name")?;
+        let pane = self.panes.get(id);
+        let stack_up = rec.get("stack").is_some_and(|v| !v.is_null())
+            && rec.get("want").and_then(Value::as_str) == Some("running");
+        let status = if stack_up {
+            "running"
+        } else {
+            let input = super::StatusInput {
+                live: pane.is_some(),
+                dead: pane.is_some_and(|p| p.dead),
+                want: rec.get("want").and_then(Value::as_str),
+                exited_at: rec.get("exitedAt").and_then(Value::as_u64),
+                exit_code: rec.get("exitCode").and_then(Value::as_f64),
+                retry_at: self.retry_at.get(id).copied(),
+                gave_up: rec.get("gaveUp").and_then(Value::as_bool).unwrap_or(false),
+            };
+            super::task_status(&input)
+        };
+        let port = rec
+            .get("ports")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_u64)
+            .map(|p| p as u16)
+            .or_else(|| self.read_ports.get(id).copied());
+        let mut obj = Map::new();
+        obj.insert("name".into(), Value::String(name.to_string()));
+        obj.insert("status".into(), Value::String(status.to_string()));
+        if let Some(port) = port {
+            obj.insert("port".into(), serde_json::json!(port));
+        }
+        Some(Value::Object(obj))
+    }
+
     /// End every task whose session or durable record belongs to `dir`.
     /// The order follows the Bun Map: durable records first, then panes that
     /// are not represented by a record.  Each task contributes its stopped
@@ -514,6 +580,7 @@ impl TaskHub {
             }
         }
 
+        let mut touched_paths = std::collections::HashSet::new();
         let mut lines = Vec::new();
         for id in ids {
             let record = self.state.get(&id).cloned();
@@ -596,7 +663,21 @@ impl TaskHub {
             self.panes.shift_remove(&id);
             self.release_task_resources(&id);
             if !repo.path.is_empty() {
+                touched_paths.insert(repo.path.clone());
                 self.changed.insert(repo.path.clone());
+            }
+        }
+        if !touched_paths.is_empty()
+            && let Some(app) = self.app.upgrade()
+        {
+            let repos = app.result.read().await.repos.clone();
+            let own = app.repo_owner();
+            for path in touched_paths {
+                self.changed.remove(&path);
+                if let Some(repo) = repos.iter().find(|r| r.path == path) {
+                    let result = self.tasks_of(repo, false, &own).await;
+                    self.tell(&app, repo, &result);
+                }
             }
         }
         Ok(lines)

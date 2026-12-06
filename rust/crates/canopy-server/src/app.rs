@@ -54,6 +54,8 @@ pub struct Setup {
 
 pub struct AppState {
     pub(crate) voice: crate::voice::Voice,
+    pub costs: canopy_core::costledger::RunCosts,
+    cost_repos: Arc<std::sync::RwLock<std::collections::HashMap<String, canopy_core::costledger::CostRepo>>>,
     pub(crate) understand: Arc<crate::understand::UnderstandHub>,
     pub(crate) push: Arc<crate::push::PushHub>,
     pub(crate) asks: crate::asks::AskHub,
@@ -138,6 +140,8 @@ pub struct AppState {
     /// the landing queue (`landing.rs`), which keeps its records where
     /// `not_kept_why` finds nothing in the way
     pub landing: Arc<crate::landing::LandingHub>,
+    /// The warm worktree pool (`warm.rs`), adopted under the flows lock.
+    pub warm: Arc<crate::warm::WarmPool>,
     /// Durable best-of-N groups (`groups.rs`), kept under the flows lock.
     pub groups: Arc<crate::groups::GroupHub>,
     /// Wiring for `GroupHub`, exposed for integration test hooks (e.g. reviewer preflight).
@@ -304,6 +308,54 @@ impl AppState {
         let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         let layouts = Arc::new(crate::layouts::Layouts::new(&s.config_dir, events.clone()));
+        let cost_repos = Arc::new(std::sync::RwLock::new(
+            result
+                .repos
+                .iter()
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        canopy_core::costledger::CostRepo {
+                            path: r.path.clone(),
+                            name: r.name.clone(),
+                        },
+                    )
+                })
+                .collect::<std::collections::HashMap<_, _>>(),
+        ));
+        let costs_dir = canopy_core::pathx::join(&s.config_dir, "costs");
+        let write_dir = costs_dir.clone();
+        let prior_dir = costs_dir;
+        let repos_lookup = cost_repos.clone();
+        let costs = canopy_core::costledger::RunCosts::with_prior(
+            move |entry| {
+                let dir = write_dir.clone();
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        if let Err(err) =
+                            canopy_core::costledger::append_cost_at(&entry, &dir).await
+                        {
+                            eprintln!("costs: could not write the ledger: {err}");
+                        }
+                    });
+                }
+            },
+            move |id| {
+                repos_lookup
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(id)
+                    .cloned()
+            },
+            move |session| {
+                let dir = prior_dir.clone();
+                async move {
+                    let since = canopy_core::costledger::since_days(90, now_ms() as f64);
+                    let rows = canopy_core::costledger::read_costs_at(since, &dir).await;
+                    canopy_core::costledger::session_seen(&rows, &session)
+                }
+            },
+        );
         let result = Arc::new(RwLock::new(result));
         let me: Arc<std::sync::OnceLock<std::sync::Weak<AppState>>> = Arc::default();
         let trigger_outside = Arc::new(crate::triggerwork::ServerOutside::new(me.clone()));
@@ -324,6 +376,7 @@ impl AppState {
             crate::jev::scenario_judge(&jev),
             me.clone(),
         );
+        let warm = crate::warm::WarmPool::for_server(&s.config_dir, me.clone());
         let prs = crate::prs::new_hub(&s.config_dir, crate::jev::scenario_judge(&jev), me.clone());
         let (groups, group_deps) = crate::groups::new_hub(&s.config_dir, me.clone());
         #[cfg(not(test))]
@@ -486,6 +539,8 @@ impl AppState {
             people: s.people,
             gateway: default_gateway(),
             voice: crate::voice::Voice::configured(s.gates.voice),
+            costs,
+            cost_repos,
             understand,
             push,
             asks: Default::default(),
@@ -520,6 +575,7 @@ impl AppState {
             capacity: std::sync::OnceLock::new(),
             shells: std::sync::OnceLock::new(),
             landing,
+            warm,
             prs,
             groups,
             #[cfg(test)]
@@ -594,7 +650,9 @@ impl AppState {
                 if landing {
                     self.flows.settled().await;
                     self.landing.adopt().await;
+                    self.warm.adopt().await;
                     self.landing.start();
+                    self.warm.start();
                     self.prs.finish_adopt();
                     self.prs.start();
                     self.groups.on_landing(self.landing.info());
@@ -604,7 +662,12 @@ impl AppState {
                 self.triggers.adopt().await;
                 // the start's pump of the events taken back, settled
                 self.triggers.idle().await;
+                let any_kept = crate::cardtrees::adopt(self).await;
+                if any_kept {
+                    let _ = self.scan(ScanSelection::Local).await;
+                }
                 self.card_trees.start_follow(&self.me);
+                self.push.reseed();
                 return true;
             }
             Ok(Ok(FlowsLock::NotOwner { holder })) => {
@@ -671,6 +734,7 @@ impl AppState {
             self.landing.detach();
             self.prs.detach();
         }
+        self.warm.stop();
         self.prs.idle().await;
         self.triggers.detach();
         self.triggers.idle().await;
@@ -761,6 +825,22 @@ impl AppState {
             }
         }
         result.repos = self.peer_hub.link(result.repos).await;
+        {
+            let mut lookup = self
+                .cost_repos
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            lookup.clear();
+            for r in &result.repos {
+                lookup.insert(
+                    r.id.clone(),
+                    canopy_core::costledger::CostRepo {
+                        path: r.path.clone(),
+                        name: r.name.clone(),
+                    },
+                );
+            }
+        }
         let frame = json!({ "type": "scan", "result": &result }).to_string();
         *board = result;
         // no stream listening is not an error
@@ -1105,6 +1185,9 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::selfcheck::routes())
         .merge(crate::capacity::routes())
         .merge(crate::coordrunner::routes())
+        .merge(crate::agents::routes())
+        .merge(crate::repo_actions::routes())
+        .merge(crate::warm::routes())
         .route("/api/{*rest}", axum::routing::any(gated::fallback))
         .fallback_service(page)
         .with_state(state.clone())
@@ -2416,19 +2499,18 @@ mod tests {
             r#"{"rules": [{"name": "shop", "repo": "a/repo", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"}]}"#,
         )
         .unwrap();
+        // seed an unheld gates file (lone surrogate) to verify a trigger whose
+        // branch start hits an unheld refusal stays queued and marks the hub unsure
+        let gates_dir = root.path().join("a/repo/.canopy");
+        std::fs::create_dir_all(&gates_dir).unwrap();
+        std::fs::write(gates_dir.join("gates.json"), r#"{"setup":"\ud800"}"#).unwrap();
         let config_dir = config.to_str().unwrap().to_string();
-        let warm = json!({ "warm": { root.path().join("a/repo").to_string_lossy(): 2 } });
         let state = Arc::new(
             AppState::start(Setup {
                 root: root.path().to_str().unwrap().into(),
                 config_dir: config_dir.clone(),
                 about: about("/r"),
-                config: Box::new(move || {
-                    Ok(CanopyConfig {
-                        raw: warm.clone(),
-                        ..CanopyConfig::default()
-                    })
-                }),
+                config: Box::new(|| Ok(CanopyConfig::default())),
                 harnesses: Box::new(|| vec!["claude"]),
                 people: Arc::new(People::new(&config_dir)),
                 gates: Gates {

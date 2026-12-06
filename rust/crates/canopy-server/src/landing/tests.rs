@@ -3477,7 +3477,6 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
     for (rel, text) in [
         ("flows/owner.lock", "{}"),
         ("flows/g.json", "{"),
-        ("push/subscriptions.json", r#"[{"endpoint":"x"}]"#),
         ("landing/notices.json", "["),
         (
             "landing/groups/g-12345678.json",
@@ -3515,7 +3514,7 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
         "flows/f.json",
         r#"{"flow":{"id":"abcdef01","branch":{"origin":"x1"},"equip":{}}}"#,
     );
-    put("push/subscriptions.json", "[]");
+    put("push/subscriptions.json", r#"[{"endpoint":"x"}]"#);
     put(
         "triggers/events.json",
         r#"{"events":[{"id":"e","key":"k","status":"queued"}]}"#,

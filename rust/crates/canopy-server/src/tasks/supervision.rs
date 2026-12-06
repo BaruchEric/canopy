@@ -194,18 +194,25 @@ impl TaskHub {
             };
             let tree = match record.get("tree") {
                 Some(saved) => {
-                    let Some(tree) = saved["id"]
-                        .as_str()
-                        .and_then(|run| crate::task_logs::tree_of(app, repo, run))
-                    else {
-                        continue;
-                    };
-                    if saved["dir"].as_str() != Some(&tree.dir)
-                        || !std::path::Path::new(&tree.dir).is_dir()
-                    {
+                    let dir = saved.get("dir").and_then(Value::as_str).unwrap_or("");
+                    if dir.is_empty() || !std::path::Path::new(dir).is_dir() {
                         continue;
                     }
-                    Some(tree)
+                    let id_str = saved
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let branch = saved
+                        .get("branch")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Some(crate::task_logs::TaskTree {
+                        id: id_str,
+                        dir: dir.to_string(),
+                        branch,
+                    })
                 }
                 None => None,
             };
@@ -259,16 +266,29 @@ impl TaskHub {
                 );
                 continue;
             }
-            match self
+            let prev_restarts = if retry {
+                let entry = self.restarts.entry(id.clone()).or_default();
+                let before = *entry;
+                *entry = before.saturating_add(1);
+                Some(before)
+            } else {
+                None
+            };
+            if let Err(error) = self
                 .launch_one(repo, def, &defs, false, tree.as_ref())
                 .await
             {
-                Ok(()) if retry => *self.restarts.entry(id).or_default() += 1,
-                Ok(()) => {}
-                Err(error) => eprintln!(
+                if let Some(before) = prev_restarts {
+                    if before == 0 {
+                        self.restarts.remove(&id);
+                    } else {
+                        self.restarts.insert(id.clone(), before);
+                    }
+                }
+                eprintln!(
                     "tasks: could not restart {}: {}",
                     record["name"], error.message
-                ),
+                );
             }
         }
         if sweep_due {

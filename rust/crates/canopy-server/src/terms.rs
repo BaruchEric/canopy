@@ -1347,6 +1347,39 @@ const CHOICE_WAITING: &str = "its screen shows a choice waiting: answer that in 
 
 /// `POST /api/terms/say`: a person's words typed into a shell and sent, as
 /// a steer to the agent in it. The words are checked first, then the shell.
+/// Why a shell's agent cannot take a steer now (`shellWaits` in `index.ts`):
+/// its hooks say it waits on a permission or a question, or an ask of its is
+/// open. Typed words and an Enter would answer that, and an answer is a
+/// deliberate act.
+fn shell_waits(s: &AppState, term: &str) -> Option<String> {
+    use canopy_core::agentstatus::{CardState, card_asks, is_live_agent};
+    use canopy_core::tailchan::AskState;
+    let open: std::collections::HashSet<String> = s
+        .asks
+        .list()
+        .into_iter()
+        .filter(|a| a.state == AskState::Open)
+        .map(|a| a.agent)
+        .collect();
+    let card = s.registry.list().into_iter().find(|c| {
+        c.where_
+            .canopy
+            .as_ref()
+            .and_then(|w| w.term.as_deref())
+            == Some(term)
+            && is_live_agent(c.state)
+            && (card_asks(&CardState {
+                state: c.state,
+                waiting: c.waiting.clone(),
+            }) || open.contains(&c.id))
+    })?;
+    let why = card.waiting.as_deref().unwrap_or("an ask");
+    Some(format!(
+        "it waits on you ({why}): answer that in its shell or the inbox, where an answer is a deliberate act"
+    ))
+}
+
+/// `POST /api/terms/say`: type a person's words into a shell, without joining.
 async fn say(
     State(s): State<Arc<AppState>>,
     Extension(t): Extension<Arc<Terms>>,
@@ -1370,14 +1403,8 @@ async fn say(
         Ok(base) => base,
         Err((status, why)) => return refuse(status, why),
     };
-    // Whether the shell's agent waits on a permission or a question
-    // (`shellWaits`) is the registry's cards and the asks to say, and
-    // neither is ported. Without a broker there is no card, so none waits.
-    if s.gates.chan {
-        return refuse(
-            501,
-            "typing into a shell while a broker is set is not in the Rust port yet",
-        );
+    if let Some(waits) = shell_waits(&s, term) {
+        return refuse(409, &waits);
     }
     let screen = t.run(&screen_args(&base, term), 10_000).await;
     if screen.code == 0 && choice_on_screen(&screen.stdout) {
@@ -3198,15 +3225,10 @@ mod tests {
         assert_eq!(http(&s.addr, "POST", "/api/terms/say", &body).await.0, 400);
         let body = json!({ "term": "abc", "text": "go on" }).to_string();
         assert_eq!(http(&s.addr, "POST", "/api/terms/say", &body).await.0, 404);
+        // With a broker set and no waiting agent card or open ask, typing proceeds.
         let body = json!({ "term": ID, "text": "go on" }).to_string();
         let (status, body) = http(&s.addr, "POST", "/api/terms/say", &body).await;
-        assert_eq!(
-            (status, body.as_str()),
-            (
-                501,
-                r#"{"error":"typing into a shell while a broker is set is not in the Rust port yet"}"#
-            )
-        );
+        assert_eq!((status, body.as_str()), (200, r#"{"ok":true}"#));
         c.close();
         assert_eq!(delete(&s.addr, ID).await, 200);
     }

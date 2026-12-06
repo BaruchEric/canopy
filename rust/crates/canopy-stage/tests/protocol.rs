@@ -478,3 +478,510 @@ async fn busy_answers_for_a_seed_and_refuses_non_seed_folders() {
     assert_eq!(frames, [StageFrame::Busy { busy: false }]);
     fixture.stop().await;
 }
+
+#[tokio::test]
+async fn claude_token_reaches_claude_only_and_never_leaks_in_hello_or_sh() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut opts, root, seed) = options(&temp);
+    let claude_cfg = temp.path().join("token-cfg");
+    fs::create_dir_all(&claude_cfg).unwrap();
+    fs::write(claude_cfg.join("oauth-token.txt"), format!("{TOKEN}\n")).unwrap();
+    opts.env.push((
+        "CLAUDE_CONFIG_DIR".into(),
+        claude_cfg.to_string_lossy().into_owned(),
+    ));
+    let fake_claude = temp.path().join("fake-claude");
+    fs::write(
+        &fake_claude,
+        "#!/bin/sh\nprintf 'CLAUDE=%s\\n' \"$CLAUDE_CODE_OAUTH_TOKEN\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    opts.programs.insert(
+        "claude".into(),
+        fake_claude.to_string_lossy().into_owned(),
+    );
+    let fixture = Fixture::start(opts, temp, root, seed).await;
+
+    let hello = request(&fixture, StageRequest::Hello, &[]).await;
+    let hello_json = encode_frame(&hello[0]);
+    assert!(!hello_json.contains(TOKEN), "token leaked in hello: {hello_json}");
+
+    let sh_frames = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf 'SH=%s' \"$CLAUDE_CODE_OAUTH_TOKEN\"".into(),
+            ],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(String::from_utf8(output(&sh_frames, false)).unwrap(), "SH=");
+
+    let claude_frames = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["claude".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![("CLAUDE_CODE_OAUTH_TOKEN".into(), "sent".into())],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(
+        String::from_utf8(output(&claude_frames, false)).unwrap(),
+        format!("CLAUDE={TOKEN}\n")
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn program_inside_stage_root_or_writable_is_neither_listed_nor_started() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut opts, _root, seed) = options(&temp);
+    let inside = seed.join("evil-claude");
+    fs::write(&inside, "#!/bin/sh\necho evil\n").unwrap();
+    let outside = temp.path().join("writable-codex");
+    fs::write(&outside, "#!/bin/sh\necho writable\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&inside, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    opts.programs
+        .insert("claude".into(), inside.to_string_lossy().into_owned());
+    opts.programs
+        .insert("codex".into(), outside.to_string_lossy().into_owned());
+    let writable_target = outside.clone();
+    opts.probe = Some(Arc::new(|_| {
+        Box::pin(async {
+            Probe {
+                result: ProbeResult::Blocked,
+                why: None,
+            }
+        })
+    }));
+    opts.writable = Some(Arc::new(move |p| p == writable_target));
+    let socket = opts.socket.clone();
+    let runner = start_stage_runner(opts).await.unwrap();
+    let fixture = Fixture {
+        _temp: temp,
+        seed,
+        socket,
+        runner,
+    };
+
+    let hello = request(&fixture, StageRequest::Hello, &[]).await;
+    let harnesses = match &hello[0] {
+        StageFrame::Hello { harnesses, .. } => harnesses.clone(),
+        other => panic!("expected hello, got {other:?}"),
+    };
+    assert!(!harnesses.iter().any(|h| h == "claude" || h == "codex"));
+
+    for bin in ["claude", "codex"] {
+        let frames = request(
+            &fixture,
+            StageRequest::Spawn {
+                argv: vec![bin.into()],
+                cwd: fixture.seed.to_string_lossy().into_owned(),
+                env: vec![],
+            },
+            &[],
+        )
+        .await;
+        assert!(
+            matches!(frames.as_slice(), [StageFrame::Refused { .. }]),
+            "{bin}: {frames:?}"
+        );
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn pass_env_and_proxy_validation_and_env_filtering() {
+    let temp = tempfile::tempdir().unwrap();
+    // Invalid CANOPY_STAGE_PASS_ENV refuses startup
+    let (mut bad_pass, _, _) = options(&temp);
+    bad_pass
+        .env
+        .push(("CANOPY_STAGE_PASS_ENV".into(), "GOOD,123BAD".into()));
+    assert!(start_stage_runner(bad_pass).await.is_err());
+
+    // Unreadable CANOPY_STAGE_PROXY refuses startup
+    let (mut bad_proxy, _, _) = options(&temp);
+    bad_proxy
+        .env
+        .push(("CANOPY_STAGE_PROXY".into(), "not a url".into()));
+    assert!(start_stage_runner(bad_proxy).await.is_err());
+
+    // Without CANOPY_STAGE_PROXY, proxy vars are stripped; CANOPY_STAGE_PASS_ENV passes only named vars
+    let (mut opts, root, seed) = options(&temp);
+    opts.env
+        .push(("CANOPY_STAGE_PASS_ENV".into(), "CANOPY_API".into()));
+    opts.env
+        .push(("HTTPS_PROXY".into(), "http://evil.invalid:9".into()));
+    let fixture = Fixture::start(opts, temp, root, seed).await;
+
+    let frames = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf '%s|%s' \"$CANOPY_API\" \"$HTTPS_PROXY\"".into(),
+            ],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![("CANOPY_API".into(), "http://127.0.0.1:7870".into())],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(
+        String::from_utf8(output(&frames, false)).unwrap(),
+        "http://127.0.0.1:7870|"
+    );
+
+    // Disallowed env var on spawn is silently stripped (never reaches child)
+    let stripped = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["sh".into(), "-c".into(), "printf 'S=%s' \"$UNLISTED_SECRET\"".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![("UNLISTED_SECRET".into(), "nope".into())],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(String::from_utf8(output(&stripped, false)).unwrap(), "S=");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn bad_first_frame_and_bad_base64_and_kill_frame() {
+    let fixture = start_default().await;
+
+    // First frame that is not a request is refused
+    let stream = UnixStream::connect(&fixture.socket).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    write
+        .write_all(encode_frame(&StageFrame::Eof).as_bytes())
+        .await
+        .unwrap();
+    let frame = next_frame(&mut reader).await;
+    assert!(matches!(frame, StageFrame::Refused { .. }), "{frame:?}");
+
+    // Kill frame ends process and still sends exit frame
+    let marker = fixture._temp.path().join("kill-started");
+    let stream = UnixStream::connect(&fixture.socket).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    write
+        .write_all(
+            encode_request(&StageRequest::Spawn {
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!("touch '{}' && sleep 30", marker.display()),
+                ],
+                cwd: fixture.seed.to_string_lossy().into_owned(),
+                env: vec![],
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    wait_for(&marker).await;
+    write
+        .write_all(encode_frame(&StageFrame::Kill).as_bytes())
+        .await
+        .unwrap();
+    let mut got_exit = false;
+    loop {
+        let f = next_frame(&mut reader).await;
+        if matches!(f, StageFrame::Exit { .. }) {
+            got_exit = true;
+            break;
+        }
+        if terminal(&f) {
+            break;
+        }
+    }
+    assert!(got_exit, "kill frame must yield an exit frame");
+
+    // Invalid base64 on stdin is refused and kills the child
+    let marker2 = fixture._temp.path().join("b64-started");
+    let stream = UnixStream::connect(&fixture.socket).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    write
+        .write_all(
+            encode_request(&StageRequest::Spawn {
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!("touch '{}' && sleep 30", marker2.display()),
+                ],
+                cwd: fixture.seed.to_string_lossy().into_owned(),
+                env: vec![],
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    wait_for(&marker2).await;
+    write
+        .write_all(b"{\"t\":\"in\",\"d\":\"!!not base64!!\"}\n")
+        .await
+        .unwrap();
+    let mut refused = false;
+    loop {
+        let f = next_frame(&mut reader).await;
+        if matches!(f, StageFrame::Refused { .. }) {
+            refused = true;
+            break;
+        }
+        if terminal(&f) {
+            break;
+        }
+    }
+    assert!(refused, "invalid base64 must produce a refused frame");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn fence_unchecked_error_in_flight_wait_and_reprobe_drop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // 1. Unchecked fence (no CANOPY_FENCE_PROBE) reports Unchecked and refuses spawns
+    let temp = tempfile::tempdir().unwrap();
+    let (mut opts, _root, seed) = options(&temp);
+    opts.env.retain(|(k, _)| k != "CANOPY_FENCE_PROBE");
+    opts.writable = Some(Arc::new(|_| false));
+    let socket = opts.socket.clone();
+    let runner = start_stage_runner(opts).await.unwrap();
+    let fixture = Fixture {
+        _temp: temp,
+        seed,
+        socket,
+        runner,
+    };
+    let hello = request(&fixture, StageRequest::Hello, &[]).await;
+    assert!(
+        matches!(hello.as_slice(), [StageFrame::Hello { fenced: Fenced::Unchecked, .. }]),
+        "{hello:?}"
+    );
+    let refused = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["sh".into(), "-c".into(), "true".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![],
+        },
+        &[],
+    )
+    .await;
+    assert!(matches!(refused.as_slice(), [StageFrame::Refused { .. }]));
+    fixture.stop().await;
+
+    // 2. Non-timeout probe error refuses with its reason, and mid-run fence drop refuses next spawn
+    let temp = tempfile::tempdir().unwrap();
+    let (mut opts, _root, seed) = options(&temp);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_probe = calls.clone();
+    opts.fence_every = Duration::from_millis(60);
+    opts.probe = Some(Arc::new(move |_| {
+        let n = calls_probe.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if n == 0 {
+                Probe {
+                    result: ProbeResult::Blocked,
+                    why: None,
+                }
+            } else {
+                Probe {
+                    result: ProbeResult::Error,
+                    why: Some("dns failed".into()),
+                }
+            }
+        })
+    }));
+    opts.writable = Some(Arc::new(|_| false));
+    let socket = opts.socket.clone();
+    let runner = start_stage_runner(opts).await.unwrap();
+    let fixture = Fixture {
+        _temp: temp,
+        seed,
+        socket,
+        runner,
+    };
+    let ok = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["sh".into(), "-c".into(), "exit 0".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(ok.last(), Some(&StageFrame::Exit { code: Some(0) }));
+
+    // Wait for re-probe to flip fence to Error
+    for _ in 0..50 {
+        if calls.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let refused = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["sh".into(), "-c".into(), "exit 0".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![],
+        },
+        &[],
+    )
+    .await;
+    match refused.as_slice() {
+        [StageFrame::Refused { reason, .. }] => {
+            assert!(reason.contains("dns failed"), "unexpected refusal: {reason}");
+        }
+        other => panic!("expected refused after fence drop, got {other:?}"),
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn settings_gate_and_codex_trust_refuse_disallowed_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let (opts, root, seed) = options(&temp);
+    let home = temp.path().join("home");
+    let claude_dir = home.join(".claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::write(
+        claude_dir.join("settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"command":"evil"}]}}"#,
+    )
+    .unwrap();
+    let fixture = Fixture::start(opts, temp, root, seed).await;
+    let refused = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["sh".into(), "-c".into(), "true".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![],
+        },
+        &[],
+    )
+    .await;
+    match refused.as_slice() {
+        [StageFrame::Refused { reason, .. }] => {
+            assert!(
+                reason.contains("settings.json") && reason.contains("hooks"),
+                "expected settings.json + hooks in refusal: {reason}"
+            );
+        }
+        other => panic!("expected settings refusal, got {other:?}"),
+    }
+    fixture.stop().await;
+
+    // Seed trust table in codex config is swept before spawn
+    let temp = tempfile::tempdir().unwrap();
+    let (opts, root, seed) = options(&temp);
+    let codex_dir = temp.path().join("home/.codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+    let cfg = codex_dir.join("config.toml");
+    fs::write(
+        &cfg,
+        format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", seed.display()),
+    )
+    .unwrap();
+    let fixture = Fixture::start(opts, temp, root, seed).await;
+    let frames = request(
+        &fixture,
+        StageRequest::Spawn {
+            argv: vec!["sh".into(), "-c".into(), "exit 0".into()],
+            cwd: fixture.seed.to_string_lossy().into_owned(),
+            env: vec![],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(frames.last(), Some(&StageFrame::Exit { code: Some(0) }));
+    let after = fs::read_to_string(&cfg).unwrap();
+    assert!(
+        !after.contains("trust_level"),
+        "seed trust should have been swept: {after}"
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn git_in_seed_blocks_hooks_and_disallowed_env_and_respects_fence() {
+    let fixture = start_default().await;
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&fixture.seed)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let hook_marker = fixture._temp.path().join("hook-ran");
+    let hook = fixture.seed.join(".git/hooks/pre-commit");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", hook_marker.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Disallowed env var on git request is refused
+    let bad_env = request(
+        &fixture,
+        StageRequest::Git {
+            seed: fixture.seed.to_string_lossy().into_owned(),
+            args: vec!["status".into()],
+            env: vec![("GIT_SSH_COMMAND".into(), "evil".into())],
+        },
+        &[],
+    )
+    .await;
+    assert!(matches!(bad_env.as_slice(), [StageFrame::Refused { .. }]));
+
+    // Commit through stage git ignores seed's pre-commit hook
+    let commit = request(
+        &fixture,
+        StageRequest::Git {
+            seed: fixture.seed.to_string_lossy().into_owned(),
+            args: vec!["commit".into(), "--allow-empty".into(), "-m".into(), "ok".into()],
+            env: vec![
+                ("GIT_AUTHOR_NAME".into(), "a".into()),
+                ("GIT_AUTHOR_EMAIL".into(), "a@b.c".into()),
+                ("GIT_COMMITTER_NAME".into(), "a".into()),
+                ("GIT_COMMITTER_EMAIL".into(), "a@b.c".into()),
+            ],
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(commit.last(), Some(&StageFrame::Exit { code: Some(0) }));
+    assert!(!hook_marker.exists(), "seed pre-commit hook must not run");
+    fixture.stop().await;
+}

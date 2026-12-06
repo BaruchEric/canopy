@@ -90,6 +90,7 @@ struct Inner {
     page_at: i64,
     stopped: bool,
     poke_task: Option<JoinHandle<()>>,
+    event_task: Option<JoinHandle<()>>,
     due: HashMap<String, (PushNote, JoinHandle<()>)>,
 }
 
@@ -206,6 +207,7 @@ impl PushHub {
                 page_at: 0,
                 stopped: false,
                 poke_task: None,
+                event_task: None,
                 due: HashMap::new(),
             }),
             chain: tokio::sync::Mutex::new(()),
@@ -310,6 +312,48 @@ impl PushHub {
 
     pub fn reseed(&self) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).epoch += 1;
+    }
+
+    /// Watch the server's broadcast stream and poke the push pass whenever
+    /// any `PUSH_EVENTS` frame goes out, matching `broadcast` in `index.ts`.
+    pub fn watch_events(self: &Arc<Self>, state: &Arc<AppState>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.stopped || inner.event_task.is_some() {
+            return;
+        }
+        let mut rx = state.events.subscribe();
+        let hub = Arc::clone(self);
+        inner.event_task = Some(tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => {
+                        let kind = serde_json::from_str::<Value>(&frame)
+                            .ok()
+                            .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned));
+                        if matches!(
+                            kind.as_deref(),
+                            Some(
+                                "run"
+                                    | "run-gone"
+                                    | "flow"
+                                    | "flow-gone"
+                                    | "asks"
+                                    | "landing"
+                                    | "prs"
+                                    | "triggers"
+                                    | "ranger"
+                            )
+                        ) {
+                            hub.poke();
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        hub.poke();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }));
     }
 
     pub fn poke(self: &Arc<Self>) {
@@ -791,6 +835,9 @@ impl PushHub {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.stopped = true;
         if let Some(t) = inner.poke_task.take() {
+            t.abort();
+        }
+        if let Some(t) = inner.event_task.take() {
             t.abort();
         }
         for (_, (_, h)) in inner.due.drain() {

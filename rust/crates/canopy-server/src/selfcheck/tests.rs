@@ -443,12 +443,13 @@ async fn canopy_worktrees_is_kept_ok_with_the_counts_and_the_free_disk() {
         !whole.is_empty() && whole.bytes().all(|b| b.is_ascii_digit()) && tenth.len() == 1,
         "{detail}"
     );
-    // pruning the warm pool is a heal this port does not run
+    // pruning the warm pool runs natively once the pool has adopted
+    s.state.warm.adopt().await;
     assert_eq!(
         call(&s.addr, "POST", "/api/health/heal?id=canopy:worktrees", "")
             .await
             .0,
-        501
+        200
     );
 }
 
@@ -535,11 +536,9 @@ async fn broker_and_library_sync_make_the_list_unknown_while_ranger_has_a_native
     // kept shells are the shells' own pass now (`terms/keeping.rs`)
     let s = serve_with(json!({ "keepShells": true }), tmux, |_| {}).await;
     assert_eq!(unknown_why(&s.state).await.as_deref(), None);
+    // librarySync is kept natively now (`libsync.rs`), so turning it on is known
     let s = serve_with(json!({ "librarySync": "on" }), off(), |_| {}).await;
-    assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("the Library's sync is not in the Rust port yet")
-    );
+    assert_eq!(unknown_why(&s.state).await, None);
     // and with none of them, the ranger turned on reads down for want of tmux
     let s = serve_with(json!({ "ranger": { "on": true } }), off(), |_| {}).await;
     until("the ranger's start", || {

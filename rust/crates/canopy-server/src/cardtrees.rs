@@ -21,11 +21,20 @@ pub struct CardTrees {
     preparing: std::sync::Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     follow: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     waiting: std::sync::Mutex<HashMap<String, String>>,
+    adopted: std::sync::atomic::AtomicBool,
 }
 
 impl CardTrees {
     pub fn preparing(&self, dir: &str) -> bool {
         self.preparing.lock().unwrap().contains_key(dir)
+    }
+
+    pub fn adopted(&self) -> bool {
+        self.adopted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn mark_adopted(&self) {
+        self.adopted.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Start the kept-tree base follower once the server owns the flows lock.
@@ -64,6 +73,143 @@ impl CardTrees {
     pub(crate) fn waiting(&self, dir: &str) -> Option<String> {
         self.waiting.lock().unwrap().get(dir).cloned()
     }
+}
+
+const PREPARE_CUT: &str =
+    "the server restarted while the tree was being prepared; remove it and add it again";
+const MERGE_CUT: &str = "merge stopped: the server restarted during the merge; merge again";
+
+fn real_path(p: &str) -> String {
+    std::fs::canonicalize(p)
+        .map(|pb| pb.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| canopy_core::pathx::resolve(p))
+}
+
+fn settle_record(rec: &Value, why: &str, stopped: Option<&str>) -> Value {
+    let mut m = rec.as_object().cloned().unwrap_or_default();
+    if why.is_empty() {
+        m.insert("state".into(), json!("ready"));
+        m.remove("why");
+    } else {
+        m.insert("state".into(), json!("failed"));
+        m.insert("why".into(), json!(why));
+    }
+    if let Some(s) = stopped {
+        m.insert("stopped".into(), json!(s));
+    }
+    Value::Object(m)
+}
+
+/// Square kept-worktree records with on-disk worktrees on startup under the
+/// flows lock (`BranchTrees.adopt()` in `src/server/branchtrees.ts:210-254`).
+/// Returns whether any repo holds at least one kept tree after adoption.
+pub async fn adopt(s: &AppState) -> bool {
+    let repos: Vec<Repo> = s
+        .result
+        .read()
+        .await
+        .repos
+        .iter()
+        .filter(|r| r.host.is_none() && r.forge.is_none() && r.path.starts_with('/'))
+        .cloned()
+        .collect();
+    let trees_root = canopy_core::pathx::resolve(&join(&s.config_dir, "trees"));
+    let mut any_kept = false;
+    for repo in repos {
+        let _turn = s.card_trees.writes.lock().await;
+        let repo_dir = join(&trees_root, &repo_key(&repo.path));
+        let record_file = join(&repo_dir, TREES_RECORD);
+        let parsed_rec = {
+            let rf = record_file.clone();
+            tokio::task::spawn_blocking(move || {
+                std::fs::read_to_string(&rf)
+                    .ok()
+                    .and_then(|t| canopy_core::branchtrees::parse_trees_record(&t).ok())
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let dirs = {
+            let rd = repo_dir.clone();
+            tokio::task::spawn_blocking(move || canopy_core::branchtrees::list_tree_dirs(&rd))
+                .await
+                .unwrap_or_default()
+        };
+        if parsed_rec.is_empty() && dirs.is_empty() {
+            continue;
+        }
+        let list = git(&repo.path, &["worktree", "list", "--porcelain"]).await;
+        let mut listed: HashMap<String, Option<String>> = HashMap::new();
+        if list.code == 0 {
+            for w in canopy_core::git::parse_worktree_list(&list.stdout)
+                .into_iter()
+                .skip(1)
+            {
+                if !w.bare && !w.prunable {
+                    listed.insert(real_path(&w.path), w.branch);
+                }
+            }
+        }
+        let mut kept: Vec<Value> = Vec::new();
+        let mut changed = false;
+        for t in parsed_rec {
+            let dir = join(&repo_dir, &t.slug);
+            if !dirs.contains(&dir) || !listed.contains_key(&real_path(&dir)) {
+                changed = true;
+                continue;
+            }
+            if t.state == "merging" {
+                if canopy_core::worktree::mid_rebase(&dir).await {
+                    let _ = git(&dir, &["rebase", "--abort"]).await;
+                }
+                kept.push(settle_record(&t.json, "", Some(MERGE_CUT)));
+                changed = true;
+            } else if t.state == "preparing" {
+                kept.push(settle_record(&t.json, PREPARE_CUT, None));
+                changed = true;
+            } else {
+                kept.push(t.json);
+            }
+        }
+        for dir in &dirs {
+            let slug = canopy_core::pathx::basename(dir);
+            if kept
+                .iter()
+                .any(|t| t.get("slug").and_then(Value::as_str) == Some(slug.as_str()))
+            {
+                continue;
+            }
+            let Some(Some(branch)) = listed.get(&real_path(dir)) else {
+                continue;
+            };
+            if branch.is_empty() {
+                continue;
+            }
+            let base = default_branch(&repo.path).await.unwrap_or_default();
+            let port = allot(s, dir, branch).await;
+            kept.push(json!({
+                "slug": slug,
+                "branch": branch,
+                "base": base,
+                "port": port,
+                "madeAt": canopy_core::types::now_ms(),
+                "caches": false,
+                "state": "ready",
+                "sync": true,
+            }));
+            changed = true;
+        }
+        if !kept.is_empty() {
+            any_kept = true;
+        }
+        if changed {
+            let _ = fs::create_dir_all(&repo_dir).await;
+            let _ = save(&repo_dir, &kept).await;
+        }
+    }
+    s.card_trees.mark_adopted();
+    any_kept
 }
 
 fn root(s: &AppState, repo: &Repo) -> String {

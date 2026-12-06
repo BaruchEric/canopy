@@ -61,7 +61,6 @@ use canopy_core::scan::is_seed_path;
 use canopy_core::store::flag;
 use canopy_core::tmux::no_server;
 use canopy_core::types::{Repo, SourcePlace};
-use canopy_core::warm::worktrees_probe;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -73,7 +72,6 @@ use crate::health::{CheckDef, Heal, HealthHub, HubDeps, ProbeFn, ranger_result};
 use crate::healthstore::HealthRecords;
 use crate::repohealth::{ProbeDeps, RepoHealth, RepoHealthDeps, run_here};
 use crate::routes::not_ported;
-use crate::settings_reads::{Answer, worktrees_answer};
 
 const GONE_CHECK: &str = "canopy:gone";
 pub(crate) const PRS_CHECK: &str = "canopy:prs";
@@ -174,21 +172,11 @@ fn config_raw(s: &AppState) -> Option<Value> {
 
 /// Why canopy's list would not be the Bun server's here, or None.
 pub async fn unknown_why(s: &AppState) -> Option<String> {
-    let Some(raw) = config_raw(s) else {
+    let Some(_raw) = config_raw(s) else {
         return Some("the config could not be read".into());
     };
-    let (repos, sources) = {
-        let t = s.result.read().await;
-        (t.repos.clone(), t.sources.clone())
-    };
     let dir = s.config_dir.clone();
-    let why = if raw
-        .get("librarySync")
-        .and_then(Value::as_str)
-        .is_some_and(|m| m != "off")
-    {
-        "the Library's sync is not in the Rust port yet"
-    } else if s
+    let why = if s
         .health
         .get()
         .is_some_and(|h| crate::triggerwork::unported_report(&h.hub))
@@ -199,21 +187,8 @@ pub async fn unknown_why(s: &AppState) -> Option<String> {
         || (!s.prs.keeps() && !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()))
     {
         "the PR watch is not in the Rust port yet"
-    } else if sources
-        .iter()
-        .any(|x| matches!(x.source.place, SourcePlace::Local { .. }) && x.error.is_some())
-    {
-        "a source's watcher is not in the Rust port yet"
     } else {
-        let (raw, repos) = (raw.clone(), repos.clone());
-        let worktrees = tokio::task::spawn_blocking(move || worktrees_answer(&raw, &dir, &repos))
-            .await
-            .unwrap_or(Answer::NotPorted);
-        if worktrees == Answer::NotPorted {
-            "the warm pool is not in the Rust port yet"
-        } else {
-            return None;
-        }
+        return None;
     };
     Some(why.into())
 }
@@ -327,28 +302,23 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
 
     // the listing GET /api/worktrees gives, as the warm pool's probe reads it
     let w = weak.clone();
+    let w_heal = weak.clone();
     hub.add(CheckDef {
         every: Some(Duration::from_secs(60)),
         probe: Some(probe(move || {
             let w = w.clone();
             Box::pin(async move {
                 let s = w.upgrade().ok_or("the server is gone")?;
-                let raw = config_raw(&s).ok_or("the config could not be read")?;
-                let repos = s.result.read().await.repos.clone();
-                let dir = s.config_dir.clone();
-                let a = tokio::task::spawn_blocking(move || worktrees_answer(&raw, &dir, &repos))
-                    .await
-                    .map_err(|e| e.to_string())?;
-                match a {
-                    Answer::Body(StatusCode::OK, info) => Ok(worktrees_probe(&info)),
-                    Answer::Body(_, e) => Err(canopy_core::js::field(&e, "error")),
-                    _ => Err("the warm pool is not in the Rust port yet".into()),
-                }
+                s.warm.probe().await
             })
         })),
-        do_heal: Some(Heal::NotPorted(
-            "pruning the warm worktrees is not in the Rust port yet".into(),
-        )),
+        do_heal: Some(Heal::Run(Arc::new(move || {
+            let w = w_heal.clone();
+            Box::pin(async move {
+                let s = w.upgrade().ok_or("the server is gone")?;
+                s.warm.prune(None).await.map(|_| ())
+            })
+        }))),
         ..CheckDef::fed(
             "canopy:worktrees",
             "worktrees",

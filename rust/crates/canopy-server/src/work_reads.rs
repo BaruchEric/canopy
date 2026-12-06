@@ -378,8 +378,9 @@ pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
         return None;
     }
     let mut out = vec![];
+    let adopted = s.card_trees.adopted();
     for rt in &on_disk {
-        if !settled(s, rt, &mut HashMap::new()).await {
+        if !adopted && !settled(s, rt, &mut HashMap::new()).await {
             return None;
         }
         for t in &rt.trees {
@@ -419,9 +420,28 @@ pub(crate) async fn tree_info(s: &AppState) -> Option<Value> {
         return None;
     }
     let mut repos = vec![];
+    let adopted = s.card_trees.adopted();
     for rt in &on_disk {
         let mut waits = HashMap::new();
-        if !settled(s, rt, &mut waits).await {
+        if adopted {
+            for t in &rt.trees {
+                let dir = join(&rt.repo_dir, &t.slug);
+                let follows = t.sync
+                    && (t.state == "ready" || t.state == "failed")
+                    && Path::new(&dir).exists();
+                if follows
+                    && let Some(at) = rev_of(&rt.repo.path, &t.base).await
+                    && t.synced_to.as_deref() != Some(at.as_str())
+                    && let Some(work) = crate::cardtrees::working(s, &dir)
+                        .await
+                        .or_else(|| s.card_trees.waiting(&dir))
+                {
+                    waits.insert(dir, work);
+                } else if let Some(w) = s.card_trees.waiting(&dir) {
+                    waits.insert(dir, w);
+                }
+            }
+        } else if !settled(s, rt, &mut waits).await {
             return None;
         }
         if rt.trees.is_empty() {

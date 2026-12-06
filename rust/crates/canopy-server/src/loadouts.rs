@@ -902,31 +902,51 @@ async fn resolve(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
         return refuse(StatusCode::NOT_FOUND, format!("no repo {id}"));
     };
     let action = crate::routes::param(&uri, "action");
-    // a card's flow's route is the coordinator's to read
-    if action.as_deref() == Some("workflow") || s.runs.loadouts.unread() {
+    let workflow = crate::routes::param(&uri, "workflow");
+    if s.runs.loadouts.unread() {
         return not_ported(method, uri).await;
     }
     let raw = match (s.config)() {
         Ok(c) => c.raw,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let claude_only =
-        (action.as_deref() == Some("propose")).then_some("plan, then build needs Claude Code");
-    let routing = canopy_core::route::Routing::from_config(&raw);
-    let role = if action.as_deref() == Some("chat") {
-        "chat"
-    } else {
-        "job"
+    let claude_only = match action.as_deref() {
+        Some("propose") => Some("plan, then build needs Claude Code"),
+        Some("workflow") => Some("a card's flow needs Claude Code"),
+        _ => None,
     };
-    let scope =
-        action
+    let routing = canopy_core::route::Routing::from_config(&raw);
+    let route = if action.as_deref() == Some("workflow") {
+        let scope = workflow
             .as_deref()
-            .filter(|a| !a.is_empty())
-            .map(|a| canopy_core::route::AgentScope {
-                kind: "task".into(),
-                name: a.into(),
+            .filter(|w| canopy_core::route::is_agent_scope_name(w))
+            .map(|w| canopy_core::route::AgentScope {
+                kind: "workflow".into(),
+                name: w.into(),
             });
-    let route = canopy_core::route::resolve_agent(&routing, &repo.path, role, None, scope.as_ref());
+        canopy_core::route::resolve_claude(
+            &routing,
+            &repo.path,
+            "job",
+            "a card's flow needs Claude Code",
+            scope.as_ref(),
+        )
+    } else {
+        let role = if action.as_deref() == Some("chat") {
+            "chat"
+        } else {
+            "job"
+        };
+        let scope =
+            action
+                .as_deref()
+                .filter(|a| !a.is_empty())
+                .map(|a| canopy_core::route::AgentScope {
+                    kind: "task".into(),
+                    name: a.into(),
+                });
+        canopy_core::route::resolve_agent(&routing, &repo.path, role, None, scope.as_ref())
+    };
     let got =
         crate::runstart::inherited_loadout(&s, &raw, &repo, claude_only, Some(&route.from)).await;
     Json(serde_json::to_value(got).unwrap_or(Value::Null)).into_response()

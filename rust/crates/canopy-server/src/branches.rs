@@ -391,10 +391,11 @@ pub fn on_run_change(
 ) {
     let _ = events.send(json!({ "type": "run", "run": run }).to_string());
     let v = serde_json::to_value(run).unwrap_or(Value::Null);
-    if let Some(s) = upgrade(me)
-        && let Some(c) = s.capacity.get()
-    {
-        c.on_run(&v);
+    if let Some(s) = upgrade(me) {
+        s.costs.on_run(run);
+        if let Some(c) = s.capacity.get() {
+            c.on_run(&v);
+        }
     }
     changes.send(Change::Run(v, canopy_core::flowrun::inside_step_start()));
 }
@@ -582,46 +583,26 @@ impl WorkStart {
 
 /// The parts a branch start needs that this port does not have, checked
 /// before anything is written. None when it can start one.
-pub fn branch_refusal(raw: &Value, repo: &Repo, note: &str) -> Option<&'static str> {
-    if canopy_core::warm::warm_for(raw, &repo.path) > 0.0 {
-        return Some("the warm worktree pool");
-    }
+pub fn branch_refusal(_raw: &Value, repo: &Repo, _note: &str) -> Option<&'static str> {
     if let Err(e) = canopy_core::gates::read_gates(&repo.path)
         && e.unheld
     {
         return Some("a gates file that is not JSON");
     }
-    if opens_with_issue(note) && repo.remotes.as_ref().is_none_or(|r| !r.is_empty()) {
-        return Some("a note that opens with a GitHub issue");
-    }
     None
 }
 
-/// Whether a note opens with `#12` or a GitHub issue's address, which the
-/// Bun server reads with gh (`parseIssueRef` in core/issue.ts), leniently:
-/// where it might, this port declines.
-fn opens_with_issue(note: &str) -> bool {
-    let t = canopy_core::pathx::js_trim_start(note).to_ascii_lowercase();
-    if let Some(rest) = t.strip_prefix('#') {
-        return rest.bytes().next().is_some_and(|b| b.is_ascii_digit());
-    }
-    let t = t
-        .strip_prefix("https://")
-        .or_else(|| t.strip_prefix("http://"))
-        .unwrap_or(&t);
-    let t = t.strip_prefix("www.").unwrap_or(t);
-    t.starts_with("github.com/") && t.contains("/issues/")
-}
-
-/// What `cut` makes: the branch, and the setup line as a prepare both the
-/// runner and the flow engine take.
+/// What `cut` makes: the branch, an optional warm start note, and the setup
+/// line as a prepare both the runner and the flow engine take.
 struct Cut {
     branch: RunBranch,
+    start_note: Option<String>,
     prepare: Prepare,
 }
 
 /// `cutBranch()`: a new branch off the default branch (or at `from`), its
-/// worktree made, and the setup line to run there before the first agent.
+/// worktree made (from the warm pool when ready), and the setup line to run
+/// there before the first agent.
 pub async fn cut_branch(
     s: &AppState,
     repo: &Repo,
@@ -634,7 +615,7 @@ pub async fn cut_branch(
     let prepare = c.prepare;
     Ok(BranchStart {
         branch: Some(c.branch),
-        start_note: None,
+        start_note: c.start_note,
         prepare: Some(Box::new(move |say| prepare(say))),
         ..Default::default()
     })
@@ -688,7 +669,26 @@ async fn cut(
             "the run's branch or worktree exists already".into(),
         ));
     }
-    if let Err(e) = add_run_tree(&repo.path, &dir, &name, &base).await {
+    // Check readiness before take: an unowned backend can still start cold.
+    // A rejected take may have moved its destination, so it must never fall back.
+    let take = if s.warm.ready() && base == tip {
+        s.warm
+            .take(&repo.path, &dir, &name, &base)
+            .await
+            .map_err(|e| StartError::Http(500, e))?
+    } else {
+        let wanted = (s.config)()
+            .map(|c| canopy_core::warm::warm_for(&c.raw, &repo.path) > 0.0)
+            .unwrap_or(false);
+        crate::warm::Take::None { wanted }
+    };
+    let (took, setup_again, wanted) = match take {
+        crate::warm::Take::Took { setup_again } => (true, setup_again, true),
+        crate::warm::Take::None { wanted } => (false, false, wanted),
+    };
+    if !took
+        && let Err(e) = add_run_tree(&repo.path, &dir, &name, &base).await
+    {
         // git can leave the new tree or branch behind when a hook fails
         let _ = remove_run_tree(&repo.path, &dir, Some(&name), None).await;
         return Err(StartError::Http(
@@ -704,6 +704,18 @@ async fn cut(
         ),
         Err(e) => (None, Some(e.message)),
     };
+    let start_note = if took {
+        Some("started in a warm worktree".to_string())
+    } else if wanted {
+        Some(if setup.is_some() {
+            "no warm worktree; setup will run".to_string()
+        } else {
+            "no warm worktree".to_string()
+        })
+    } else {
+        None
+    };
+    let run_setup = if took && !setup_again { None } else { setup };
     let tree = dir.clone();
     let prepare: Prepare = Arc::new(move |say: Arc<dyn Fn(&str) + Send + Sync>| {
         // what comes before the setup line's await is said at once, as the
@@ -711,10 +723,10 @@ async fn cut(
         if let Some(why) = &gates_why {
             say(&format!("no setup run: {why}"));
         }
-        if let Some(setup) = &setup {
+        if let Some(setup) = &run_setup {
             say(&format!("$ {setup}"));
         }
-        let (setup, tree) = (setup.clone(), tree.clone());
+        let (setup, tree) = (run_setup.clone(), tree.clone());
         Box::pin(async move {
             let Some(setup) = setup else { return Ok(()) };
             let r = crate::landing::run_gate(&tree, &setup).await;
@@ -746,6 +758,7 @@ async fn cut(
             open_pr: pr,
             held: false,
         },
+        start_note,
         prepare,
     })
 }
@@ -1064,13 +1077,36 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             }
             need_capacity(s, harness, &priority)?;
         }
+        let (run_note, resolved_work) = if let Some(work) = card_work {
+            (note.clone(), work)
+        } else {
+            match crate::github::GitHub::new()
+                .resolve_issue_note(&repo, &note)
+                .await
+            {
+                Ok(Some(issue)) => (
+                    issue.note,
+                    WorkStart {
+                        title: issue.title,
+                        from: json!({
+                            "kind": "issue",
+                            "service": "github",
+                            "key": format!("{}#{}", issue.slug, issue.number),
+                            "link": issue.url,
+                        }),
+                    },
+                ),
+                Ok(None) => (note.clone(), WorkStart::of_note(&note)),
+                Err(error) => return Err(StartError::Http(400, error)),
+            }
+        };
         let group = s
             .groups
             .create(crate::groups::CreateGroup {
                 repo_id: repo.id.clone(),
                 repo_path: repo.path.clone(),
                 action: action.clone(),
-                note: note.clone(),
+                note: run_note.clone(),
                 auto_land,
                 expected_members: times,
                 started_at: canopy_core::types::now_ms() as f64,
@@ -1087,17 +1123,18 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
         let res: Result<Value, StartError> = async {
             let mut cuts: Vec<BranchStart> = Vec::with_capacity(times);
             for _ in 0..times {
-                let work = card_work
-                    .clone()
-                    .unwrap_or_else(|| WorkStart::of_note(&note));
                 let item = s
                     .branches
                     .work
-                    .mint(&work.title, work.from, std::slice::from_ref(&repo.id))
+                    .mint(
+                        &resolved_work.title,
+                        resolved_work.from.clone(),
+                        std::slice::from_ref(&repo.id),
+                    )
                     .map_err(|e| StartError::Http(500, e))?;
                 let item_id = field(&item, "id");
                 items.push(item_id.clone());
-                let mut cut = cut_branch(s, &repo, &note, false, &item_id, None).await?;
+                let mut cut = cut_branch(s, &repo, &run_note, false, &item_id, None).await?;
                 if let Some(b) = cut.branch.as_mut() {
                     b.group = Some(group_id.clone());
                     cut_branches.push(b.clone());
@@ -1112,7 +1149,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                     .map(|b| b.origin.clone())
                     .unwrap_or_default();
                 let mut start_args =
-                    StartArgs::new(repo.clone(), &action, spec.clone(), &note, agent.clone());
+                    StartArgs::new(repo.clone(), &action, spec.clone(), &run_note, agent.clone());
                 start_args.by = by.clone();
                 start_args.branch = Some(cut);
                 let base = StartExtras {

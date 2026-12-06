@@ -204,10 +204,43 @@ pub(crate) fn on_this_machine(key: &str, headers: &HeaderMap) -> bool {
     is_loopback(key) && loopback_host(headers)
 }
 
+/// Cached local simulators/emulators for a browser on this machine (`hostEmulators`
+/// in `src/server/index.ts:691-700`), refreshed in the background after 60s.
+fn host_emulators() -> Vec<canopy_core::emulators::Emulator> {
+    struct Cache {
+        list: Vec<canopy_core::emulators::Emulator>,
+        at: i64,
+        reading: bool,
+    }
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Cache>> = std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new(Cache {
+            list: Vec::new(),
+            at: 0,
+            reading: false,
+        })
+    });
+    let now = canopy_core::types::now_ms();
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.reading && now - g.at > 60_000 {
+        g.reading = true;
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async {
+                let list = canopy_core::emulatord::local_emulators(&canopy_core::desk::Here).await;
+                let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                g.list = list;
+                g.at = canopy_core::types::now_ms();
+                g.reading = false;
+            });
+        } else {
+            g.reading = false;
+        }
+    }
+    g.list.clone()
+}
+
 /// What the backend knows of this browser (`clientInfo`): its address,
-/// whether it is on this machine with a desktop, and whether the address is
-/// the container gateway every client arrives from. The simulator list a
-/// local browser gets is not ported yet.
+/// whether it is on this machine with a desktop, whether the address is
+/// the container gateway every client arrives from, and local simulators.
 async fn client(
     State(s): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -217,7 +250,20 @@ async fn client(
     let here = on_this_machine(&key, &headers);
     let local = here && crate::harnesses::host_openers();
     let shared = s.gateway.as_deref() == Some(key.as_str());
-    Json(json!({ "address": key, "local": local, "shared": shared }))
+    let emulators = if local && std::env::var("NODE_ENV").as_deref() != Ok("test") {
+        Some(host_emulators())
+    } else {
+        None
+    };
+    match emulators {
+        Some(list) => Json(json!({
+            "address": key,
+            "local": local,
+            "shared": shared,
+            "emulators": list,
+        })),
+        None => Json(json!({ "address": key, "local": local, "shared": shared })),
+    }
 }
 
 /// `GET /api/people`, for the caller the gate found.
@@ -411,6 +457,59 @@ async fn mentions(
     }
 }
 
+async fn costs(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
+    let raw_days = param(&uri, "days");
+    let parsed = raw_days
+        .as_deref()
+        .map(canopy_core::js::number_of)
+        .unwrap_or(30.0);
+    let floored = if parsed.is_finite() {
+        parsed.floor()
+    } else {
+        0.0
+    };
+    let n = if floored == 0.0 || floored.is_nan() {
+        30.0
+    } else {
+        floored
+    };
+    let days = n.clamp(1.0, 400.0) as usize;
+    let since = canopy_core::costledger::since_days(days, canopy_core::types::now_ms() as f64);
+    let costs_dir = canopy_core::pathx::join(&s.config_dir, "costs");
+    let prices_file = canopy_core::pathx::join(&s.config_dir, "prices.json");
+    let (rows, prices) = tokio::join!(
+        canopy_core::costledger::read_costs_at(since, &costs_dir),
+        canopy_core::costledger::load_prices_at(&prices_file),
+    );
+    let repos = s.result.read().await.repos.clone();
+    let served = canopy_core::costledger::served_rows(&rows, prices.as_ref(), |p| {
+        canopy_core::worktree::repo_at_path(&repos, p).map(|r| r.id.clone())
+    });
+    bun_json(
+        StatusCode::OK,
+        json!({
+            "since": since,
+            "rows": served,
+            "priced": prices.is_some(),
+        }),
+    )
+}
+
+async fn hosts() -> Response {
+    let list = tokio::task::spawn_blocking(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if home.is_empty() {
+            return Vec::new();
+        }
+        let text = std::fs::read_to_string(canopy_core::pathx::join(&home, ".ssh/config"))
+            .unwrap_or_default();
+        canopy_core::host::parse_ssh_hosts(&text)
+    })
+    .await
+    .unwrap_or_default();
+    bun_json(StatusCode::OK, json!(list))
+}
+
 pub fn first_load() -> Router<Arc<AppState>> {
     Router::new()
         .route(
@@ -436,6 +535,8 @@ pub fn first_load() -> Router<Arc<AppState>> {
             axum::routing::post(crate::port_routes::preview).fallback(not_found),
         )
         .route("/api/backends", read(backends))
+        .route("/api/costs", read(costs))
+        .route("/api/hosts", read(hosts))
         .route(
             "/api/workspaces",
             get(workspaces_route)
@@ -531,7 +632,12 @@ pub fn first_load() -> Router<Arc<AppState>> {
             axum::routing::post(crate::repo_marks::write).fallback(not_ported),
         )
         .route("/api/repos/log", read(crate::git_reads::read))
-        .route("/api/repos/commit", read(crate::git_reads::read))
+        .route(
+            "/api/repos/commit",
+            get(crate::git_reads::read)
+                .post(crate::repo_actions::post_commit)
+                .fallback(not_ported),
+        )
         .route("/api/repos/elsewhere", read(crate::git_reads::read))
         .route("/api/repos/diff", read(crate::git_reads::read))
         .route("/api/repos/ls", read(crate::files::read))

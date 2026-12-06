@@ -59,6 +59,14 @@ impl PreviewSettings {
         self.proxy.reserved()
     }
 
+    pub(crate) fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
     pub(crate) async fn serve(&self, port: u16) -> Option<u16> {
         self.proxy.serve(port).await
     }

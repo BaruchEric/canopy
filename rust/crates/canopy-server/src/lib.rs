@@ -24,6 +24,7 @@
 
 mod activity;
 mod actor;
+mod agents;
 mod app;
 mod archify;
 mod asks;
@@ -81,6 +82,7 @@ mod push;
 mod ranger;
 mod registry;
 mod remembered;
+mod repo_actions;
 mod repo_marks;
 mod repohealth;
 mod routes;
@@ -111,6 +113,7 @@ mod tree;
 mod triggers;
 mod triggerwork;
 mod voice;
+mod warm;
 mod work_reads;
 mod workspaces;
 // branch runs, the landing queue's runs, the work ledger and the live
@@ -299,6 +302,8 @@ pub async fn serve(
     }
     state.push.set_app(Arc::downgrade(&state));
     state.push.start().await;
+    state.push.watch_events(&state);
+    state.push.poke();
     // the records the last server left, only now that the port is ours: a
     // second canopy that fails to bind must not take them. The hooks the
     // flows and trigger events reach come back to the state, so it is

@@ -12,6 +12,11 @@ use crate::agent::{default_agent, is_default_agent, normalize_agent};
 /// the kinds of work canopy starts an agent for, in the TS's order
 pub const AGENT_ROLES: [&str; 6] = ["shell", "chat", "job", "flow", "suggest", "coordinate"];
 
+/// `isAgentRole`: whether `v` is one of the six routing roles.
+pub fn is_agent_role(v: &str) -> bool {
+    AGENT_ROLES.contains(&v)
+}
+
 /// the profile that is always there
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -265,12 +270,14 @@ pub struct AgentScope {
 }
 
 /// `ResolvedAgent`: the settings, the layer they came from and the profile.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ResolvedAgent {
     pub settings: Value,
     pub from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// the layers passed over, as `{ from, why, profile? }`
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Value>,
 }
 
@@ -552,6 +559,57 @@ pub fn resolve_claude(
     let mut out = routed(r, &profiles, path, role, &mut skipped, scope, Some(why));
     out.skipped = skipped;
     out
+}
+
+/// `pickRefusal`: settings of their own that a role cannot run, refused when a
+/// route is written (a profile pick is let through and falls through at resolve time).
+pub fn pick_refusal(role: &str, pick: &Value) -> Option<String> {
+    if pick.get("profile").and_then(Value::as_str).is_some() {
+        return None;
+    }
+    let harness = pick.get("harness").and_then(Value::as_str).unwrap_or("claude");
+    if role_takes(role, harness) {
+        None
+    } else {
+        Some(role_refusal(role, harness))
+    }
+}
+
+/// `repoAgentRefusal`: the first refusal among a repo override's per-role picks.
+pub fn repo_agent_refusal(repo: &Map<String, Value>) -> Option<String> {
+    let roles = repo.get("roles").and_then(Value::as_object)?;
+    for role in AGENT_ROLES {
+        if let Some(pick) = roles.get(role)
+            && let Some(why) = pick_refusal(role, pick)
+        {
+            return Some(why);
+        }
+    }
+    None
+}
+
+/// `effectiveAgents`: every role's resolution for one repo.
+pub fn effective_agents(r: &Routing, path: &str) -> Map<String, Value> {
+    let mut out = Map::new();
+    for role in AGENT_ROLES {
+        let resolved = resolve_agent(r, path, role, None, None);
+        out.insert(
+            role.into(),
+            serde_json::to_value(resolved).unwrap_or(Value::Null),
+        );
+    }
+    out
+}
+
+/// `launchPick`: a launch pick off a query string: `profile=` wins over `harness=`.
+pub fn launch_pick(profile: Option<&str>, harness: Option<&str>) -> Option<LaunchPick> {
+    if let Some(p) = profile.filter(|s| is_profile_name(s)) {
+        return Some(LaunchPick::Profile(p.into()));
+    }
+    if let Some(h) = harness.filter(|s| crate::harness::is_harness(s)) {
+        return Some(LaunchPick::Harness(h.into()));
+    }
+    None
 }
 
 #[cfg(test)]

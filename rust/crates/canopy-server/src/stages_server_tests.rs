@@ -721,9 +721,8 @@ async fn codex_stages_start_and_routing_changes_refresh_the_queue_j() {
             json!({ "isolated": true, "login": null, "waiting": null }),
         );
         let asked = json!({ "role": "flow", "pick": claude });
-        let refused = post_json(&s.addr, "/api/agents/role", &asked).await;
-        assert_eq!(refused.status, 501, "{login}");
-        route(&claude);
+        let ok = post_json(&s.addr, "/api/agents/role", &asked).await;
+        assert_eq!(ok.status, 200, "{login}");
         until("the claude route to say its login", async || {
             stages(&s).await["login"]
                 .as_str()
@@ -736,7 +735,9 @@ async fn codex_stages_start_and_routing_changes_refresh_the_queue_j() {
         })
         .await;
         assert_eq!(sprout(&s, &id).await["status"], "queued");
-        route(&codex);
+        let back = post_json(&s.addr, "/api/agents/role", &json!({ "role": "flow", "pick": codex })).await;
+        assert_eq!(back.status, 200, "{login}");
+        let _ = route;
         until("the codex route to say nothing of a login", async || {
             stages(&s).await["login"].is_null()
         })
