@@ -1072,6 +1072,33 @@ mod tests {
         }
     }
 
+    /// A proxy on one free slot, serving `port`. free_test_slot lets go of
+    /// the slot before the proxy binds it, and another process can take it
+    /// in between (on 2026-12-06 one did, with the Bun suite running beside
+    /// cargo test), so a slot that will not bind is traded for the next.
+    async fn one_slot_proxy(
+        port: u16,
+        persist: Option<&std::path::Path>,
+    ) -> (Arc<PreviewProxy>, u16) {
+        for _ in 0..20 {
+            let slot = free_test_slot().await;
+            if slot == port {
+                continue;
+            }
+            let proxy = PreviewProxy::new(vec![slot], None);
+            if let Some(dir) = persist {
+                proxy.set_persist_path(dir.to_str().unwrap());
+            }
+            proxy.bound(1);
+            proxy.configure("127.0.0.1", false);
+            if proxy.serve(port).await == Some(slot) {
+                return (proxy, slot);
+            }
+            proxy.stop().await;
+        }
+        panic!("no free preview slot would bind in 20 tries");
+    }
+
     fn marker(bytes: &[u8], needle: &[u8]) -> Option<usize> {
         bytes
             .windows(needle.len())
@@ -1173,8 +1200,6 @@ mod tests {
     async fn loopback_proxy_forwards_html_and_keeps_assignment() {
         let fake = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let fake_port = fake.local_addr().unwrap().port();
-        let slot = free_test_slot().await;
-        assert_ne!(fake_port, slot);
         let fake_task = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = fake.accept().await else {
@@ -1222,11 +1247,7 @@ mod tests {
             }
         });
         let dir = tempdir().unwrap();
-        let proxy = PreviewProxy::new(vec![slot], None);
-        proxy.set_persist_path(dir.path().to_str().unwrap());
-        proxy.bound(1);
-        proxy.configure("127.0.0.1", false);
-        assert_eq!(proxy.serve(fake_port).await, Some(slot));
+        let (proxy, slot) = one_slot_proxy(fake_port, Some(dir.path())).await;
         let client = test_client();
         let response = client
             .get(format!("http://127.0.0.1:{slot}/"))
@@ -1374,7 +1395,6 @@ mod tests {
     async fn loopback_proxy_streams_request_and_response_bodies() {
         let fake = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let fake_port = fake.local_addr().unwrap().port();
-        let slot = free_test_slot().await;
         let fake_task = tokio::spawn(async move {
             let Ok((mut stream, _)) = fake.accept().await else {
                 return;
@@ -1420,10 +1440,7 @@ mod tests {
             let _ = stream.write_all(head.as_bytes()).await;
             let _ = stream.write_all(&body).await;
         });
-        let proxy = PreviewProxy::new(vec![slot], None);
-        proxy.bound(1);
-        proxy.configure("127.0.0.1", false);
-        assert_eq!(proxy.serve(fake_port).await, Some(slot));
+        let (proxy, slot) = one_slot_proxy(fake_port, None).await;
         let incoming = Body::from_stream(futures_util::stream::iter([
             Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"chunk-one")),
             Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"-chunk-two")),
@@ -1452,8 +1469,6 @@ mod tests {
             return;
         };
         let fake_port = fake.local_addr().unwrap().port();
-        let slot = free_test_slot().await;
-        assert_ne!(fake_port, slot);
         let fake_task = tokio::spawn(async move {
             let Ok((mut stream, _)) = fake.accept().await else {
                 return;
@@ -1468,10 +1483,7 @@ mod tests {
             let _ = stream.write_all(head.as_bytes()).await;
             let _ = stream.write_all(body).await;
         });
-        let proxy = PreviewProxy::new(vec![slot], None);
-        proxy.bound(1);
-        proxy.configure("127.0.0.1", false);
-        assert_eq!(proxy.serve(fake_port).await, Some(slot));
+        let (proxy, slot) = one_slot_proxy(fake_port, None).await;
         let client = test_client();
         let response = client
             .get(format!("http://127.0.0.1:{slot}/"))

@@ -30,6 +30,7 @@ TMUX_SHIM = r'''#!/usr/bin/env python3
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -320,6 +321,20 @@ def wait_state(origin, state):
     return until(ready, f"ranger {state}")
 
 
+def launched(tmux_dir, count):
+    """The fake Claude launches, once the stand-in tmux has made `count`."""
+    def ready():
+        log = tmux_dir / "launch.log"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [json.loads(line)["argv"] for line in lines] if len(lines) >= count else None
+
+    return until(ready, f"fake Claude launch {count}")
+
+
+def session_arg(argv):
+    return argv[argv.index("--session-id") + 1]
+
+
 def wait_pane(origin, route, rid):
     def ready():
         pane = ask(origin, "GET", f"/api/terms/{route}?term={rid}")
@@ -365,12 +380,19 @@ def semantic_lifecycle(base: Path, cli):
             restarted = ask(origin, "POST", "/api/ranger/restart")
             after_restart = wait_state(origin, "running")
             assert restarted["term"] == rid and after_restart["session"] == session
+            # Each restart and fresh must relaunch the fake Claude.  Before
+            # the stand-in imported signal, its respawn died on a NameError,
+            # no relaunch happened and the checks still passed.
+            relaunched = launched(tmux_dir, 2)
+            assert session_arg(relaunched[1]) == session_arg(relaunched[0])
             outcomes.append("restart preserved session")
 
             fresh = ask(origin, "POST", "/api/ranger/fresh")
             after_fresh = wait_state(origin, "running")
             assert fresh["term"] == rid and after_fresh["session"] != session
             session = after_fresh["session"]
+            renewed = launched(tmux_dir, 3)
+            assert session_arg(renewed[2]) != session_arg(renewed[1])
             outcomes.append("fresh changed session")
 
             refused = ask(origin, "POST", "/api/ranger", {"profile": "wrong"}, 400)
