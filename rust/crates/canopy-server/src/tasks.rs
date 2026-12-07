@@ -1167,14 +1167,23 @@ mod tests {
             let mut guard = hub.lock().await;
             guard.start_supervisor_with_interval(&hub, Duration::from_millis(10));
         }
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let before = *calls.lock().unwrap();
-        assert!(before > 0);
-        {
+        // a 10 ms tick, waited for rather than slept on: under a loaded
+        // workspace run 60 ms was not always one tick
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while *calls.lock().unwrap() == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the supervisor never ticked"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let before = {
             let mut guard = hub.lock().await;
             guard.shutdown();
-        }
-        tokio::time::sleep(Duration::from_millis(40)).await;
+            *calls.lock().unwrap()
+        };
+        // ten ticks' worth after the stop, and not one read more
+        tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(*calls.lock().unwrap(), before);
     }
 }
