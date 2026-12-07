@@ -47,20 +47,34 @@ pub(crate) enum SweepEnd {
 }
 
 impl Terms {
-    /// Fresh shell facts used by the sweep planner.  The live map is private
-    /// to the terminal service because a shell can be ended while a tmux read
-    /// is in flight; snapshot it before awaiting pane/activity commands.
+    /// What the sweep's planner reads about each shell (`sweepFacts`). None
+    /// when there is no tmux, or tmux did not answer or holds no session:
+    /// the shells cannot be read then, and a shell that cannot be read is
+    /// never idle. The live map is snapshotted before any tmux read, since a
+    /// shell can end while one is in flight.
     pub(crate) async fn sweep_shells(&self, s: &AppState) -> Option<Vec<Value>> {
+        use canopy_core::agentstatus::{AgentState, is_live_agent};
         let base = self.tmux.clone()?;
-        let activity = canopy_core::tmux::list_activity(&base).await.ok()?;
+        let seen = canopy_core::tmux::list_activity(&base).await.ok()?;
+        if seen.is_empty() {
+            return None;
+        }
         let entries: Vec<(TermInfo, Option<i64>)> = lock(&self.live)
             .values()
             .filter(|live| !live.info.ranger && !live.ending())
             .map(|live| (live.info.clone(), live.last_input))
             .collect();
+        let moving: std::collections::HashSet<String> =
+            lock(&self.moving).keys().cloned().collect();
         let cards = s.registry.list();
         let mut out = Vec::with_capacity(entries.len());
         for (info, last_input) in entries {
+            // tmux keys activity by session name; a shell it does not hold
+            // (ended, or a plain pty's) has nothing to close
+            let Some(&last_output) = seen.get(&canopy_core::tmux::session_name(&info.id)) else {
+                continue;
+            };
+            let task = info.task.is_some() || s.tasks.lock().await.knows(&info.id);
             let mut item = match serde_json::to_value(&info) {
                 Ok(value) => value,
                 Err(_) => json!({
@@ -71,31 +85,42 @@ impl Terms {
                     "startedAt": info.started_at
                 }),
             };
-            let last_output = activity.get(&info.id).copied().unwrap_or(info.started_at);
             item["lastOutput"] = json!(last_output);
             if let Some(last_input) = last_input {
                 item["lastInput"] = json!(last_input);
             }
-            if let Some(pane) = self.pane_info(&base, &info.id).await
-                && !pane.command.is_empty()
-            {
-                item["command"] = json!(pane.command);
+            if task {
+                item["task"] = json!(true);
             }
-            if let Some(card) = cards.iter().find(|card| {
-                card.where_
-                    .canopy
-                    .as_ref()
-                    .and_then(|where_| where_.term.as_deref())
-                    == Some(info.id.as_str())
-                    || card.where_.term.as_deref() == Some(info.id.as_str())
-            }) {
-                let mut agent = json!({"state": card.state.as_str()});
-                if let Some(session) = &card.session {
-                    agent["session"] = json!(session);
-                }
-                item["agent"] = agent;
-            } else {
+            if moving.contains(&info.id) {
+                item["moving"] = json!(true);
+            }
+            // the first live card naming this shell on this backend; an
+            // ended card says nothing, and a lost one still counts, the
+            // safe side
+            let card = cards.iter().find(|card| {
+                card.where_.canopy.as_ref().is_some_and(|at| {
+                    at.term.as_deref() == Some(info.id.as_str()) && at.backend == s.backend_name
+                }) && (is_live_agent(card.state) || card.state == AgentState::Lost)
+            });
+            if let Some(card) = card {
+                item["agent"] = json!({"state": card.state.as_str(), "session": card.session});
+            } else if task {
                 item["agent"] = Value::Null;
+            } else {
+                // No card names it (no broker, or the registry has not
+                // listed yet): an agent the pane shows counts as waiting,
+                // which keeps it. Any other pane's command goes to the
+                // planner, and a pane tmux will not describe is left out.
+                let Some(pane) = self.pane_info(&base, &info.id).await else {
+                    continue;
+                };
+                if pane_agent(&pane).await.is_some() {
+                    item["agent"] = json!({"state": "waiting", "session": null});
+                } else {
+                    item["agent"] = Value::Null;
+                    item["command"] = json!(pane.command);
+                }
             }
             out.push(item);
         }

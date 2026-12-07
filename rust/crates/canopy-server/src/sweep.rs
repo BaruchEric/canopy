@@ -501,11 +501,15 @@ impl SweepHub {
         let id = field(item, "id");
         match field(item, "kind").as_str() {
             "shell" => {
+                // a keystroke after the one the plan saw is someone back at
+                // it, even one that landed while the facts were read or the
+                // plan made; with none seen, any keystroke counts
                 let seen = list_at(facts, "shells")
                     .iter()
                     .find(|shell| field(shell, "id") == id)
-                    .and_then(|shell| shell.get("lastInput").and_then(Value::as_f64));
-                let result = (self.deps.end_shell)(id, seen)
+                    .and_then(|shell| shell.get("lastInput").and_then(Value::as_f64))
+                    .unwrap_or(0.0);
+                let result = (self.deps.end_shell)(id, Some(seen))
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok(if result == "failed" {
@@ -1518,6 +1522,38 @@ mod tests {
         assert_eq!(result, vec![json!({"key":"shell:term","result":"closed"})]);
         assert_eq!(ended.load(Ordering::SeqCst), 1);
         assert_eq!(sweepstore::read_log(dir.path().to_str().unwrap()).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn close_counts_any_keystroke_when_the_plan_saw_none() {
+        let dir = tempdir().unwrap();
+        let saved = Arc::new(Mutex::new(canopy_core::sweep::normalize_sweep(None)));
+        let mut d = deps(
+            dir.path().to_string_lossy().into_owned(),
+            saved,
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let mut no_input = facts();
+        no_input["shells"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("lastInput");
+        d.facts = Arc::new(move || {
+            let facts = no_input.clone();
+            Box::pin(async move { Ok(facts) })
+        });
+        let passed = Arc::new(Mutex::new(Vec::<Option<f64>>::new()));
+        let got = passed.clone();
+        d.end_shell = Arc::new(move |_id, seen| {
+            got.lock().unwrap().push(seen);
+            Box::pin(async { Ok("in use now".into()) })
+        });
+        let hub = SweepHub::new(d);
+        hub.close(vec!["shell:term".into()], "eric", false)
+            .await
+            .unwrap();
+        // 0, not None: None would count only a keystroke from the close on
+        assert_eq!(*passed.lock().unwrap(), vec![Some(0.0)]);
     }
 
     #[tokio::test]
