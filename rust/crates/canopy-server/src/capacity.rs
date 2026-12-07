@@ -1247,7 +1247,7 @@ async fn capacity_route(
     }
     match hub.handle(method.as_str(), uri.path(), &body).await {
         Some((status, v)) => answer(status, v),
-        _ => crate::routes::not_ported(method, uri).await,
+        _ => crate::routes::not_found().await,
     }
 }
 

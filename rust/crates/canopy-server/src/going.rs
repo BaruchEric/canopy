@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::routes::{bun_json, not_ported};
+use crate::routes::{bun_json, not_found};
 
 /// The live records the TypeScript route hands to `goingOf`.
 fn run_projection(run: &Run) -> Value {
@@ -70,5 +70,5 @@ async fn read(State(s): State<Arc<AppState>>) -> Response {
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/going", get(read).fallback(not_ported))
+    Router::new().route("/api/going", get(read).fallback(not_found))
 }

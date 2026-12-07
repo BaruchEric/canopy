@@ -1615,23 +1615,38 @@ pub(crate) fn start(state: &Arc<AppState>) {
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
+    use crate::routes::not_found;
     Router::new()
-        .route("/api/kit", get(get_kit))
-        .route("/api/kit/scan", post(post_scan))
-        .route("/api/kit/apply", post(post_apply))
-        .route("/api/kit/preview", get(get_preview))
-        .route("/api/kit/adopt", post(post_adopt))
-        .route("/api/kit/restore", post(post_restore))
-        .route("/api/kit/skill-adopt", post(post_skill_adopt))
-        .route("/api/kit/skill-restore", post(post_skill_restore))
-        .route("/api/kit/install", post(post_install))
-        .route("/api/kit/plugins", post(post_plugins))
+        .route("/api/kit", get(get_kit).fallback(not_found))
+        .route("/api/kit/scan", post(post_scan).fallback(not_found))
+        .route("/api/kit/apply", post(post_apply).fallback(not_found))
+        .route("/api/kit/preview", get(get_preview).fallback(not_found))
+        .route("/api/kit/adopt", post(post_adopt).fallback(not_found))
+        .route("/api/kit/restore", post(post_restore).fallback(not_found))
+        .route(
+            "/api/kit/skill-adopt",
+            post(post_skill_adopt).fallback(not_found),
+        )
+        .route(
+            "/api/kit/skill-restore",
+            post(post_skill_restore).fallback(not_found),
+        )
+        .route("/api/kit/install", post(post_install).fallback(not_found))
+        .route("/api/kit/plugins", post(post_plugins).fallback(not_found))
         .route(
             "/api/kit/plugins/commit",
-            get(get_plugins_commit).post(post_plugins_commit),
+            get(get_plugins_commit)
+                .post(post_plugins_commit)
+                .fallback(not_found),
         )
-        .route("/api/kit/plugins/catalog", get(get_plugins_catalog))
-        .route("/api/kit/plugins/details", get(get_plugins_details))
+        .route(
+            "/api/kit/plugins/catalog",
+            get(get_plugins_catalog).fallback(not_found),
+        )
+        .route(
+            "/api/kit/plugins/details",
+            get(get_plugins_details).fallback(not_found),
+        )
 }
 
 async fn get_kit(State(s): State<Arc<AppState>>) -> Response {

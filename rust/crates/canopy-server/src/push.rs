@@ -856,13 +856,16 @@ fn push_json(status: StatusCode, body: Value) -> Response {
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
+    use crate::routes::not_found;
     Router::new()
-        .route("/api/push", get(get_list))
-        .route("/api/push/key", get(get_key))
-        .route("/api/push/test", post(post_test))
+        .route("/api/push", get(get_list).fallback(not_found))
+        .route("/api/push/key", get(get_key).fallback(not_found))
+        .route("/api/push/test", post(post_test).fallback(not_found))
         .route(
             "/api/push/subscribe",
-            post(post_subscribe).delete(delete_subscribe),
+            post(post_subscribe)
+                .delete(delete_subscribe)
+                .fallback(not_found),
         )
 }
 

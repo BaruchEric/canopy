@@ -632,12 +632,13 @@ async fn emulator(
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
+    use crate::routes::not_found;
     Router::new()
         .route("/api/helper", any(socket))
-        .route("/api/helpers", get(list))
-        .route("/api/repos/open", post(open))
-        .route("/api/repos/openfile", post(open))
-        .route("/api/repos/openshellfile", post(open))
-        .route("/api/repos/emulator", post(emulator))
-        .route("/api/workspaces/open", post(open))
+        .route("/api/helpers", get(list).fallback(not_found))
+        .route("/api/repos/open", post(open).fallback(not_found))
+        .route("/api/repos/openfile", post(open).fallback(not_found))
+        .route("/api/repos/openshellfile", post(open).fallback(not_found))
+        .route("/api/repos/emulator", post(emulator).fallback(not_found))
+        .route("/api/workspaces/open", post(open).fallback(not_found))
 }

@@ -41,7 +41,7 @@
 //! (`TEST_ENV`, `TEST_PORT`), since the process's cannot be changed safely.
 
 use axum::extract::{Path, Request, State};
-use axum::http::{Method, StatusCode, Uri};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Extension, Json, Router};
@@ -2483,9 +2483,9 @@ impl CoordDeps for ServerCoord {
 /* ---------- routes ---------- */
 
 /// `GET /api/coordinator/workflows`: the workflows a coordinator may name.
-async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+async fn workflows_route(State(s): State<Arc<AppState>>, method: Method) -> Response {
     if method != Method::GET {
-        return crate::routes::not_ported(method, uri).await;
+        return crate::routes::not_found().await;
     }
     let (bundled, config_dir) = (bundled_dir(), s.config_dir.clone());
     let entries = tokio::task::spawn_blocking(move || load_workflows(&bundled, &config_dir, None))
@@ -2501,7 +2501,7 @@ async fn new_route(
     req: Request,
 ) -> Response {
     if req.method() != Method::POST {
-        return crate::routes::not_ported(req.method().clone(), req.uri().clone()).await;
+        return crate::routes::not_found().await;
     }
     let who = crate::runs::by_whom(&crate::runs::caller_of(&caller));
     let (parts, body) = req.into_parts();
@@ -2518,10 +2518,9 @@ async fn hub_route(
     Path(act): Path<String>,
     req: Request,
 ) -> Response {
-    let (method, uri) = (req.method().clone(), req.uri().clone());
     let known = ["plan", "tasks", "start", "hold", "followup"].contains(&act.as_str());
-    if method != Method::POST || !known {
-        return crate::routes::not_ported(method, uri).await;
+    if req.method() != Method::POST || !known {
+        return crate::routes::not_found().await;
     }
     let caller = crate::runs::caller_of(&caller);
     let (parts, body) = req.into_parts();
@@ -2534,7 +2533,7 @@ async fn hub_route(
         .await
     {
         Some((status, body)) => answer(status, body),
-        None => crate::routes::not_ported(method, uri).await,
+        None => crate::routes::not_found().await,
     }
 }
 

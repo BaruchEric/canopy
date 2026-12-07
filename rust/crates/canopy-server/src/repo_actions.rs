@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{bun_json, config, not_ported, param, repo_of};
+use crate::routes::{bun_json, config, not_found, param, repo_of};
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
     bun_json(status, json!({ "error": msg.into() }))
@@ -497,27 +497,27 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/repos/sessions",
-            get(get_sessions).fallback(not_ported),
+            get(get_sessions).fallback(not_found),
         )
-        .route("/api/repos/session", get(get_session).fallback(not_ported))
-        .route("/api/repos/search", get(get_search).fallback(not_ported))
-        .route("/api/repos/note", post(post_note).fallback(not_ported))
-        .route("/api/repos/stage", post(post_stage).fallback(not_ported))
-        .route("/api/repos/push", post(post_push).fallback(not_ported))
+        .route("/api/repos/session", get(get_session).fallback(not_found))
+        .route("/api/repos/search", get(get_search).fallback(not_found))
+        .route("/api/repos/note", post(post_note).fallback(not_found))
+        .route("/api/repos/stage", post(post_stage).fallback(not_found))
+        .route("/api/repos/push", post(post_push).fallback(not_found))
         .route(
             "/api/repos/dropstale",
-            post(post_dropstale).fallback(not_ported),
+            post(post_dropstale).fallback(not_found),
         )
-        .route("/api/repos/unlock", post(post_unlock).fallback(not_ported))
-        .route("/api/repos/pull", post(post_pull).fallback(not_ported))
-        .route("/api/repos/spec", post(post_spec).fallback(not_ported))
+        .route("/api/repos/unlock", post(post_unlock).fallback(not_found))
+        .route("/api/repos/pull", post(post_pull).fallback(not_found))
+        .route("/api/repos/spec", post(post_spec).fallback(not_found))
         .route(
             "/api/repos/suggest",
-            post(post_suggest).fallback(not_ported),
+            post(post_suggest).fallback(not_found),
         )
         .route(
             "/api/repos/refresh",
-            post(post_refresh).fallback(not_ported),
+            post(post_refresh).fallback(not_found),
         )
 }
 

@@ -798,7 +798,7 @@ async fn known(
 
 async fn health(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     if method != Method::GET {
-        return not_ported(method, uri).await;
+        return crate::routes::not_found().await;
     }
     match known(&s, &method, &uri).await {
         Ok(server) => Json(json!({ "checks": server.hub.list() })).into_response(),
@@ -813,7 +813,7 @@ async fn heal(
     RawQuery(q): RawQuery,
 ) -> Response {
     if method != Method::POST {
-        return not_ported(method, uri).await;
+        return crate::routes::not_found().await;
     }
     let id = query_map(q.as_deref())
         .get("id")

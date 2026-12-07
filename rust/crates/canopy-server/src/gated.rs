@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use std::collections::HashMap;
 
-use crate::routes::not_ported;
+use crate::routes::not_found;
 
 /// what an env lookup gives: the value, unset or empty alike as None
 type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -110,7 +110,7 @@ pub fn answer(g: Gates, method: &Method, path: &str) -> Option<Response> {
     None
 }
 
-/// The fallback for every API path no route took: a gated answer, else 501.
+/// The fallback for every API path no route took: a gated answer, else 404.
 pub async fn fallback(
     axum::extract::State(s): axum::extract::State<std::sync::Arc<crate::app::AppState>>,
     req: Request,
@@ -122,7 +122,7 @@ pub async fn fallback(
     }
     match answer(s.gates, &method, &path) {
         Some(r) => r,
-        None => not_ported(method, req.uri().clone()).await,
+        None => not_found().await,
     }
 }
 

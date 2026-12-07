@@ -45,7 +45,7 @@ use crate::app::AppState;
 use crate::routes::not_ported;
 use crate::tree::repo_key;
 
-use crate::routes::{param, read};
+use crate::routes::param;
 
 /// An answer, or None where it would not be the Bun server's (501).
 type Answer = Option<Value>;
@@ -483,34 +483,40 @@ async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
+    use crate::routes::plain_not_found;
     Router::new()
         .route("/api/work", axum::routing::any(crate::work::route))
         .route("/api/work/{*rest}", axum::routing::any(crate::work::route))
-        .route("/api/trees", read(trees))
+        .route(
+            "/api/trees",
+            axum::routing::get(trees).fallback(plain_not_found),
+        )
         .route(
             "/api/trees/add",
-            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+            axum::routing::post(crate::cardtrees::route).fallback(plain_not_found),
         )
         .route(
             "/api/trees/remove",
-            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+            axum::routing::post(crate::cardtrees::route).fallback(plain_not_found),
         )
         .route(
             "/api/trees/merge",
-            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+            axum::routing::post(crate::cardtrees::route).fallback(plain_not_found),
         )
         .route(
             "/api/trees/clean",
-            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+            axum::routing::post(crate::cardtrees::route).fallback(plain_not_found),
         )
         .route(
             "/api/trees/sync",
-            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+            axum::routing::post(crate::cardtrees::route).fallback(plain_not_found),
         )
         .route(
             "/api/trees/auto",
-            axum::routing::post(crate::cardtrees::route).fallback(not_ported),
+            axum::routing::post(crate::cardtrees::route).fallback(plain_not_found),
         )
+        .route("/api/trees/", axum::routing::any(plain_not_found))
+        .route("/api/trees/{*rest}", axum::routing::any(plain_not_found))
 }
 
 #[cfg(test)]
@@ -716,7 +722,10 @@ mod tests {
             ),
             (json!(tree), json!(0), json!(0), json!(0))
         );
-        assert_eq!(call(&addr, "POST", "/api/trees").await.0, 501);
+        assert_eq!(
+            call(&addr, "POST", "/api/trees").await,
+            (404, json!({ "error": "not found" }))
+        );
 
         // a tree that follows a base it was never synced to would be rebased
         record(json!({ "sync": true }));

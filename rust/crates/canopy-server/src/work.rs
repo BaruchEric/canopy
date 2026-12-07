@@ -702,7 +702,7 @@ pub async fn route(
             text,
         )
             .into_response(),
-        None => crate::routes::not_ported(method, uri).await,
+        None => crate::routes::plain_not_found().await,
     }
 }
 

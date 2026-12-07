@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, bun_json, config, not_ported, object_body, param, repo_of};
+use crate::routes::{BodyRefusal, bun_json, config, not_found, object_body, param, repo_of};
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
     bun_json(status, json!({ "error": msg.into() }))
@@ -297,17 +297,17 @@ async fn post_repo_agent(
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/agents/profile", post(post_profile).fallback(not_ported))
-        .route("/api/agents/role", post(post_role).fallback(not_ported))
-        .route("/api/agents/scope", post(post_scope).fallback(not_ported))
-        .route("/api/agents/resolve", get(get_resolve).fallback(not_ported))
+        .route("/api/agents/profile", post(post_profile).fallback(not_found))
+        .route("/api/agents/role", post(post_role).fallback(not_found))
+        .route("/api/agents/scope", post(post_scope).fallback(not_found))
+        .route("/api/agents/resolve", get(get_resolve).fallback(not_found))
         .route(
             "/api/agents/activity",
-            get(get_activity).fallback(not_ported),
+            get(get_activity).fallback(not_found),
         )
         .route(
             "/api/repos/agent",
-            post(post_repo_agent).fallback(not_ported),
+            post(post_repo_agent).fallback(not_found),
         )
 }
 

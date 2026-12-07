@@ -53,7 +53,7 @@ use crate::github::GitHub;
 use crate::health::{CheckDef, HealthHub};
 use crate::triggers::{
     AgentSay, IssueWrite, LinearInstall, OutsideError, Probe, Resumed, StartOutcome, TriggerError,
-    TriggerOutside, TriggerWork, UnwiredOutside, Valid,
+    TriggerOutside, TriggerWork, Valid,
 };
 
 /// `TRIGGER_UNATTENDED`: what a trigger's run is told of who answers it.
@@ -555,7 +555,6 @@ pub struct ServerOutside {
     pub me: Arc<OnceLock<Weak<AppState>>>,
     /// the rules last named, and the reports made, before health existed
     early: Mutex<Early>,
-    unwired: UnwiredOutside,
     forgejo: Forgejo,
     github: GitHub,
     linear: Arc<crate::linear::Linear>,
@@ -567,7 +566,6 @@ impl ServerOutside {
         ServerOutside {
             me,
             early: Mutex::new((None, vec![])),
-            unwired: UnwiredOutside,
             forgejo: Forgejo::new(),
             github: GitHub::new(),
             linear: crate::linear::Linear::new(),
@@ -677,7 +675,8 @@ impl TriggerOutside for ServerOutside {
                 forgejo.list_issues(&api, &slug, &rule.labels, &token).await
             });
         }
-        self.unwired.list_issues(rule, repo)
+        let source = rule.source;
+        Box::pin(async move { Err(format!("unsupported issue source: {source}")) })
     }
     fn read_issue(
         &self,
@@ -699,7 +698,8 @@ impl TriggerOutside for ServerOutside {
                 forgejo.read_issue(&api, &slug, number, &token).await
             });
         }
-        self.unwired.read_issue(rule, repo, inc)
+        let source = rule.source;
+        Box::pin(async move { Err(format!("unsupported issue source: {source}")) })
     }
     fn write_issue(
         &self,
@@ -753,7 +753,8 @@ impl TriggerOutside for ServerOutside {
                 }
             });
         }
-        self.unwired.write_issue(rule, repo, event, write)
+        let source = rule.source;
+        Box::pin(async move { Err(format!("unsupported issue source: {source}")) })
     }
     fn missing_from(&self, repo: Repo, target: String, head: String) -> BoxFuture<Option<String>> {
         Box::pin(async move {

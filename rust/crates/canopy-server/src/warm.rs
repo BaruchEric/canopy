@@ -1658,15 +1658,17 @@ async fn warm_route(
             canopy_core::jsjson::stringify_compact(&v),
         )
             .into_response(),
-        None => crate::routes::not_ported(method, uri).await,
+        None => crate::routes::not_found().await,
     }
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/worktrees", axum::routing::any(warm_route))
+        .route("/api/worktrees/", axum::routing::any(warm_route))
         .route("/api/worktrees/warm", axum::routing::any(warm_route))
         .route("/api/worktrees/prune", axum::routing::any(warm_route))
+        .route("/api/worktrees/{*rest}", axum::routing::any(warm_route))
 }
 
 #[cfg(test)]

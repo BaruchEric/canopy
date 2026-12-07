@@ -1179,15 +1179,24 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
     }));
     let page = ServeDir::new(web).fallback(ServeFile::new(format!("{web}/index.html")));
     Router::new()
-        .route("/api/tree", get(tree))
-        .route("/api/rescan", axum::routing::post(rescan_route))
-        .route("/api/about", get(about_route))
+        .route("/api/tree", get(tree).fallback(crate::routes::not_found))
+        .route(
+            "/api/rescan",
+            axum::routing::post(rescan_route).fallback(crate::routes::not_found),
+        )
+        .route(
+            "/api/about",
+            get(about_route).fallback(crate::routes::not_found),
+        )
         .route("/api/sources", axum::routing::any(crate::sources::handle))
         .route(
             "/api/sources/rescan",
             axum::routing::any(crate::sources::handle),
         )
-        .route("/api/events", get(events))
+        .route(
+            "/api/events",
+            get(events).fallback(crate::routes::not_found),
+        )
         .route("/api/library", axum::routing::any(crate::library::route))
         .route("/library", axum::routing::any(crate::library::route))
         .route("/library/", axum::routing::any(crate::library::route))
@@ -1634,9 +1643,10 @@ mod tests {
         assert_eq!(client["shared"], false);
         let people = body(&get(addr, "/api/people", 1 << 14).await);
         assert_eq!(people["people"][0]["id"], "owner");
-        // another method on a ported path is still the Bun server's
+        // another method on a ported path answers 404 {"error":"not found"}
         let post = req(addr, "POST", "/api/runs", &["Content-Length: 0"], 1 << 14).await;
-        assert!(post.starts_with("HTTP/1.1 501"), "{post}");
+        assert!(post.starts_with("HTTP/1.1 404"), "{post}");
+        assert_eq!(body(&post), json!({ "error": "not found" }));
         let join = req(
             addr,
             "POST",
@@ -2199,6 +2209,8 @@ mod tests {
         assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
         assert_eq!(content_type(&refused).as_deref(), Some(BUN_JSON_TYPE));
         let unknown = get(&s.addr, "/api/no-such-route", 1 << 14).await;
+        assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+        assert_eq!(body(&unknown), json!({ "error": "not found" }));
         assert_eq!(
             content_type(&unknown).as_deref(),
             Some(BUN_JSON_TYPE),
@@ -2237,6 +2249,80 @@ mod tests {
         let bare = get(&enforced.addr, "/api/tree", 1 << 14).await;
         assert!(bare.starts_with("HTTP/1.1 401"), "{bare}");
         assert_eq!(content_type(&bare).as_deref(), Some(BUN_JSON_TYPE));
+    }
+
+    #[tokio::test]
+    async fn wrong_methods_and_unknown_subpaths_answer_404_not_405_or_501() {
+        use crate::routes::BUN_JSON_TYPE;
+        const PLAIN: &str = "application/json";
+        let s = serve(CallersMode::Log, &[]).await;
+        let index_404 = [
+            ("POST", "/api/about"),
+            ("POST", "/api/tree"),
+            ("POST", "/api/events"),
+            ("POST", "/api/helpers"),
+            ("POST", "/api/kit"),
+            ("GET", "/api/kit/scan"),
+            ("GET", "/api/kit/apply"),
+            ("POST", "/api/kit/preview"),
+            ("GET", "/api/kit/adopt"),
+            ("GET", "/api/kit/restore"),
+            ("GET", "/api/kit/skill-adopt"),
+            ("GET", "/api/kit/skill-restore"),
+            ("GET", "/api/kit/install"),
+            ("GET", "/api/kit/plugins"),
+            ("DELETE", "/api/kit/plugins/commit"),
+            ("POST", "/api/kit/plugins/catalog"),
+            ("POST", "/api/kit/plugins/details"),
+            ("POST", "/api/push"),
+            ("POST", "/api/push/key"),
+            ("GET", "/api/push/test"),
+            ("PUT", "/api/push/subscribe"),
+            ("GET", "/api/rescan"),
+            ("GET", "/api/repos/open"),
+            ("GET", "/api/repos/openfile"),
+            ("GET", "/api/repos/openshellfile"),
+            ("GET", "/api/repos/emulator"),
+            ("GET", "/api/workspaces/open"),
+        ];
+        for (method, path) in index_404 {
+            let res = req(&s.addr, method, path, &["Content-Length: 0"], 1 << 14).await;
+            assert!(res.starts_with("HTTP/1.1 404"), "{method} {path}: {res}");
+            assert_eq!(body(&res), json!({ "error": "not found" }), "{method} {path}");
+            assert_eq!(
+                content_type(&res).as_deref(),
+                Some(BUN_JSON_TYPE),
+                "{method} {path}"
+            );
+        }
+        let plain_404 = [
+            ("DELETE", "/api/sweep"),
+            ("GET", "/api/sweep/ask"),
+            ("GET", "/api/sweep/resume"),
+            ("DELETE", "/api/sweep/settings"),
+            ("GET", "/api/sweep/nope"),
+            ("POST", "/api/trees"),
+            ("GET", "/api/trees/add"),
+            ("GET", "/api/trees/remove"),
+            ("GET", "/api/trees/merge"),
+            ("GET", "/api/trees/clean"),
+            ("GET", "/api/trees/sync"),
+            ("GET", "/api/trees/auto"),
+            ("GET", "/api/trees/nope"),
+            ("DELETE", "/api/ranger"),
+            ("GET", "/api/ranger/nope"),
+            ("POST", "/api/ranger/nope"),
+        ];
+        for (method, path) in plain_404 {
+            let res = req(&s.addr, method, path, &["Content-Length: 0"], 1 << 14).await;
+            assert!(res.starts_with("HTTP/1.1 404"), "{method} {path}: {res}");
+            assert_eq!(body(&res), json!({ "error": "not found" }), "{method} {path}");
+            assert_eq!(
+                content_type(&res).as_deref(),
+                Some(PLAIN),
+                "{method} {path}"
+            );
+        }
     }
 
     async fn send(addr: &str, method: &str, path: &str, body: &str) -> String {
@@ -2732,11 +2818,12 @@ mod tests {
         .await;
         assert!(resumed.starts_with("HTTP/1.1 409"), "{resumed}");
         // an act the hub does not know needs an id first, as there, and then
-        // is no route of the hub's: the port's 501
+        // is no route of the hub's: 404 {"error":"not found"}
         let bare = send(&addr, "POST", "/api/triggers/other", "{}").await;
         assert!(bare.starts_with("HTTP/1.1 400"), "{bare}");
         let other = send(&addr, "POST", "/api/triggers/other", r#"{"id":"x"}"#).await;
-        assert!(other.starts_with("HTTP/1.1 501"), "{other}");
+        assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+        assert_eq!(body(&other), json!({ "error": "not found" }));
         state.stop().await;
         assert!(!config.join("flows/owner.lock").exists());
     }

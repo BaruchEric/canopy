@@ -104,7 +104,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, not_ported};
+use crate::routes::{BodyRefusal, not_found, not_ported};
 
 /// The runner and the transcripts it writes.
 pub struct Runs {
@@ -1470,19 +1470,19 @@ async fn child(
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/runs", get(list).delete(dismiss).fallback(not_ported))
-        .route("/api/runs/{*rest}", get(one).fallback(not_ported))
-        .route("/api/runs/prune", post(prune).fallback(not_ported))
-        .route("/api/runs/answer", post(answer).fallback(not_ported))
-        .route("/api/runs/stop", post(stop).fallback(not_ported))
-        .route("/api/runs/say", post(say).fallback(not_ported))
-        .route("/api/runs/interrupt", post(interrupt).fallback(not_ported))
-        .route("/api/runs/name", post(name).fallback(not_ported))
-        .route("/api/runs/model", post(model).fallback(not_ported))
-        .route("/api/runs/side", post(side).fallback(not_ported))
-        .route("/api/runs/fork", post(fork).fallback(not_ported))
-        .route("/api/runs/child", post(child).fallback(not_ported))
-        .route("/api/repos/run", post(start_run).fallback(not_ported))
+        .route("/api/runs", get(list).delete(dismiss).fallback(not_found))
+        .route("/api/runs/{*rest}", get(one).fallback(not_found))
+        .route("/api/runs/prune", post(prune).fallback(not_found))
+        .route("/api/runs/answer", post(answer).fallback(not_found))
+        .route("/api/runs/stop", post(stop).fallback(not_found))
+        .route("/api/runs/say", post(say).fallback(not_found))
+        .route("/api/runs/interrupt", post(interrupt).fallback(not_found))
+        .route("/api/runs/name", post(name).fallback(not_found))
+        .route("/api/runs/model", post(model).fallback(not_found))
+        .route("/api/runs/side", post(side).fallback(not_found))
+        .route("/api/runs/fork", post(fork).fallback(not_found))
+        .route("/api/runs/child", post(child).fallback(not_found))
+        .route("/api/repos/run", post(start_run).fallback(not_found))
         .merge(crate::remembered::routes())
 }
 

@@ -47,7 +47,7 @@ use serde_json::{Map, Value, json};
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{bun_json, not_ported};
+use crate::routes::{bun_json, not_found, not_ported};
 
 /// `KIT_EVERY`: how often the kit is read again.
 pub const KIT_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -953,14 +953,14 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/kit/providers/adopt",
-            post(provider_adopt).fallback(not_ported),
+            post(provider_adopt).fallback(not_found),
         )
         .route(
             "/api/kit/providers/restore",
-            post(provider_restore).fallback(not_ported),
+            post(provider_restore).fallback(not_found),
         )
-        .route("/api/loadouts", get(list).fallback(not_ported))
-        .route("/api/loadouts/resolve", get(resolve).fallback(not_ported))
+        .route("/api/loadouts", get(list).fallback(not_found))
+        .route("/api/loadouts/resolve", get(resolve).fallback(not_found))
 }
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::routes::{BunJson, not_ported};
+use crate::routes::{BunJson, not_found};
 
 /// the header a browser's answer key rides in (`ANSWER_KEY_HEADER`)
 #[cfg(test)]
@@ -192,9 +192,9 @@ async fn forget(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Resp
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/remembered", get(list).fallback(not_ported))
-        .route("/api/remembered/check", post(check).fallback(not_ported))
-        .route("/api/remembered/forget", post(forget).fallback(not_ported))
+        .route("/api/remembered", get(list).fallback(not_found))
+        .route("/api/remembered/check", post(check).fallback(not_found))
+        .route("/api/remembered/forget", post(forget).fallback(not_found))
 }
 
 #[cfg(test)]

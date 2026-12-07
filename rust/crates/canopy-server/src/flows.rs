@@ -140,7 +140,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, bun_json, not_ported};
+use crate::routes::{BodyRefusal, bun_json, not_found, not_ported};
 use crate::triggers::{StartOutcome, TriggerError, Triggers, Valid};
 
 /* ---------- branch runs ---------- */
@@ -1129,7 +1129,7 @@ async fn flows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -
             Ok(()) => bun_json(StatusCode::OK, json!({ "ok": true })),
             Err(e) => refuse(400, e),
         },
-        _ => not_ported(method, uri).await,
+        _ => not_found().await,
     }
 }
 
@@ -1227,7 +1227,7 @@ async fn fleet_route(
         };
     }
     if method != Method::POST {
-        return not_ported(method, uri).await;
+        return not_found().await;
     }
     let b = match json_body(&body) {
         Ok(b) => b,
@@ -1533,7 +1533,7 @@ async fn start_route(
 /// repo's committed modes, and each broken file's error.
 async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     if method != Method::GET {
-        return not_ported(method, uri).await;
+        return not_found().await;
     }
     let repo = match repo_of(&s, &uri).await {
         Ok(r) => r,
@@ -1583,28 +1583,28 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/flows", any(flows_route))
         .route(
             "/api/flows/resume",
-            axum::routing::post(resume_route).fallback(not_ported),
+            axum::routing::post(resume_route).fallback(not_found),
         )
         .route(
             "/api/flows/pickup",
-            axum::routing::post(pickup_route).fallback(not_ported),
+            axum::routing::post(pickup_route).fallback(not_found),
         )
         .route(
             "/api/flows/stop",
-            axum::routing::post(stop_route).fallback(not_ported),
+            axum::routing::post(stop_route).fallback(not_found),
         )
         .route(
             "/api/fleets",
-            axum::routing::get(fleets_route).fallback(not_ported),
+            axum::routing::get(fleets_route).fallback(not_found),
         )
         .route("/api/fleet", any(fleet_route))
         .route(
             "/api/fleet/stop",
-            axum::routing::post(fleet_stop_route).fallback(not_ported),
+            axum::routing::post(fleet_stop_route).fallback(not_found),
         )
         .route(
             "/api/repos/flow",
-            axum::routing::post(start_route).fallback(not_ported),
+            axum::routing::post(start_route).fallback(not_found),
         )
         .route("/api/repos/workflows", any(workflows_route))
 }

@@ -886,9 +886,11 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/history", read(history))
         .merge(crate::secret_writer::routes())
         .route("/api/ranger", axum::routing::any(ranger))
+        .route("/api/ranger/", axum::routing::any(ranger))
         .route("/api/ranger/restart", axum::routing::any(ranger))
         .route("/api/ranger/fresh", axum::routing::any(ranger))
         .route("/api/ranger/wakes", axum::routing::any(ranger))
+        .route("/api/ranger/{*rest}", axum::routing::any(ranger))
 }
 
 #[cfg(test)]

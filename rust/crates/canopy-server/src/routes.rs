@@ -112,13 +112,13 @@ pub(crate) fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>,
     }
 }
 
-/// A GET handler, with every other method still the Bun server's.
+/// A GET handler, with every other method returning 404.
 pub(crate) fn read<H, T>(h: H) -> MethodRouter<Arc<AppState>>
 where
     H: axum::handler::Handler<T, Arc<AppState>>,
     T: 'static,
 {
-    get(h).fallback(not_ported)
+    get(h).fallback(not_found)
 }
 
 /// a config that will not read, as the Bun server's 500 says it
@@ -182,9 +182,15 @@ pub(crate) fn has_json(dir: &str) -> bool {
     })
 }
 
-/// An otherwise unhandled API request.
+/// An otherwise unhandled API request (`index.ts`'s `json({ error: "not found" }, 404)`).
 pub(crate) async fn not_found() -> Response {
     bun_json(StatusCode::NOT_FOUND, json!({ "error": "not found" }))
+}
+
+/// Feature-module 404 (`application/json`, without `;charset=utf-8`), matching
+/// `branchtrees.ts`, `ranger.ts`, `sweep.ts`, and `work.ts`.
+pub(crate) async fn plain_not_found() -> Response {
+    (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "not found" }))).into_response()
 }
 
 /// `clientKey`: an IPv4-mapped IPv6 address as the IPv4 it carries.
@@ -533,15 +539,15 @@ pub fn first_load() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/peers",
-            axum::routing::get(crate::peers::get).fallback(not_ported),
+            axum::routing::get(crate::peers::get).fallback(not_found),
         )
         .route(
             "/api/peers/sync",
-            axum::routing::post(crate::peers::sync).fallback(not_ported),
+            axum::routing::post(crate::peers::sync).fallback(not_found),
         )
         .route(
             "/api/repos/peer",
-            axum::routing::post(crate::peers::repo_peer).fallback(not_ported),
+            axum::routing::post(crate::peers::repo_peer).fallback(not_found),
         )
         .route(
             "/api/ports",
@@ -590,27 +596,27 @@ pub fn first_load() -> Router<Arc<AppState>> {
         )
         .route(
             "/api/repos/install",
-            axum::routing::post(crate::launcher::action).fallback(not_ported),
+            axum::routing::post(crate::launcher::action).fallback(not_found),
         )
         .route(
             "/api/repos/build",
-            axum::routing::post(crate::launcher::action).fallback(not_ported),
+            axum::routing::post(crate::launcher::action).fallback(not_found),
         )
         .route(
             "/api/repos/launch",
-            axum::routing::post(crate::launcher::action).fallback(not_ported),
+            axum::routing::post(crate::launcher::action).fallback(not_found),
         )
         .route(
             "/api/repos/halt",
-            axum::routing::post(crate::launcher::action).fallback(not_ported),
+            axum::routing::post(crate::launcher::action).fallback(not_found),
         )
         .route(
             "/api/repos/uninstall",
-            axum::routing::post(crate::launcher::action).fallback(not_ported),
+            axum::routing::post(crate::launcher::action).fallback(not_found),
         )
         .route(
             "/api/repos/launcher",
-            axum::routing::post(crate::launcher::write).fallback(not_ported),
+            axum::routing::post(crate::launcher::write).fallback(not_found),
         )
         .route("/api/agents", read(agents))
         .route("/api/people", get(people).fallback(not_found))
@@ -620,7 +626,7 @@ pub fn first_load() -> Router<Arc<AppState>> {
             "/api/awake",
             get(crate::awake::read)
                 .post(crate::awake::write)
-                .fallback(not_ported),
+                .fallback(not_found),
         )
         .route("/api/registry", axum::routing::any(crate::registry::handle))
         .route("/api/agents/pulse", read(pulse))
@@ -628,11 +634,11 @@ pub fn first_load() -> Router<Arc<AppState>> {
             "/api/jobs",
             get(jobs)
                 .delete(crate::launcher::dismiss)
-                .fallback(not_ported),
+                .fallback(not_found),
         )
         .route(
             "/api/jobs/stop",
-            axum::routing::post(crate::launcher::stop).fallback(not_ported),
+            axum::routing::post(crate::launcher::stop).fallback(not_found),
         )
         .route("/api/devices", read(devices))
         .route("/api/repos/access", axum::routing::any(access))
@@ -640,22 +646,22 @@ pub fn first_load() -> Router<Arc<AppState>> {
         .route("/api/repos/mentions", read(mentions))
         .route(
             "/api/repos/archive",
-            axum::routing::post(crate::repo_marks::write).fallback(not_ported),
+            axum::routing::post(crate::repo_marks::write).fallback(not_found),
         )
         .route(
             "/api/repos/favorite",
-            axum::routing::post(crate::repo_marks::write).fallback(not_ported),
+            axum::routing::post(crate::repo_marks::write).fallback(not_found),
         )
         .route(
             "/api/repos/harness",
-            axum::routing::post(crate::repo_marks::write).fallback(not_ported),
+            axum::routing::post(crate::repo_marks::write).fallback(not_found),
         )
         .route("/api/repos/log", read(crate::git_reads::read))
         .route(
             "/api/repos/commit",
             get(crate::git_reads::read)
                 .post(crate::repo_actions::post_commit)
-                .fallback(not_ported),
+                .fallback(not_found),
         )
         .route("/api/repos/elsewhere", read(crate::git_reads::read))
         .route("/api/repos/diff", read(crate::git_reads::read))

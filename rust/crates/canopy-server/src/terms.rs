@@ -138,7 +138,7 @@ use crate::actor::Actor;
 use crate::app::AppState;
 use crate::gate::{GateCaller, Gatekeeper};
 use crate::pty::{PtyCommand, PtyEvent, PtyProcess, spawn_on_pty};
-use crate::routes::not_ported;
+use crate::routes::not_found;
 
 /// the close code for a socket naming a shell that is gone (`TERM_GONE`)
 pub const TERM_GONE: u16 = 4404;
@@ -2029,63 +2029,63 @@ pub fn routes(state: &Arc<AppState>, keeper: &Arc<Gatekeeper>) -> Router<Arc<App
 pub fn routes_with(t: Arc<Terms>) -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/term", any(term_socket))
-        .route("/api/terms", get(list).delete(end).fallback(not_ported))
+        .route("/api/terms", get(list).delete(end).fallback(not_found))
         .route(
             "/api/terms/kept",
             get(keeping::kept)
                 .delete(keeping::forget)
-                .fallback(not_ported),
+                .fallback(not_found),
         )
         .route(
             "/api/terms/restore",
-            post(keeping::restore).fallback(not_ported),
+            post(keeping::restore).fallback(not_found),
         )
-        .route("/api/keep", post(keeping::keep).fallback(not_ported))
-        .route("/api/terms/paste", post(images::paste).fallback(not_ported))
-        .route("/api/terms/text", get(text).fallback(not_ported))
-        .route("/api/terms/screen", get(screen).fallback(not_ported))
-        .route("/api/terms/watched", get(watched).fallback(not_ported))
-        .route("/api/terms/agent", get(agent).fallback(not_ported))
+        .route("/api/keep", post(keeping::keep).fallback(not_found))
+        .route("/api/terms/paste", post(images::paste).fallback(not_found))
+        .route("/api/terms/text", get(text).fallback(not_found))
+        .route("/api/terms/screen", get(screen).fallback(not_found))
+        .route("/api/terms/watched", get(watched).fallback(not_found))
+        .route("/api/terms/agent", get(agent).fallback(not_found))
         .route(
             "/api/terms/transcript",
-            get(transcript).fallback(not_ported),
+            get(transcript).fallback(not_found),
         )
-        .route("/api/terms/label", post(label).fallback(not_ported))
-        .route("/api/terms/place", post(place).fallback(not_ported))
-        .route("/api/terms/keys", post(keys).fallback(not_ported))
-        .route("/api/terms/say", post(say).fallback(not_ported))
-        .route("/api/repos/clip", post(images::clip).fallback(not_ported))
+        .route("/api/terms/label", post(label).fallback(not_found))
+        .route("/api/terms/place", post(place).fallback(not_found))
+        .route("/api/terms/keys", post(keys).fallback(not_found))
+        .route("/api/terms/say", post(say).fallback(not_found))
+        .route("/api/repos/clip", post(images::clip).fallback(not_found))
         .route(
             "/api/terms/move/plan",
-            get(move_routes::plan).fallback(not_ported),
+            get(move_routes::plan).fallback(not_found),
         )
         .route(
             "/api/terms/move/out",
-            post(move_routes::out).fallback(not_ported),
+            post(move_routes::out).fallback(not_found),
         )
         .route(
             "/api/terms/move/transcript",
-            get(move_routes::transcript).fallback(not_ported),
+            get(move_routes::transcript).fallback(not_found),
         )
         .route(
             "/api/terms/move/finish",
-            post(move_routes::finish).fallback(not_ported),
+            post(move_routes::finish).fallback(not_found),
         )
         .route(
             "/api/terms/move/undo",
-            post(move_routes::undo).fallback(not_ported),
+            post(move_routes::undo).fallback(not_found),
         )
         .route(
             "/api/repos/movecheck",
-            post(move_routes::movecheck).fallback(not_ported),
+            post(move_routes::movecheck).fallback(not_found),
         )
         .route(
             "/api/repos/movein",
-            post(move_routes::movein).fallback(not_ported),
+            post(move_routes::movein).fallback(not_found),
         )
         .route(
             "/api/repos/resume",
-            post(move_routes::resume).fallback(not_ported),
+            post(move_routes::resume).fallback(not_found),
         )
         .layer(Extension(t))
 }

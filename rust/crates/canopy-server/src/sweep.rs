@@ -987,11 +987,20 @@ pub(crate) async fn patch_settings(State(state): State<Arc<AppState>>, body: Byt
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
+    use crate::routes::plain_not_found;
     Router::new()
-        .route("/api/sweep", get(info).post(close))
-        .route("/api/sweep/ask", post(answer).delete(dismiss))
-        .route("/api/sweep/resume", post(resume))
-        .route("/api/sweep/settings", get(settings).post(patch_settings))
+        .route("/api/sweep", get(info).post(close).fallback(plain_not_found))
+        .route(
+            "/api/sweep/ask",
+            post(answer).delete(dismiss).fallback(plain_not_found),
+        )
+        .route("/api/sweep/resume", post(resume).fallback(plain_not_found))
+        .route(
+            "/api/sweep/settings",
+            get(settings).post(patch_settings).fallback(plain_not_found),
+        )
+        .route("/api/sweep/", axum::routing::any(plain_not_found))
+        .route("/api/sweep/{*rest}", axum::routing::any(plain_not_found))
 }
 
 fn upgrade(me: &OnceLock<Weak<AppState>>) -> Result<Arc<AppState>, String> {
