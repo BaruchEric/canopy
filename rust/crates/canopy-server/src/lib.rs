@@ -63,6 +63,8 @@ mod intake;
 mod jev;
 mod keeper;
 mod kit;
+#[cfg(test)]
+mod secret_leak_tests;
 mod landing;
 mod launcher;
 mod layouts;

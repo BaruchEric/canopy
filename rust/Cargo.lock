@@ -363,14 +363,18 @@ name = "canopy-server"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "canopy-auth",
  "canopy-core",
+ "canopy-secrets",
  "canopy-stage",
+ "ciborium",
  "form_urlencoded",
  "futures-util",
  "http-body",
  "indexmap 2.14.0",
  "jiff",
+ "p256 0.14.0",
  "pty-process",
  "rand 0.10.4",
  "reqwest",
@@ -384,6 +388,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "toml",
  "tower",
  "tower-http 0.7.1",
 ]
