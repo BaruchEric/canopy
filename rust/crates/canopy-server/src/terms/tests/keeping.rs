@@ -733,3 +733,32 @@ async fn a_pass_that_cannot_reach_tmux_leaves_the_last_good_record_alone() {
     let kept = until_offered(&s.addr, id).await;
     assert!(kept["lines"].as_u64().unwrap() > 0);
 }
+
+#[tokio::test]
+async fn the_sweep_reads_a_shells_output_time_from_its_tmux_session() {
+    let Some(tmux) = Tmux::new() else { return };
+    let root = Root::new();
+    let s = serve(&root, Some(&tmux));
+    let id = "fffffffffffffffffffffffffffffff9";
+    shell_with(&s.addr, id, "marker-sweep-facts").await;
+    let shells = s
+        .terms
+        .sweep_shells(&s.state)
+        .await
+        .expect("tmux holds a session, so the shells can be read");
+    let shell = shells
+        .iter()
+        .find(|sh| sh["id"] == id)
+        .expect("the shell is in the facts");
+    // tmux keeps activity in whole seconds under the session's name; the
+    // start is the server's own milliseconds, which a missed lookup returned
+    let out = shell["lastOutput"].as_i64().unwrap();
+    assert_eq!(out % 1000, 0, "{shell}");
+    assert!(out + 1000 >= shell["startedAt"].as_i64().unwrap(), "{shell}");
+    // no card names it, so the pane's command goes to the planner
+    assert_eq!(shell["agent"], Value::Null, "{shell}");
+    assert!(
+        shell["command"].as_str().is_some_and(|c| !c.is_empty()),
+        "{shell}"
+    );
+}

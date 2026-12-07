@@ -513,7 +513,7 @@ A peer reaches this machine through a dedicated ssh key whose `authorized_keys` 
 restrict,command="<path to canopy>/scripts/canopy-runtime peers gate --root dev" ssh-ed25519 AAAA... canopy-peer@<machine>
 ```
 
-An older entry that names `<path to bun> <path to canopy>/bin/canopy.ts` still works: that file hands its words to the release build in the checkout, which a compose host gets from `bun run redeploy`.
+The gate runs the release build in the checkout, which the Mac's launchd agent keeps built and a compose host gets from `bun run redeploy`. An older entry that names `<path to bun> <path to canopy>/bin/canopy.ts` no longer works: that shim was deleted on 2026-12-07, so change its command to the line above.
 
 `sshd` must not `AcceptEnv` `GIT_*` or `BUN_*` for that key. The default config accepts only `LANG` and `LC_*`, and either one reaching the gate's environment could run code before it does anything.
 

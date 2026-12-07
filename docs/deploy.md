@@ -67,9 +67,9 @@ mini.
    mini) using that key. The gate runs from the host checkout, not the
    container, on the checkout's `rust/target/release/canopy-rs`: the Mac's
    launchd agent keeps it built, and on the mini `redeploy` copies it out of
-   the canopy container after each deploy. Both machines' keys still name
-   `<bun> <canopy>/bin/canopy.ts`, which is now a shim that hands its words
-   to that same binary. Both containers mount the host's
+   the canopy container after each deploy. Both machines' keys switched to
+   this command on 2026-12-07, when the bun shim `bin/canopy.ts` they had
+   named was deleted. Both containers mount the host's
    `~/.config/git`, so a wip snapshot ignores what host git ignores and a
    commit typed into a shell has the host's identity, and
    `git-lfs` must be installed on the host for any repo that uses it, or its

@@ -131,7 +131,8 @@ pub type SecretsRead = Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, 
 
 /// What the hub runs with beside kit.json (`KitHubDeps` in the TS). Each
 /// default is this process's own: its environment, `on_host`, its host
-/// home and the store this backend reads. A test sets its own.
+/// home and the store this backend reads. A test builds its hub with its
+/// own through `KitHub::with_deps`.
 #[derive(Clone, Default)]
 pub struct KitDeps {
     /// laid over each command's environment
@@ -150,7 +151,7 @@ pub struct KitDeps {
 pub struct KitHub {
     self_name: String,
     dev_root: String,
-    deps: Mutex<KitDeps>,
+    deps: KitDeps,
     state: Mutex<KitState>,
     scans: AtomicU64,
     publishes: AtomicU64,
@@ -185,10 +186,14 @@ fn convert_plugin_agent(a: canopy_core::kit::PluginAgent) -> PluginAgent {
 
 impl KitHub {
     pub fn new(self_name: String, dev_root: String) -> Self {
+        Self::with_deps(self_name, dev_root, KitDeps::default())
+    }
+
+    pub fn with_deps(self_name: String, dev_root: String, deps: KitDeps) -> Self {
         Self {
             self_name,
             dev_root,
-            deps: Mutex::new(KitDeps::default()),
+            deps,
             state: Mutex::new(KitState::default()),
             scans: AtomicU64::new(0),
             publishes: AtomicU64::new(0),
@@ -282,14 +287,8 @@ impl KitHub {
         Ok((with_canopy_server(&kit), raw))
     }
 
-    /// A test's own deps in place of this process's.
-    #[cfg(test)]
-    pub(crate) fn set_deps(&self, deps: KitDeps) {
-        *self.deps.lock().unwrap_or_else(|e| e.into_inner()) = deps;
-    }
-
-    fn deps(&self) -> KitDeps {
-        self.deps.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    fn deps(&self) -> &KitDeps {
+        &self.deps
     }
 
     fn host_home_of(d: &KitDeps) -> String {
@@ -490,7 +489,7 @@ impl KitHub {
                 Err(e) => (None, Some(e)),
             }
         };
-        let plugins = Self::see_plugins_of(&d, kit, m, &seen).await;
+        let plugins = Self::see_plugins_of(d, kit, m, &seen).await;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.kit_gen != kit_gen {
@@ -568,7 +567,7 @@ impl KitHub {
             let mut machines_data = Vec::new();
             let mut ctxs: Vec<Option<KitMcpCtx>> = Vec::with_capacity(vs.len());
             for v in &vs {
-                let home = Self::home_of(&d, v);
+                let home = Self::home_of(d, v);
                 let ctx = v.mcp.as_ref().map(|mcp| KitMcpCtx {
                     mcp: mcp.clone(),
                     hashes: hashes.clone(),
@@ -1151,7 +1150,7 @@ impl KitHub {
         };
         let plan = op_plan(&spec).map_err(|e| KitError::new(StatusCode::BAD_REQUEST, e))?;
         let d = self.deps();
-        let Some(ps) = Self::see_plugins_of(&d, &kit, &m, &seen).await else {
+        let Some(ps) = Self::see_plugins_of(d, &kit, &m, &seen).await else {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
                 format!("the kit reads no plugins on {machine}; kit.json's plugins names the agents"),
@@ -1188,9 +1187,9 @@ impl KitHub {
             return Err(KitError::new(StatusCode::CONFLICT, why));
         }
         let out = match plan {
-            OpPlan::Config { id, on } => self.switch_codex(&d, &m, &path, &id, on).await,
+            OpPlan::Config { id, on } => self.switch_codex(d, &m, &path, &id, on).await,
             OpPlan::Cli { args } => {
-                let env = Self::cli_env(&d, &m, spec.agent);
+                let env = Self::cli_env(d, &m, spec.agent);
                 let r = run_cli(m.host.as_deref(), &path, &args, &env, OP_TIMEOUT, d.run.as_deref())
                     .await;
                 outcome_of(spec.agent, r.code, &r.stdout, &r.stderr)
@@ -1478,7 +1477,7 @@ impl KitHub {
             Some(e) => e,
             None => {
                 let d = self.deps();
-                let env = Self::cli_env(&d, &m, agent);
+                let env = Self::cli_env(d, &m, agent);
                 let r = run_cli(
                     m.host.as_deref(),
                     &path,
@@ -1551,7 +1550,7 @@ impl KitHub {
         }
         let (_, m, _, path) = self.plugins_of(machine, agent)?;
         let d = self.deps();
-        let env = Self::cli_env(&d, &m, agent);
+        let env = Self::cli_env(d, &m, agent);
         let r = run_cli(
             m.host.as_deref(),
             &path,

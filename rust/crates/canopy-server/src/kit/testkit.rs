@@ -3,10 +3,11 @@
 //! metadata that a test can hold, and runs that answer for one host.
 //!
 //! The TypeScript built a `KitHub` with `self`, `env`, `run`, `hostHome`,
-//! `procEnv` and `secrets`. Here the hub is the state's own: `self` is the
-//! scratch config's backend name, the rest are `KitDeps`, and the loadouts
-//! read `LoadoutsHub::setup`. Every dep is set, so nothing reads this
-//! process's HOME or reaches a real host.
+//! `procEnv` and `secrets`. Here the state's hub is replaced by one built
+//! with `KitHub::with_deps`: `self` is also the scratch config's backend
+//! name, the rest are `KitDeps`, and the loadouts read
+//! `LoadoutsHub::setup`. Every dep is set, so nothing reads this process's
+//! HOME or reaches a real host.
 
 use super::*;
 use crate::app::{Setup, about};
@@ -174,8 +175,7 @@ pub(super) async fn hub_at(scratch: &str, kit_path: &str, over: Over) -> Kit {
         &json!({ "self": over.me }).to_string(),
     );
     let cfg_dir = config_dir.clone();
-    let s = Arc::new(
-        AppState::start(Setup {
+    let mut state = AppState::start(Setup {
             root: root.clone(),
             config_dir: config_dir.clone(),
             about: about(&root),
@@ -196,14 +196,7 @@ pub(super) async fn hub_at(scratch: &str, kit_path: &str, over: Over) -> Kit {
             },
         })
         .await
-        .unwrap(),
-    );
-    *s.runs.kit.lock().unwrap() = kit_path.to_string();
-    *s.runs.loadouts.setup.lock().unwrap() = crate::loadouts::Setup {
-        home: over.loadouts_home,
-        env: over.loadouts_env,
-        container: false,
-    };
+        .unwrap();
     // with no store of the test's own, the hub reads none, as the
     // TypeScript's hub did with no secrets dep, never this machine's
     let mut deps = over.deps;
@@ -212,7 +205,14 @@ pub(super) async fn hub_at(scratch: &str, kit_path: &str, over: Over) -> Kit {
             Box::pin(async { Value::Null })
         }));
     }
-    s.kit.set_deps(deps);
+    state.kit = Arc::new(KitHub::with_deps(over.me.into(), root.clone(), deps));
+    let s = Arc::new(state);
+    *s.runs.kit.lock().unwrap() = kit_path.to_string();
+    *s.runs.loadouts.setup.lock().unwrap() = crate::loadouts::Setup {
+        home: over.loadouts_home,
+        env: over.loadouts_env,
+        container: false,
+    };
     let events = s.events.subscribe();
     Kit {
         s,

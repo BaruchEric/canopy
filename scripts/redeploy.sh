@@ -525,9 +525,10 @@ job() {
     docker compose logs canopy --tail 20 --no-log-prefix
     return 1
   fi
-  # A peer's ssh key runs `peers gate` on this host through bin/canopy.ts,
-  # which hands it to the release build in this checkout, so the host gets
-  # the canopy-rs this image built. A rename, so a running gate keeps its file.
+  # A peer's ssh key runs `peers gate` on this host through
+  # scripts/canopy-runtime, which runs the release build in this checkout, so
+  # the host gets the canopy-rs this image built. A rename, so a running gate
+  # keeps its file.
   if mkdir -p rust/target/release &&
     docker cp canopy-canopy-1:/app/rust/target/release/canopy-rs rust/target/release/canopy-rs.new >/dev/null 2>&1 &&
     mv -f rust/target/release/canopy-rs.new rust/target/release/canopy-rs; then
