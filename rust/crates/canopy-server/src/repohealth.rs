@@ -140,7 +140,8 @@ fn ms_since(t0: Instant) -> String {
 const CLOSED: &str = "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()";
 /// Bun's fetch, for a TLS handshake that failed other than on the
 /// certificate (a server that does not speak TLS on the port).
-const TLS_FAILED: &str = "EPROTO: The TLS handshake failed. Does the server speak TLS on this port?";
+const TLS_FAILED: &str =
+    "EPROTO: The TLS handshake failed. Does the server speak TLS on this port?";
 /// `connectWhy` of the TypeError Bun's fetch throws for a URL it cannot
 /// parse: the message with its code after it.
 const BAD_URL: &str = "fetch() URL is invalid (ERR_INVALID_URL)";

@@ -177,7 +177,7 @@ def free_port():
 
 
 def raw(origin, method, path, data=None):
-    """The status and the body's bytes, for numbers json.loads would hide."""
+    """The status, the content type and the body's text, for numbers json.loads would hide."""
     request = Request(origin + path, method=method, data=None if data is None else data.encode(),
                       headers={'Content-Type': 'application/json'})
     try:
@@ -185,7 +185,7 @@ def raw(origin, method, path, data=None):
     except HTTPError as err:
         response = err
     with response:
-        return response.status, response.read().decode()
+        return response.status, response.headers.get('Content-Type'), response.read().decode()
 
 
 TIMES = ('at', 'since', 'lastOk')
@@ -286,9 +286,9 @@ esac
         for name in ('probes', 'remote:demo'):
             result.append(ask(origin, 'GET', '/api/repos/health?id=' + name, content_type='application/json'))
         for name in heals:
-            status, body = raw(origin, 'POST', '/api/health/heal?id=repo:probes:' + name)
+            status, kind, body = raw(origin, 'POST', '/api/health/heal?id=repo:probes:' + name)
             value = json.loads(body)
-            result.append((name, status, steady(value) if status == 200 else value))
+            result.append((name, status, kind, steady(value) if status == 200 else value))
         def after_heals():
             found = {c['id']: c for c in ask(origin, 'GET', '/api/health')['checks'] if c['id'].startswith('repo:')}
             return found if all(found['repo:probes:' + n]['state'] != 'healing' for n in heals) else None
@@ -297,9 +297,9 @@ esac
         # numbers as JSON.stringify writes them, in the answer and in config.json
         for check in ({'name': 'big', 'kind': 'port', 'port': dead, 'every': 1e20},
                       {'name': 'whole', 'kind': 'port', 'port': 80.0, 'every': 12.4}):
-            status, body = raw(origin, 'POST', '/api/repos/health?id=probes', json.dumps(check))
+            status, kind, body = raw(origin, 'POST', '/api/repos/health?id=probes', json.dumps(check))
             assert status == 200, (check, status, body)
-            result.append(re.findall(r'"every":[^,}]+|"port":[^,}]+', body))
+            result.append((kind, re.findall(r'"every":[^,}]+|"port":[^,}]+', body)))
         assert '"every":100000000000000000000' in body, body
         result.append((config / 'config.json').read_text().replace(str(base), '<base>'))
         for name in (1.0, 1e21, {'a': 2.0}):

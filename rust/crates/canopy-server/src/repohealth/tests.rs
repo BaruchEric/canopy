@@ -769,14 +769,24 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
     );
     // JavaScript reads a number past a double and a lone surrogate, serde
     // cannot: the check Bun would judge is not answered here
-    for body in [&br#"{"name":"x","kind":"port","port":1,"every":1e999}"#[..], br#"{"name":"\ud800"}"#] {
-        let unheld = s.rh.handle("POST", &q(&[("id", "app")]), body, Some(repo())).await;
+    for body in [
+        &br#"{"name":"x","kind":"port","port":1,"every":1e999}"#[..],
+        br#"{"name":"\ud800"}"#,
+    ] {
+        let unheld =
+            s.rh.handle("POST", &q(&[("id", "app")]), body, Some(repo()))
+                .await;
         assert_eq!(unheld, None, "{}", String::from_utf8_lossy(body));
     }
-    let empty = s.rh.handle("POST", &q(&[("id", "app")]), b"", Some(repo())).await;
+    let empty =
+        s.rh.handle("POST", &q(&[("id", "app")]), b"", Some(repo()))
+            .await;
     assert_eq!(
         empty,
-        Some((StatusCode::BAD_REQUEST, json!({ "error": "a check is an object" })))
+        Some((
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "a check is an object" })
+        ))
     );
 }
 
@@ -819,7 +829,11 @@ async fn misbehave(mode: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
 #[tokio::test]
 async fn an_http_check_that_gets_no_answer_says_what_buns_fetch_says() {
     let http = |url: String| async move {
-        probe(json!({ "name": "a", "kind": "http", "url": url }), &no_tasks()).await
+        probe(
+            json!({ "name": "a", "kind": "http", "url": url }),
+            &no_tasks(),
+        )
+        .await
     };
     let (reset, a) = misbehave("reset").await;
     let (fin, b) = misbehave("fin").await;
@@ -834,7 +848,10 @@ async fn an_http_check_that_gets_no_answer_says_what_buns_fetch_says() {
     );
     assert_eq!(
         http(format!("http://127.0.0.1:{garbage}/a/../b?x=1#frag")).await,
-        fail(&malformed(&format!("http://127.0.0.1:{garbage}/b?x=1#frag")), None)
+        fail(
+            &malformed(&format!("http://127.0.0.1:{garbage}/b?x=1#frag")),
+            None
+        )
     );
     assert_eq!(
         malformed("http://h/"),
@@ -844,7 +861,10 @@ async fn an_http_check_that_gets_no_answer_says_what_buns_fetch_says() {
     let (plain, d) = serve().await;
     assert_eq!(
         http(format!("https://127.0.0.1:{plain}/")).await,
-        fail("EPROTO: The TLS handshake failed. Does the server speak TLS on this port?", None)
+        fail(
+            "EPROTO: The TLS handshake failed. Does the server speak TLS on this port?",
+            None
+        )
     );
     for url in ["http://127.0.0.1:99999/", "http://[zz/", "http://:80/"] {
         assert_eq!(
@@ -902,7 +922,11 @@ async fn a_port_check_that_cannot_connect_is_nothing_listening() {
     let port = client.local_addr().unwrap().port();
     for host in ["[::1]", "::1", "localhost"] {
         assert_eq!(
-            probe(json!({ "name": "a", "kind": "port", "port": port, "host": host }), &no_tasks()).await,
+            probe(
+                json!({ "name": "a", "kind": "port", "port": port, "host": host }),
+                &no_tasks()
+            )
+            .await,
             fail("nothing listening", None),
             "{host}"
         );
@@ -919,7 +943,11 @@ async fn a_program_that_cannot_start_fails_with_buns_spawn_words() {
     let missing = run_here()(vec!["no-such-program-xyz".into()], dir.clone(), 5_000).await;
     assert_eq!(
         missing,
-        ran(127, "", "Error: Executable not found in $PATH: \"no-such-program-xyz\"")
+        ran(
+            127,
+            "",
+            "Error: Executable not found in $PATH: \"no-such-program-xyz\""
+        )
     );
     let gone = run_here()(
         vec!["sh".into(), "-c".into(), "true".into()],
@@ -929,7 +957,11 @@ async fn a_program_that_cannot_start_fails_with_buns_spawn_words() {
     .await;
     assert_eq!(
         gone,
-        ran(127, "", "Error: ENOENT: no such file or directory, posix_spawn 'sh'")
+        ran(
+            127,
+            "",
+            "Error: ENOENT: no such file or directory, posix_spawn 'sh'"
+        )
     );
     let deps = no_tasks();
     let compose = json!({ "name": "db", "kind": "compose", "service": "db" });
@@ -939,7 +971,8 @@ async fn a_program_that_cannot_start_fails_with_buns_spawn_words() {
     };
     let why = heal().await.unwrap_err();
     assert!(
-        why == "Error: Executable not found in $PATH: \"docker\"" || why.starts_with("Error: ENOENT"),
+        why == "Error: Executable not found in $PATH: \"docker\""
+            || why.starts_with("Error: ENOENT"),
         "{why}"
     );
 }

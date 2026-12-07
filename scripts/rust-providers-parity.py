@@ -152,7 +152,7 @@ def failures(cli, base):
     results = []
     def mask(text):
         text = re.sub(r"\.tmp-\d+-[a-z0-9]+", ".tmp-<pid>-<r>", text.replace(str(base), "<base>"))
-        return re.sub(r'"at":\d+', '"at":<t>', text)
+        return re.sub(r'"at": ?\d+', '"at":<t>', text)
     def snapshot():
         found = {}
         for directory, dirs, files in os.walk(providers):
@@ -220,9 +220,35 @@ def failures(cli, base):
             scan()
             for action, name in (("adopt", "sample"), ("adopt", "linked")):
                 post("/api/kit/providers/" + action, {"id": name})
+            get("/api/kit")
             snapshot()
             for name in ("sample", "linked"):
                 post("/api/kit/providers/restore", {"id": name})
+            get("/api/kit")
+            snapshot()
+            # the providers folder itself a link: to a real folder, then to
+            # nothing
+            real = base / "real-providers"
+            os.replace(providers, real)
+            os.symlink(real, providers)
+            try:
+                scan()
+                post("/api/kit/providers/adopt", {"id": "sample"})
+                snapshot()
+                post("/api/kit/providers/restore", {"id": "sample"})
+                snapshot()
+                providers.unlink()
+                os.symlink(base / "nowhere", providers)
+                scan()
+                post("/api/kit/providers/adopt", {"id": "sample"}, html_500=True)
+                results.append(("dangling", os.path.lexists(base / "nowhere"), os.path.islink(providers)))
+            finally:
+                if os.path.islink(providers):
+                    providers.unlink()
+                if os.path.isdir(base / "nowhere") and not os.path.islink(base / "nowhere"):
+                    shutil.rmtree(base / "nowhere")
+                os.replace(real, providers)
+            scan()
             snapshot()
             # an adopt whose record cannot be written moves the files and
             # keeps the views; the restore then finds no record of it
@@ -235,11 +261,13 @@ def failures(cli, base):
             finally:
                 record_back()
             time.sleep(0.5)
-            for frame in frames:
+            # every kit frame whole, and the order of every frame's type
+            kinds = []
+            for frame in list(frames):
+                kinds.append(frame.get("type"))
                 if frame.get("type") == "kit":
-                    k = frame["kit"]
-                    results.append((k.get("ok"), k.get("error"), [m.get("machine") for m in k.get("machines", [])],
-                                    mask(json.dumps(k.get("loadouts")))))
+                    results.append(("kit frame", mask(json.dumps(frame["kit"], sort_keys=True))))
+            results.append(("frame types", kinds))
     return results
 
 
@@ -257,5 +285,5 @@ if __name__ == "__main__":
         assert len(bun) == len(rust), (len(bun), len(rust), bun[len(rust):], rust[len(bun):])
         for index, (b, r) in enumerate(zip(bun, rust)):
             assert b == r, (index, b, r)
-        frames = sum(1 for r in rust if isinstance(r, tuple) and len(r) == 4 and isinstance(r[0], bool))
+        frames = sum(1 for r in rust if isinstance(r, tuple) and r[0] == "kit frame")
         print(f"{len(rust)} provider failure responses, snapshots and kit frames matched ({frames} frames in order)")

@@ -92,7 +92,9 @@ pub fn bun_spawn_refusal(argv0: &str, cwd: Option<&str>, path: Option<&str>) -> 
     let gone = cwd.is_some_and(|d| !std::path::Path::new(d).is_dir() && missing(d))
         || (argv0.contains('/') && missing(argv0));
     if gone {
-        return Some(format!("Error: ENOENT: no such file or directory, posix_spawn '{argv0}'"));
+        return Some(format!(
+            "Error: ENOENT: no such file or directory, posix_spawn '{argv0}'"
+        ));
     }
     (argv0.contains('/') && !runnable(std::path::Path::new(argv0)))
         .then(|| format!("Error: EACCES: permission denied, posix_spawn '{argv0}'"))
@@ -126,7 +128,9 @@ mod tests {
         let named = tool.to_str().unwrap();
         assert_eq!(
             bun_spawn_refusal(named, Some(d), Some(path)),
-            Some(format!("Error: EACCES: permission denied, posix_spawn '{named}'"))
+            Some(format!(
+                "Error: EACCES: permission denied, posix_spawn '{named}'"
+            ))
         );
         std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
@@ -145,9 +149,14 @@ mod tests {
         let absent = format!("{d}/bin/absent");
         assert_eq!(
             bun_spawn_refusal(&absent, Some(d), Some(path)),
-            Some(format!("Error: ENOENT: no such file or directory, posix_spawn '{absent}'"))
+            Some(format!(
+                "Error: ENOENT: no such file or directory, posix_spawn '{absent}'"
+            ))
         );
-        assert_eq!(bun_spawn_refusal("sh", Some(d), Some("/usr/bin:/bin")), None);
+        assert_eq!(
+            bun_spawn_refusal("sh", Some(d), Some("/usr/bin:/bin")),
+            None
+        );
     }
 
     /// What Bun 1.3 said for each, read off its errors on Linux.
