@@ -54,6 +54,7 @@ pub struct RememberedRule {
     pub id: String,
     pub rule: String,
     pub scope: RememberScope,
+    #[serde(serialize_with = "serialize_js_at")]
     pub at: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
@@ -88,6 +89,18 @@ pub struct RememberExtra {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn serialize_js_at<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    if value.is_finite()
+        && value.fract() == 0.0
+        && *value >= -(1i64 << 53) as f64
+        && *value <= (1i64 << 53) as f64
+    {
+        serializer.serialize_i64(*value as i64)
+    } else {
+        serializer.serialize_f64(*value)
+    }
 }
 
 /// The facts a permission prompt gives the matcher.

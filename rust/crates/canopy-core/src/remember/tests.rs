@@ -781,3 +781,14 @@ async fn two_adds_at_once_both_land() {
     assert_eq!(store.list().len(), 2);
     assert_eq!(RememberedRules::new(&file).list().len(), 2);
 }
+
+#[test]
+fn remembered_rule_serializes_whole_at_as_integer() {
+    let rule = RememberedRule::new("r1", "Bash(ls:*)", repo_scope(), 1_791_083_499_327.0);
+    let raw = serde_json::to_string(&rule).unwrap();
+    assert!(
+        raw.contains("\"at\":1791083499327"),
+        "expected integer timestamp in JSON, got {raw}"
+    );
+    assert!(!raw.contains("1791083499327.0"), "unexpected float in {raw}");
+}
