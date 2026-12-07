@@ -37,6 +37,14 @@ pub(crate) struct View {
     pub bytes: Option<u64>,
 }
 
+/// What an answer or a `ranger` frame is made from.
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    pub settings: Value,
+    pub record: Value,
+    pub view: View,
+}
+
 pub(crate) struct Supervisor {
     pub settings: Value,
     record: Value,
@@ -105,13 +113,25 @@ impl Supervisor {
         }
     }
 
-    pub(crate) async fn snapshot(&mut self, dir: &Path) -> (Value, Value, View) {
-        self.load(dir).await;
-        (
-            self.settings.clone(),
-            self.record.clone(),
-            self.view.clone(),
-        )
+    /// The state as it stands, kept as the one a read during a launch sees.
+    pub(crate) async fn publish(&mut self, ranger: &super::Ranger) -> Snapshot {
+        self.load(&ranger.dir).await;
+        let snapshot = Snapshot {
+            settings: self.settings.clone(),
+            record: self.record.clone(),
+            view: self.view.clone(),
+        };
+        *ranger.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.clone());
+        snapshot
+    }
+
+    /// `tell()`: the `ranger` frame, when something in it changed. Every
+    /// frame goes out under the supervisor's hold, so frames keep the order
+    /// the states came in.
+    pub(crate) async fn tell(&mut self, s: &AppState) -> Snapshot {
+        let snapshot = self.publish(&s.ranger).await;
+        crate::settings_reads::tell_snapshot(s, snapshot.clone()).await;
+        snapshot
     }
 
     async fn save(&self, dir: &Path) -> Result<(), String> {
@@ -140,10 +160,12 @@ impl Supervisor {
         )
     }
 
+    /// JavaScript's `delete`: the other keys keep their order in state.json.
+    /// (`Map::remove` swaps the last key into the gap.)
     fn forget(&mut self, fields: &[&str]) {
         if let Some(rec) = self.record.as_object_mut() {
             for field in fields {
-                rec.remove(*field);
+                rec.shift_remove(*field);
             }
         }
     }
@@ -173,7 +195,7 @@ impl Supervisor {
             );
             return;
         }
-        let at = now_ms() + 1000 * (1 << fails.saturating_sub(1).min(6));
+        let at = now_ms() + canopy_core::tasks::next_delay_with(fails, 1000, 60_000) as i64;
         self.view.retry_at = Some(at);
         self.retry = Some((at, Launch::Retry));
         let code = self.record["exitCode"]
@@ -186,16 +208,10 @@ impl Supervisor {
         );
     }
 
-    async fn gave_up(&self, s: &AppState, text: String) {
-        if let Some(config) = s.broker.config() {
-            let broker = s.broker.clone();
-            let to = config.identity.clone();
-            tokio::spawn(async move {
-                if let Err(e) = broker.dm(&to, &text).await {
-                    eprintln!("tailchan post failed: {e}");
-                }
-            });
-        }
+    /// `chan.onRangerGaveUp`: a DM to the human, echoed to the page as a
+    /// `chan` frame when canopy's bot is the human's own handle.
+    fn gave_up(&self, s: &AppState, text: String) {
+        s.broker.notify_human(text, s.events.clone());
     }
 
     async fn end(&mut self, s: &AppState, base: &[String]) -> Result<(), String> {
@@ -268,7 +284,13 @@ impl Supervisor {
                 self.record["fails"] = json!(self.record["fails"].as_u64().unwrap_or(0) + 1);
                 self.backoff(None);
                 if self.view.state == "gave-up" {
-                    self.gave_up(s,format!("the ranger on {} exited {} times in a row; canopy stopped restarting it",ranger.backend,self.record["fails"])).await;
+                    self.gave_up(
+                        s,
+                        format!(
+                            "the ranger on {} exited {} times in a row; canopy stopped restarting it",
+                            ranger.backend, self.record["fails"]
+                        ),
+                    );
                 }
             }
             self.save(&ranger.dir).await?;
@@ -349,6 +371,21 @@ impl Supervisor {
             && at <= now_ms()
         {
             self.retry = None;
+            // A refused start's recheck, as `refuse()`'s timer picks it: a
+            // restart or fresh start stays one, anything else is a retry while
+            // deaths are on record and a start once there are none.
+            let kind = match kind {
+                Launch::Start | Launch::Retry
+                    if self.held.is_none() && self.view.retry_at.is_none() =>
+                {
+                    if self.record["fails"].as_u64().unwrap_or(0) > 0 {
+                        Launch::Retry
+                    } else {
+                        Launch::Start
+                    }
+                }
+                kind => kind,
+            };
             if self.held.is_some() || !self.view.live || self.view.retry_at.is_some() {
                 self.launch(s, kind).await?;
             }
@@ -356,7 +393,15 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Starts claude, or puts a new one in place of what runs, then tells
+    /// whatever it came to, as the hub's `launch()` does in its `finally`.
     pub async fn launch(&mut self, s: &AppState, kind: Launch) -> Result<(), String> {
+        let launched = self.launch_once(s, kind).await;
+        self.tell(s).await;
+        launched
+    }
+
+    async fn launch_once(&mut self, s: &AppState, kind: Launch) -> Result<(), String> {
         let ranger = &s.ranger;
         self.load(&ranger.dir).await;
         // A periodic tick can have discovered no pane while an explicit
@@ -423,8 +468,7 @@ impl Supervisor {
                         "the ranger on {} {why}; canopy stopped trying",
                         ranger.backend
                     ),
-                )
-                .await;
+                );
             }
             self.save(&ranger.dir).await?;
         }
@@ -563,7 +607,10 @@ impl Supervisor {
                 "1".into(),
             ));
         }
+        // told before tmux is asked, as the hub does: the page shows
+        // "starting" while the session comes up, and a read meanwhile says so
         self.state("starting", None);
+        self.tell(s).await;
         let mut made = false;
         if command(&tmux::has_args(base, &ranger.term), 10_000)
             .await
@@ -638,6 +685,8 @@ impl Supervisor {
         if !self.view.live || self.trust || self.settings["on"] != true {
             return Ok(());
         }
+        s.ranger.read_telegram().await;
+        self.tell(s).await;
         let now = now_ms() as f64;
         if fresh_due(
             now,
@@ -673,7 +722,9 @@ impl Supervisor {
     }
 }
 
-pub(crate) async fn patch(s: &Arc<AppState>, body: &Value) -> Result<(), (u16, String)> {
+/// `applyPatch()`: the settings saved and acted on, and the state it left,
+/// read before the next request can take the supervisor.
+pub(crate) async fn patch(s: &Arc<AppState>, body: &Value) -> Result<Snapshot, (u16, String)> {
     let mut previous = s.ranger.patch_settings.lock().await;
     let next = patch_ranger(&previous, body).map_err(|e| (400, e))?;
     if next["on"] == true && s.shells.get().and_then(|t| t.tmux_base()).is_none() {
@@ -715,6 +766,7 @@ pub(crate) async fn patch(s: &Arc<AppState>, body: &Value) -> Result<(), (u16, S
     let mut supervisor = s.ranger.supervisor.lock().await;
     supervisor.load(&s.ranger.dir).await;
     let old = std::mem::replace(&mut supervisor.settings, next);
+    s.ranger.read_telegram().await;
     if supervisor.settings["on"] != true {
         supervisor.held = None;
         if let Some(base) = s.shells.get().and_then(|t| t.tmux_base()) {
@@ -737,7 +789,7 @@ pub(crate) async fn patch(s: &Arc<AppState>, body: &Value) -> Result<(), (u16, S
             .await
             .map_err(|e| (500, e))?;
     }
-    Ok(())
+    Ok(supervisor.tell(s).await)
 }
 
 fn route(raw: &Value, root: &str, settings: &Value) -> Result<Value, String> {
