@@ -5,12 +5,12 @@
  *   bun rust/crates/canopy-core/scripts/gen-prompts.ts src rust/crates/canopy-core/src/actions/prompts.json
  */
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 
 const src = process.argv[2];
 const out = process.argv[3];
 if (!src || !out) throw new Error("usage: bun gen-prompts.ts <src root> <out file>");
-const { ACTIONS, buildPrompt, branchPrompt } = await import(join(src, "core/actions.ts"));
+const { ACTIONS, buildPrompt, branchPrompt } = await import(resolve(src, "core/actions.ts"));
 
 const status = {
   branch: "main",
