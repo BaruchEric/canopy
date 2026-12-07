@@ -10,9 +10,8 @@
 //! named for the canonical root under the config dir (canopy-core's
 //! `library.rs`). The adapter is found in `canopy_dir()`, the checkout
 //! canopy-rs was built in or `$CANOPY_DIR`: for the shipped layout that is
-//! the same `lib/devhub` Bun's `import.meta.dir/../../lib/devhub` names, as
-//! the delegate's `bin/canopy.ts` sits in that checkout too. `--help` is the
-//! adapter's, not help.ts's.
+//! the same `lib/devhub` Bun's `import.meta.dir/../../lib/devhub` named.
+//! `--help` is the adapter's, not help.ts's.
 
 use canopy_core::exec::which;
 use canopy_core::fserr::bun_message;
