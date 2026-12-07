@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const compose = Bun.YAML.parse(await Bun.file(new URL("../../docker-compose.yml", import.meta.url)).text()) as {
   services: Record<
@@ -30,7 +33,7 @@ describe("the stages service", () => {
     expect(stages).not.toHaveProperty("extends");
   });
   test("canopy starts only once the runner answers its healthcheck", () => {
-    expect((stages as { healthcheck?: { test?: string[] } }).healthcheck?.test).toEqual(["CMD", "bun", "/app/stage-runner.js", "--health"]);
+    expect((stages as { healthcheck?: { test?: string[] } }).healthcheck?.test).toEqual(["CMD", "/app/sidecar", "/app/canopy-stage-runner", "/app/stage-runner.js", "--health"]);
     expect((compose.services["canopy"]?.depends_on as Record<string, { condition?: string }>)?.["stages"]?.condition).toBe("service_healthy");
   });
   test("canopy still waits for the shells and restarts with them", () => {
@@ -160,7 +163,7 @@ describe("the coordinator's runner", () => {
     expect(coord?.image).toBe("canopy-stages:latest");
     expect(coord?.read_only).toBe(true);
     expect(coord?.profiles).toBeUndefined();
-    expect(coord?.healthcheck?.test).toEqual(["CMD", "bun", "/app/stage-runner.js", "--health"]);
+    expect(coord?.healthcheck?.test).toEqual(["CMD", "/app/sidecar", "/app/canopy-stage-runner", "/app/stage-runner.js", "--health"]);
   });
   test("passes the run's address and token on, and nothing else more", () => {
     const env = envOf(coord ?? {});
@@ -278,7 +281,7 @@ describe("the secrets service", () => {
   test("its env is its own settings and no token, key or password", () => {
     for (const e of envOf(secrets ?? {})) {
       const name = e.split("=")[0] ?? "";
-      expect(name === "LANG" || name.startsWith("CANOPY_SECRETS_")).toBe(true);
+      expect(name === "LANG" || name === "CANOPY_RUNTIME" || name.startsWith("CANOPY_SECRETS_")).toBe(true);
       expect(name).not.toMatch(/TOKEN|KEY|PASSWORD|PASSPHRASE/);
     }
     expect(envOf(secrets ?? {})).toContain("CANOPY_SECRETS_CALLER_GID=${SECRETSCALLER_GID:-7851}");
@@ -350,12 +353,12 @@ describe("the secrets service", () => {
     const s = secrets as { read_only?: boolean; tmpfs?: string[]; healthcheck?: { test?: string[] } };
     expect(s.read_only).toBe(true);
     expect(s.tmpfs).toEqual(["/tmp:mode=1777,size=64m"]);
-    expect(s.healthcheck?.test).toEqual(["CMD", "bun", "/app/secrets-service.js", "--health"]);
+    expect(s.healthcheck?.test).toEqual(["CMD", "/app/sidecar", "/app/canopy-secrets", "/app/secrets-service.js", "--health"]);
   });
 });
 
 describe("the secrets image", () => {
-  test("is plain bun with git and ssh, and carries only the service's bundle", async () => {
+  test("is plain bun with git and ssh, and carries only the service's binary, its bundle and the sidecar launcher", async () => {
     const text = await Bun.file(new URL("../../Dockerfile", import.meta.url)).text();
     expect(text).toContain("RUN bun build src/secrets/main.ts --target=bun --outfile /app/dist/secrets-service.js");
     const start = text.indexOf("FROM bun-base AS secrets");
@@ -363,9 +366,69 @@ describe("the secrets image", () => {
     const end = text.indexOf("\nFROM ", start + 1);
     const stage = end === -1 ? text.slice(start) : text.slice(start, end);
     expect(stage).toContain("git openssh-client ca-certificates");
-    expect(stage.match(/^COPY .*$/gm)).toEqual(["COPY --from=build /app/dist/secrets-service.js /app/secrets-service.js"]);
-    expect(stage).toContain('CMD ["bun", "/app/secrets-service.js"]');
+    expect(stage.match(/^COPY .*$/gm)).toEqual([
+      "COPY --from=build /app/dist/secrets-service.js /app/secrets-service.js",
+      "COPY --from=rust-build /out/canopy-secrets /app/canopy-secrets",
+      "COPY docker/sidecar /app/sidecar",
+    ]);
+    expect(stage).toContain('CMD ["/app/sidecar", "/app/canopy-secrets", "/app/secrets-service.js"]');
     expect(stage).not.toMatch(/^USER /m);
+  });
+});
+
+describe("the sidecars' runtime", () => {
+  const sidecars = ["stages", "coord", "coord-proxy", "secrets"];
+  test("each takes CANOPY_RUNTIME from .env, rust when it is unset, as the canopy service does", () => {
+    for (const name of sidecars) expect(envOf(compose.services[name] ?? {})).toContain("CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}");
+    expect(envOf(compose.services["canopy"] ?? {})).toContain("CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}");
+  });
+  test("each answers its healthcheck through the launcher that picks the runtime", () => {
+    for (const name of sidecars) {
+      const test = (compose.services[name] as { healthcheck?: { test?: string[] } }).healthcheck?.test ?? [];
+      expect(test.slice(0, 2)).toEqual(["CMD", "/app/sidecar"]);
+      expect(test.at(-1)).toBe("--health");
+    }
+  });
+  test("each image carries its Rust binary and its Bun bundle and starts through the launcher", async () => {
+    const text = await Bun.file(new URL("../../Dockerfile", import.meta.url)).text();
+    const stage = (from: string): string => {
+      const start = text.indexOf(from);
+      expect(start).toBeGreaterThan(-1);
+      const end = text.indexOf("\nFROM ", start + 1);
+      return end === -1 ? text.slice(start) : text.slice(start, end);
+    };
+    expect(text).toContain("cargo build --release --locked -p canopy-cli -p canopy-stage -p canopy-secrets -p canopy-egress");
+    const stages = stage("FROM shells AS stages");
+    expect(stages).toContain("COPY --from=rust-build /out/canopy-stage-runner /out/canopy-stage-fence-check /app/");
+    expect(stages).toContain("COPY --from=build /app/dist/stage-runner.js /app/stage-runner.js");
+    expect(stages).toContain('CMD ["/app/sidecar", "/app/canopy-stage-runner", "/app/stage-runner.js"]');
+    const egress = stage("FROM bun-base AS egress");
+    expect(egress.match(/^COPY .*$/gm)).toEqual([
+      "COPY --from=build /app/dist/egress-proxy.js /app/egress-proxy.js",
+      "COPY --from=rust-build /out/canopy-egress /app/canopy-egress",
+      "COPY docker/sidecar /app/sidecar",
+    ]);
+    expect(egress).toContain('CMD ["/app/sidecar", "/app/canopy-egress", "/app/egress-proxy.js"]');
+  });
+  test("the launcher runs the binary, the bundle under bun, and refuses any other name", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "canopy-sidecar-"));
+    const rs = join(dir, "rs");
+    await writeFile(rs, '#!/bin/sh\necho "rs: $*"\n', { mode: 0o755 });
+    const bin = join(dir, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "bun"), '#!/bin/sh\necho "bun: $*"\n', { mode: 0o755 });
+    const sidecar = new URL("../../docker/sidecar", import.meta.url).pathname;
+    const run = (runtime: string | undefined): { code: number; out: string; err: string } => {
+      const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin` };
+      if (runtime !== undefined) env["CANOPY_RUNTIME"] = runtime;
+      const p = Bun.spawnSync(["sh", sidecar, rs, "/app/x.js", "--health"], { env });
+      return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+    };
+    expect(run(undefined)).toEqual({ code: 0, out: "rs: --health\n", err: "" });
+    expect(run("")).toEqual({ code: 0, out: "rs: --health\n", err: "" });
+    expect(run("rust")).toEqual({ code: 0, out: "rs: --health\n", err: "" });
+    expect(run("bun")).toEqual({ code: 0, out: "bun: /app/x.js --health\n", err: "" });
+    expect(run("node")).toEqual({ code: 2, out: "", err: "sidecar: CANOPY_RUNTIME is rust or bun, not node\n" });
   });
 });
 

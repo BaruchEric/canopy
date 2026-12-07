@@ -12,10 +12,11 @@
 //! for canopy's tools hears "this server is not listening yet", as the Bun
 //! server says before its own `apiUrl` is set.
 //!
-//! The server a run starts is the one the Bun server names: this machine's
-//! `bun` on `bin/canopy-mcp.ts` of canopy's checkout, so a run's `mcp.json`
-//! is the same file under either server. The cutover to `canopy-rs mcp` is
-//! the port's last step, not this module's.
+//! The server a run starts is `canopy-rs mcp`, from the release build in
+//! canopy's checkout, where scripts/canopy-runtime runs it and the image
+//! puts it. Where none is built it is the Bun server's own: this machine's
+//! `bun` on `bin/canopy-mcp.ts`. The Bun server, kept one release as the
+//! rollback, always writes the second (docs/rust-port.md).
 
 use crate::harnesses::bun_path;
 use canopy_auth::CallerBook;
@@ -51,16 +52,25 @@ pub fn settings_path(id: &str, dir: &str) -> String {
     join(dir, &format!("{id}{SETTINGS_SUFFIX}"))
 }
 
-/// `canopyMcpCommand`: the server a run starts, canopy's own MCP entry under
-/// bun, so it needs no `canopy` on a PATH launchd or a container may not
-/// have.
+/// `canopyMcpCommand`: the server a run starts, named by its path so it
+/// needs no `canopy` on a PATH launchd or a container may not have.
 pub fn canopy_mcp_command() -> McpLaunch {
+    mcp_launch_in(&canopy_core::version::canopy_dir())
+}
+
+/// canopy-rs's `mcp` when `dir` holds a release build, else bun on
+/// `bin/canopy-mcp.ts`, as the Bun server names it.
+fn mcp_launch_in(dir: &str) -> McpLaunch {
+    let rs = join(dir, "rust/target/release/canopy-rs");
+    if std::path::Path::new(&rs).is_file() {
+        return McpLaunch {
+            command: rs,
+            args: vec!["mcp".into()],
+        };
+    }
     McpLaunch {
         command: bun_path(),
-        args: vec![
-            join(&canopy_core::version::canopy_dir(), "bin/canopy-mcp.ts"),
-            "mcp".into(),
-        ],
+        args: vec![join(dir, "bin/canopy-mcp.ts"), "mcp".into()],
     }
 }
 
@@ -260,7 +270,7 @@ mod tests {
     #[test]
     fn codexs_launch_line_ends_in_the_path_with_no_token_in_it() {
         let launch = run_config_launch("/c/run-tools/a.mcp.json");
-        assert_eq!(launch.command, bun_path());
+        assert_eq!(launch.command, canopy_mcp_command().command);
         assert_eq!(
             launch.args[launch.args.len() - 3..],
             ["mcp", "--run-config", "/c/run-tools/a.mcp.json"]
@@ -322,11 +332,21 @@ mod tests {
     }
 
     #[test]
-    fn the_command_is_this_bun_and_canopys_own_mcp_entry_on_no_path() {
-        let launch = canopy_mcp_command();
-        assert_eq!(launch.command, bun_path());
-        assert_eq!(launch.args[1], "mcp");
-        assert!(Path::new(&launch.args[0]).exists());
+    fn the_command_is_canopy_rs_mcp_from_a_release_build_and_bun_on_the_entry_without_one() {
+        let (_keep, dir) = scratch();
+        let bare = mcp_launch_in(&dir);
+        assert_eq!(bare.command, bun_path());
+        assert_eq!(bare.args, [join(&dir, "bin/canopy-mcp.ts"), "mcp".to_string()]);
+        let release = join(&dir, "rust/target/release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::write(join(&release, "canopy-rs"), "").unwrap();
+        let built = mcp_launch_in(&dir);
+        assert_eq!(built.command, join(&release, "canopy-rs"));
+        assert_eq!(built.args, ["mcp".to_string()]);
+        // this checkout's own: one of the two, on no PATH
+        let here = canopy_mcp_command();
+        assert!(Path::new(&here.command).is_absolute());
+        assert_eq!(here.args.last().map(String::as_str), Some("mcp"));
     }
 
     #[test]

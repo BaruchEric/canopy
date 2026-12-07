@@ -6,7 +6,7 @@ This page is the ledger. It says what is in Rust, how it was checked, the rules 
 
 ## Where it stands
 
-Since 2026-12-06 the Rust port is what ships, on Eric's "do it" to the cutover: the Mac's launchd server, the mini's and De Soto's compose stacks, the Mac's two helper agents and `canopy` on the Mac's PATH all start `canopy-rs` through `scripts/canopy-runtime`. `CANOPY_RUNTIME=bun` puts any of them back on the TypeScript, which stays one release for that (docs/deploy.md says how). The stage runner, the coordinator runner, the secrets service and the egress proxy still run their Bun bundles, and so does the MCP server a run or a shell starts (`bin/canopy-mcp.ts`).
+Since 2026-12-06 the Rust port is what ships, on Eric's "do it" to the cutover: the Mac's launchd server, the mini's and De Soto's compose stacks, the Mac's two helper agents and `canopy` on the Mac's PATH all start `canopy-rs` through `scripts/canopy-runtime`. `CANOPY_RUNTIME=bun` puts any of them back on the TypeScript, which stays one release for that (docs/deploy.md says how). Since the same evening the stage runner, the coordinator runner, the secrets service and the egress proxy run their Rust binaries through `docker/sidecar`, which runs their Bun bundles under the same `CANOPY_RUNTIME=bun`. A run's MCP server is `canopy-rs mcp`, and a shell's on a compose backend is the `canopy-rs` the canopy service copies beside the shells' bundle. canopy-rs hands `bin/canopy.ts` only a `config.json` that JavaScript reads and serde cannot hold.
 
 `rust/` is a Cargo workspace of seven crates:
 
@@ -151,9 +151,15 @@ All feature hubs, routes, CLI verbs, standalone daemons (`canopy-egress`, `canop
 
 The production cutover ran on 2026-12-06: the guard on `~/.config/canopy` and port 7850 came out of `canopy-rs ui`, and the launchd agent, the compose images and `canopy` on the Mac's PATH moved to `scripts/canopy-runtime` together. All three backends answered `"bun": "rust 0.2.0"` on `/api/about` that evening, and run 54fa14a0 since. On each, a note was created, marked done and deleted through the CLI, and the page loaded the tree, shells, notes and health from all three at 1440 and 390 px with no console error. On the Mac, the passphrase kept in the login Keychain opened the secrets key at both restarts, the eight saved preview slots opened again and the two shells on tmux were held, the ranger was adopted, two real `ask` runs on Antigravity (the machine's default profile) finished, and so did a Claude Code ask and chat through the `quick` loadout: the chat's Bash call saw none of `CANOPY_VOICE_KEY`, `CANOPY_LIVE_KEY` and `CANOPY_TRANSCRIBE_KEY` and found `canopy` at `~/.local/bin`, and one stop ended it (claude exits about 30 s later, once Eric's `tailchan agent hook claude --wake` Stop hook returns). The two helper agents moved to canopy-rs and registered with the Mac and the mini. `canopy health --bad` listed only checks that were down before. What is left:
 
-1. Move the sidecars to their Rust binaries: `canopy-stage` for the `stages` and `coord` services, `canopy-egress` for `coord-proxy`, `canopy-secrets` for `secrets`. Each is built and checked in a disposable container; the secrets writer has not yet opened a real store.
-2. Point a run's and a shell's MCP server at `canopy-rs mcp` instead of `bin/canopy-mcp.ts`, then the verbs canopy-rs still hands to `bin/canopy.ts`.
-3. After a release on Rust with no rollback, remove the TypeScript server and CLI (`src/server`, `src/cli`, the Bun half of `scripts/canopy-runtime`), keeping `src/core`'s files the page imports.
+1. After a release on Rust with no rollback, remove the TypeScript server and CLI (`src/server`, `src/cli`, the Bun half of `scripts/canopy-runtime` and `docker/sidecar`, the sidecars' bundles), keeping `src/core`'s files the page imports. The trigger is the next release going out with nobody having used `CANOPY_RUNTIME=bun`. The parity scripts compare against the Bun server, so they go with it, and the Rust tests carry the checks from then on. Before then, canopy-rs's last hand-off has to go: a `config.json` that JavaScript reads and serde cannot hold (a number past a double, a lone surrogate) still runs the TypeScript CLI for the verbs that read it.
+
+Later the same evening, on Eric's second "do it":
+
+- The sidecars moved. The Dockerfile's `rust-build` stage builds `canopy-stage-runner`, `canopy-stage-fence-check`, `canopy-secrets` and `canopy-egress` beside canopy-rs, and each image keeps its Bun bundle. `docker/sidecar` is the CMD and the health check and picks by `CANOPY_RUNTIME`, which compose sets on each sidecar. Before the switch, `secrets-copy-check` (below) ran the Bun service and the Rust one on two copies of one snapshot of each backend's real store.
+- A run's `mcp.json` names `canopy-rs mcp` from the release build in canopy's checkout (`canopy_mcp_command`), and bun on `bin/canopy-mcp.ts` where none is built. The shells' bundle hands `mcp` to `/config/bin/canopy-rs`, which the canopy service copies in by a rename at each start (moved aside under `CANOPY_RUNTIME=bun`). The TS and Rust servers answered `initialize`, `tools/list` and a `canopy_runs` call the same against the Mac's backend. rust-run-parity.sh masks the launch, the one deliberate difference.
+- canopy-rs runs `tree`, `status`, `version`, `commit`, `push` and `pull` itself for every argument shape: as index.ts does, each reads the first word left and ignores the rest, a `--backend` included (`canopy commit --backend X r` commits in `./--backend`, as before). Eight such shapes printed the same as the TypeScript CLI. A Mac tenant's launchd agent runs `scripts/canopy-runtime ui`, and the compose registry edit runs `scripts/canopy-runtime tenant register` in the main container.
+
+What the rollback lacks: under `CANOPY_RUNTIME=bun` the TypeScript server writes bun on `bin/canopy-mcp.ts` into a run's `mcp.json`, the TypeScript CLI makes a Mac tenant's agent run bun on `bin/canopy.ts` and registers through bun in the container, and the shells' launcher serves the TypeScript once the canopy service moves `canopy-rs` aside. That is the rollback working as meant.
 
 Differences from the TypeScript server, kept on purpose:
 
@@ -472,7 +478,7 @@ Status is `ported` when the module's behaviour and tests are in Rust, `partial` 
 | `land.ts` | 164 | ported | cli `land.rs` | land, queue and collisions |
 | `libsync.ts` | 63 | ported | cli `libsync.rs` |  |
 | `loadouts.ts` | 117 | ported | cli `loadouts.rs` |  |
-| `mcp.ts` | 83 | ported | cli `mcp.rs` | the shells bundle (bin/canopy-mcp.ts) stays Bun's |
+| `mcp.ts` | 83 | ported | cli `mcp.rs` | runs' `mcp.json` names `canopy-rs mcp`; the shells' bundle (bin/canopy-mcp.ts) hands `mcp` to the canopy-rs copied beside it |
 | `newargs.ts` | 102 | ported | cli `newargs.rs` |  |
 | `notes.ts` | 74 | ported | cli `notes.rs` | the reminder's time printed by `jsdate.rs` |
 | `peersroot.ts` | 19 | ported | cli `peers.rs` | `peersRoot` |

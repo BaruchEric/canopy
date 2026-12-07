@@ -126,6 +126,17 @@ test("the shells bundle answers initialize and refuses commands other than mcp",
   expect(reply).toMatchObject({ id: 1, result: { protocolVersion: "2024-11-05", serverInfo: { name: "canopy" } } });
   expect(code).toBe(0);
   expect(stderr).toBe("");
+
+  // with canopy-rs beside it, as the canopy service copies it, mcp goes there
+  const rs = join(out, "canopy-rs");
+  await writeFile(rs, '#!/bin/sh\necho "rs: $*"\ncat\nexit 3\n', { mode: 0o755 });
+  const handed = Bun.spawn(["bun", file, "mcp", "--backend", "http://b"], { env: env(), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  handed.stdin.write("hello\n");
+  handed.stdin.end();
+  const [said, handedCode] = await Promise.all([new Response(handed.stdout).text(), handed.exited]);
+  expect(said).toBe("rs: mcp --backend http://b\nhello\n");
+  expect(handedCode).toBe(3);
+  expect(Bun.spawnSync(["bun", file, "status"], { env: env() }).stderr.toString()).toContain("only canopy mcp runs here");
 });
 
 test("a run's file gives its server the token, and anything else is refused (FR-038)", () => {

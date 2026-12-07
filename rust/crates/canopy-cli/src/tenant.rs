@@ -70,10 +70,8 @@ pub(crate) trait TenantSys {
     fn config_dir(&self) -> String;
     /// the backends this machine's registry names (`loadConfig().backends`)
     fn backend_names(&self) -> Result<Vec<String>, String>;
-    /// this checkout, where docker-compose.tenant.yml and bin/canopy.ts live
+    /// this checkout, where docker-compose.tenant.yml and scripts/canopy-runtime live
     fn repo(&self) -> String;
-    /// the bun that runs canopy (`process.execPath`)
-    fn bun(&self) -> String;
     fn uid(&self) -> u32;
     fn hostname(&self) -> String;
     /// `process.env.PATH`
@@ -277,8 +275,7 @@ fn registry(
             "docker",
             "exec",
             MAIN_CONTAINER,
-            "bun",
-            "bin/canopy.ts",
+            "scripts/canopy-runtime",
             "tenant",
         ];
         match add {
@@ -539,15 +536,13 @@ async fn add(sys: &impl TenantSys, mut args: Vec<String>, out: &mut Out) -> Resu
     };
 
     if host == TenantHost::Launchd {
-        let entry = join(&sys.repo(), "bin/canopy.ts");
+        let runtime = join(&sys.repo(), "scripts/canopy-runtime");
         let config_dir = join(&dir, "config");
         let log = join(&dir, "server.log");
         let path = sys.path_env().unwrap_or_else(|| "/usr/bin:/bin".into());
-        let bun = sys.bun();
         let plist = launchd_plist(&PlistArgs {
             name: &name,
-            bun: &bun,
-            entry: &entry,
+            program: &[&runtime],
             root: &root,
             port,
             config_dir: &config_dir,
@@ -975,12 +970,6 @@ impl TenantSys for Real {
 
     fn repo(&self) -> String {
         canopy_core::version::canopy_dir()
-    }
-
-    fn bun(&self) -> String {
-        which("bun")
-            .and_then(|b| std::fs::canonicalize(b).ok())
-            .map_or_else(|| "bun".into(), |p| p.to_string_lossy().into_owned())
     }
 
     fn uid(&self) -> u32 {

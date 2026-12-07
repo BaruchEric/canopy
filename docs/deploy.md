@@ -41,8 +41,10 @@ mini.
   client joins from the canopy container. Every mount canopy has, that
   container has too, since `git`, `claude` and `codex` typed into a shell run
   there. Its `canopy` command launches only `canopy mcp`, using the bundle
-  the canopy service copies to `/config/bin/canopy-mcp.js` at each start;
-  the full CLI is not installed in the shells container.
+  the canopy service copies to `/config/bin/canopy-mcp.js` at each start,
+  which hands `mcp` to the `canopy-rs` the service copies beside it
+  (`/config/bin/canopy-rs`, put in by a rename so a running server keeps
+  its file); the full CLI is not installed in the shells container.
 
 ## Prerequisites on the mini
 
@@ -254,9 +256,13 @@ started: the compose canopy service's command, the Mac's launchd agent
 on the Mac's PATH (a symlink in `~/.local/bin`). It runs `rust/target/release/canopy-rs` unless
 `CANOPY_RUNTIME=bun`, and runs the TypeScript (`bin/canopy.ts`) when no
 binary is built, saying so on stderr. The TypeScript server stays in the
-image and the checkout one release, for rollback and for the verbs canopy-rs
-still hands to it; the MCP server a run or a shell starts is still its Bun
-bundle.
+image and the checkout one release, for rollback. canopy-rs runs every verb
+itself; it hands the TypeScript only a `config.json` that JavaScript reads
+and serde cannot hold. The MCP server a run starts is `canopy-rs mcp` from
+the release build (its `mcp.json` names it), and a shell's on the mini is the
+`canopy-rs` the canopy service copies beside the shells' bundle. A Mac
+tenant's launchd agent and the compose registry edit `canopy tenant` makes
+go through `scripts/canopy-runtime` too.
 
 - **Compose.** The Dockerfile's `rust-build` stage builds canopy-rs in
   `rust:1.100.1-bookworm` at `/app/rust`, with cache mounts for cargo's
@@ -278,12 +284,19 @@ bundle.
   The plist's PATH lists `~/.bun/bin` (that copy) before `~/.local/bin`, so
   `mac-server.sh` puts `~/.local/bin` first: a run, a shell or a wake the
   server starts gets the same `canopy` as a terminal.
-- **What stays on Bun.** The `stages`, `coord`, `secrets` and `coord-proxy`
-  services keep their Bun bundles. The Rust server's sockets to the stage
-  runner, the coordinator runner and the secrets service were compared
-  against those TypeScript runners. Their Rust binaries (`canopy-stage`,
-  `canopy-secrets`, `canopy-egress`) are built and checked in disposable
-  containers, but the Rust secrets writer has not yet opened a real store.
+- **The sidecars.** The `stages` and `coord` services run
+  `canopy-stage-runner`, `secrets` runs `canopy-secrets` and `coord-proxy`
+  runs `canopy-egress`, all built in the same `rust-build` stage and copied
+  into their images under `/app`, root's and not writable by the stage
+  user. Each image keeps its Bun bundle beside the binary, and
+  `docker/sidecar` (the CMD and the health check) picks one by
+  `CANOPY_RUNTIME`, which compose sets on every sidecar from `.env`: the
+  same `CANOPY_RUNTIME=bun` and `bun run redeploy --restart` move them back
+  with the server. The fence check is `/app/canopy-stage-fence-check` (or
+  `bun /app/fence-check.js`). Before the switch the Rust secrets service
+  opened a copy of the mini's and De Soto's real store, with no network
+  and no sink root, and answered `info` and `audit` as the Bun service did
+  on a second copy.
 - **Which one answers.** `/api/about` says `"bun": "rust 0.2.0"` from Rust and
   Bun's version from the TypeScript. On the Mac, `lsof -nP -iTCP:7850
   -sTCP:LISTEN` names the process.
@@ -846,7 +859,7 @@ Then the fence check, inside stages:
 
 ```
 docker compose exec -e CANOPY_FENCE_TAILNET_IP=$(tailscale ip -4) \
-  -e CANOPY_FENCE_LAN_IP=192.168.1.1 stages bun /app/fence-check.js
+  -e CANOPY_FENCE_LAN_IP=192.168.1.1 stages /app/canopy-stage-fence-check
 ```
 
 Every line should say `ok`. Only a timeout counts as blocked, since the fence
@@ -1024,7 +1037,7 @@ volume made before (owned by `bun`) needs no hand fix, and canopy makes
 
 ```
 docker compose exec stages ps -eo user,group,args | grep stage-runner
-                                        # root root bun /app/stage-runner.js
+                                        # root root /app/canopy-stage-runner (bun /app/stage-runner.js under the rollback)
 docker compose exec stages ls -ldn /run/canopy-stage /run/canopy-stage/runner.sock
                                         # drwxr-x--- 0 7850 and srw-rw---- 0 7850
 docker compose exec canopy id           # groups=... includes 7850

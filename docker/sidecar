@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run one of canopy's sidecars (the stage runner, the secrets service, the
+# egress proxy) on the runtime CANOPY_RUNTIME names, with the arguments
+# given, --health included:
+#
+#   sidecar <Rust binary> <Bun bundle> [args...]
+#
+#   rust (the default)  the Rust binary, built in the image's rust-build stage
+#   bun                 the Bun bundle, kept one release for rollback
+#
+# docker-compose.yml sets CANOPY_RUNTIME on each sidecar from .env, as it
+# does for the canopy service, so one variable moves all of them back. It
+# execs, so docker's init watches the sidecar itself.
+set -eu
+rs=$1
+js=$2
+shift 2
+case ${CANOPY_RUNTIME:-rust} in
+bun) exec bun "$js" "$@" ;;
+rust) exec "$rs" "$@" ;;
+*)
+  printf 'sidecar: CANOPY_RUNTIME is rust or bun, not %s\n' "$CANOPY_RUNTIME" >&2
+  exit 2
+  ;;
+esac

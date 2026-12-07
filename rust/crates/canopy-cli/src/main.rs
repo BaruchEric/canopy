@@ -312,26 +312,11 @@ fn asks_help(args: &[String]) -> bool {
         .any(|a| a == "--help" || a == "-h")
 }
 
-/// A `--backend` (and the word after it) that comes after the repo: index.ts
-/// reads only `args[0]` for commit, push and pull, so it is ignored there.
-/// One in front of the repo stays, and the verb goes to the TypeScript CLI.
-fn drop_backend(a: &mut Vec<String>) {
-    if let Some(i) = a.iter().position(|w| w == "--backend")
-        && i > 0
-    {
-        a.remove(i);
-        if i < a.len() {
-            a.remove(i);
-        }
-    }
-}
-
 fn plan(args: &[String]) -> Plan {
     let (cmd, rest) = match args.first() {
         Some(a) if COMMANDS.contains(&a.as_str()) => (Some(a.as_str()), &args[1..]),
         _ => (None, args),
     };
-    let flagged = |a: &[String]| a.iter().any(|w| w.starts_with('-'));
     // --help or -h after a verb prints its lines and runs nothing; library
     // has its own help
     if let Some(c) = cmd
@@ -390,21 +375,18 @@ fn plan(args: &[String]) -> Plan {
                 home_base: pointed.and_then(|i| rest.get(i + 1).cloned()),
             };
         }
-        // commit, push and pull read only the first word left for the repo,
-        // so a --backend after it changes nothing; before it, the repo would
-        // be "--backend", and that stays with the TypeScript CLI
-        Some("commit" | "push" | "pull" | "suggest") => {}
-        // another backend for any other local verb: only the TypeScript CLI
-        // knows that yet
-        _ if pointed.is_some() => return Plan::Delegate,
         _ => {}
     }
+    // What is left runs on this machine and, as index.ts does, reads only
+    // the first word left for its folder or repo: a --backend, another flag
+    // or a second word after it changes nothing, and one in front of it is
+    // taken for the folder.
     match cmd {
-        None | Some("tree") | Some("status") if rest.len() <= 1 && !flagged(rest) => Plan::Tree {
+        None | Some("tree") | Some("status") => Plan::Tree {
             dir: rest.first().cloned().unwrap_or_else(|| ".".into()),
             dirty_only: cmd == Some("status"),
         },
-        Some("version" | "--version" | "-V") if !flagged(rest) => Plan::Version,
+        Some("version" | "--version" | "-V") => Plan::Version,
         Some("commit") => {
             // flags first, in index.ts's order, so `--all <repo>` never
             // reads "--all" as the repo
@@ -416,10 +398,6 @@ fn plan(args: &[String]) -> Plan {
                 Some(m) => Some(m),
                 None => opt(&mut a, "--message"),
             };
-            drop_backend(&mut a);
-            if flagged(&a) {
-                return Plan::Delegate;
-            }
             Plan::Commit {
                 repo: a.first().cloned(),
                 message,
@@ -446,25 +424,14 @@ fn plan(args: &[String]) -> Plan {
             }
             let mut a = rest.to_vec();
             let drop_stale = flag(&mut a, "--drop-stale");
-            drop_backend(&mut a);
-            if flagged(&a) {
-                return Plan::Delegate;
-            }
             Plan::Push {
                 repo: a.first().cloned(),
                 drop_stale,
             }
         }
-        Some("pull") => {
-            let mut a = rest.to_vec();
-            drop_backend(&mut a);
-            if flagged(&a) {
-                return Plan::Delegate;
-            }
-            Plan::Pull {
-                repo: a.first().cloned(),
-            }
-        }
+        Some("pull") => Plan::Pull {
+            repo: rest.first().cloned(),
+        },
         _ => Plan::Delegate,
     }
 }
@@ -1056,13 +1023,22 @@ mod tests {
             },
             "the token goes, as index.ts takes it"
         );
-        assert_eq!(plan(&args(&["tree", "a", "b"])), Plan::Delegate);
+        // index.ts reads the first word left and nothing after it
+        let tree = |dir: &str, dirty_only: bool| Plan::Tree {
+            dir: dir.into(),
+            dirty_only,
+        };
+        assert_eq!(plan(&args(&["tree", "a", "b"])), tree("a", false));
+        assert_eq!(plan(&args(&["status", "a", "--json"])), tree("a", true));
+        assert_eq!(plan(&args(&["a", "--backend", "http://x"])), tree("a", false));
         assert_eq!(plan(&args(&["ui"])), Plan::Ui(vec![]));
         assert_eq!(plan(&args(&["ui", "--token", "t"])), Plan::Ui(vec![]));
-        assert_eq!(plan(&args(&["version", "--json"])), Plan::Delegate);
+        assert_eq!(plan(&args(&["version", "--json"])), Plan::Version);
+        assert_eq!(plan(&args(&["-V", "--backend", "http://x"])), Plan::Version);
         assert_eq!(
             plan(&args(&["tree", "--backend", "http://x"])),
-            Plan::Delegate
+            tree("--backend", false),
+            "a local verb never asks a backend; index.ts takes the flag for the folder"
         );
     }
 
@@ -1481,10 +1457,10 @@ mod tests {
             plan(&args(&["commit", "r", "--message", "m"])),
             commit(Some("r"), Some("m"), false, false)
         );
-        // -m wins and --message is left behind, which only the TS reads
+        // -m wins and --message is left behind, after the repo
         assert_eq!(
             plan(&args(&["commit", "r", "-m", "a", "--message", "b"])),
-            Plan::Delegate
+            commit(Some("r"), Some("a"), false, false)
         );
         assert_eq!(plan(&args(&["commit"])), commit(None, None, false, false));
         assert_eq!(
@@ -1521,10 +1497,14 @@ mod tests {
         assert_eq!(plan(&args(&["suggest"])), Plan::Suggest { repo: None });
         assert_eq!(
             plan(&args(&["commit", "--backend", "http://b", "r"])),
-            Plan::Delegate,
-            "index.ts would read --backend as the repo"
+            commit(Some("--backend"), None, false, false),
+            "index.ts reads --backend as the repo"
         );
-        assert_eq!(plan(&args(&["commit", "r", "-m"])), Plan::Delegate);
+        assert_eq!(
+            plan(&args(&["commit", "r", "-m"])),
+            commit(Some("r"), None, false, false),
+            "a bare -m stays behind the repo and gives no message"
+        );
     }
 
     #[test]
@@ -1561,14 +1541,25 @@ mod tests {
             "web push runs here"
         );
         assert!(matches!(plan(&args(&["push", "ls"])), Plan::Http { verb, .. } if verb == "push"));
-        assert_eq!(plan(&args(&["push", "r", "--force"])), Plan::Delegate);
+        assert_eq!(
+            plan(&args(&["push", "r", "--force"])),
+            Plan::Push {
+                repo: Some("r".into()),
+                drop_stale: false
+            }
+        );
         assert_eq!(
             plan(&args(&["pull", "r"])),
             Plan::Pull {
                 repo: Some("r".into())
             }
         );
-        assert_eq!(plan(&args(&["pull", "r", "--rebase"])), Plan::Delegate);
+        assert_eq!(
+            plan(&args(&["pull", "r", "--rebase"])),
+            Plan::Pull {
+                repo: Some("r".into())
+            }
+        );
         assert_eq!(
             plan(&args(&[
                 "push",
@@ -1590,7 +1581,9 @@ mod tests {
         );
         assert_eq!(
             plan(&args(&["pull", "--backend", "http://b", "r"])),
-            Plan::Delegate
+            Plan::Pull {
+                repo: Some("--backend".into())
+            }
         );
         assert_eq!(
             plan(&args(&["pull", "--help"])),

@@ -130,6 +130,9 @@ services:
       # packet (the LAN router's page): the runner starts nothing until its
       # probe of it times out. Set in .env; unset, every stage waits.
       - CANOPY_FENCE_PROBE=${CANOPY_FENCE_PROBE:-}
+      # the Rust binary, or its Bun bundle when .env says CANOPY_RUNTIME=bun
+      # (docker/sidecar), as for the canopy service
+      - CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}
       - LANG=C.UTF-8
     volumes:
       # every one of these must exist on the host, owned by the host user,
@@ -162,7 +165,7 @@ services:
     init: true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "bun", "/app/stage-runner.js", "--health"]
+      test: ["CMD", "/app/sidecar", "/app/canopy-stage-runner", "/app/stage-runner.js", "--health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -199,6 +202,9 @@ services:
       # the same probe target as the stages': nothing starts until it times
       # out from this bridge
       - CANOPY_FENCE_PROBE=${CANOPY_FENCE_PROBE:-}
+      # the Rust binary, or its Bun bundle when .env says CANOPY_RUNTIME=bun
+      # (docker/sidecar), as for the canopy service
+      - CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}
       - LANG=C.UTF-8
     volumes:
       # made by scripts/redeploy.sh before `up`, owned by the host user;
@@ -224,7 +230,7 @@ services:
     init: true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "bun", "/app/stage-runner.js", "--health"]
+      test: ["CMD", "/app/sidecar", "/app/canopy-stage-runner", "/app/stage-runner.js", "--health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -242,6 +248,10 @@ services:
       context: .
       target: egress
     image: canopy-egress:latest
+    environment:
+      # the Rust binary, or its Bun bundle when .env says CANOPY_RUNTIME=bun
+      # (docker/sidecar), as for the canopy service
+      - CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}
     ports:
       - "10.250.14.1:3128:3128"
     networks: [egress-net]
@@ -255,7 +265,7 @@ services:
     init: true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "bun", "/app/egress-proxy.js", "--health"]
+      test: ["CMD", "/app/sidecar", "/app/canopy-egress", "/app/egress-proxy.js", "--health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -287,6 +297,9 @@ services:
       # canopy's own .env where it really lives (docs/deploy.md "Where .env
       # lives"): an import source beside the stacks' files
       - CANOPY_SECRETS_IMPORT=${HOST_HOME:-/home/eric}/.config/canopy-deploy/env
+      # the Rust binary, or its Bun bundle when .env says CANOPY_RUNTIME=bun
+      # (docker/sidecar), as for the canopy service
+      - CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}
       - LANG=C.UTF-8
     volumes:
       - secrets-data:/data
@@ -315,7 +328,7 @@ services:
     init: true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "bun", "/app/secrets-service.js", "--health"]
+      test: ["CMD", "/app/sidecar", "/app/canopy-secrets", "/app/secrets-service.js", "--health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -537,12 +550,15 @@ services:
       - ${HOST_HOME:-/home/eric}/.local/share/canopy-coord/seeds:${HOST_HOME:-/home/eric}/.local/share/canopy-coord/seeds
       # the secrets service's socket, shared with that service alone
       - secrets-sock:/run/canopy-secrets
-    # Refresh the MCP bundle without recreating the shells container, then
-    # start the server on the runtime CANOPY_RUNTIME names.
+    # Refresh the shells' MCP server without recreating their container: the
+    # bundle, and canopy-rs beside it, which the bundle hands `mcp` to (put
+    # in by a rename, since a shell's server may be running the old file;
+    # moved aside under CANOPY_RUNTIME=bun). Then start the server on the
+    # runtime CANOPY_RUNTIME names.
     command:
       - sh
       - -c
-      - mkdir -p /config/bin && cp /app/dist/canopy-mcp.js /config/bin/canopy-mcp.js && exec scripts/canopy-runtime ui "${DEV_ROOT:-/home/eric/dev}" --port 7850 --no-open
+      - mkdir -p /config/bin && cp /app/dist/canopy-mcp.js /config/bin/canopy-mcp.js && if [ "$${CANOPY_RUNTIME:-rust}" = bun ]; then mv -f /config/bin/canopy-rs /config/bin/canopy-rs.off 2>/dev/null || true; else cp /app/rust/target/release/canopy-rs /config/bin/canopy-rs.new && mv -f /config/bin/canopy-rs.new /config/bin/canopy-rs; fi && exec scripts/canopy-runtime ui "${DEV_ROOT:-/home/eric/dev}" --port 7850 --no-open
     restart: unless-stopped
 
   # A Cloudflare Tunnel to canopy for a public name (canopy.beric.ca), for

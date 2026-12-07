@@ -109,9 +109,6 @@ impl TenantSys for Host {
     fn repo(&self) -> String {
         self.at("repo")
     }
-    fn bun(&self) -> String {
-        "/opt/bun".into()
-    }
     fn uid(&self) -> u32 {
         501
     }
@@ -260,8 +257,7 @@ async fn a_dry_run_on_a_mac_prints_the_agent_it_would_load_and_writes_nothing() 
     );
     let plist = launchd_plist(&PlistArgs {
         name: "acme",
-        bun: "/opt/bun",
-        entry: &format!("{}/bin/canopy.ts", host.repo()),
+        program: &[&format!("{}/scripts/canopy-runtime", host.repo())],
         root: &root,
         port: 7881,
         config_dir: &format!("{dir}/config"),
@@ -461,7 +457,7 @@ async fn up_and_remove_find_the_tenant_on_this_hosts_kind_and_say_what_is_kept()
                 host.repo()
             ),
             "sudo -n tailscale serve --https=7881 off".to_string(),
-            "docker exec canopy-canopy-1 bun bin/canopy.ts tenant unregister rio".to_string(),
+            "docker exec canopy-canopy-1 scripts/canopy-runtime tenant unregister rio".to_string(),
         ]
     );
     let (lines, r) = run(&host, &["remove", "rio", "--purge"]).await;

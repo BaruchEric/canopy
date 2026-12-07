@@ -45,10 +45,12 @@ RUN bun build src/secrets/main.ts --target=bun --outfile /app/dist/secrets-servi
 # carries
 RUN bun build src/egress/main.ts --target=bun --outfile /app/dist/egress-proxy.js
 
-# The Rust port's server and CLI (rust/, docs/rust-port.md). canopy-rs serves
-# `canopy ui` since the cutover of 2026-12-06 (CANOPY_RUNTIME in
-# docker-compose.yml, scripts/canopy-runtime); the TypeScript stays in /app
-# one release, for rollback and for the verbs canopy-rs still hands to it.
+# The Rust port (rust/, docs/rust-port.md): canopy-rs, the server and CLI,
+# and the sidecars' binaries (the stage runner and its fence check, the
+# secrets service, the egress proxy). They serve since the cutover of
+# 2026-12-06 (CANOPY_RUNTIME in docker-compose.yml, scripts/canopy-runtime,
+# docker/sidecar); the TypeScript and the Bun bundles stay one release, for
+# rollback.
 # Built at /app so the checkout path the binary compiles in (canopy_dir())
 # is /app, where the final stage keeps dist/web and spec/. Only what cargo
 # reads comes in, so a change elsewhere reuses this layer, and the cache
@@ -62,8 +64,10 @@ COPY src/core/help.ts ./src/core/help.ts
 COPY lib/ranger.md ./lib/ranger.md
 RUN --mount=type=cache,id=canopy-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=canopy-cargo-target,target=/app/rust/target \
-    cd rust && cargo build --release --locked -p canopy-cli \
-    && mkdir -p /out && cp target/release/canopy-rs /out/canopy-rs
+    cd rust && cargo build --release --locked -p canopy-cli -p canopy-stage -p canopy-secrets -p canopy-egress \
+    && mkdir -p /out \
+    && cp target/release/canopy-rs target/release/canopy-stage-runner target/release/canopy-stage-fence-check \
+          target/release/canopy-secrets target/release/canopy-egress /out/
 
 FROM bun-base AS shells
 # git for the scan and every mutation; tmux so a shell outlives a canopy
@@ -239,7 +243,9 @@ RUN set -e; \
     chmod -R u+rwX,go+rX,go-w /opt/stage-tools
 COPY --from=build /app/dist/stage-runner.js /app/stage-runner.js
 COPY --from=build /app/dist/fence-check.js /app/fence-check.js
-RUN chown -R root:root /app && chmod -R go-w /app
+COPY --from=rust-build /out/canopy-stage-runner /out/canopy-stage-fence-check /app/
+COPY docker/sidecar /app/sidecar
+RUN chown -R root:root /app && chmod -R go-w /app && chmod 0755 /app/sidecar /app/canopy-stage-runner /app/canopy-stage-fence-check
 USER bun
 ENV PATH=/opt/stage-tools/bin:/usr/local/bin:/usr/bin:/bin
 # claude's own updater would write a new claude somewhere the user can
@@ -271,8 +277,9 @@ USER root
 # inherit it; bun's install cache is a separate setting and stays on.
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 # CMD, not ENTRYPOINT: the shells stage's tmux CMD would otherwise be appended
-# to the runner's argv
-CMD ["bun", "/app/stage-runner.js"]
+# to the runner's argv. The Rust runner, or the Bun bundle when
+# CANOPY_RUNTIME=bun (docker/sidecar).
+CMD ["/app/sidecar", "/app/canopy-stage-runner", "/app/stage-runner.js"]
 
 # The secret store's service (src/secrets/, docs/deploy.md "Secrets"): the one
 # process on the mini that holds the store's age identity and signing key.
@@ -285,9 +292,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/dist/secrets-service.js /app/secrets-service.js
+COPY --from=rust-build /out/canopy-secrets /app/canopy-secrets
+COPY docker/sidecar /app/sidecar
 # read-only root filesystem (docker-compose.yml): no transpiler cache
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
-CMD ["bun", "/app/secrets-service.js"]
+# the Rust service, or the Bun bundle when CANOPY_RUNTIME=bun
+CMD ["/app/sidecar", "/app/canopy-secrets", "/app/secrets-service.js"]
 
 # The coordinator's egress proxy (src/egress/, docs/deploy.md "The
 # coordinator"): plain bun and one bundled file, as the bun user. The
@@ -296,10 +306,13 @@ CMD ["bun", "/app/secrets-service.js"]
 # no token, and tunnels CONNECT to Anthropic's names on 443 and nothing else.
 FROM bun-base AS egress
 COPY --from=build /app/dist/egress-proxy.js /app/egress-proxy.js
+COPY --from=rust-build /out/canopy-egress /app/canopy-egress
+COPY docker/sidecar /app/sidecar
 # read-only root filesystem (docker-compose.yml): no transpiler cache
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 USER bun
-CMD ["bun", "/app/egress-proxy.js"]
+# the Rust proxy, or the Bun bundle when CANOPY_RUNTIME=bun
+CMD ["/app/sidecar", "/app/canopy-egress", "/app/egress-proxy.js"]
 
 FROM shells
 # The firebase CLI, for the incubator's vercel+firebase deploy, in the canopy
@@ -334,7 +347,8 @@ USER bun
 # gh comes from the shells stage above, so the server and the shells run the
 # same one
 COPY --from=build --chown=bun:bun /app /app
-# where scripts/canopy-runtime looks for the Rust server
+# where scripts/canopy-runtime looks for the Rust server, and where runs'
+# mcp.json names `canopy-rs mcp` (the service copies it to the shells too)
 COPY --from=rust-build --chown=bun:bun /out/canopy-rs /app/rust/target/release/canopy-rs
 
 # and here the server's /api/about; declared after everything slow, since a

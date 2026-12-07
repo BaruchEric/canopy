@@ -68,7 +68,8 @@
 # could resume (sess-1, thr-1), so every fork here starts from a brief of
 # the steps; a cut transcript and a whole session are the Rust tests' own.
 # A run's files under run-tools are read as written, less the token and the
-# server's port.
+# server's port. The canopy server they name is masked: the Bun server
+# writes bun on bin/canopy-mcp.ts, canopy-server canopy-rs mcp.
 #
 # Run ids, which each side mints, are masked in order of their start, and
 # so are a branch's id, its work item's and a remembered rule's; clocks this
@@ -1038,6 +1039,11 @@ else:
                 and lines[i + 1].startswith('{"method":"thread/started"')):
             lines[i], lines[i + 1] = lines[i + 1], lines[i]
     text = "\n".join(lines)
+# the canopy MCP server a run starts: bun on bin/canopy-mcp.ts from the Bun
+# server, which keeps it as the rollback, and canopy-rs mcp from the Rust one
+# (docs/rust-port.md), quoted at whatever depth of escaping it sits
+text = re.sub(r'(\\*")[^"\\]*/bin/canopy-mcp\.ts\1,\s*', "", text)
+text = re.sub(r'(\\*")[^"\\]*(?:/rust/target/release/canopy-rs|/bun)\1', r"\1<canopy mcp>\1", text)
 text = text.replace("/config-rs", "/config-bun").replace(f"{S}/rs/", f"{S}/bun/")
 # a kept record redacts the repo's name, so the key's hash goes on its own
 text = text.replace("/root-rs/", "/root/").replace(f"{S}/root-rs", f"{S}/root")

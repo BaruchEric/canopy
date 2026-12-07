@@ -118,8 +118,9 @@ fn xml(s: &str) -> String {
 /// What `launchdPlist()` is given.
 pub struct PlistArgs<'a> {
     pub name: &'a str,
-    pub bun: &'a str,
-    pub entry: &'a str,
+    /// the words before `ui`: canopy-rs's `scripts/canopy-runtime`, where
+    /// the Bun server's own names its bun and `run bin/canopy.ts`
+    pub program: &'a [&'a str],
     pub root: &'a str,
     pub port: u16,
     pub config_dir: &'a str,
@@ -129,8 +130,9 @@ pub struct PlistArgs<'a> {
     pub path: &'a str,
 }
 
-/// `launchdPlist()`: the launchd agent's plist. bun runs canopy straight,
-/// not through the owner's mac-server.sh, so none of the owner's keys reach
+/// `launchdPlist()`: the launchd agent's plist. scripts/canopy-runtime runs
+/// canopy straight (canopy-rs, or bun where none is built), not through the
+/// owner's mac-server.sh, so none of the owner's keys reach
 /// the tenant. HOME is the tenant's own, so its agents read no CLAUDE.md,
 /// skills, settings or claude login of the owner's. GIT_CONFIG_NOSYSTEM
 /// keeps git off Homebrew's system gitconfig, whose osxkeychain helper
@@ -153,16 +155,8 @@ pub fn launchd_plist(p: &PlistArgs<'_>) -> String {
         ("PATH", p.path),
     ];
     let port = p.port.to_string();
-    let args = [
-        p.bun,
-        "run",
-        p.entry,
-        "ui",
-        p.root,
-        "--port",
-        &port,
-        "--no-open",
-    ];
+    let mut args: Vec<&str> = p.program.to_vec();
+    args.extend(["ui", p.root, "--port", &port, "--no-open"]);
     let mut lines: Vec<String> = vec![
         r#"<?xml version="1.0" encoding="UTF-8"?>"#.into(),
         r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#.into(),
@@ -442,8 +436,7 @@ mod tests {
         let origins = taken(&["http://127.0.0.1:7850", "http://localhost:7850"]);
         launchd_plist(&PlistArgs {
             name: "acme",
-            bun: "/Users/x/.bun/bin/bun",
-            entry: "/repo/bin/canopy.ts",
+            program: &["/repo/scripts/canopy-runtime"],
             root: "/Users/x/clients/acme & co",
             port: 7880,
             config_dir: "/Users/x/.config/canopy/tenants/acme/config",
@@ -460,7 +453,7 @@ mod tests {
         let p = plist();
         for want in [
             "<string>canopy.tenant.acme</string>",
-            "<string>/repo/bin/canopy.ts</string>",
+            "<string>/repo/scripts/canopy-runtime</string>\n    <string>ui</string>",
             "<string>7880</string>",
             "<key>CANOPY_CALLERS</key><string>enforce</string>",
             "<key>CANOPY_CONFIG_DIR</key><string>/Users/x/.config/canopy/tenants/acme/config</string>",

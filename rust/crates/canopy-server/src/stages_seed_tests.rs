@@ -190,8 +190,18 @@ struct Through {
 
 impl Through {
     fn gits(&self) -> Vec<String> {
+        self.calls().into_iter().map(|(seed, _)| seed).collect()
+    }
+
+    /// each call's seed and its arguments
+    fn calls(&self) -> Vec<(String, String)> {
         let text = std::fs::read_to_string(&self.counted).unwrap_or_default();
-        text.lines().map(str::to_string).collect()
+        text.lines()
+            .map(|line| {
+                let (seed, args) = line.split_once('\t').unwrap_or((line, ""));
+                (seed.to_string(), args.to_string())
+            })
+            .collect()
     }
 
     /// `client.gits.length = 0`
@@ -209,7 +219,9 @@ async fn through() -> Through {
         format!("{}/counting-git", w.base),
         format!("{}/gits", w.base),
     );
-    let script = format!("#!/bin/sh\npwd -P >> '{counted}'\nexec git \"$@\"\n");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\t%s\\n' \"$(pwd -P)\" \"$*\" >> '{counted}'\nexec git \"$@\"\n"
+    );
     std::fs::write(&git, script).expect("the counting git");
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("its mode");
     let runner = StageRunner::start(&RunnerSetup {
@@ -288,10 +300,25 @@ async fn holds_that_seed_alone_the_other_s_scout_to_build_commit_goes_through_at
         .expect("alpha's commit");
     assert_eq!(head, git_says(&alpha, &["rev-parse", "HEAD"]).await);
     assert_eq!(last_subject(&alpha).await, "scout: alpha");
-    // canopy ran none of it here
-    let gits = t.gits();
-    assert!(!gits.is_empty());
-    assert!(gits.iter().all(|seed| *seed == alpha), "{gits:?}");
+    // canopy ran none of it here. The TypeScript's fake client counts the
+    // commit's gits alone; this git counts every call the runner makes, and
+    // the server's own read of beta can land in the window on a loaded
+    // machine, so beta may show reads but never the commit's writes.
+    let calls = t.calls();
+    let writes = |args: &str| {
+        args.split_whitespace()
+            .any(|word| matches!(word, "add" | "commit" | "update-ref" | "reset"))
+    };
+    assert!(
+        calls
+            .iter()
+            .any(|(seed, args)| *seed == alpha && args.split_whitespace().any(|w| w == "commit")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().all(|(seed, args)| *seed == alpha || (*seed == beta && !writes(args))),
+        "{calls:?}"
+    );
 
     // alpha's card reads at once: the TypeScript's watcher asks, a rescan here
     std::fs::write(format!("{alpha}/a.txt"), "moved\n").expect("the edit");
