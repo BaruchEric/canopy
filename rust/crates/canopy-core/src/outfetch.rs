@@ -597,7 +597,9 @@ mod tests {
             headers: Vec::new(),
             body: None,
             redirect: RedirectMode::Follow,
-            timeout_ms: 5_000,
+            // room for 127 redirects on a machine busy with the rest of the
+            // suite; a test of the timeout sets its own
+            timeout_ms: 60_000,
         }
     }
 

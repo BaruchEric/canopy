@@ -189,14 +189,16 @@ impl Fixture {
     }
 }
 
+/// Up to twenty seconds: the stand-in tmux is a shell script, and a machine
+/// busy with the rest of the suite can take seconds to start one.
 async fn wait_for(path: &Path) {
-    for _ in 0..400 {
-        if path.exists() {
-            return;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !path.exists() {
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for {}", path.display());
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("timed out waiting for {}", path.display());
 }
 
 #[tokio::test]

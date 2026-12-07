@@ -302,8 +302,9 @@ async fn holds_that_seed_alone_the_other_s_scout_to_build_commit_goes_through_at
     assert_eq!(last_subject(&alpha).await, "scout: alpha");
     // canopy ran none of it here. The TypeScript's fake client counts the
     // commit's gits alone; this git counts every call the runner makes, and
-    // the server's own read of beta can land in the window on a loaded
-    // machine, so beta may show reads but never the commit's writes.
+    // the server's own reads (of beta, or a rescan of the root) can land in
+    // the window on a loaded machine, so those may show reads but never the
+    // commit's writes.
     let calls = t.calls();
     let writes = |args: &str| {
         args.split_whitespace()
@@ -316,7 +317,7 @@ async fn holds_that_seed_alone_the_other_s_scout_to_build_commit_goes_through_at
         "{calls:?}"
     );
     assert!(
-        calls.iter().all(|(seed, args)| *seed == alpha || (*seed == beta && !writes(args))),
+        calls.iter().all(|(seed, args)| *seed == alpha || !writes(args)),
         "{calls:?}"
     );
 

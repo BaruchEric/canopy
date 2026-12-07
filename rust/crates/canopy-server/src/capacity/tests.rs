@@ -107,6 +107,31 @@ fn limited_run(over: Value) -> Value {
     run
 }
 
+/// The frames once at least one has come, waiting up to ten seconds: the
+/// debounce and the persist run as their own tasks, which a machine busy
+/// with the rest of the suite can hold back well past a fixed wait.
+async fn frames_come(rx: &mut broadcast::Receiver<String>) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut got = frames(rx);
+    while got.is_empty() && tokio::time::Instant::now() < deadline {
+        sleep(10).await;
+        got = frames(rx);
+    }
+    got
+}
+
+/// The file's JSON once it equals `want`, or what it held after ten seconds.
+async fn file_comes_to(file: &str, want: &Value) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let got = read_json(file);
+        if &got == want || tokio::time::Instant::now() >= deadline {
+            return got;
+        }
+        sleep(10).await;
+    }
+}
+
 fn frames(rx: &mut broadcast::Receiver<String>) -> Vec<Value> {
     let mut out = vec![];
     while let Ok(f) = rx.try_recv() {
@@ -697,7 +722,7 @@ async fn a_harnesss_count_is_the_reading_with_no_endpoint_and_no_figure_the_even
         (codex.weekly.map(|w| w.used), codex.source),
         (Some(0.03), CapacitySource::Run)
     );
-    let got = frames(&mut x.rx);
+    let got = frames_come(&mut x.rx).await;
     assert_eq!(got.len(), 1);
     let sources: Vec<Value> = got
         .last()
@@ -707,12 +732,10 @@ async fn a_harnesss_count_is_the_reading_with_no_endpoint_and_no_figure_the_even
         .map(|c| c["source"].clone())
         .collect();
     assert_eq!(sources, [json!("run"), json!("run"), json!("unknown")]);
-    assert_eq!(
-        read_json(&file),
-        js(json!({ "hits": {}, "windows": {
-            "claude": { "fiveHour": null, "weekly": { "used": 0.56, "resetsAt": thu_3pm(), "readAt": now0() } },
-            "codex": { "fiveHour": null, "weekly": { "used": 0.03, "resetsAt": thu_3pm(), "readAt": now0() } } } }))
-    );
+    let want = js(json!({ "hits": {}, "windows": {
+        "claude": { "fiveHour": null, "weekly": { "used": 0.56, "resetsAt": thu_3pm(), "readAt": now0() } },
+        "codex": { "fiveHour": null, "weekly": { "used": 0.03, "resetsAt": thu_3pm(), "readAt": now0() } } } }));
+    assert_eq!(file_comes_to(&file, &want).await, want);
     let mode = std::fs::metadata(&file).map(|m| m.permissions().mode() & 0o777);
     assert_eq!(mode.ok(), Some(0o600));
 }

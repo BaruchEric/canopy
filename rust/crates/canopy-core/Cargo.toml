@@ -12,7 +12,7 @@ workspace = true
 jiff = "1.0.3"
 rand = "0.10.4"
 regex = "1.13.2"
-rustix = { version = "1.1.6", features = ["process", "fs"] }
+rustix = { version = "1.1.6", features = ["process", "fs", "time"] }
 toml = { version = "0.5.11", features = ["preserve_order"] }
 yaml-rust2 = { version = "0.13.2", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }

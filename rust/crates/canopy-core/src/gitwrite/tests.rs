@@ -239,24 +239,31 @@ async fn an_old_lock_a_live_git_still_holds_stays() {
     at(&dir, &["add", "f.txt"]);
     commit_as_t(&dir, "one");
     write(&format!("{dir}/f.txt"), "two\n");
-    // commit -a holds the lock for as long as its editor stays open
+    // commit -a holds the lock for as long as its editor stays open. The
+    // editor marks when it starts: git has written the lock by then, so
+    // aging it before that could be undone by git's own write, which a busy
+    // machine makes likely.
+    let editing = format!("{dir}/../editing");
     let mut commit = Command::new("git")
         .args(["-C", &dir])
         .args(WHO)
         .args(["commit", "-a"])
-        .env("GIT_EDITOR", "sleep 8;:")
+        .env("GIT_EDITOR", format!("touch '{editing}'; sleep 30;:"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn commit");
     let lock = format!("{dir}/.git/index.lock");
-    for _ in 0..100 {
-        if std::path::Path::new(&lock).exists() {
-            break;
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !std::path::Path::new(&editing).exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the commit's editor never started"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(std::path::Path::new(&lock).exists(), "no lock while the editor is open");
     age(&lock);
     let e = clear_stale_lock(&dir).await;
     let _ = commit.kill();

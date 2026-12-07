@@ -883,6 +883,7 @@ pub fn line_count(text: &str) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Duration;
 
     #[test]
     fn the_shapes_of_keys_tokens_and_passwords() {
@@ -942,12 +943,20 @@ mod tests {
 
     #[test]
     fn a_long_run_of_blank_lines_capitals_or_dashes_is_read_once() {
-        let started = std::time::Instant::now();
+        // this thread's CPU time, not the wall clock: a machine busy with
+        // the rest of the suite stretches the wall clock, never this, and a
+        // pattern that reads such a run more than once takes far longer
+        let cpu = || {
+            let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+            Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        };
+        let started = cpu();
         assert!(!looks_secret(&"\n".repeat(200_000)));
         assert!(!looks_secret(&" \n".repeat(100_000)));
         assert!(!looks_secret(&format!("{} x", "A_TOKEN".repeat(20_000))));
         assert!(!looks_secret(&"eyJ-".repeat(50_000)));
-        assert!(started.elapsed().as_millis() < 5_000);
+        let spent = cpu() - started;
+        assert!(spent < Duration::from_secs(5), "{spent:?}");
     }
 
     #[test]
