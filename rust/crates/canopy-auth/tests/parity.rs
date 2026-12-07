@@ -1,9 +1,10 @@
-//! The Rust answers against the TS's own, recorded by the fixture script
-//! (gen-fixtures.ts) from `src/core/callers.ts`, `library.ts`, `cors.ts`
-//! and `client.ts`: every path the route table names, in seven variants and
-//! seven methods; normalPath's decoding edges; and the origin gate over a
-//! grid of hosts, Origins, Sec-Fetch-Site values, forwarded protocols and
-//! server settings.
+//! The Rust answers against the TS's own, recorded from `src/core/callers.ts`,
+//! `library.ts`, `cors.ts` and `client.ts`: every path the route table
+//! names, in seven variants and seven methods; normalPath's decoding edges;
+//! and the origin gate over a grid of hosts, Origins, Sec-Fetch-Site values,
+//! forwarded protocols and server settings. The fixtures are what the
+//! TypeScript produced; its fixture script went with it (2026-12-06), so
+//! nothing regenerates them.
 
 use canopy_auth::{
     CallerKind, OriginPolicy, Req, coord_api_host, is_loopback, is_loopback_host, kind_rights,

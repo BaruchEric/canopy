@@ -1,8 +1,10 @@
-//! The Rust engine against the TypeScript's records: each scenario of
-//! `scripts/flow-records.ts` runs here on the same fake runner, clock and
-//! flow id, and the record it leaves must be the one the TypeScript left in
-//! `testdata/flows`, byte for byte, but for the two `Date.now()` stamps
-//! (startedAt, endedAt), which are masked on both sides.
+//! The Rust engine against the TypeScript's records: each scenario the
+//! TypeScript's `scripts/flow-records.ts` ran runs here on the same fake
+//! runner, clock and flow id, and the record it leaves must be the one the
+//! TypeScript left in `testdata/flows`, byte for byte, but for the two
+//! `Date.now()` stamps (startedAt, endedAt), which are masked on both sides.
+//! The script went with the TypeScript (2026-12-06), so nothing regenerates
+//! those records.
 
 use super::*;
 use crate::flowstore::record_text;

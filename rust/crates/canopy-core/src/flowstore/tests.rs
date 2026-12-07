@@ -1,7 +1,8 @@
 //! flowstore.test.ts, all but lockFlows's cases (the triggers port's), and
-//! the round trip of the records the TypeScript engine writes: every file
-//! under `testdata/flows/` (made by `scripts/flow-records.ts`) is read and
-//! written back byte for byte.
+//! the round trip of the records the TypeScript engine wrote: every file
+//! under `testdata/flows/` is read and written back byte for byte. Those
+//! records are what the TypeScript produced; its script went with it
+//! (2026-12-06), so nothing regenerates them.
 
 use super::*;
 use crate::workflow::{WorkflowMeta, parse_workflow};

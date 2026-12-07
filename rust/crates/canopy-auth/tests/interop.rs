@@ -1,17 +1,16 @@
 //! The Rust book against files the TS CallerBook wrote (the fixtures under
-//! `tests/fixtures/ts-book`, made by gen-fixtures.ts): it takes the TS's
-//! tokens, reads its callers back, and writes the bytes the TS wrote after
-//! the same steps. The ignored test at the end writes a book the other way,
-//! for check-rust.ts to read with the TS.
+//! `tests/fixtures/ts-book`): it takes the TS's tokens, reads its callers
+//! back, and writes the bytes the TS wrote after the same steps. The
+//! fixtures are what the TypeScript produced; it is gone (2026-12-06) and
+//! nothing regenerates them, nor reads a Rust book with the TS any more.
 
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
 
-use canopy_auth::{Caller, CallerBook, CallerKind as K, MintOpts, token_hash};
-use common::{MIN, Scratch, Time};
-use serde_json::{Value, json};
+use canopy_auth::{Caller, CallerKind as K, MintOpts, token_hash};
+use common::{MIN, Scratch};
+use serde_json::Value;
 
 const T0: i64 = 1_700_000_000_000;
 const B64URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -131,53 +130,4 @@ fn a_rust_minted_token_has_the_ts_shape() {
         assert_eq!(m.caller.id.len(), 8);
         assert!(m.caller.id.bytes().all(|b| B64URL.contains(&b)));
     }
-}
-
-/// Writes a book the way gen-fixtures.ts does, with the Rust, plus the tokens
-/// it minted, into `$CANOPY_AUTH_INTEROP_OUT`. check-rust.ts then opens the
-/// book with the TS CallerBook and checks every token.
-#[test]
-#[ignore = "writes into $CANOPY_AUTH_INTEROP_OUT for check-rust.ts"]
-fn write_a_book_for_the_ts_to_read() {
-    let out = PathBuf::from(
-        std::env::var("CANOPY_AUTH_INTEROP_OUT").expect("set CANOPY_AUTH_INTEROP_OUT"),
-    );
-    fs::create_dir_all(&out).unwrap();
-    let file = out.join("callers.json");
-    let _ = fs::remove_file(&file);
-    let t = Time::at(T0);
-    let book = CallerBook::open_with_clock(&file, t.clock());
-    book.local_caller();
-    let mut minted = Vec::new();
-    let mut mint = |kind: K, opts: MintOpts| {
-        let m = book.mint(kind, opts);
-        minted.push(json!({ "token": m.token, "caller": value(&m.caller) }));
-        m.caller.id
-    };
-    mint(K::Page, MintOpts::label("laptop \"quoted\" \\ back"));
-    mint(K::Cli, MintOpts::label("cli mac\u{1}ctl\ttab\nline"));
-    mint(K::Shell, MintOpts::label("sh caf\u{e9}").term("t1"));
-    mint(K::Ranger, MintOpts::label("ranger \u{1F332}").run("r1"));
-    mint(
-        K::Coordinator,
-        MintOpts::label("coordinator web").run("co1"),
-    );
-    mint(
-        K::Run,
-        MintOpts::label("run app").run("r2").user("p-abcdefgh"),
-    );
-    let helper = mint(K::Helper, MintOpts::label("helper mini"));
-    mint(K::Page, MintOpts::label("owner phone").user("owner"));
-    mint(
-        K::Page,
-        MintOpts::label("member phone \u{2028} sep").user("p-averyave"),
-    );
-    book.flush().unwrap();
-    let list: Vec<Value> = book.list().iter().map(value).collect();
-    let tokens = json!({ "t0": T0, "minted": minted, "helperId": helper, "list": list });
-    fs::write(
-        out.join("tokens.json"),
-        format!("{}\n", serde_json::to_string_pretty(&tokens).unwrap()),
-    )
-    .unwrap();
 }
