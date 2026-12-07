@@ -3,6 +3,8 @@
 //! The service is opened with generated keys and a generated WebAuthn
 //! credential.  It never binds the production socket, reaches a remote, or
 //! needs root; all sink and store paths live below one temporary directory.
+//! What it answers is compared with what the Bun writer answered to the same
+//! steps (`fixtures/writer-parity.json`).
 
 #[allow(dead_code)]
 #[path = "fixtures/webauthn.rs"]
@@ -20,7 +22,6 @@ use canopy_secrets::{
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
     time::Duration,
 };
@@ -298,51 +299,13 @@ async fn scratch_socket_covers_gate_redaction_values_sinks_and_restart() {
         "proposal": {"ok": proposed["ok"]},
     });
 
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap();
-    let bun_root = tempfile::tempdir_in("/tmp").unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/writer-parity.ts")
-        .canonicalize()
-        .unwrap();
-    let bun = Command::new("bun")
-        .arg(fixture)
-        .arg(bun_root.path())
-        .current_dir(repo)
-        .output()
-        .expect("Bun is required for writer parity");
-    assert!(
-        bun.status.success(),
-        "Bun writer parity fixture failed: {}",
-        String::from_utf8_lossy(&bun.stderr)
-    );
-    let bun: Value = serde_json::from_slice(&bun.stdout).unwrap_or_else(|error| {
-        panic!(
-            "Bun writer parity fixture did not emit JSON: {error}; stdout={}",
-            String::from_utf8_lossy(&bun.stdout)
-        )
-    });
-    let bun_normalized = json!({
-        "unauthenticated": bun["unauthenticated"],
-        "auditRedacted": bun["auditRedacted"],
-        "add": bun["add"],
-        "info": {
-            "ok": bun["info"]["ok"],
-            "metadata": {
-                "description": bun["info"]["metadata"]["description"],
-                "tags": bun["info"]["metadata"]["tags"],
-            },
-            "hidden": bun["info"]["hidden"],
-        },
-        "reveal": bun["reveal"],
-        "setSink": bun["setSink"],
-        "take": bun["take"],
-        "rotate": bun["rotate"],
-        "proposal": bun["proposal"],
-    });
-    assert_eq!(native, bun_normalized, "native/Bun writer parity mismatch");
+    // What the Bun writer answered to the same steps (the old
+    // writer-parity.ts, through the same normalization). The fixture is what
+    // the TypeScript produced on 2026-12-06; the TypeScript is gone and
+    // nothing regenerates it.
+    let bun: Value =
+        serde_json::from_str(include_str!("fixtures/writer-parity.json")).unwrap();
+    assert_eq!(native, bun, "native/Bun writer parity mismatch");
 
     let _ = scratch;
 }
