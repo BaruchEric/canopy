@@ -18,6 +18,7 @@
 //! start that would read the loadouts. A failed write's reason is the
 //! operating system's words as Rust has them, not Node's.
 
+use crate::routes::BunJson;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,7 +28,7 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Router};
 use canopy_core::kit::{self, BuildEntryResult, KitManifest, KitMcpFormat};
 use canopy_core::loadout::{self, LoadoutServer, LoadoutsInfo};
 use canopy_core::pathx::{join, normalize};
@@ -884,7 +885,7 @@ async fn list(
     let coordinator = crate::runs::caller_of(&caller)
         .is_some_and(|c| c.kind == canopy_auth::rights::CallerKind::Coordinator);
     match s.runs.loadouts.view(coordinator.then_some("coordinator")) {
-        Some(v) => Json(v).into_response(),
+        Some(v) => BunJson(v).into_response(),
         None => not_ported(method, uri).await,
     }
 }
@@ -949,11 +950,12 @@ async fn resolve(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
     };
     let got =
         crate::runstart::inherited_loadout(&s, &raw, &repo, claude_only, Some(&route.from)).await;
-    Json(serde_json::to_value(got).unwrap_or(Value::Null)).into_response()
+    BunJson(serde_json::to_value(got).unwrap_or(Value::Null)).into_response()
 }
 
+/// index.ts's `json()` is `Response.json`, which names the charset
 fn refuse(status: StatusCode, error: String) -> Response {
-    (status, Json(json!({ "error": error }))).into_response()
+    (status, BunJson(json!({ "error": error }))).into_response()
 }
 
 /// Kit routes use the same bare content type as `src/server/kit.ts`'s

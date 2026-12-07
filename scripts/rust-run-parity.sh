@@ -1080,11 +1080,10 @@ compare() {
 }
 
 # each step's Content-Type, counted apart from the answers. ct_pending names
-# the steps whose difference is known and waits on a file another session
-# holds (loadouts.rs still answers through axum's Json, docs/rust-port.md);
-# they are listed and pass, and one that has come to match fails the run so
-# its name leaves this list.
-ct_pending=" loadouts load-resolve load-resolve-norepo "
+# the steps whose difference is known and waits on a later change; they are
+# listed and pass, and one that has come to match fails the run so its name
+# leaves this list. None waits now.
+ct_pending=" "
 ct_checked=0
 ct_differ=()
 ct_known=()
