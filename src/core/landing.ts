@@ -1,6 +1,6 @@
 /** The landing queue's model, pure and browser-safe: entries, the states
  *  they move through, and the words a list shows for them. The server's
- *  loop (`server/landing.ts`) does the git and the gates and feeds each
+ *  loop (canopy-server's `landing.rs`) does the git and the gates and feeds each
  *  outcome back through `advance`.
  *
  *  One queue per repo. For each entry in order: rebase onto the main

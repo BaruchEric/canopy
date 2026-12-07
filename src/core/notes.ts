@@ -4,7 +4,7 @@
  * note is a line of text, on a repo or on its own, with an optional time it
  * comes back at; when that time has come it is delivered once to the inbox
  * (`remindedAt`) and stays there until it is done. Browser-safe: the UI
- * imports the types and the words; the server half is `server/notes.ts`.
+ * imports the types and the words; the server half is canopy-server's `notes.rs`.
  */
 
 /** the most characters a note keeps */

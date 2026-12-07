@@ -262,10 +262,15 @@ function main(args: Args): number {
     if (args.test) {
       say();
       say("running canopy's Floorplan tests…");
-      const t = run(["bun", "test", "src/core/floorplan.test.ts", "src/core/floorplanvendor.test.ts", "src/server/floorplan.test.ts", "src/server/floorplan-route.test.ts"], args.root);
-      const tail = `${t.out}\n${t.err}`.trim().split("\n").filter((l) => /^\s*\d+ (pass|fail)$|^\(fail\)/.test(l));
-      for (const l of tail) say(`  ${l.trim()}`);
-      if (t.code !== 0) failed = true;
+      for (const cmd of [
+        ["bun", "test", "src/core/floorplan.test.ts", "src/core/floorplanvendor.test.ts"],
+        ["cargo", "test", "--manifest-path", "rust/Cargo.toml", "-p", "canopy-core", "-p", "canopy-server", "-p", "canopy-cli", "--", "floorplan"],
+      ]) {
+        const t = run(cmd, args.root, 900_000);
+        const tail = `${t.out}\n${t.err}`.trim().split("\n").filter((l) => /^\s*\d+ (pass|fail)$|^\(fail\)|^test result:|^test .* FAILED$/.test(l));
+        for (const l of tail) say(`  ${l.trim()}`);
+        if (t.code !== 0) failed = true;
+      }
     }
 
     say();

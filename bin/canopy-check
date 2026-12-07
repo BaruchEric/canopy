@@ -1,5 +1,8 @@
 #!/bin/sh
 # canopy's CLI for a workflow check, which runs in the repo the step worked
-# in. Bun reads ./bunfig.toml (whose preload runs code) and ./.env from its
-# cwd; in a seed an agent may have written both, so neither is read here.
-exec "${CANOPY_BUN:-bun}" --config=/dev/null --no-env-file "$(dirname -- "$0")/canopy.ts" "$@"
+# in: the Rust port's canopy-rs, from this checkout's release build, else
+# the canopy-rs on PATH.
+here=$(dirname -- "$0")
+bin="$here/../rust/target/release/canopy-rs"
+[ -x "$bin" ] || bin=canopy-rs
+exec "$bin" "$@"

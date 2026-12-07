@@ -12,7 +12,7 @@
  * arguments, the config canopy writes for it, the repo's own settings, how
  * the analysis's overview and receipt read, and the words a report is shown
  * in. Browser-safe, so the page and the CLI say the same thing. The Bun
- * half is server/diagnosis.ts. Tested in diagnosis.test.ts.
+ * half is canopy-server's `diagnosis.rs`. Tested in diagnosis.test.ts.
  */
 
 import { ARCHIFY_FOLDER } from "./archify";

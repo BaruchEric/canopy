@@ -21,7 +21,7 @@ Two edits, both in `skills/floorplan/assets/serve.mjs`. Each one carries a comme
 1. `WAITLIST_URL` is the empty string, so the map's cloud waitlist is off. Upstream posts an email address to a Cloud Run service when someone joins the waitlist from the map. Here the map never asks, and nothing is sent.
 2. `/api/cloud/claude-email` answers `{ email: null }`. Upstream reads the signed-in Claude account's email with `claude auth status` to pre-fill that waitlist form. canopy frames the map on its public names, so the account's address never reaches the page.
 
-The build copies `serve.mjs` and `page-safety.mjs` into each repo's `floorplan/`. canopy starts a map's server only while those two files match this folder byte for byte (`src/server/floorplan.ts`). That way a clone's own committed `floorplan/` never runs here.
+The build copies `serve.mjs` and `page-safety.mjs` into each repo's `floorplan/`. canopy starts a map's server only while those two files match this folder byte for byte (canopy-server's `floorplan.rs`). That way a clone's own committed `floorplan/` never runs here.
 
 ## Moving to a new release
 
@@ -33,7 +33,7 @@ Run `bun run floorplan:update`. canopy's panel lists it as the task `floorplan-u
 2. It goes through `.claude-plugin/plugin.json`, `skills/floorplan/` and `LICENSE` one file at a time. A file canopy never changed becomes upstream's new one, and a file upstream added or removed is added or removed. A file canopy edited, `serve.mjs` today, gets a three-way merge (`git merge-file`) with the pinned commit as the base, so both edits above carry over to the new release on their own. When upstream changed the same lines, the file keeps conflict markers and the run exits 1.
 3. It moves the pin at the top of this file and `FLOORPLAN_VERSION` in `src/core/floorplan.ts` and in the Rust port's `rust/crates/canopy-core/src/floorplan.rs`, which a test holds equal to `plugin.json`.
 4. It prints the web addresses the release adds to these files and the headlines of upstream's changelog since the pin.
-5. It runs canopy's Floorplan tests, including `src/server/floorplan.test.ts`, which builds a map from scratch with the new scripts and starts, finds and stops its server.
+5. It runs canopy's Floorplan tests, the Bun ones in `src/core/` and the Rust ones through cargo, including canopy-server's `floorplan.rs` test that builds a map from scratch with the new scripts and starts, finds and stops its server.
 
 It commits nothing, and it refuses to start while this folder, `src/core/floorplan.ts` or its Rust twin hold uncommitted changes, so `git checkout -- lib/floorplan src/core/floorplan.ts rust/crates/canopy-core/src/floorplan.rs` drops a run. What is left for a person:
 

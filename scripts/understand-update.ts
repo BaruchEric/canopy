@@ -260,15 +260,15 @@ function main(args: Args): number {
     if (args.test) {
       say();
       say("running canopy's Understand-Anything tests, the live one included (it installs and builds the new copy)…");
-      const t = run(
-        ["bun", "test", "src/core/understand.test.ts", "src/core/understandvendor.test.ts", "src/server/understand.test.ts", "src/server/understand-route.test.ts", "src/cli/understand.test.ts"],
-        args.root,
-        900_000,
-        { CANOPY_UNDERSTAND_IT: "1" },
-      );
-      const tail = `${t.out}\n${t.err}`.trim().split("\n").filter((l) => /^\s*\d+ (pass|fail|skip)$|^\(fail\)/.test(l));
-      for (const l of tail) say(`  ${l.trim()}`);
-      if (t.code !== 0) failed = true;
+      for (const cmd of [
+        ["bun", "test", "src/core/understand.test.ts", "src/core/understandvendor.test.ts"],
+        ["cargo", "test", "--manifest-path", "rust/Cargo.toml", "-p", "canopy-core", "-p", "canopy-server", "-p", "canopy-cli", "--", "understand"],
+      ]) {
+        const t = run(cmd, args.root, 900_000, { CANOPY_UNDERSTAND_IT: "1" });
+        const tail = `${t.out}\n${t.err}`.trim().split("\n").filter((l) => /^\s*\d+ (pass|fail|skip)$|^\(fail\)|^test result:|^test .* FAILED$/.test(l));
+        for (const l of tail) say(`  ${l.trim()}`);
+        if (t.code !== 0) failed = true;
+      }
     }
 
     say();

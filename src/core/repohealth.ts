@@ -2,7 +2,7 @@
  * A repo's declared health checks (docs/superpowers/specs/2026-10-12-health-design.md,
  * phase 2): read from `.canopy/health.json`, with canopy's config per machine
  * over it by name, and held to what may run where. Pure and browser-safe;
- * the probes are in server/repohealth.ts.
+ * the probes are in canopy-server's `repohealth.rs`.
  *
  * - `http` and `port` only reach out, so they run for any repo.
  * - `task`, `compose`, `command` and a `fix` run in the checkout, so only a

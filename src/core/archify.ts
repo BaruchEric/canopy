@@ -14,7 +14,7 @@
  * This file is the pure half: the run's spec and prompt, the folder names,
  * how finalize's receipt reads, and the words a list is shown in.
  * Browser-safe, so the page and the CLI say the same thing. The Bun half is
- * server/archify.ts. Tested in archify.test.ts.
+ * canopy-server's `archify.rs`. Tested in archify.test.ts.
  */
 
 import { TOOL_SETS, type ActionSpec } from "./actions";

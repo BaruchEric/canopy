@@ -4,7 +4,7 @@
  * (never yolo), the brief it is told, when a fresh conversation is due and
  * whether it is quiet enough for one, and its wakes: reading one from a
  * request, when it next fires, and the line canopy DMs it. Browser-safe;
- * the hub that runs it is server/ranger.ts.
+ * the hub that runs it is canopy-server's `ranger.rs`.
  */
 
 import { cardIdle } from "./agentstatus";

@@ -1,6 +1,6 @@
 /** The coordinator's pure half (FR-010): checking a plan it proposes, which
  *  queued cards start now, and the note a settled child sends back into its
- *  chat. Browser-safe: the hub in `server/coordinator.ts` keeps the state
+ *  chat. Browser-safe: the hub in canopy-server's `coordinator.rs` keeps the state
  *  and calls these, and the UI may name a card's outcome with them. */
 
 import { GROUP_MAX, type RunGroup } from "./group";

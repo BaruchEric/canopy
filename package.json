@@ -9,10 +9,10 @@
   },
   "type": "module",
   "bin": {
-    "canopy": "bin/canopy.ts"
+    "canopy": "scripts/canopy-runtime"
   },
   "scripts": {
-    "dev": "bun run --watch src/server/index.ts",
+    "dev": "cargo run --manifest-path rust/Cargo.toml -p canopy-cli --bin canopy-rs -- ui . --no-open",
     "dev:web": "vite ui",
     "build": "vite build ui && vite build ui --config ui/vite.sw.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p ui/tsconfig.json && tsc --noEmit -p ui/tsconfig.sw.json",

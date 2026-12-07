@@ -2169,13 +2169,13 @@ export type ServerEvent =
    *  long enough ago), and the human's presence when it moved; the home
    *  backend's alone, like `registry` */
   | { type: "asks"; asks: Ask[]; gone?: string[]; presence?: Presence }
-  /** the ranger, whole, whenever anything about it changes (server/ranger.ts) */
+  /** the ranger, whole, whenever anything about it changes (canopy-server's `ranger.rs`) */
   | { type: "ranger"; ranger: RangerInfo }
   /** the sweep's plan, settings or log changed. Only that: every stream
    *  hears every event, read-only ones too, and the sweep's routes need
    *  admin, so a page with the right reads `GET /api/sweep` for the rest */
   | { type: "sweep" }
-  /** every health check, whole, when any of them changed (server/health.ts) */
+  /** every health check, whole, when any of them changed (canopy-server's `health.rs`) */
   | { type: "health"; checks: HealthCheck[] }
   /** each backend's usage windows, the reported hit and held starts */
   | { type: "capacity"; capacity: CapacityInfo }
@@ -3229,7 +3229,7 @@ export interface TermInfo {
   handle?: string;
   /** the task this session runs, for a task's session; never set on a shell */
   task?: string;
-  /** the ranger's own session (server/ranger.ts): never a shell or a task,
+  /** the ranger's own session (canopy-server's `ranger.rs`): never a shell or a task,
    *  joined only with `attach=1` and passed over by every shell list */
   ranger?: true;
   /** the name a tab gave the shell by hand, kept with the shell so every
@@ -3659,7 +3659,7 @@ export interface BackgroundTask {
 
 /**
  * What a backend reads in the transcript of one of its own live agents,
- * every few seconds (server/pulse.ts): the background work still open,
+ * every few seconds (canopy-server's `pulse.rs`): the background work still open,
  * a tool call that has run a minute or more, and whether the agent has
  * stalled. Its own backend sends it; the page lays it over the card.
  */

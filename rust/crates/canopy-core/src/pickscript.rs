@@ -220,21 +220,13 @@ pub const PICK_SCRIPT: &str = r##"(function () {
 mod tests {
     use super::*;
 
-    /// Decode the template literal in `src/core/pickscript.ts` so Rust and TS
-    /// can never drift by a single byte.
+    /// The script was the TypeScript's template literal, held to it byte for
+    /// byte until that file went with the TypeScript server on 2026-12-06:
+    /// what it filled in and escaped stays as it was.
     #[test]
-    fn pick_script_matches_typescript_source_byte_for_byte() {
-        let ts = include_str!("../../../../src/core/pickscript.ts");
-        let marker = "export const PICK_SCRIPT = `";
-        let start = ts.find(marker).expect("PICK_SCRIPT start") + marker.len();
-        let rest = &ts[start..];
-        let end = rest.rfind("`;").expect("PICK_SCRIPT end");
-        let raw = &rest[..end];
-        let evaluated = raw
-            .replace("${PICK_HTML_MAX}", &PICK_HTML_MAX.to_string())
-            .replace("${PICK_TEXT_MAX}", &PICK_TEXT_MAX.to_string())
-            .replace(r"\\", r"\");
-        assert_eq!(PICK_SCRIPT, evaluated);
+    fn pick_script_is_whole_with_its_limits_filled_in() {
+        assert!(PICK_SCRIPT.contains(&PICK_HTML_MAX.to_string()));
+        assert!(PICK_SCRIPT.contains(&PICK_TEXT_MAX.to_string()));
         assert_eq!(PICK_TAG, format!(r#"<script src="{PICK_PATH}"></script>"#));
         assert!(!PICK_SCRIPT.contains("${"));
         assert!(PICK_SCRIPT.contains(r#"return "\\" + c;"#));

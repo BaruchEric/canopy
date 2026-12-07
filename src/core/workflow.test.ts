@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { GATES_CHECK } from "./gates";
+// the check a Gates step names (core/gates.ts, gone with the TypeScript server)
+const GATES_CHECK = "@gates";
 import type { Workflow } from "./types";
 import { chained, parseWorkflow, readOnlyStep, readOnlyTools, unattendedRefusal, type RecordedWorkflow } from "./workflow";
 

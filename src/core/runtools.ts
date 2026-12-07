@@ -1,6 +1,6 @@
 /** The rules a run's canopy tools live under (FR-038): how many children, how
  *  deep, who counts as kin, and what the run's `mcp.json` holds. Pure and
- *  browser-safe; the file itself is `server/runtools.ts`. */
+ *  browser-safe; the file itself is canopy-server's `runtools.rs`. */
 
 import type { KitMcpEntry, Run, RunAction } from "./types";
 

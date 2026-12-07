@@ -844,7 +844,7 @@ export interface CanopyState {
   /** the states this page saw each card take, by card id (`markTrail`) */
   registryTrail: Record<string, TrailMark[]>;
   /** what each backend read in its own live agents' transcripts, by
-   *  backend and then card id (server/pulse.ts): background work, a long
+   *  backend and then card id (canopy-server's `pulse.rs`): background work, a long
    *  tool call, a stall. `statusOf` lays it over the cards. */
   pulses: Record<string, Record<string, AgentPulse>>;
   /** what runs in each shell no live registry card names, by shell id, as

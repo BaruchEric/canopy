@@ -1,7 +1,7 @@
 /** A workflow's steps as a graph (FR-034): the column each step sits in,
  *  the edges between them, and the repo's modes laid over them. Pure and
  *  browser-safe. `ui/src/flowgraph.ts` turns the columns into boxes and
- *  wires for the flow sheet; `src/cli/workflow.ts` into indented text and
+ *  wires for the flow sheet; canopy-cli's `workflow.rs` into indented text and
  *  Graphviz DOT. */
 
 import { applyModes, type FlowModes } from "./flowmodes";

@@ -9,7 +9,7 @@
  * card is often a session at its prompt with nothing asked. That reads as
  * idle here. Only a wait on something else (a permission, a question) or
  * an open ask on the card is "waiting on you". The pulse its own backend
- * reads in the transcript (server/pulse.ts) adds two more: background, for
+ * reads in the transcript (canopy-server's `pulse.rs`) adds two more: background, for
  * an idle session with a shell, monitor or agent it started still going,
  * and stalled, for a working one that has written nothing for minutes.
  */

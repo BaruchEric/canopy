@@ -4,7 +4,7 @@
    it and sends it to its home backend on the four writes that need it
    (answering an ask, setting and beating presence, editing the guards), and
    canopy forwards it without keeping it: a secret held by the server would
-   be open to every agent on its machine (server/asks.ts says how). Kept in
+   be open to every agent on its machine (canopy-server's `asks.rs` says how). Kept in
    localStorage under its own key, apart from `canopy.settings`, and read
    and written through try/catch, since storage can be blocked. Pure but
    for the storage calls, which take the storage as an argument; tested. */

@@ -10,7 +10,7 @@ import { ago } from "./util";
 
 /** Whether peer sync covers this repo at all: a local checkout under its
  *  backend's launch root, not remote, not on a forge, and readable. Matches the
- *  server's own `peerable` in src/server/index.ts — a repo either side
+ *  server's own `peerable` in canopy-server's peers.rs — a repo either side
  *  rejects never has anything worth showing here. */
 export function peerable(repo: Repo): boolean {
   return isLaunchSource(repo.source) && !repo.host && !repo.forge && !repo.error;

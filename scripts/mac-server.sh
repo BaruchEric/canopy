@@ -13,12 +13,11 @@
 # server starts without the keys and says what that turns off. The log gets
 # the names that were loaded, never a value.
 #
-# The server is the Rust port's canopy-rs unless CANOPY_RUNTIME=bun (in the
-# plist's EnvironmentVariables or the keys map). Before it starts, cargo
-# brings rust/target/release up to the checkout, so a pull that moved rust/
-# (peer sync fast-forwards this clone without building) never starts a stale
+# The server is the Rust port's canopy-rs. Before it starts, cargo brings
+# rust/target/release up to the checkout, so a pull that moved rust/ (peer
+# sync fast-forwards this clone without building) never starts a stale
 # binary; with nothing changed that takes a second. A build that fails keeps
-# the binary already there, and canopy-runtime runs Bun when there is none.
+# the binary already there.
 #
 #   CANOPY_KEYS_FILE  the file, default ~/.claude/credentials/.credentials.json
 set -eu
@@ -40,22 +39,19 @@ if [ -n "$exports" ]; then
   printf 'mac-server: from %s: %s\n' "$KEYS" "${names% }" >&2
 fi
 
-if [ "${CANOPY_RUNTIME:-rust}" = rust ]; then
-  PATH="${HOME:-}/.cargo/bin:$PATH"
-  if command -v cargo >/dev/null 2>&1; then
-    if ! (cd "$ROOT/rust" && cargo build --release --locked --quiet -p canopy-cli) >&2; then
-      printf 'mac-server: the Rust build failed; starting the binary already built, if any\n' >&2
-    fi
-  else
-    printf 'mac-server: no cargo on PATH; starting the binary already built, if any\n' >&2
+PATH="${HOME:-}/.cargo/bin:$PATH"
+if command -v cargo >/dev/null 2>&1; then
+  if ! (cd "$ROOT/rust" && cargo build --release --locked --quiet -p canopy-cli) >&2; then
+    printf 'mac-server: the Rust build failed; starting the binary already built, if any\n' >&2
   fi
+else
+  printf 'mac-server: no cargo on PATH; starting the binary already built, if any\n' >&2
 fi
 
 # What the server starts (a run, a shell, a wake) finds `canopy` on this
 # PATH. The plist lists ~/.bun/bin, home of the `bun link` copy, before
 # ~/.local/bin, home of the link to canopy-runtime, so put the second first:
 # a child's `canopy` is then the same CLI as the one a terminal gets.
-# canopy-runtime reads CANOPY_RUNTIME as the server does.
 PATH="${HOME:-}/.local/bin:$PATH"
 export PATH
 

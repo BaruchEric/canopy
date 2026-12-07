@@ -174,7 +174,7 @@ SYNC_BACKUPS = 10
 
 
 def sync_write():
-    """Write what a Library sync merged (src/server/libsync.ts), under the
+    """Write what a Library sync merged (canopy-server's `libsync.rs`), under the
     engine's lock. stdin: {expect: {name: sha256 or null}, files: {name: text}}.
     Refuses with exit 3 when a file no longer hashes to what the merge read,
     so an edit landing mid-merge is never overwritten. Each file it replaces

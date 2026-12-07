@@ -52,7 +52,8 @@ import {
   withSummaries,
 } from "./sprout";
 import type { FlowDigest, InputEntry, Sprout, SproutRetro, Workflow } from "./types";
-import { RETRO_FILES } from "./retro";
+// what a retro leaves in a seed (core/retro.ts, gone with the TypeScript server)
+const RETRO_FILES = [".canopy/retro.md", ".canopy/advice.json"];
 
 const at = new Date(2026, 9, 1, 14, 3).getTime();
 

@@ -13,7 +13,7 @@
  *
  * This file is the pure half: the run's spec and prompt, how the graph's
  * JSON reads, and the words a state is shown in. Browser-safe, so the page
- * and the CLI say the same thing. The Bun half is server/understand.ts.
+ * and the CLI say the same thing. The server half is canopy-server's `understand.rs`.
  * Tested in understand.test.ts.
  */
 

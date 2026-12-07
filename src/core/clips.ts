@@ -11,7 +11,7 @@
  * `looksSecretFile`), and neither is a paste anywhere but the clipboard.
  *
  * Browser-safe and pure: the page imports the record, the kinds and the
- * words; the server half is `server/clips.ts`. Tested in clips.test.ts.
+ * words; the server half is canopy-server's `clips.rs`. Tested in clips.test.ts.
  */
 
 import { mintNoteId } from "./notes";

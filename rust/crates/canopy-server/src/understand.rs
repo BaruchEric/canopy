@@ -1347,4 +1347,100 @@ mod tests {
         assert!(hub.live_server(&repo_str).await.is_none());
         assert!(!hub.stop(&repo_str).await);
     }
+
+    // The real prepare installs from npm and builds, a minute or more, so it
+    // runs only with CANOPY_UNDERSTAND_IT=1, which scripts/understand-update.ts
+    // sets to try a new vendored copy.
+    #[tokio::test]
+    async fn a_prepare_installs_and_builds_the_plugin_into_the_config_dir() {
+        if std::env::var_os("CANOPY_UNDERSTAND_IT").is_none() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let repo = dir.path().join("shop");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(
+            repo.join("src/a.ts"),
+            "export const add = (a: number, b: number) => a + b;\n",
+        )
+        .unwrap();
+        git(&repo, &["init", "-q"]).await;
+        git(&repo, &["add", "-A"]).await;
+        git(&repo, &["commit", "-qm", "init"]).await;
+        let head = git(&repo, &["rev-parse", "HEAD"]).await;
+        let repo_str = repo.to_string_lossy().into_owned();
+
+        let hub = Arc::new(UnderstandHub::new(&cfg.to_string_lossy()));
+        assert_eq!(hub.start_prepare(), json!({ "state": "preparing" }));
+        assert_eq!(hub.start_prepare(), json!({ "state": "preparing" }));
+        assert_eq!(hub.prepared_now().await, json!({ "state": "ready" }));
+        let plugin = hub.plugin_dir();
+        for built in [
+            "packages/core/dist/index.js",
+            "packages/viewer/dist/index.html",
+            "packages/viewer/bin/dist/staleness.js",
+        ] {
+            assert!(plugin.join(built).exists(), "no {built} after the prepare");
+        }
+
+        std::fs::create_dir_all(repo.join(".ua")).unwrap();
+        let scan = exec(
+            &[
+                "node".to_string(),
+                hub.skill_dir()
+                    .join("scan-project.mjs")
+                    .to_string_lossy()
+                    .into_owned(),
+                repo_str.clone(),
+                repo.join(".ua/scan.json").to_string_lossy().into_owned(),
+            ],
+            &ExecOptions {
+                cwd: Some(repo_str.clone()),
+                timeout_ms: Some(60_000),
+                ..ExecOptions::default()
+            },
+        )
+        .await;
+        assert!(
+            scan.stderr.contains("scan-project: filesScanned="),
+            "{}",
+            scan.stderr
+        );
+        assert_eq!(scan.code, 0);
+        if !repo.join(".ua/knowledge-graph.json").exists() {
+            std::fs::write(
+                repo.join(".ua/knowledge-graph.json"),
+                json!({
+                    "version": "1.0.0",
+                    "project": {"name": "shop", "languages": ["typescript"], "frameworks": [], "description": "A shop.", "analyzedAt": "2026-11-20T09:00:00.000Z", "gitCommitHash": head},
+                    "nodes": [{"id": "file:src/a.ts", "type": "file", "name": "a.ts", "filePath": "src/a.ts", "summary": "Adds.", "tags": [], "complexity": "simple"}],
+                    "edges": [],
+                    "layers": [],
+                    "tour": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        let (port, token) = hub.open(&repo_str).await.unwrap();
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::write_all(
+            &mut conn,
+            format!("GET /?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut page = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut conn, &mut page)
+            .await
+            .unwrap();
+        assert!(page.contains("<div id=\"root\">"), "{page}");
+        assert!(hub.stop(&repo_str).await);
+    }
 }

@@ -10,12 +10,12 @@ Start with [Getting started](docs/guides/getting-started.md), or browse the [gui
 
 ## TL;DR
 
-- One screen for the whole grove. A Bun server finds every `.git` dir under the folders you give it (on this machine, over ssh, or on a Forgejo), shells out to `git`, watches the tree, and streams changes to a React SPA over SSE. Stage, commit (Claude writes the message if you ask), push, pull, drill into any commit's diff.
+- One screen for the whole grove. A Rust server finds every `.git` dir under the folders you give it (on this machine, over ssh, or on a Forgejo), shells out to `git`, watches the tree, and streams changes to a React SPA over SSE. Stage, commit (Claude writes the message if you ask), push, pull, drill into any commit's diff.
 - Claude is the `claude` binary on the backend, with your login and your settings, never an API key or an SDK. It runs in canopy's shells, or canopy drives it over stdio for jobs, chats and multi-step workflows, relaying its permission prompts and questions to the browser.
 - The dev loop lives in the panel: tasks run and supervise a repo's dev server, tests and builds on tmux, the preview frames the running app, and the project bench puts changes, app, shells and log on one screen.
 - It usually runs as one always-on backend in a container on a Linux box on the tailnet (the mini), reached from any device over the tailnet or a Cloudflare tunnel. Shells survive a reload and a redeploy, and with keep shell history on, a reboot gives back each one's terminal and history. Several backends can share one board, with a repo checked out on two machines shown as one card. See `docs/deploy.md` and `docs/prd-shared-backend.md`.
-- Rust server and CLI (`rust/`, tokio and axum; the Rust port of the Bun + TypeScript server, which since 2026-12-06 serves every backend), React 19 + Vite + Zustand SPA, xterm.js, no CSS framework. `cargo test`, `bun test`, `tsc --noEmit`, `oxlint`.
-- **Run:** `bun install && bun run build`, `(cd rust && cargo build --release -p canopy-cli)`, `ln -s "$PWD/scripts/canopy-runtime" ~/.local/bin/canopy`, then `canopy ui ~/dev`. `CANOPY_RUNTIME=bun` runs the TypeScript server instead.
+- Rust server and CLI (`rust/`, tokio and axum; it replaced the Bun + TypeScript server on 2026-12-06), React 19 + Vite + Zustand SPA, xterm.js, no CSS framework. `cargo test`, `bun test`, `tsc --noEmit`, `oxlint`.
+- **Run:** `bun install && bun run build`, `(cd rust && cargo build --release -p canopy-cli)`, `ln -s "$PWD/scripts/canopy-runtime" ~/.local/bin/canopy`, then `canopy ui ~/dev`.
 
 ## What it is for
 
@@ -510,8 +510,10 @@ The CLI's peers commands are not serialized with a running server, so while the 
 A peer reaches this machine through a dedicated ssh key whose `authorized_keys` entry forces the gate and nothing else:
 
 ```
-restrict,command="<path to bun> <path to canopy>/bin/canopy.ts peers gate --root dev" ssh-ed25519 AAAA... canopy-peer@<machine>
+restrict,command="<path to canopy>/scripts/canopy-runtime peers gate --root dev" ssh-ed25519 AAAA... canopy-peer@<machine>
 ```
+
+An older entry that names `<path to bun> <path to canopy>/bin/canopy.ts` still works: that file hands its words to the release build in the checkout, which a compose host gets from `bun run redeploy`.
 
 `sshd` must not `AcceptEnv` `GIT_*` or `BUN_*` for that key. The default config accepts only `LANG` and `LC_*`, and either one reaching the gate's environment could run code before it does anything.
 
@@ -657,17 +659,10 @@ Cloudflare Access protecting the hostname); see "A public name" in
 ## Development
 
 ```bash
-bun run dev        # API on :7850
+bun run dev        # canopy-rs through cargo run, on :7850
 bun run dev:web    # Vite dev server on :7851 (proxies /api)
 bun run typecheck && bun run lint && bun run test && bun run build
-cd rust && cargo test --workspace   # the Rust port of the backend and CLI (docs/rust-port.md)
-bash scripts/rust-parity.sh ~/dev   # canopy-rs and the TypeScript CLI print the same tree, help, commit, push and pull output on scratch repos, and the output of the ported backend verbs (note, awake, issues, pr, scenarios, sweep, kit, loadouts, groups, work, land, queue, collisions, floorplan, archify, diagnosis, understand, capacity, costs, plugins, people, clip, worktrees, fr, workflow, health, run, runs, auth, tenant, coordinator, mcp, secrets, new, incubator, ranger, library, helper and its loop, push, source with add and rm, spec with drift, peers) against scratch servers and scratch peers
-bash scripts/rust-server-parity.sh  # canopy-server and a scratch Bun server answer the page's first-load routes, quick notes and reminders, health and capacity the same; a route not ported yet answers 501 and is listed
-bash scripts/rust-trigger-parity.sh # the trigger engine's writes on both servers: rules edited by hand, hooks, fires (those that cut a branch for a run or a flow included), polls, stop, resume, retry, dismiss and the Linear install, every answer, the events file and the frames compared
-bash scripts/rust-shell-parity.sh   # one shell on tmux opened through each server's websocket, then listed, read, renamed, moved, left, rejoined and ended, every answer compared
-bash scripts/rust-run-parity.sh     # runs on stand-ins for claude, codex and agy through each server (jobs, chats, prompts, interrupts, stops, side questions, a branch run), every answer, run frame, run log and what each stand-in was told compared
-bash scripts/rust-landing-parity.sh # the landing queue on scratch repos (land, a conflict, a red gate, drops, land-all, the judge hold), then branch runs that land, go red and get a fix, follow up and collide; answers, records, each copy's git and the frames compared
-bash scripts/rust-flow-parity.sh    # flows on the stand-in claude through each server (checks, a held step, stops, a pickup, a gated stop, a restart that brings a kept flow back), answers, frames, flow records and run logs compared
+cd rust && cargo test --workspace   # the backend and CLI (docs/rust-port.md)
 bun run floorplan:update   # pull a newer Floorplan into lib/floorplan, canopy's edits merged in (lib/floorplan/VENDOR.md)
 bun scripts/floorplan-update.ts --check   # one line on whether a newer Floorplan is out; the health check floorplan runs it every 6 h
 bun run understand:update   # pull a newer Understand-Anything into lib/understand-anything, canopy's edits merged in (lib/understand-anything/VENDOR.md)

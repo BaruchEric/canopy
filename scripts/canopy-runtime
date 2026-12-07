@@ -1,16 +1,16 @@
 #!/bin/sh
-# Run canopy on the runtime CANOPY_RUNTIME names, with the arguments given.
-#
-#   rust (the default since the cutover of 2026-12-06)  canopy-rs from
-#        rust/target/release, the Rust port (docs/rust-port.md)
-#   bun  the TypeScript CLI, bin/canopy.ts, kept one release for rollback
+# Run canopy-rs, the Rust port's server and CLI (docs/rust-port.md), from
+# rust/target/release with the arguments given.
 #
 # The Mac's launchd agent (through scripts/mac-server.sh), the compose
-# backends' canopy service and the `canopy` on the Mac's PATH all start here,
-# so one variable moves all of them back. Rust with no binary built runs Bun
-# and says so on stderr, rather than leaving a backend down. Building is the
-# caller's job: mac-server.sh and mac-update build on the Mac, the Dockerfile
-# in the image. It execs, so launchd and docker watch canopy itself.
+# backends' canopy service and the `canopy` on the Mac's PATH all start here.
+# Building is the caller's job: mac-server.sh and mac-update build on the
+# Mac, the Dockerfile in the image. It execs, so launchd and docker watch
+# canopy itself.
+#
+# CANOPY_RUNTIME=bun ran the TypeScript server until 2026-12-06, when the
+# TypeScript went; it is refused, so a backend set to roll back says why it
+# does not start instead of running something it was told not to.
 set -eu
 
 # resolve a symlink to this file (~/.local/bin/canopy) to the checkout
@@ -25,15 +25,20 @@ done
 ROOT=$(cd "$(dirname "$self")/.." && pwd)
 
 case ${CANOPY_RUNTIME:-rust} in
-bun) exec bun "$ROOT/bin/canopy.ts" "$@" ;;
-rust)
-  bin="$ROOT/rust/target/release/canopy-rs"
-  if [ -x "$bin" ]; then exec "$bin" "$@"; fi
-  printf 'canopy-runtime: %s is not built; running the TypeScript\n' "$bin" >&2
-  exec bun "$ROOT/bin/canopy.ts" "$@"
+rust) ;;
+bun)
+  printf 'canopy-runtime: CANOPY_RUNTIME=bun named the TypeScript server, removed on 2026-12-06; unset it\n' >&2
+  exit 2
   ;;
 *)
-  printf 'canopy-runtime: CANOPY_RUNTIME is rust or bun, not %s\n' "$CANOPY_RUNTIME" >&2
+  printf 'canopy-runtime: CANOPY_RUNTIME is rust or unset, not %s\n' "$CANOPY_RUNTIME" >&2
   exit 2
   ;;
 esac
+
+bin="$ROOT/rust/target/release/canopy-rs"
+if [ ! -x "$bin" ]; then
+  printf 'canopy-runtime: %s is not built: cd %s/rust && cargo build --release -p canopy-cli\n' "$bin" "$ROOT" >&2
+  exit 127
+fi
+exec "$bin" "$@"

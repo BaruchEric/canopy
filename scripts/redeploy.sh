@@ -240,14 +240,13 @@ if [ "$cmd" = status ]; then
   # (10.250.14.1:7850), onto the coordinator's own listener, not 7850; the
   # filter keeps it out should that mapping ever name 7850 again
   echo "port      $(docker port canopy-shells-1 7850 2>/dev/null | grep -v '^10\.250\.14\.1:' | head -1 || true)"
-  echo "running   $(docker exec canopy-canopy-1 bun bin/canopy.ts version 2>/dev/null || echo unknown)"
-  # /api/about's "bun" names the runtime that answers: "rust <version>" for
-  # the Rust port, Bun's own version for the TypeScript (CANOPY_RUNTIME)
+  echo "running   $(docker exec canopy-canopy-1 scripts/canopy-runtime version 2>/dev/null || echo unknown)"
+  # /api/about's "bun" names the runtime that answers, "rust <version>"
   runtime=$(docker exec canopy-canopy-1 bun -e '
     try {
       const res = await fetch("http://127.0.0.1:7850/api/about", { signal: AbortSignal.timeout(4000) });
       const about = await res.json();
-      console.log(String(about.bun).startsWith("rust") ? about.bun : `bun ${about.bun}`);
+      console.log(about.bun);
     } catch { console.log("unknown"); }
   ' 2>/dev/null || echo unknown)
   echo "runtime   $runtime"
@@ -525,6 +524,16 @@ job() {
     echo "backend did not become ready at $CANOPY_COMMIT"
     docker compose logs canopy --tail 20 --no-log-prefix
     return 1
+  fi
+  # A peer's ssh key runs `peers gate` on this host through bin/canopy.ts,
+  # which hands it to the release build in this checkout, so the host gets
+  # the canopy-rs this image built. A rename, so a running gate keeps its file.
+  if mkdir -p rust/target/release &&
+    docker cp canopy-canopy-1:/app/rust/target/release/canopy-rs rust/target/release/canopy-rs.new >/dev/null 2>&1 &&
+    mv -f rust/target/release/canopy-rs.new rust/target/release/canopy-rs; then
+    echo "copied canopy-rs to rust/target/release for a peer's gate on this host"
+  else
+    echo "warning: could not copy canopy-rs out of the canopy container; a peer's gate on this host will fail"
   fi
   port=$(docker port canopy-shells-1 7850 2>/dev/null | grep -v '^10\.250\.14\.1:' | head -1 || true)
   [ -n "$port" ] || { echo "the shells container has no published port; free 7850 and run: docker compose up -d --force-recreate shells canopy"; return 1; }

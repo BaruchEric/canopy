@@ -11,7 +11,7 @@
  *
  * This file is the pure half: the run's spec and prompt, how the scripts'
  * JSON reads, and the words a status is shown in. Browser-safe, so the page
- * and the CLI say the same thing. The Bun half is server/floorplan.ts.
+ * and the CLI say the same thing. The server half is canopy-server's `floorplan.rs`.
  * Tested in floorplan.test.ts.
  */
 

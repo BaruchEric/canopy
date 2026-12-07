@@ -20,7 +20,7 @@ export const PICK_SAID = {
 } as const;
 
 /** the server's cut on a new shell's first prompt (PROMPT_MAX in
- *  server/index.ts): longer notes go to a chat or a running agent */
+ *  canopy-server's `terms.rs`): longer notes go to a chat or a running agent */
 const SHELL_PROMPT_MAX = 6000;
 
 const shellName = (t: TermTab) => `${t.label ?? t.name} (${t.place})`;

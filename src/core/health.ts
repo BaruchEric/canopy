@@ -2,7 +2,7 @@
  * Health's model (docs/superpowers/specs/2026-10-12-health-design.md): the
  * states a check moves through, the backoff between auto heals, when canopy
  * gives up, and the one word the top bar says for all of them. Pure and
- * browser-safe; the hub in server/health.ts owns the timers.
+ * browser-safe; the hub in canopy-server's `health.rs` owns the timers.
  */
 
 import type { HealMode, HealthCheck, HealthEvent, HealthScope, HealthState } from "./types";

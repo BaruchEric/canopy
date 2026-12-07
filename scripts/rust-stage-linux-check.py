@@ -3,11 +3,33 @@
 import argparse
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 
 IMAGE = "rust:1.100.1-bookworm"
 RUNNER = "/usr/local/bin/canopy-stage-runner"
 SOCKET = "/run/canopy/stage.sock"
+# The socket client the checks inside the container load as /fixture/stage.py:
+# one request and its following frames out, the replies read to the final one.
+CLIENT = """
+import base64, json, socket
+
+def frames(path, request, *following, process=False):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(20)
+        conn.connect(str(path))
+        conn.sendall(b"".join(json.dumps(f).encode() + b"\\n" for f in (request, *following)))
+        out = bytearray()
+        err = bytearray()
+        with conn.makefile("rb") as reader:
+            for line in reader:
+                frame = json.loads(line)
+                if frame["t"] in ("out", "err"):
+                    (out if frame["t"] == "out" else err).extend(base64.b64decode(frame["d"]))
+                else:
+                    return (frame, bytes(out), bytes(err)) if process else frame
+        raise AssertionError("runner closed before its final reply")
+"""
 SETUP = """
 set -eu
 mkdir -p /stages/fixture /run/canopy /stage-home
@@ -65,7 +87,9 @@ def main():
     parser.add_argument("runner", type=Path, help="compiled Linux canopy-stage-runner")
     args = parser.parse_args()
     binary = args.runner.resolve(strict=True)
-    client = Path(__file__).resolve().with_name("rust-stage-runner-parity.py")
+    scratch = tempfile.TemporaryDirectory()
+    client = Path(scratch.name) / "stage.py"
+    client.write_text(CLIENT)
     docker = ["docker"]
     argv = [*docker, "run", "--rm", "--detach", "--network", "none",
             "--mount", f"type=bind,source={binary},target={RUNNER},readonly",

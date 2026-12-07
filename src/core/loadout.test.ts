@@ -1,21 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { baseCovers, cardLoadout, defaultLoadout, loadoutOfEquip, routeBeatsDefault, mergeProviderSettings, parseLoadouts, planLoadoutStart, defaultsKey, repoKeysFor, skillOverridesFor, type LoadoutStartPlan } from "./loadout";
-import { parseKit, withCanopyServer } from "./kit";
 import { sortMentions } from "./mentions";
 import { DEFAULT_AGENT, type AgentLayer, type Harness, type KitManifest, type Loadout, type LoadoutsInfo, type Mention } from "./types";
 
-const srv = (agents?: string[]) => ({ command: "x", ...(agents ? { agents } : {}) });
-const parsed = parseKit({
-  version: 1,
-  machines: { mac: { backend: "mac" } },
-  targets: [
-    { agent: "claude", skills: "~/.claude/skills", mode: "store", mcp: { file: "~/.claude.json", format: "claude-json" } },
-    { agent: "codex", skills: "~/.codex/skills", mode: "link", mcp: { file: "~/.codex/config.toml", format: "codex-toml" } },
-  ],
-  mcp: { executor: srv(), "wiki-memory": srv(), "codex-only": srv(["codex"]) },
-});
-if (!("kit" in parsed)) throw new Error(`kit fixture: ${parsed.errors.join("; ")}`);
-const kit: KitManifest = withCanopyServer(parsed.kit);
+// what the kit parser made of three servers on a mac with claude and codex,
+// canopy's own server added (core/kit.ts, gone with the TypeScript server)
+const kit: KitManifest = JSON.parse('{"machines":[{"name":"mac","backend":"mac","ssh":null,"via":null,"dev":null}],"targets":[{"agent":"claude","skills":"~/.claude/skills","mode":"store","machines":null,"mcp":{"file":"~/.claude.json","format":"claude-json"}},{"agent":"codex","skills":"~/.codex/skills","mode":"link","machines":null,"mcp":{"file":"~/.codex/config.toml","format":"codex-toml"}}],"default":{"agents":["*"],"machines":["*"]},"only":{},"exclude":[],"mcp":[{"name":"executor","command":"x","args":[],"url":null,"env":{},"headers":{},"agents":null,"machines":null,"options":{}},{"name":"wiki-memory","command":"x","args":[],"url":null,"env":{},"headers":{},"agents":null,"machines":null,"options":{}},{"name":"codex-only","command":"x","args":[],"url":null,"env":{},"headers":{},"agents":["codex"],"machines":null,"options":{}},{"name":"canopy","command":"canopy","args":["mcp"],"url":null,"env":{},"headers":{},"agents":null,"machines":["mac"],"options":{}}],"tools":[],"plugins":[]}');
 
 test("no loadouts block is no loadouts and no errors", () => {
   expect(parseLoadouts({ version: 1 }, kit)).toEqual({ base: [], loadouts: [], errors: [], servers: [] });

@@ -2,7 +2,7 @@
  *  docs/superpowers/specs/2026-11-22-people-design.md): who a caller is, what
  *  their role lets them do, and which repos a team's folders cover. Pure and
  *  browser-safe, since the page reads the same tables the gate checks. The
- *  file and the routes are `server/people.ts`.
+ *  file and the routes are canopy-server's `people.rs`.
  *
  *  A caller's rights are its kind's and its person's role's, both. The
  *  built-in person `owner` always exists and is who a session with no person

@@ -1,7 +1,7 @@
 /** The PR watch's model (FR-011), pure and browser-safe: reading what `gh`
  *  answers about a PR, its checks and its review comments, whether it may
  *  merge, when to look again, and the message a fix run starts with. The
- *  server's hub (`server/prs.ts`) runs `gh` and git and feeds the answers
+ *  server's hub (canopy-server's `prs.rs`) runs `gh` and git and feeds the answers
  *  through here. */
 
 import type { PrCheck, PrCheckState, PrComment, PrState, PrWatch } from "./types";

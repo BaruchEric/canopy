@@ -14,6 +14,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 SHOTS="${CANOPY_PEOPLE_SHOTS:-/tmp/canopy-people-shots}"
 BUN="$(command -v bun)"
+# the server under test: the Rust port's canopy-rs, from this checkout
+RS="$REPO/rust/target/release/canopy-rs"
 
 [ -d "$DIR/node_modules/playwright" ] || { echo "no browser in $DIR; run scripts/browser/setup.sh" >&2; exit 1; }
 
@@ -55,11 +57,21 @@ done
 # the folder as canopy will name it: /tmp is a link on a Mac
 team="$(cd "$work/root/rio" && pwd -P)"
 
+# and its server, when this checkout has none built or its Rust moved since
+if [ ! -x "$RS" ] || [ -n "$(find "$REPO/rust/crates" "$REPO/src/core/help.ts" -type f -newer "$RS" -print -quit)" ]; then
+  echo "building canopy-rs"
+  if ! log="$(cd "$REPO/rust" && cargo build --release --quiet -p canopy-cli 2>&1)"; then
+    printf '%s\n' "$log" | tail -40 >&2
+    echo "the Rust build failed, so there is no server to check" >&2
+    exit 1
+  fi
+fi
+
 port="$("$BUN" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);')"
 env -i HOME="$work/home" PATH="$(dirname "$BUN"):/usr/local/bin:/usr/bin:/bin" SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 \
   CANOPY_CONFIG_DIR="$work/config" CANOPY_CALLERS=enforce CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 \
   CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off \
-  "$BUN" "$REPO/bin/canopy.ts" ui "$(cd "$work/root" && pwd -P)" --port "$port" --no-open >"$work/server.log" 2>&1 &
+  "$RS" ui "$(cd "$work/root" && pwd -P)" --port "$port" --no-open >"$work/server.log" 2>&1 &
 server=$!
 
 for _ in $(seq 1 60); do

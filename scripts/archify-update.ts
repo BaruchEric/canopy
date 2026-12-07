@@ -294,13 +294,15 @@ function main(args: Args): number {
       }
       say("running canopy's Archify tests…");
       // the diagnosis tests too: they run the new release's code-analysis prepare (FR-075)
-      const t = run(
-        ["bun", "test", "src/core/archify.test.ts", "src/core/archifyvendor.test.ts", "src/server/archify.test.ts", "src/server/archify-route.test.ts", "src/core/diagnosis.test.ts", "src/server/diagnosis.test.ts", "src/server/diagnosis-route.test.ts"],
-        args.root,
-      );
-      const tail = `${t.out}\n${t.err}`.trim().split("\n").filter((l) => /^\s*\d+ (pass|fail)$|^\(fail\)/.test(l));
-      for (const l of tail) say(`  ${l.trim()}`);
-      if (t.code !== 0) failed = true;
+      for (const cmd of [
+        ["bun", "test", "src/core/archify.test.ts", "src/core/archifyvendor.test.ts", "src/core/diagnosis.test.ts"],
+        ["cargo", "test", "--manifest-path", "rust/Cargo.toml", "-p", "canopy-core", "-p", "canopy-server", "-p", "canopy-cli", "--", "archify", "diagnosis"],
+      ]) {
+        const t = run(cmd, args.root, 900_000);
+        const tail = `${t.out}\n${t.err}`.trim().split("\n").filter((l) => /^\s*\d+ (pass|fail)$|^\(fail\)|^test result:|^test .* FAILED$/.test(l));
+        for (const l of tail) say(`  ${l.trim()}`);
+        if (t.code !== 0) failed = true;
+      }
     }
 
     say();

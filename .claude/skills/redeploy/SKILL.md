@@ -31,7 +31,7 @@ The compose run is detached on the host and logged under `~/.cache/canopy-deploy
 
 ## Runtime
 
-Every backend runs the Rust server, `canopy-rs`, since 2026-12-06: `scripts/canopy-runtime` starts it in the canopy container and in the Mac's launchd agent, and `docker/sidecar` starts the Rust stage runner, secrets service and egress proxy in the `stages`, `coord`, `secrets` and `coord-proxy` containers. `bun run redeploy status` prints a `runtime` line (`rust 0.2.0`, or Bun's version). A deploy after a change under `rust/` rebuilds the binary in the Dockerfile's `rust-build` stage, about four minutes from cold on the mini and less with its cache. To put a backend back on the TypeScript and the sidecars back on their Bun bundles, add `CANOPY_RUNTIME=bun` to its `.env` and run `bun run redeploy --restart`; remove the line and redeploy to come forward again. docs/deploy.md has the Mac's way.
+Every backend runs the Rust server, `canopy-rs`: `scripts/canopy-runtime` starts it in the canopy container and in the Mac's launchd agent, and the `stages`, `coord`, `secrets` and `coord-proxy` containers run the Rust stage runner, secrets service and egress proxy as their images' CMD. The TypeScript server was deleted on 2026-12-06, so there is no `CANOPY_RUNTIME=bun` to fall back to; a rollback is a git revert and a redeploy. `bun run redeploy status` prints a `runtime` line (`rust 0.2.0`). A deploy after a change under `rust/` rebuilds the binary in the Dockerfile's `rust-build` stage, about four minutes from cold on the mini and less with its cache, and then copies canopy-rs to the host checkout's `rust/target/release/`, where a peer's ssh key runs `peers gate`.
 
 ## Shells
 

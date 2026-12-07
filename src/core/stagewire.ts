@@ -23,7 +23,7 @@ export type StageLogin = { how: "token" } | { how: "login"; until?: number } | {
 
 /** What the runner's own check of that login with Anthropic said, never a
  *  token: one `claude -p` turn, at most once a day while the login on file
- *  stays the same (src/stage/logincheck.ts). `ok` is a turn that came back,
+ *  stays the same (canopy-stage's `logincheck.rs`). `ok` is a turn that came back,
  *  `refused` is claude's words for a login Anthropic turned down, `unrun` a
  *  check that could not run (no claude, the stages' settings refused, the
  *  network, a timeout), with why. `at` is when it ran, ms. A hello carries

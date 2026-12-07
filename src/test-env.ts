@@ -14,8 +14,8 @@ process.env["NODE_ENV"] = "test";
 // the launchd server's settings: CANOPY_CALLERS=enforce makes every test
 // server refuse the suite's calls with a 401, and CANOPY_ORIGINS and
 // CANOPY_PREVIEW_PUBLIC change what it allows. The shell's own names
-// (INHERITED_ENV in core/term.ts) would name another server's API and token
-// to every CLI call and shell a test starts. A shell in a compose container
+// (CANOPY_TERM, CANOPY_API, CANOPY_TOKEN and the rest) would name another
+// server's API and token to every CLI call and shell a test starts. A shell in a compose container
 // carries the service's: CANOPY_STAGE_SOCKET gives a test server the live
 // stage runner, which reports its stages check up and keeps seeds home, so
 // a move of one is refused for the wrong reason; and CANOPY_TMUX=1, read as

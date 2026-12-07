@@ -463,4 +463,130 @@ mod tests {
             "/opt/node/bin:/opt/agents/bin:/bin:/sbin"
         );
     }
+
+    /// A two-file shop with one endpoint and a page that calls it, mapped by
+    /// canopy's own copy of Floorplan with a hand-written architecture.json
+    /// in place of the model's: real scripts, a real server, no claude.
+    /// scripts/floorplan-update.ts runs it to try a new vendored copy.
+    #[tokio::test]
+    async fn a_map_built_by_the_real_scripts_reads_as_one_and_its_server_starts_and_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_path = std::fs::canonicalize(tmp.path()).unwrap().join("shop");
+        let config_path = std::fs::canonicalize(tmp.path()).unwrap().join("config");
+        std::fs::create_dir_all(root_path.join("src/server")).unwrap();
+        std::fs::create_dir_all(root_path.join("src/web")).unwrap();
+        std::fs::create_dir_all(&config_path).unwrap();
+        std::fs::write(
+            root_path.join("package.json"),
+            "{ \"name\": \"shop\", \"type\": \"module\", \"dependencies\": { \"express\": \"^4\" } }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_path.join("src/server/index.js"),
+            "import express from 'express';\nconst app = express();\napp.get('/api/orders', (req, res) => res.json([]));\napp.listen(3000);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_path.join("src/web/app.js"),
+            "export async function load() { return (await fetch('/api/orders')).json(); }\n",
+        )
+        .unwrap();
+        let root = root_path.to_string_lossy().into_owned();
+        let config = config_path.to_string_lossy().into_owned();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"][..],
+            &["commit", "-qm", "init"][..],
+        ] {
+            let mut argv: Vec<String> = [
+                "git",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=t",
+                "-c",
+                "commit.gpgsign=false",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            argv.extend(args.iter().map(|s| s.to_string()));
+            let done = exec(
+                &argv,
+                &ExecOptions {
+                    cwd: Some(root.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(done.code, 0, "{}", done.stderr);
+        }
+
+        assert_eq!(read_status(&config, &root).await["state"], "none");
+        assert!(live_server(&root).await.is_none());
+
+        let scanned = script(&config, "scan.mjs", &[], &root, 60_000).await;
+        assert_eq!(scanned.code, 0, "{}", scanned.stderr);
+        std::fs::write(
+            root_path.join(FLOORPLAN_FOLDER).join("architecture.json"),
+            json!({
+                "project": {"name": "Shop", "summary": "Takes orders."},
+                "nodes": [
+                    {"id": "server", "label": "Main server", "kind": "service", "summary": "Answers the order list.", "paths": ["src/server/**"]},
+                    {"id": "web", "label": "Website", "kind": "ui", "summary": "Shows the orders.", "paths": ["src/web/**"]},
+                ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let built = script(&config, "build.mjs", &[], &root, 60_000).await;
+        assert_eq!(built.code, 0, "{}", built.stderr);
+        let status = read_status(&config, &root).await;
+        assert_eq!(status["state"], "map");
+        assert_eq!(status["files"], 2);
+        assert_eq!(status["nodes"], 2);
+        assert_eq!(status["changed"], 0);
+
+        // a serve.mjs that is not canopy's copy's is never started
+        let served = root_path.join(FLOORPLAN_FOLDER).join("serve.mjs");
+        let bytes = std::fs::read(&served).unwrap();
+        let mut edited = bytes.clone();
+        edited.extend_from_slice(b"\n// edited\n");
+        std::fs::write(&served, &edited).unwrap();
+        let refused = open(&config, &root).await.unwrap_err();
+        assert!(
+            refused.1.contains("not the one canopy's Floorplan"),
+            "{}",
+            refused.1
+        );
+        std::fs::write(&served, &bytes).unwrap();
+
+        let port = open(&config, &root).await.unwrap();
+        assert!(port >= 4378, "{port}");
+        assert_eq!(live_server(&root).await.map(|s| s.port as u16), Some(port));
+        // a second open finds the same server
+        assert_eq!(open(&config, &root).await.unwrap(), port);
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::write_all(
+            &mut conn,
+            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut page = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut conn, &mut page)
+            .await
+            .unwrap();
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert!(page.contains("window.FLOORPLAN_SERVER"), "{page}");
+
+        // a stop answers once the server is gone, so the read straight after
+        // finds none
+        assert!(stop(&root).await);
+        assert!(live_server(&root).await.is_none());
+        assert!(!stop(&root).await);
+    }
 }

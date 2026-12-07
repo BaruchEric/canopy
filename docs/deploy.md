@@ -40,7 +40,7 @@ mini.
   foreground on the socket in the config volume, which canopy's own tmux
   client joins from the canopy container. Every mount canopy has, that
   container has too, since `git`, `claude` and `codex` typed into a shell run
-  there. Its `canopy` command launches only `canopy mcp`, using the bundle
+  there. Its `canopy` command launches only `canopy mcp`, using the shim
   the canopy service copies to `/config/bin/canopy-mcp.js` at each start,
   which hands `mcp` to the `canopy-rs` the service copies beside it
   (`/config/bin/canopy-rs`, put in by a rename so a running server keeps
@@ -62,11 +62,14 @@ mini.
    `~/.cache/sync-dev-to-mini/backup/`). It asks the backend to rescan
    afterwards. Peer sync needs, on each machine, a `canopy_peer` key whose
    public half sits in the other machine's `authorized_keys` behind
-   `restrict,command="<bun> <canopy>/bin/canopy.ts peers gate --root dev"`,
+   `restrict,command="<canopy>/scripts/canopy-runtime peers gate --root dev"`,
    and an ssh alias for the other (`mini-peer` on the Mac, `mac-peer` on the
    mini) using that key. The gate runs from the host checkout, not the
-   container, so the mini's `~/dev/dev-tools/canopy` needs `bun install`
-   after a dependency change. Both containers mount the host's
+   container, on the checkout's `rust/target/release/canopy-rs`: the Mac's
+   launchd agent keeps it built, and on the mini `redeploy` copies it out of
+   the canopy container after each deploy. Both machines' keys still name
+   `<bun> <canopy>/bin/canopy.ts`, which is now a shim that hands its words
+   to that same binary. Both containers mount the host's
    `~/.config/git`, so a wip snapshot ignores what host git ignores and a
    commit typed into a shell has the host's identity, and
    `git-lfs` must be installed on the host for any repo that uses it, or its
@@ -247,60 +250,44 @@ canopy alone. Plan either for a moment when nothing is running in a shell.
 `docker compose up -d --force-recreate --no-deps canopy` is the crash
 rehearsal: canopy alone comes back and the shells stay.
 
-## The runtime: Rust, with Bun as the rollback
+## The runtime: Rust
 
-Since 2026-12-06 every backend's server is the Rust port (`rust/`,
-docs/rust-port.md). `scripts/canopy-runtime` starts canopy wherever it is
-started: the compose canopy service's command, the Mac's launchd agent
-(through `scripts/mac-server.sh`), the Mac's two helper agents and `canopy`
-on the Mac's PATH (a symlink in `~/.local/bin`). It runs `rust/target/release/canopy-rs` unless
-`CANOPY_RUNTIME=bun`, and runs the TypeScript (`bin/canopy.ts`) when no
-binary is built, saying so on stderr. The TypeScript server stays in the
-image and the checkout one release, for rollback. canopy-rs runs every verb
-itself; it hands the TypeScript only a `config.json` that JavaScript reads
-and serde cannot hold. The MCP server a run starts is `canopy-rs mcp` from
-the release build (its `mcp.json` names it), and a shell's on the mini is the
-`canopy-rs` the canopy service copies beside the shells' bundle. A Mac
-tenant's launchd agent and the compose registry edit `canopy tenant` makes
-go through `scripts/canopy-runtime` too.
+Every backend's server is `canopy-rs`, from the Cargo workspace in `rust/`
+(docs/rust-port.md). It replaced the TypeScript server on 2026-12-06, and
+the TypeScript server, CLI and sidecars were deleted the same day, so a
+rollback is a git revert and a redeploy. `scripts/canopy-runtime` starts
+canopy wherever it is started: the compose canopy service's command, the
+Mac's launchd agent (through `scripts/mac-server.sh`), the Mac's two helper
+agents and `canopy` on the Mac's PATH (a symlink in `~/.local/bin`). It runs
+`rust/target/release/canopy-rs`, says how to build it when it is missing,
+and refuses `CANOPY_RUNTIME=bun`. The MCP server a run starts is
+`canopy-rs mcp` from the release build (its `mcp.json` names it), and a
+shell's on the mini is the `canopy-rs` the canopy service copies beside the
+shells' shim. A Mac tenant's launchd agent and the compose registry edit
+`canopy tenant` makes go through `scripts/canopy-runtime` too.
 
 - **Compose.** The Dockerfile's `rust-build` stage builds canopy-rs in
   `rust:1.100.1-bookworm` at `/app/rust`, with cache mounts for cargo's
   registry and target folder, so a Rust change rebuilds incrementally (a
   cold build takes several minutes on the mini). The final stage copies the
   binary to `/app/rust/target/release/canopy-rs`. The stage is outside the
-  shells lineage, so it never recreates the shells. To go back to Bun, put
-  `CANOPY_RUNTIME=bun` in the backend's `.env` and run
-  `bun run redeploy --restart`; remove the line and redeploy again to come
-  forward. `bun run redeploy status` names the runtime that answers.
+  shells lineage, so it never recreates the shells.
 - **The Mac.** `mac-server.sh` runs `cargo build --release --locked -p
   canopy-cli` before it starts the server, so a pull that moved `rust/`
   never starts a stale binary (with nothing changed it takes about a
   second). A failed build keeps the binary already there. `scripts/mac-update`
-  builds the binary too, and counts a change under `rust/` as server code. To
-  go back to Bun, add `CANOPY_RUNTIME` = `bun` to the plist's
-  EnvironmentVariables and `launchctl kickstart -k gui/$(id -u)/ca.beric.canopy-server`;
-  `rm ~/.local/bin/canopy` puts the CLI back on the `bun link` copy.
-  The plist's PATH lists `~/.bun/bin` (that copy) before `~/.local/bin`, so
+  builds the binary too, and counts a change under `rust/` as server code.
+  The plist's PATH lists `~/.bun/bin` before `~/.local/bin`, so
   `mac-server.sh` puts `~/.local/bin` first: a run, a shell or a wake the
   server starts gets the same `canopy` as a terminal.
 - **The sidecars.** The `stages` and `coord` services run
-  `canopy-stage-runner`, `secrets` runs `canopy-secrets` and `coord-proxy`
-  runs `canopy-egress`, all built in the same `rust-build` stage and copied
-  into their images under `/app`, root's and not writable by the stage
-  user. Each image keeps its Bun bundle beside the binary, and
-  `docker/sidecar` (the CMD and the health check) picks one by
-  `CANOPY_RUNTIME`, which compose sets on every sidecar from `.env`: the
-  same `CANOPY_RUNTIME=bun` and `bun run redeploy --restart` move them back
-  with the server. The fence check is `/app/canopy-stage-fence-check` (or
-  `bun /app/fence-check.js`). Before the switch the Rust secrets service
-  opened a copy of a backend's real store, with no network and no sink
-  root, and answered `info` and `audit` and left the same files as the Bun
-  service did on a second copy (`scripts/rust-secrets-copy-check.sh`, run
-  on the compose host).
-- **Which one answers.** `/api/about` says `"bun": "rust 0.2.0"` from Rust and
-  Bun's version from the TypeScript. On the Mac, `lsof -nP -iTCP:7850
-  -sTCP:LISTEN` names the process.
+  `/app/canopy-stage-runner`, `secrets` runs `/app/canopy-secrets` and
+  `coord-proxy` runs `/app/canopy-egress`, all built in the same
+  `rust-build` stage and copied into their images under `/app`, root's and
+  not writable by the stage user. Each is its image's CMD, and `--health`
+  is its health check. The fence check is `/app/canopy-stage-fence-check`.
+- **Which one answers.** `/api/about` says `"bun": "rust 0.2.0"`. On the
+  Mac, `lsof -nP -iTCP:7850 -sTCP:LISTEN` names the process.
 
 ## Host control
 
@@ -502,9 +489,7 @@ a Mac a launchd agent with `/path/to/canopy/scripts/canopy-runtime helper
 for the mini and `ca.beric.canopy-helper-mac` for the Mac's own server, in
 `~/Library/LaunchAgents`, logging to `~/Library/Logs/canopy-helper.log` and
 `canopy-helper-mac.log`), on Linux a systemd user unit with `Restart=always`.
-Since 2026-12-06 the MacBook's two agents run canopy-rs that way; `bun
-/path/to/canopy/bin/canopy.ts helper` in their ProgramArguments, or
-`CANOPY_RUNTIME=bun` in their EnvironmentVariables, puts one back on Bun. A
+Since 2026-12-06 the MacBook's two agents run canopy-rs that way. A
 browser with no helper picked still gets the shell, the VS Code link and the
 whole in-browser core; the open routes answer 400 saying to run the helper.
 
@@ -883,7 +868,7 @@ from a subnet ufw lets in), or an `ok` for it in stages proves nothing:
 
 ```
 docker compose exec -e CANOPY_FENCE_TAILNET_IP=$(tailscale ip -4) \
-  -e CANOPY_FENCE_LAN_IP=192.168.1.1 canopy bun /app/src/stage/fencecheck.ts
+  -e CANOPY_FENCE_LAN_IP=192.168.1.1 canopy /app/canopy-stage-fence-check
 ```
 
 The mini's own tailnet address tests the drop ahead of docker's DNAT. Run the
@@ -1038,7 +1023,7 @@ volume made before (owned by `bun`) needs no hand fix, and canopy makes
 
 ```
 docker compose exec stages ps -eo user,group,args | grep stage-runner
-                                        # root root /app/canopy-stage-runner (bun /app/stage-runner.js under the rollback)
+                                        # root root /app/canopy-stage-runner
 docker compose exec stages ls -ldn /run/canopy-stage /run/canopy-stage/runner.sock
                                         # drwxr-x--- 0 7850 and srw-rw---- 0 7850
 docker compose exec canopy id           # groups=... includes 7850
@@ -1145,14 +1130,14 @@ bridge. canopy's origin gate lets that exact host through, from
 `CANOPY_COORD_API`, on the coordinator's listener alone, since 10.250.14.1 is
 neither a local nor a tailnet name.
 
-**The egress proxy.** `coord-proxy` (`src/egress/`, the Dockerfile's
-`egress` target: plain bun and one bundled file, as the bun user, read-only,
+**The egress proxy.** `coord-proxy` (canopy-egress in `rust/crates/`, the
+Dockerfile's `egress` target: one binary, as the bun user, read-only,
 no capabilities, no mounts) is an HTTPS CONNECT proxy on a network of its
 own, `egress-net` (10.250.15.0/24, bridge `br-canopy-egr`), with its port
 published on 10.250.14.1:3128 alone. It tunnels `CONNECT <name>:443` for
 exactly `api.anthropic.com`, `console.anthropic.com`,
 `statsig.anthropic.com`, `claude.ai` and `platform.claude.com`
-(`ALLOWED_HOSTS` in `src/egress/allow.ts`), and answers anything else with
+(`ALLOWED_HOSTS` in canopy-egress's `allow.rs`), and answers anything else with
 a refusal: another method 405, another port, an address in place of a name
 or a name off the list 403. It resolves the name itself, refuses (403) when
 any address it got is private, loopback, tailnet, link-local, reserved or
@@ -1698,8 +1683,10 @@ A tenant (FR-074, plan 3) is a canopy of its own for a group that must not reach
 ```bash
 ssh macmini-ts
 cd ~/dev/dev-tools/canopy
-bun bin/canopy.ts tenant add acme --root /home/eric/clients/acme
+CANOPY_DIR=$PWD rust/target/release/canopy-rs tenant add acme --root /home/eric/clients/acme
 ```
+
+That binary is the one `redeploy` copied out of the canopy image, built where the image keeps canopy (`/app`), so `CANOPY_DIR` points it at this checkout and its `docker-compose.tenant.yml`.
 
 On the mini that writes `~/.local/share/canopy-tenants/acme/` (`tenant.json`, the project's `.env` and the tenant's `home/`) and runs `docker compose -p canopy-t-acme -f docker-compose.tenant.yml up -d` from the images the main stack built, so deploy first. The project mounts the tenant's folder and its own home and nothing of the owner's: no `~/.claude`, `~/.claude.json`, `~/.ssh`, `~/.codex`, `GH_TOKEN` or secrets socket. Its one port (the first free of 7880 to 7899) is on loopback, and `sudo -n tailscale serve --bg --https=<port>` puts it on the tailnet at `https://macmini-2018.tail2d2c60.ts.net:<port>`; the main stack's registry names it there, through `docker exec canopy-canopy-1`. It answers every page in the main stack's `CANOPY_ORIGINS` and `CANOPY_PUBLIC_ORIGIN`. A redeploy leaves tenants running on the image they started with; `canopy tenant up acme` on the host then recreates the project on the new one.
 

@@ -3,7 +3,7 @@
  * (FR-042): the VAPID key pair and its ES256 token, the aes128gcm content
  * encoding of a payload, and the request that carries both. Pure over the
  * subscription's keys and the sender's; the key file and the sending are
- * server/push.ts's. Not for the UI: the private half never reaches a page.
+ * canopy-server's `push.rs`'s. Not for the UI: the private half never reaches a page.
  *
  * Web Crypto's ECDSA signature is already the raw r||s form JWS wants, so
  * no DER conversion happens here (node's `crypto.sign` would need one).

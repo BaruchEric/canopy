@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { closeIssue, commentIssue, fetchIssue, issueNote, LIST_ISSUES, listLabelledIssues, oldestIssues, parseIssueRef, parseIssueView, resolveIssueNote, trustedComments, type GhResult, type IssueView } from "./issue";
-import { branchSlug } from "./worktree";
 
 const ok = (stdout: string): GhResult => ({ code: 0, stdout, stderr: "" });
 const no = (stderr: string): GhResult => ({ code: 1, stdout: "", stderr });
@@ -87,7 +86,6 @@ describe("issueNote", () => {
   test("opens with the issue so the branch is named after it", () => {
     const note = issueNote(issue, "");
     expect(note.split("\n")[0]).toBe("GitHub issue #12: Login redirect loops");
-    expect(branchSlug(note)).toStartWith("github-issue-12-login-redirect");
   });
 
   test("fences the body and comments, breaking a marker inside, and puts the user's words after", () => {

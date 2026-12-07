@@ -860,7 +860,7 @@ export const api = {
     req<PluginCommitResult>(b, "/api/kit/plugins/commit", { method: "POST", body: JSON.stringify({ machine, sha }) }),
   /** heal one check now, by its plain id on that backend */
   healCheck: async (b: string, id: string) => from(b, await req<HealthCheck>(b, `/api/health/heal?id=${encodeURIComponent(id)}`, { method: "POST", body: "{}" }), qCheck),
-  /* the secret store (server/secrets.ts); no answer here ever holds a value
+  /* the secret store (canopy-server's `secret_writer.rs`); no answer here ever holds a value
      but a reveal's, and none carries ids, so nothing is qualified */
   secrets: (b: string = homeName()) => req<SecretsInfo>(b, "/api/secrets"),
   secretsAudit: (b: string) => req<SecretAuditEntry[]>(b, "/api/secrets/audit"),

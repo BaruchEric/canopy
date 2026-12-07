@@ -2,7 +2,7 @@
  * Push's model (FR-042, docs/superpowers/specs/2026-10-25-pwa-push-design.md):
  * the server's own "needs you" list, a twin of what the page builds in the
  * browser, so a phone hears about an ask with no page open. Pure and
- * browser-safe; the keys, the file and the sending are server/push.ts's.
+ * browser-safe; the keys, the file and the sending are canopy-server's `push.rs`'s.
  *
  * - `pushSnapshot` keys every item that waits on Eric or failed, by the
  *   page's own namespaces, so a click lands where the page would show it.

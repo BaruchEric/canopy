@@ -179,25 +179,6 @@ describe("the argv table", () => {
   });
 });
 
-describe("the shell's token in a typed line", () => {
-  test("codex gets the reference, which the shell expands, and never a value", async () => {
-    const { agentLine } = await import("./openers");
-    const { TOKEN_REF } = await import("./host");
-    const line = agentLine(codex(), undefined, { CANOPY_TERM: "t1", CANOPY_TOKEN: TOKEN_REF });
-    expect(line).toContain(`-c 'shell_environment_policy.set.CANOPY_TOKEN="'"$CANOPY_TOKEN"'"'`);
-    expect(line).not.toContain("cnp_");
-    expect(agentLine(claude(), undefined, { CANOPY_TOKEN: TOKEN_REF })).not.toContain("CANOPY_TOKEN");
-  });
-
-  test("no other word is ever left raw, from settings or a prompt", async () => {
-    const { agentLine, agentShellCommand } = await import("./openers");
-    const pwned = claude({ yolo: false, extra: "\u0001;echo pwned" });
-    expect(agentLine(pwned)).toBe("claude '\u0001;echo' pwned");
-    expect(agentShellCommand("/bin/zsh", pwned).at(-1)).toBe("claude '\u0001;echo' pwned");
-    expect(agentLine(claude({ yolo: false }), "\u0001;echo pwned")).toBe("claude '\u0001;echo pwned'");
-  });
-});
-
  test("Antigravity shells use agy with model, effort, permissions and conversation flags", () => {
   const agent = { ...DEFAULT_AGENT, harness: "antigravity", model: "gemini-pro", effort: "high", yolo: false } satisfies AgentSettings;
   // agy's --mode has no name for its own default, which asks: ask passes nothing

@@ -3,7 +3,7 @@
  * part. Its settings as stored, and the planner that turns the shells, runs,
  * registry cards and authored PRs the server holds into the list of things
  * idle long enough to offer for closing. No I/O; the hub that closes them is
- * server/sweep.ts. Browser-safe.
+ * canopy-server's `sweep.rs`. Browser-safe.
  */
 
 import { CRON_MAX, isCron, parseCron } from "./cron";

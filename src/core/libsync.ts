@@ -1,7 +1,7 @@
 /** Library sync, the pure half (docs/superpowers/specs/2026-10-24-library-sync-design.md):
  *  the Library's five files flattened into keyed entries, stamped with who
  *  changed each one when, and merged key by key with the newer stamp
- *  winning. No I/O; server/libsync.ts reads, fetches and writes. */
+ *  winning. No I/O; canopy-server's `libsync.rs` reads, fetches and writes. */
 import { createHash } from "node:crypto";
 import type { LibrarySyncMode } from "./types";
 
