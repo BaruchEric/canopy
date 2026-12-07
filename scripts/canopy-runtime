@@ -3,7 +3,8 @@
 # rust/target/release with the arguments given.
 #
 # The Mac's launchd agent (through scripts/mac-server.sh), the compose
-# backends' canopy service and the `canopy` on the Mac's PATH all start here.
+# backends' canopy service, the `canopy` on the Mac's PATH and a peer key's
+# forced `peers gate` on the Mac and the mini all start here.
 # Building is the caller's job: mac-server.sh and mac-update build on the
 # Mac, the Dockerfile in the image. It execs, so launchd and docker watch
 # canopy itself.
@@ -35,6 +36,11 @@ bun)
   exit 2
   ;;
 esac
+
+# A compose host's copy of canopy-rs was built for the image's /app, so name
+# this checkout; in the image ROOT is /app and nothing changes.
+CANOPY_DIR="${CANOPY_DIR:-$ROOT}"
+export CANOPY_DIR
 
 bin="$ROOT/rust/target/release/canopy-rs"
 if [ ! -x "$bin" ]; then
