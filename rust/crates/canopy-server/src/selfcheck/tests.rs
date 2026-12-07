@@ -73,6 +73,8 @@ async fn serve_with(cfg: Value, gates: crate::gated::Gates, prep: impl FnOnce(&s
         .await
         .expect("a start"),
     );
+    // the watchers start before health, as `serve` starts them
+    crate::watch::start(&state).await;
     let server = start(
         &state,
         SelfDeps {
@@ -364,15 +366,15 @@ async fn a_saved_health_file_reaches_the_checks_without_a_rescan_of_its_own() {
     })
     .await;
     until("the first sync", || one(&s, "repo:app:site").is_some()).await;
+    until("the watcher", || s.state.watchers.running("launch")).await;
     let file = json!({ "checks": [{ "name": "late", "kind": "port", "port": 1 }] });
     std::fs::write(
         format!("{}/app/.canopy/health.json", s.root()),
         file.to_string(),
     )
     .expect("a write");
-    // the Bun server's watcher sees the save; canopy-server's 30-second
-    // rescan stands in for it, and a sync follows each scan
-    s.state.rescan().await.expect("a rescan");
+    // the watcher sees the save and the checks sync a second later; no
+    // scan runs in a test, and the timed sync is a minute away
     until("the saved file's checks", || {
         one(&s, "repo:app:late").is_some() && one(&s, "repo:app:site").is_none()
     })

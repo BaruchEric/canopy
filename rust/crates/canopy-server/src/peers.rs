@@ -243,13 +243,9 @@ impl PeerHub {
         let moved = !peer_state.moved.is_empty()
             || peer_state.upstreams.as_ref().is_some_and(|u| !u.is_empty());
         if moved {
-            // a peer moved a branch here: the card's status follows it
-            let state = Arc::clone(state);
-            let id = id.to_string();
-            tokio::spawn(async move {
-                tokio::time::sleep(REREAD_AFTER).await;
-                let _ = crate::repo_actions::refresh_and_broadcast(&state, &id).await;
-            });
+            // a peer moved a branch here: the card's status follows it, on
+            // the same per-repo wait as a file event's (`scheduleRefresh`)
+            state.watchers.refresh_soon(state, id);
         }
     }
 
@@ -452,10 +448,6 @@ impl PeerHub {
         Ok(serde_json::to_value(next).unwrap_or(Value::Null))
     }
 }
-
-/// how long after a pass that moved a branch here the card's status is read
-/// again, as the Bun server's `scheduleRefresh` waited
-const REREAD_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// `newDivergences`: the pairs in a repo's new state not told yet. `seen`
 /// keeps exactly the pairs diverged now, so one that settles and diverges

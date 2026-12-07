@@ -19,10 +19,11 @@
 //! - `canopy:callers` reads the gate's mode and refusals every 30 seconds.
 //! - `canopy:tmux` runs `list-sessions` on canopy's tmux server every 30
 //!   seconds, and counts the shells the server holds when it is gone.
-//! - `canopy:watch:<source>`, one per local source: the Bun server watches
-//!   each with `fs.watch`; canopy-server's stand-in is its 30-second rescan,
-//!   so the check is ok while the source's last scan read it, and its auto
-//!   heal is a rescan.
+//! - `canopy:watch:<source>`, one per local source, reads the source's file
+//!   watcher (`watch.rs`): ok while it starts or runs, down with its own
+//!   words when it could not start or stopped (probed at once), off on a
+//!   server that never started its watchers. Its auto heal closes the
+//!   watcher and starts it again.
 //! - `canopy:flows` reads the flows lock the way the Bun server's probe
 //!   does: ok as its keeper, else down naming the pid that keeps it or is
 //!   gone. main passes the lock as the server holds it
@@ -73,7 +74,7 @@ use crate::healthstore::HealthRecords;
 use crate::repohealth::{ProbeDeps, RepoHealth, RepoHealthDeps, run_here};
 use crate::routes::not_ported;
 
-const GONE_CHECK: &str = "canopy:gone";
+pub(crate) const GONE_CHECK: &str = "canopy:gone";
 pub(crate) const PRS_CHECK: &str = "canopy:prs";
 const PUSH_CHECK: &str = "canopy:push";
 const LIBRARY_SYNC_CHECK: &str = "canopy:library-sync";
@@ -159,7 +160,7 @@ fn flows_result(lock: FlowsLockView) -> ProbeResult {
 }
 
 /// a card for a local checkout that is no longer on disk (`goneRepo`)
-fn gone_repo(r: &Repo) -> bool {
+pub(crate) fn gone_repo(r: &Repo) -> bool {
     r.error.is_some()
         && r.host.is_none()
         && r.forge.is_none()
@@ -615,34 +616,25 @@ fn add_canopy_checks(state: &Arc<AppState>, hub: &Arc<HealthHub>, deps: SelfDeps
     state.coordinator.register_health(hub);
 }
 
-/// `watchCheck()`'s stand-in: a local source as a check, ok while its last
-/// scan read it, healed by a rescan.
+/// `watchCheck()`: a local source's watcher as a check, healed by starting
+/// it again.
 fn watch_def(state: &Weak<AppState>, id: &str, label: &str) -> CheckDef {
     let (w, h) = (state.clone(), state.clone());
-    let source = id.to_string();
+    let (source, healed) = (id.to_string(), id.to_string());
     CheckDef {
         every: Some(Duration::from_secs(30)),
         probe: Some(probe(move || {
             let (w, source) = (w.clone(), source.clone());
             Box::pin(async move {
                 let s = w.upgrade().ok_or("the server is gone")?;
-                let t = s.result.read().await;
-                let error = t
-                    .sources
-                    .iter()
-                    .find(|x| x.source.id == source)
-                    .and_then(|x| x.error.clone());
-                Ok(match error {
-                    None => ProbeResult::Ok { detail: None },
-                    Some(why) => ProbeResult::Down { why, detail: None },
-                })
+                Ok(s.watchers.probe(&source))
             })
         })),
         do_heal: Some(Heal::Run(Arc::new(move || {
-            let h = h.clone();
+            let (h, source) = (h.clone(), healed.clone());
             Box::pin(async move {
                 let s = h.upgrade().ok_or("the server is gone")?;
-                s.rescan().await
+                s.watchers.restart(&source).await
             })
         }))),
         ..CheckDef::fed(

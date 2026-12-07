@@ -316,7 +316,14 @@ async fn a_file_that_cannot_be_read_or_names_a_harness_canopy_lacks_starts_clean
     again.h.start().await.expect("a start");
     assert!(again.h.list().iter().all(|c| c.hit.is_none()));
     again.h.on_run(&limited_run(json!({})));
-    sleep(50).await;
+    // the persist runs as its own task, which a busy machine holds back
+    // past a fixed 50 ms: wait for the hit, up to ten seconds
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while read_json(&file)["hits"]["claude"]["text"] != LIMIT
+        && tokio::time::Instant::now() < deadline
+    {
+        sleep(10).await;
+    }
     assert_eq!(read_json(&file)["hits"]["claude"]["text"], LIMIT);
 }
 
