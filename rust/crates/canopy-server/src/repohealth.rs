@@ -15,8 +15,8 @@
 //! The probes run what the Bun server's run: an http check fetches with no
 //! redirect followed and five seconds to answer, a port check opens a TCP
 //! connection, a command check runs `sh -lc` in the checkout and a compose
-//! check `docker compose ps --format json`, both with `CANOPY_CLI` and
-//! `CANOPY_BUN` laid over the server's environment. A failure reads as
+//! check `docker compose ps --format json`, both with `CANOPY_CLI` laid
+//! over the server's environment. A failure reads as
 //! Bun's: a refused connection is "nothing listening", a name that does not
 //! resolve is "getaddrinfo ENOTFOUND <host>", and a reset, a close before
 //! the answer, an answer that is not HTTP, a failed TLS handshake, no route
@@ -72,21 +72,28 @@ pub type TaskStatusFn = Arc<
 pub type RestartFn =
     Arc<dyn Fn(Repo, String) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
-/// `checkEnv()`: the variables a check gets beside the server's own. The
-/// Bun server's `CANOPY_BUN` is its own bun; this one's is the bun it finds.
+/// `checkEnv()`: the variables a check gets beside the server's own:
+/// `CANOPY_CLI`, canopy-rs by its path (`runtools::canopy_rs`), which a
+/// check runs as `"$CANOPY_CLI" spec check .` where `canopy` is on no PATH.
 pub fn check_env() -> Vec<(String, String)> {
-    let dir = canopy_core::pathx::resolve(&canopy_core::version::canopy_dir());
-    vec![
-        ("CANOPY_CLI".into(), format!("{dir}/bin/canopy-check")),
-        ("CANOPY_BUN".into(), crate::harnesses::bun_path()),
-    ]
+    check_env_with(crate::runtools::canopy_rs())
+}
+
+fn check_env_with(cli: String) -> Vec<(String, String)> {
+    vec![("CANOPY_CLI".into(), cli)]
 }
 
 /// through a login shell, as a workflow check runs, so the user's PATH
 /// applies. A program that cannot start (no docker on PATH, a checkout gone)
 /// fails with what `Bun.spawn` throws, as core/exec.ts hands it back.
 pub fn run_here() -> RunFn {
-    Arc::new(|argv, cwd, timeout_ms| {
+    run_with_env(Arc::new(check_env))
+}
+
+/// `run_here` with the variables `env` gives laid over the server's own.
+fn run_with_env(env: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>) -> RunFn {
+    Arc::new(move |argv, cwd, timeout_ms| {
+        let env = env.clone();
         Box::pin(async move {
             let path = std::env::var("PATH").ok();
             let refusal = argv.first().and_then(|argv0| {
@@ -100,7 +107,7 @@ pub fn run_here() -> RunFn {
                 &ExecOptions {
                     cwd: Some(cwd),
                     timeout_ms: Some(timeout_ms),
-                    env: check_env(),
+                    env: env(),
                     ..ExecOptions::default()
                 },
             )

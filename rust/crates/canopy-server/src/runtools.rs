@@ -12,13 +12,11 @@
 //! for canopy's tools hears "this server is not listening yet", as the Bun
 //! server says before its own `apiUrl` is set.
 //!
-//! The server a run starts is `canopy-rs mcp`, from the release build in
-//! canopy's checkout, where scripts/canopy-runtime runs it and the image
-//! puts it. Where none is built it is the Bun server's own: this machine's
-//! `bun` on `bin/canopy-mcp.ts`. The Bun server, kept one release as the
-//! rollback, always writes the second (docs/rust-port.md).
+//! The server a run starts is `canopy-rs mcp`, by its path (`canopy_rs`):
+//! the release build in canopy's checkout, where scripts/canopy-runtime
+//! runs it and the image puts it, else this process when it is canopy-rs,
+//! else the canopy-rs on PATH.
 
-use crate::harnesses::bun_path;
 use canopy_auth::CallerBook;
 use canopy_core::pathx::join;
 use canopy_core::runtools::{McpLaunch, mcp_config_json};
@@ -52,26 +50,40 @@ pub fn settings_path(id: &str, dir: &str) -> String {
     join(dir, &format!("{id}{SETTINGS_SUFFIX}"))
 }
 
-/// `canopyMcpCommand`: the server a run starts, named by its path so it
-/// needs no `canopy` on a PATH launchd or a container may not have.
+/// `canopyMcpCommand`: the server a run starts, `canopy-rs mcp`.
 pub fn canopy_mcp_command() -> McpLaunch {
-    mcp_launch_in(&canopy_core::version::canopy_dir())
+    McpLaunch {
+        command: canopy_rs(),
+        args: vec!["mcp".into()],
+    }
 }
 
-/// canopy-rs's `mcp` when `dir` holds a release build, else bun on
-/// `bin/canopy-mcp.ts`, as the Bun server names it.
-fn mcp_launch_in(dir: &str) -> McpLaunch {
-    let rs = join(dir, "rust/target/release/canopy-rs");
-    if std::path::Path::new(&rs).is_file() {
-        return McpLaunch {
-            command: rs,
-            args: vec!["mcp".into()],
-        };
+/// canopy's CLI by its path, so a run's MCP server and a workflow check
+/// reach it where `canopy` is on no PATH (launchd, a container, a seed).
+pub fn canopy_rs() -> String {
+    canopy_rs_in(
+        &canopy_core::version::canopy_dir(),
+        std::env::current_exe().ok().as_deref(),
+        || canopy_core::exec::which("canopy-rs"),
+    )
+}
+
+/// The release build in the checkout at `dir`, else `exe` (this process)
+/// when it is canopy-rs, else the canopy-rs `on_path` finds, else the bare
+/// name, for the spawn to refuse in its own words.
+pub(crate) fn canopy_rs_in(
+    dir: &str,
+    exe: Option<&std::path::Path>,
+    on_path: impl FnOnce() -> Option<String>,
+) -> String {
+    let release = join(dir, "rust/target/release/canopy-rs");
+    if std::path::Path::new(&release).is_file() {
+        return release;
     }
-    McpLaunch {
-        command: bun_path(),
-        args: vec![join(dir, "bin/canopy-mcp.ts"), "mcp".into()],
+    if let Some(exe) = exe.filter(|e| e.file_name().is_some_and(|n| n == "canopy-rs")) {
+        return exe.to_string_lossy().into_owned();
     }
+    on_path().unwrap_or_else(|| "canopy-rs".into())
 }
 
 /// `runConfigLaunch`: the same server for a harness that names it on its
@@ -332,21 +344,30 @@ mod tests {
     }
 
     #[test]
-    fn the_command_is_canopy_rs_mcp_from_a_release_build_and_bun_on_the_entry_without_one() {
+    fn canopy_rs_is_the_release_build_then_this_process_then_the_one_on_path() {
         let (_keep, dir) = scratch();
-        let bare = mcp_launch_in(&dir);
-        assert_eq!(bare.command, bun_path());
-        assert_eq!(bare.args, [join(&dir, "bin/canopy-mcp.ts"), "mcp".to_string()]);
+        let served = Path::new("/config/bin/canopy-rs");
+        let tested = Path::new("/target/debug/deps/canopy_server-0123");
+        let on_path = || Some("/usr/local/bin/canopy-rs".to_string());
+        // nothing built: this process when it is canopy-rs, else PATH's
+        assert_eq!(canopy_rs_in(&dir, Some(served), on_path), "/config/bin/canopy-rs");
+        assert_eq!(canopy_rs_in(&dir, Some(tested), on_path), "/usr/local/bin/canopy-rs");
+        assert_eq!(canopy_rs_in(&dir, None, on_path), "/usr/local/bin/canopy-rs");
+        // none anywhere: the bare name, which the spawn refuses
+        assert_eq!(canopy_rs_in(&dir, Some(tested), || None), "canopy-rs");
+        // a release build comes first
         let release = join(&dir, "rust/target/release");
         std::fs::create_dir_all(&release).unwrap();
         std::fs::write(join(&release, "canopy-rs"), "").unwrap();
-        let built = mcp_launch_in(&dir);
-        assert_eq!(built.command, join(&release, "canopy-rs"));
-        assert_eq!(built.args, ["mcp".to_string()]);
-        // this checkout's own: one of the two, on no PATH
+        assert_eq!(
+            canopy_rs_in(&dir, Some(served), on_path),
+            join(&release, "canopy-rs")
+        );
+        // a run's server is canopy-rs mcp, whichever it is
         let here = canopy_mcp_command();
-        assert!(Path::new(&here.command).is_absolute());
-        assert_eq!(here.args.last().map(String::as_str), Some("mcp"));
+        assert_eq!(here.command, canopy_rs());
+        assert!(here.command.ends_with("canopy-rs"));
+        assert_eq!(here.args, ["mcp".to_string()]);
     }
 
     #[test]

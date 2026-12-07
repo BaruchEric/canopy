@@ -9,15 +9,40 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn a_check_runs_canopys_own_cli_from_the_working_repo() {
+    use std::os::unix::fs::PermissionsExt;
+    // a stand-in canopy-rs where a checkout's release build sits, so the
+    // test needs no build of its own
+    let canopy = tempfile::tempdir().unwrap();
+    let release = canopy.path().join("rust/target/release");
+    std::fs::create_dir_all(&release).unwrap();
+    let cli = release.join("canopy-rs");
+    std::fs::write(&cli, "#!/bin/sh\necho \"canopy $* in $(pwd -P)\"\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = canopy.path().to_string_lossy().into_owned();
+    let run = run_with_env(Arc::new(move || {
+        check_env_with(crate::runtools::canopy_rs_in(&dir, None, || None))
+    }));
     let work = tempfile::tempdir().unwrap();
-    let result = run_here()(
+    let result = run(
         vec!["sh".into(), "-c".into(), r#""$CANOPY_CLI" version"#.into()],
         work.path().to_string_lossy().into_owned(),
         30_000,
     )
     .await;
     assert_eq!(result.code, 0, "{}", result.stderr);
-    assert!(result.stdout.starts_with("canopy "), "{}", result.stdout);
+    let here = std::fs::canonicalize(work.path()).unwrap();
+    assert_eq!(
+        result.stdout.trim(),
+        format!("canopy version in {}", here.display())
+    );
+}
+
+#[test]
+fn a_checks_canopy_cli_is_canopy_rs_by_its_path() {
+    assert_eq!(
+        check_env(),
+        [("CANOPY_CLI".to_string(), crate::runtools::canopy_rs())]
+    );
 }
 
 fn repo_at(path: &str) -> Repo {
