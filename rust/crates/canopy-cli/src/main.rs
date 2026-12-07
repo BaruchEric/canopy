@@ -560,7 +560,7 @@ async fn pull_cmd(repo: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// What bin/canopy.ts does with a command's error: its words on stderr and
+/// What the TypeScript CLI did with a command's error: its words on stderr and
 /// exit 1. Bun's console.error paints a string red when stderr is a
 /// terminal and NO_COLOR is unset or empty, so this does too.
 fn finish(r: Result<(), String>) -> ExitCode {

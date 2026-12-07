@@ -19,7 +19,6 @@
     "rust/crates/canopy-cli/src/peers.rs",
     "rust/crates/canopy-cli/src/peers/**",
     "rust/crates/canopy-cli/src/main.rs",
-    "bin/canopy.ts",
     "scripts/**",
     "lib/**",
     "spec/**",
