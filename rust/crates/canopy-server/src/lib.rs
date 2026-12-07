@@ -343,6 +343,9 @@ pub async fn serve(
         .gate
         .book
         .drop_kind(canopy_auth::CallerKind::Coordinator);
+    // while no page or CLI is signed in, the way in is a code only this log
+    // shows, printed now as the Bun server did and not first at a pair request
+    keeper.gate.announce();
     state.keep_flows().await;
     {
         let mut tasks = state.tasks.lock().await;
