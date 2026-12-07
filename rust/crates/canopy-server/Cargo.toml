@@ -37,6 +37,11 @@ jiff = "1.0.3"
 
 [dev-dependencies]
 canopy-stage = { path = "../canopy-stage" }
+canopy-secrets = { path = "../canopy-secrets" }
+base64 = "0.22.1"
+ciborium = "0.2.2"
+p256 = { version = "0.14.0", features = ["ecdsa"] }
+toml = "0.5.11"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }
