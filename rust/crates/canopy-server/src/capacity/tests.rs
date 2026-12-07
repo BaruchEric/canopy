@@ -151,6 +151,21 @@ fn read_json(file: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Waits up to ten seconds for the hub's file to say what `ok` asks: the
+/// persist runs as its own task, which a busy machine holds back past any
+/// fixed sleep.
+async fn until_file(file: &str, ok: impl Fn(&Value) -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ok(&read_json(file)) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the capacity file never said it: {}",
+            read_json(file)
+        );
+        sleep(10).await;
+    }
+}
+
 /// JSON as JavaScript would print it: a whole number with no point
 fn js(v: Value) -> Value {
     canopy_core::jsjson::to_js(&v)
@@ -232,7 +247,7 @@ async fn a_restart_inside_the_window_keeps_the_hit_one_after_the_reset_plus_the_
     );
     a.h.start().await.expect("a start");
     a.h.on_run(&limited_run(json!({})));
-    sleep(50).await;
+    until_file(&file, |v| v["hits"]["claude"]["text"] == LIMIT).await;
     let b = hub(
         &dir,
         Opts {
@@ -272,7 +287,7 @@ async fn a_persisted_codex_hit_keeps_its_observed_source_after_restart() {
         first.h.on_run(&limited_run(
             json!({ "id": "codex-run", "harness": "codex" }),
         ));
-        sleep(50).await;
+        until_file(&file, |v| v["hits"]["codex"]["text"] == LIMIT).await;
     }
     let restarted = hub(
         &dir,
@@ -769,7 +784,7 @@ async fn a_restart_keeps_a_runs_reading_until_its_reset_over_the_ledgers_estimat
             "claude",
             &heard(Some((0.2, at_3pm())), Some((0.56, thu_3pm()))),
         );
-        sleep(50).await;
+        until_file(&file, |v| v["windows"]["claude"].is_object()).await;
     }
     {
         let b = hub(
@@ -846,7 +861,10 @@ async fn a_hit_and_a_runs_reading_live_together_and_both_come_back_after_a_resta
         a.h.start().await.expect("a start");
         a.h.on_heard("claude", &heard(Some((1.0, at_3pm())), None));
         a.h.on_run(&limited_run(json!({})));
-        sleep(50).await;
+        until_file(&file, |v| {
+            v["hits"]["claude"]["text"] == LIMIT && v["windows"]["claude"].is_object()
+        })
+        .await;
         let c = a.h.get("claude");
         assert_eq!(c.five_hour.map(|w| w.used), Some(1.0));
         assert_eq!(c.source, CapacitySource::Run);
