@@ -172,4 +172,21 @@ describe.skipIf(!hasJq)("scripts/mac-server.sh", () => {
     expect(code).toBe(0);
     expect(out.split("\n")[0]).toBe("ARGS canopy-rs status");
   });
+
+  test("what the server starts finds ~/.local/bin's canopy before the bun link copy", async () => {
+    for (const sub of [".local/bin", ".bun/bin"]) {
+      await mkdir(join(home, sub), { recursive: true });
+      await fake(join(home, sub, "canopy"), "#!/bin/sh\n");
+    }
+    await fake(RS, `#!/bin/sh\necho "CANOPY $(command -v canopy)"\n`);
+    try {
+      // the plist's order: ~/.bun/bin before ~/.local/bin
+      const r = await run(undefined, ["ui"], { PATH: `${home}/.bun/bin:${home}/.local/bin:${dir}:${process.env["PATH"] ?? ""}` });
+      expect(r.code).toBe(0);
+      expect(r.lines).toEqual([`CANOPY ${home}/.local/bin/canopy`]);
+    } finally {
+      await fake(RS, FAKE);
+      for (const sub of [".local/bin", ".bun/bin"]) await rm(join(home, sub, "canopy"), { force: true });
+    }
+  });
 });

@@ -51,4 +51,12 @@ if [ "${CANOPY_RUNTIME:-rust}" = rust ]; then
   fi
 fi
 
+# What the server starts (a run, a shell, a wake) finds `canopy` on this
+# PATH. The plist lists ~/.bun/bin, home of the `bun link` copy, before
+# ~/.local/bin, home of the link to canopy-runtime, so put the second first:
+# a child's `canopy` is then the same CLI as the one a terminal gets.
+# canopy-runtime reads CANOPY_RUNTIME as the server does.
+PATH="${HOME:-}/.local/bin:$PATH"
+export PATH
+
 exec "$ROOT/scripts/canopy-runtime" "$@"

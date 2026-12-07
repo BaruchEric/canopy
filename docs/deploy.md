@@ -275,6 +275,9 @@ bundle.
   go back to Bun, add `CANOPY_RUNTIME` = `bun` to the plist's
   EnvironmentVariables and `launchctl kickstart -k gui/$(id -u)/ca.beric.canopy-server`;
   `rm ~/.local/bin/canopy` puts the CLI back on the `bun link` copy.
+  The plist's PATH lists `~/.bun/bin` (that copy) before `~/.local/bin`, so
+  `mac-server.sh` puts `~/.local/bin` first: a run, a shell or a wake the
+  server starts gets the same `canopy` as a terminal.
 - **What stays on Bun.** The `stages`, `coord`, `secrets` and `coord-proxy`
   services keep their Bun bundles. The Rust server's sockets to the stage
   runner, the coordinator runner and the secrets service were compared
