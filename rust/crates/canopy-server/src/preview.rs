@@ -261,6 +261,21 @@ impl PreviewProxy {
         self.restore(&pairs).await
     }
 
+    /// The start's line for the slots a restore opened again, in the order
+    /// they opened, as the Bun server prints it:
+    /// `previews: 7860 → 3000, 7861 → 4378 open again`.
+    pub(crate) async fn reopened_line(&self, opened: &[u16]) -> String {
+        let assignment = self.assignment.lock().await;
+        let pairs: Vec<String> = opened
+            .iter()
+            .filter_map(|slot| {
+                let port = assignment.map.get(slot)?;
+                Some(format!("{slot} → {port}"))
+            })
+            .collect();
+        format!("previews: {} open again", pairs.join(", "))
+    }
+
     pub(crate) async fn stop(&self) {
         let listeners = {
             let mut listeners = self.listeners.lock().await;
@@ -1318,6 +1333,10 @@ mod tests {
             opened = restored.restore_saved().await;
         }
         assert_eq!(opened, vec![slot]);
+        assert_eq!(
+            restored.reopened_line(&opened).await,
+            format!("previews: {slot} → {fake_port} open again")
+        );
         restored.stop().await;
         fake_task.abort();
         let _ = fake_task.await;

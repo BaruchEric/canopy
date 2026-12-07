@@ -712,6 +712,21 @@ impl Terms {
     /// so a browser rejoining finds them held, then the shell tokens whose
     /// shell did not come back dropped. A tmux that will not answer leaves
     /// the tokens be.
+    /// The start's line on the shells, as the Bun server prints it: the
+    /// tmux it drives, the shells it held on to and the kept ones it offers.
+    fn start_line(&self, kept: usize) -> String {
+        let Some(bin) = self.tmux.as_ref().and_then(|argv| argv.first()) else {
+            return "shells on plain ptys (no tmux found; they end with the server)".into();
+        };
+        let held = lock(&self.live).len();
+        let restore = if kept > 0 {
+            format!(", {kept} to restore")
+        } else {
+            String::new()
+        };
+        format!("shells on tmux ({bin}), {held} held from before{restore}")
+    }
+
     async fn ensure_loaded(&self) {
         self.loaded
             .get_or_init(|| async {
@@ -2001,7 +2016,10 @@ pub fn routes(state: &Arc<AppState>, keeper: &Arc<Gatekeeper>) -> Router<Arc<App
             early.ensure_loaded().await;
             // and the ones a machine going down left behind, which are
             // offered to restore rather than held
-            early.refresh_kept(&state).await;
+            let kept = early.refresh_kept(&state).await;
+            if std::env::var("NODE_ENV").as_deref() != Ok("test") {
+                eprintln!("{}", early.start_line(kept.len()));
+            }
         });
     }
     routes_with(t)
@@ -2082,6 +2100,36 @@ mod tests {
     //! when this machine has no tmux.
     use super::*;
     use crate::app::{Setup, about};
+
+    #[test]
+    fn the_start_line_names_the_tmux_the_shells_held_and_those_to_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = Arc::new(CallerBook::open(dir.path().join("callers.json")));
+        let terms = |tmux: Option<Vec<String>>| {
+            Terms::new(TermsSetup {
+                tmux,
+                shell: "/bin/sh".into(),
+                env: vec![],
+                book: book.clone(),
+                api_url: None,
+                agent_line: None,
+            })
+        };
+        let tmux = vec!["/opt/homebrew/bin/tmux".into(), "-S".into(), "/c/tmux.sock".into()];
+        let on = terms(Some(tmux));
+        assert_eq!(
+            on.start_line(0),
+            "shells on tmux (/opt/homebrew/bin/tmux), 0 held from before"
+        );
+        assert_eq!(
+            on.start_line(2),
+            "shells on tmux (/opt/homebrew/bin/tmux), 0 held from before, 2 to restore"
+        );
+        assert_eq!(
+            terms(None).start_line(3),
+            "shells on plain ptys (no tmux found; they end with the server)"
+        );
+    }
     use crate::gated::Gates;
     use crate::people::People;
     use canopy_auth::{CallerGate, CallersMode, OriginPolicy};

@@ -278,7 +278,11 @@ pub async fn serve(
         &args.host,
         canopy_auth::open_bind(Some(&args.host)) || canopy_auth::open_bind_env(),
     );
-    let _ = state.preview.restore_saved().await;
+    // the slots the last run served, said as the Bun server says it
+    let opened = state.preview.restore_saved().await;
+    if !opened.is_empty() && std::env::var("NODE_ENV").as_deref() != Ok("test") {
+        println!("{}", state.preview.reopened_line(&opened).await);
+    }
     terms::listening(&args.host, addr.port());
     if state.secret_writer.is_none() {
         let reader = Arc::downgrade(&state.secret_reader);

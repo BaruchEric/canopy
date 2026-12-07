@@ -75,6 +75,10 @@ impl PreviewSettings {
         self.proxy.restore_saved().await
     }
 
+    pub(crate) async fn reopened_line(&self, opened: &[u16]) -> String {
+        self.proxy.reopened_line(opened).await
+    }
+
     pub(crate) async fn stop(&self) {
         self.proxy.stop().await;
     }
