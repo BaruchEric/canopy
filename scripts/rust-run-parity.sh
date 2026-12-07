@@ -613,7 +613,9 @@ step("rem-check", "POST", "/api/remembered/check", {"tool": "Bash", "input": {"c
 step("rem-check-noinput", "POST", "/api/remembered/check", {"tool": "Bash", "cwd": os.path.join(root, "app")})
 r2 = start("rem2-start", {"action": "ask", "note": "read the log again"}, "async")
 timed(r2)
-wait(r2, done, "the job the rule answers")
+# over, not done: the stop answers the run whole, and both servers set
+# its outcome a git status read after the end
+wait(r2, over, "the job the rule answers")
 step("rem2-stop", "POST", "/api/runs/stop", {"id": r2})
 time.sleep(0.5)
 snap("rem2-done", r2)
