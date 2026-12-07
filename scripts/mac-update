@@ -51,6 +51,18 @@ running() {
     sed -n 's/.*"commit":"\([0-9a-f]\{7,40\}\)".*/\1/p' || true
 }
 
+# the secrets key's state as the server on the port tells it (open, locked
+# or none), or nothing when it cannot be read. The CLI's caller token rides
+# in on stdin, so it never shows in ps.
+CONFIG=${CANOPY_CONFIG_DIR:-$HOME/.config/canopy}
+KEYWAIT=${CANOPY_MAC_KEYWAIT:-15}
+lockstate() {
+  token=$(cat "$CONFIG/token-127.0.0.1-$PORT" 2>/dev/null) || return 0
+  printf 'X-Canopy-Token: %s\n' "$token" |
+    curl -fsS -m 4 -H @- "http://127.0.0.1:$PORT/api/secrets" 2>/dev/null |
+    sed -n 's/.*"lock":"\([a-z]*\)".*/\1/p' || true
+}
+
 # the files a server process loads at start: its code (the Rust port's
 # under rust/, the TypeScript it still hands verbs to), its dependencies and
 # the scripts launchd runs. The page (ui/) is read from dist/web per request.
@@ -156,7 +168,21 @@ update)
     sleep 1
   done
   printf 'server    restarted on %s (%s)\n' "$(short "$new")" "$why"
-  echo "secrets   locked until canopy secrets unlock on the Mac"
+  # A passphrase kept in the login Keychain opens the key a moment after
+  # the start; without one it stays locked until someone unlocks it.
+  i=0
+  state=$(lockstate)
+  while [ "$state" != open ] && [ "$state" != none ] && [ $i -lt "$KEYWAIT" ]; do
+    sleep 1
+    i=$((i + 1))
+    state=$(lockstate)
+  done
+  case $state in
+  open) echo "secrets   open (its passphrase is kept in the login Keychain)" ;;
+  none) echo "secrets   no key on this Mac" ;;
+  locked) echo "secrets   locked until canopy secrets unlock on the Mac" ;;
+  *) echo "secrets   unread after the restart: canopy secrets status says whether the key is open" ;;
+  esac
   ;;
 
 *) die "refused: ${cmd:-an empty request}; this key runs status or update [SHA]" ;;

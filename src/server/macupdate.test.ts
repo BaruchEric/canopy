@@ -42,7 +42,7 @@ async function commitOnOrigin(files: Record<string, string>): Promise<string> {
 
 const run = async (request: string, extra: Record<string, string> = {}) => {
   const p = Bun.spawn(["sh", SCRIPT], {
-    env: { ...GIT_ENV, HOME: home, PATH: process.env["PATH"] ?? "", CANOPY_MAC_ROOT: checkout, CANOPY_MAC_WAIT: "2", SSH_ORIGINAL_COMMAND: request, ...extra },
+    env: { ...GIT_ENV, HOME: home, PATH: process.env["PATH"] ?? "", CANOPY_MAC_ROOT: checkout, CANOPY_MAC_WAIT: "2", CANOPY_MAC_KEYWAIT: "1", SSH_ORIGINAL_COMMAND: request, ...extra },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -81,6 +81,13 @@ echo "cargo $*" >> "$HOME/calls"
 [ ! -f "$HOME/compiles" ] || echo "   Compiling canopy-cli v0.2.0" >&2
 `,
   curl: `#!/bin/sh
+case "$*" in
+*/api/secrets*)
+  cat > "$HOME/secrets-header"
+  [ -s "$HOME/lock" ] || exit 22
+  printf '{"ok":true,"lock":"%s"}' "$(cat "$HOME/lock")"
+  exit 0 ;;
+esac
 [ -s "$HOME/running" ] || exit 7
 printf '{"version":"0.2.0","commit":"%s","dirty":false}' "$(cat "$HOME/running")"
 `,
@@ -151,7 +158,26 @@ describe("scripts/mac-update", () => {
     expect(r.code).toBe(0);
     expect(await calls()).toEqual(["bun run build", CARGO, expect.stringMatching(/^launchctl kickstart -k gui\/\d+\/ca\.beric\.canopy-server$/)]);
     expect(r.stdout).toContain(`restarted on ${next.slice(0, 7)} (its code changed since`);
-    expect(r.stdout).toContain("locked until canopy secrets unlock");
+    expect(r.stdout).toContain("secrets   unread after the restart");
+  });
+
+  test("after a restart it says what the server tells of the secrets key, sending the CLI's token", async () => {
+    const config = join(home, ".config", "canopy");
+    await mkdir(config, { recursive: true });
+    await writeFile(join(config, "token-127.0.0.1-7850"), "tok-1\n");
+    for (const [lock, line] of [
+      ["open", "secrets   open (its passphrase is kept in the login Keychain)"],
+      ["locked", "secrets   locked until canopy secrets unlock on the Mac"],
+      ["none", "secrets   no key on this Mac"],
+    ] as const) {
+      await writeFile(join(home, "lock"), lock);
+      await serve(await git(checkout, "rev-parse", "HEAD"));
+      await commitOnOrigin({ "src/server.ts": `${lock}\n` });
+      const r = await run("update");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain(line);
+      expect(await readFile(join(home, "secrets-header"), "utf8")).toBe("X-Canopy-Token: tok-1\n");
+    }
   });
 
   test("a server behind an earlier page-only pull restarts only when its code is behind too", async () => {
