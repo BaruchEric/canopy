@@ -695,15 +695,12 @@ impl Watchers {
 
     /// One wait under a key: a later call before it ends takes its place,
     /// as `clearTimeout` and `setTimeout` did. A wait that has ended runs
-    /// its work to the end.
-    fn schedule<F, Fut>(&self, timer: Timer, key: &str, wait: Duration, work: F)
+    /// its work to the end. It needs no watcher: a peer pass asks too.
+    fn schedule<F, Fut>(&self, s: &Arc<AppState>, timer: Timer, key: &str, wait: Duration, work: F)
     where
         F: FnOnce(Arc<AppState>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let Some(live) = self.live.get() else {
-            return;
-        };
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -713,7 +710,7 @@ impl Watchers {
         }
         let stamp = inner.next();
         let slot = (timer, key.to_string());
-        let (app, mine) = (live.app.clone(), slot.clone());
+        let (app, mine) = (Arc::downgrade(s), slot.clone());
         let task = rt.spawn(async move {
             tokio::time::sleep(wait).await;
             let Some(s) = app.upgrade() else {
@@ -738,19 +735,21 @@ impl Watchers {
         false
     }
 
-    /// `scheduleRefresh`: one repo's status read once its events are quiet
-    fn refresh_soon(&self, repo: &str) {
+    /// `scheduleRefresh`: one repo's status read once 400 ms pass with no
+    /// other ask for it, from a file event or a peer pass that moved a
+    /// branch here (`peers.rs`)
+    pub(crate) fn refresh_soon(&self, s: &Arc<AppState>, repo: &str) {
         let id = repo.to_string();
-        self.schedule(Timer::Refresh, repo, REFRESH_WAIT, move |s| async move {
+        self.schedule(s, Timer::Refresh, repo, REFRESH_WAIT, move |s| async move {
             crate::runs::read_status(&s, &id, false).await;
             heal_if_gone(&s, &id).await;
         });
     }
 
     /// `scheduleRescan`: the source scanned again a second after its last ask
-    fn rescan_soon(&self, source: &str) {
+    fn rescan_soon(&self, s: &Arc<AppState>, source: &str) {
         let id = source.to_string();
-        self.schedule(Timer::Rescan, source, RESCAN_WAIT, move |s| async move {
+        self.schedule(s, Timer::Rescan, source, RESCAN_WAIT, move |s| async move {
             if let Err(e) = s.scan(ScanSelection::One(&id)).await {
                 eprintln!("canopy: rescan of {id} failed: {e}");
             }
@@ -758,8 +757,8 @@ impl Watchers {
     }
 
     /// `syncRepoHealthSoon`: the repos' checks follow a saved health file
-    fn health_soon(&self) {
-        self.schedule(Timer::Health, "", HEALTH_WAIT, |s| async move {
+    fn health_soon(&self, s: &Arc<AppState>) {
+        self.schedule(s, Timer::Health, "", HEALTH_WAIT, |s| async move {
             if let Some(h) = s.health.get() {
                 h.repos.sync().await;
             }
@@ -807,7 +806,7 @@ impl Watchers {
 
 /// `healGone`: a read that finds its checkout gone from disk rescans the
 /// source, which drops the card and finds the folder wherever it went.
-async fn heal_if_gone(s: &AppState, id: &str) {
+async fn heal_if_gone(s: &Arc<AppState>, id: &str) {
     let (source, label) = {
         let board = s.result.read().await;
         let Some(repo) = board.repos.iter().find(|r| r.id == id) else {
@@ -829,11 +828,11 @@ async fn heal_if_gone(s: &AppState, id: &str) {
             },
         );
     }
-    s.watchers.rescan_soon(&source);
+    s.watchers.rescan_soon(s, &source);
 }
 
 /// The changed paths of one source, each routed against its repos.
-async fn route_paths(s: &AppState, source: &str, root: &str, paths: &[PathBuf]) {
+async fn route_paths(s: &Arc<AppState>, source: &str, root: &str, paths: &[PathBuf]) {
     let ignore = s.watchers.ignore();
     let rels: Vec<String> = paths
         .iter()
@@ -856,29 +855,29 @@ async fn route_paths(s: &AppState, source: &str, root: &str, paths: &[PathBuf]) 
         match route(&rel, &ignore, &repos) {
             Route::Nothing => {}
             Route::Refresh { repo, health } => {
-                s.watchers.refresh_soon(&repo);
+                s.watchers.refresh_soon(s, &repo);
                 if health {
-                    s.watchers.health_soon();
+                    s.watchers.health_soon(s);
                 }
             }
             Route::NewGit(owner) => {
                 // a rescan that finds the repo makes later events match it
                 if s.watchers.first_probe(source, owner) {
-                    s.watchers.rescan_soon(source);
+                    s.watchers.rescan_soon(s, source);
                 }
             }
         }
     }
 }
 
-async fn on_event(s: &AppState, source: &str, epoch: u64, event: Event) {
+async fn on_event(s: &Arc<AppState>, source: &str, epoch: u64, event: Event) {
     let Some((root, strategy)) = s.watchers.current(source, epoch) else {
         return;
     };
     // events were dropped (an inotify queue overflow, FSEvents'
     // MustScanSubDirs): only a rescan knows what changed
     if event.need_rescan() {
-        s.watchers.rescan_soon(source);
+        s.watchers.rescan_soon(s, source);
     }
     let named = matches!(
         event.kind,
