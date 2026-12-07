@@ -35,7 +35,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { addressesIn, compareVersions, isText, newAddresses, newestRelease, planFile, readPin, releaseTagNames, writePin, type FileStep } from "../src/core/floorplanvendor";
+import { addressesIn, compareVersions, isText, newAddresses, newestRelease, planFile, readPin, releaseTagNames, rustConstPath, writePin, writeRustVersionConst, type FileStep } from "../src/core/floorplanvendor";
 import { UNDERSTAND_OWN, UNDERSTAND_PLUGIN_DIR, UNDERSTAND_UPSTREAM, localPath, upstreamPath, writeVersionConst } from "../src/core/understandvendor";
 
 const say = (line = ""): void => void process.stdout.write(`${line}\n`);
@@ -139,13 +139,14 @@ function main(args: Args): number {
   const lib = join(args.root, "lib/understand-anything");
   const vendorPath = join(lib, "VENDOR.md");
   const constPath = join(args.root, "src/core/understand.ts");
+  const rustPath = rustConstPath(args.root, "understand.rs");
   const vendorMd = readFileSync(vendorPath, "utf8");
   const pin = readPin(vendorMd);
   if (!pin) throw new Stop("lib/understand-anything/VENDOR.md has no line naming the release and commit");
   if (args.check) return check(args.upstream, pin.version);
 
-  const dirty = must(["git", "-C", args.root, "status", "--porcelain", "--", "lib/understand-anything", "src/core/understand.ts"]).trim();
-  if (dirty) throw new Stop(`lib/understand-anything or src/core/understand.ts has uncommitted changes; commit or drop them first:\n${dirty}`);
+  const dirty = must(["git", "-C", args.root, "status", "--porcelain", "--", "lib/understand-anything", "src/core/understand.ts", "rust/crates/canopy-core/src/understand.rs"]).trim();
+  if (dirty) throw new Stop(`lib/understand-anything, src/core/understand.ts or rust/crates/canopy-core/src/understand.rs has uncommitted changes; commit or drop them first:\n${dirty}`);
 
   const tmp = mkdtempSync(join(tmpdir(), "understand-update-"));
   try {
@@ -225,6 +226,7 @@ function main(args: Args): number {
 
     writeFileSync(vendorPath, writePin(vendorMd, { version, commit: target, date: must(["git", "-C", repo, "log", "-1", "--format=%cs", target]).trim() }));
     writeFileSync(constPath, writeVersionConst(readFileSync(constPath, "utf8"), version));
+    if (existsSync(rustPath)) writeFileSync(rustPath, writeRustVersionConst(readFileSync(rustPath, "utf8"), version, "UNDERSTAND_VERSION"));
 
     say();
     say(done.length ? "files:" : "no file under lib/understand-anything changed");
@@ -270,7 +272,7 @@ function main(args: Args): number {
     }
 
     say();
-    if (failed) say("not done: resolve the conflicts or failures above. `git checkout -- lib/understand-anything src/core/understand.ts` drops this run.");
+    if (failed) say("not done: resolve the conflicts or failures above. `git checkout -- lib/understand-anything src/core/understand.ts rust/crates/canopy-core/src/understand.rs` drops this run.");
     say("left for a person: read the diff (`git diff lib/understand-anything`), check skills/understand/SKILL.md against understandTask in src/core/understand.ts (VENDOR.md, step 5), then commit. Each backend prepares the new copy on its next graph run or open.");
     return failed ? 1 : 0;
   } finally {

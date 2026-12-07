@@ -131,6 +131,7 @@ describe("bun run archify:update", () => {
       "lib/archify/.claude-plugin/plugin.json": '{\n  "name": "archify",\n  "version": "1.0.0"\n}\n',
       "lib/archify/VENDOR.md": `# canopy's copy\n\nArchify at **1.0.0**, commit \`${old}\` (2026-01-01). More words.\n`,
       "src/core/archify.ts": 'export const ARCHIFY_VERSION = "1.0.0";\n',
+      "rust/crates/canopy-core/src/archify.rs": 'pub const ARCHIFY_VERSION: &str = "1.0.0";\n',
     });
     git(root, "add", "-A");
     git(root, "commit", "-qm", "canopy");
@@ -157,6 +158,7 @@ describe("bun run archify:update", () => {
       expect(existsSync(join(f.root, "lib/archify/README.md"))).toBe(false);
       expect(readPin(readFileSync(join(f.root, "lib/archify/VENDOR.md"), "utf8"))).toEqual({ version: "1.1.0", commit: git(f.up, "rev-parse", "HEAD"), date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
       expect(readFileSync(join(f.root, "src/core/archify.ts"), "utf8")).toBe('export const ARCHIFY_VERSION = "1.1.0";\n');
+      expect(readFileSync(join(f.root, "rust/crates/canopy-core/src/archify.rs"), "utf8")).toBe('pub const ARCHIFY_VERSION: &str = "1.1.0";\n');
       expect(readFileSync(join(f.root, "lib/archify/.claude-plugin/plugin.json"), "utf8")).toContain('"version": "1.1.0"');
       expect(r.out).toContain("Archify 1.0.0");
       expect(r.out).toContain("removed  skills/archify/bin/gone.mjs");

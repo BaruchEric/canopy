@@ -49,6 +49,18 @@ export function writeVersionConst(source: string, version: string, name = "FLOOR
   return source.replace(line, `$1${version}$3`);
 }
 
+/** The same constant in the Rust port, `pub const NAME: &str = "x.y.z";`,
+ *  which the update scripts move with the TypeScript one; throws when the
+ *  line is gone. */
+export function writeRustVersionConst(source: string, version: string, name: string): string {
+  const line = new RegExp(`(pub const ${name}: &str = ")(\\d+\\.\\d+\\.\\d+)(";)`);
+  if (!line.test(source)) throw new Error(`no ${name} line to set`);
+  return source.replace(line, `$1${version}$3`);
+}
+
+/** Where the Rust port keeps a vendored tool's version constant. */
+export const rustConstPath = (root: string, file: string): string => `${root}/rust/crates/canopy-core/src/${file}`;
+
 type Triple = [number, number, number];
 
 function parts(version: string): Triple | null {

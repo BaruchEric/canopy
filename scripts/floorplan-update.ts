@@ -45,6 +45,8 @@ import {
   readPin,
   releaseTagNames,
   writePin,
+  writeRustVersionConst,
+  rustConstPath,
   writeVersionConst,
   type FileStep,
 } from "../src/core/floorplanvendor";
@@ -147,13 +149,14 @@ function main(args: Args): number {
   const lib = join(args.root, "lib/floorplan");
   const vendorPath = join(lib, "VENDOR.md");
   const constPath = join(args.root, "src/core/floorplan.ts");
+  const rustPath = rustConstPath(args.root, "floorplan.rs");
   const vendorMd = readFileSync(vendorPath, "utf8");
   const pin = readPin(vendorMd);
   if (!pin) throw new Stop("lib/floorplan/VENDOR.md has no line naming the release and commit");
   if (args.check) return check(args.upstream, pin.version);
 
-  const dirty = must(["git", "-C", args.root, "status", "--porcelain", "--", "lib/floorplan", "src/core/floorplan.ts"]).trim();
-  if (dirty) throw new Stop(`lib/floorplan or src/core/floorplan.ts has uncommitted changes; commit or drop them first:\n${dirty}`);
+  const dirty = must(["git", "-C", args.root, "status", "--porcelain", "--", "lib/floorplan", "src/core/floorplan.ts", "rust/crates/canopy-core/src/floorplan.rs"]).trim();
+  if (dirty) throw new Stop(`lib/floorplan, src/core/floorplan.ts or rust/crates/canopy-core/src/floorplan.rs has uncommitted changes; commit or drop them first:\n${dirty}`);
 
   const tmp = mkdtempSync(join(tmpdir(), "floorplan-update-"));
   try {
@@ -233,6 +236,7 @@ function main(args: Args): number {
 
     writeFileSync(vendorPath, writePin(vendorMd, { version, commit: target, date: must(["git", "-C", repo, "log", "-1", "--format=%cs", target]).trim() }));
     writeFileSync(constPath, writeVersionConst(readFileSync(constPath, "utf8"), version));
+    if (existsSync(rustPath)) writeFileSync(rustPath, writeRustVersionConst(readFileSync(rustPath, "utf8"), version, "FLOORPLAN_VERSION"));
 
     say();
     say(done.length ? "files:" : "no file under lib/floorplan changed");
@@ -265,7 +269,7 @@ function main(args: Args): number {
     }
 
     say();
-    if (failed) say("not done: resolve the conflicts or failures above. `git checkout -- lib/floorplan src/core/floorplan.ts` drops this run.");
+    if (failed) say("not done: resolve the conflicts or failures above. `git checkout -- lib/floorplan src/core/floorplan.ts rust/crates/canopy-core/src/floorplan.rs` drops this run.");
     say("left for a person: read the diff (`git diff lib/floorplan`), check SKILL.md's steps against floorplanTask in src/core/floorplan.ts (VENDOR.md, step 5), then commit. Maps built before need an update before canopy starts their server again.");
     return failed ? 1 : 0;
   } finally {

@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 /// The vendored Archify release canopy loads for a diagram run.
-pub const ARCHIFY_VERSION: &str = "3.3.4";
+pub const ARCHIFY_VERSION: &str = "3.3.5";
 
 /// The action name used by the run card and active-run lookup.
 pub const ARCHIFY_ACTION: &str = "archify";

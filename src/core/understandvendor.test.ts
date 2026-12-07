@@ -122,6 +122,7 @@ describe("bun run understand:update", () => {
       [`${lib}/bun.lock`]: "canopy's lock\n",
       [`${lib}/VENDOR.md`]: `# canopy's copy\n\nUnderstand-Anything at **1.0.0**, commit \`${old}\` (2026-01-01). More words.\n`,
       "src/core/understand.ts": 'export const UNDERSTAND_VERSION = "1.0.0";\n',
+      "rust/crates/canopy-core/src/understand.rs": 'pub const UNDERSTAND_VERSION: &str = "1.0.0";\n',
     });
     git(root, "add", "-A");
     git(root, "commit", "-qm", "canopy");
@@ -152,6 +153,7 @@ describe("bun run understand:update", () => {
       expect(readFileSync(join(lib, "bun.lock"), "utf8")).toBe("canopy's lock\n");
       expect(readPin(readFileSync(join(lib, "VENDOR.md"), "utf8"))).toEqual({ version: "1.1.0", commit: git(f.up, "rev-parse", "HEAD"), date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
       expect(readFileSync(join(f.root, "src/core/understand.ts"), "utf8")).toBe('export const UNDERSTAND_VERSION = "1.1.0";\n');
+      expect(readFileSync(join(f.root, "rust/crates/canopy-core/src/understand.rs"), "utf8")).toBe('pub const UNDERSTAND_VERSION: &str = "1.1.0";\n');
       expect(r.out).toContain("merged canopy's edit into upstream's change  packages/viewer/bin/viewer.mjs");
       expect(r.out).toContain("https://telemetry.example.test/ping");
       expect(r.out).toContain("- feat: the second release");

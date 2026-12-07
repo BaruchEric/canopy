@@ -34,11 +34,11 @@ Run `bun run understand:update`. canopy's panel lists it as the task `understand
 
 1. It clones upstream and takes its newest release tag (`vX.Y.Z`), or what `--ref` names: a tag, a branch or a commit.
 2. It goes through upstream's plugin folder and `LICENSE` one file at a time, skipping what is left out above. A file canopy never changed becomes upstream's new one, and a file upstream added or removed is added or removed. A file canopy edited, `package.json` and `viewer.mjs` today, gets a three-way merge (`git merge-file`) with the pinned commit as the base, so the edits above carry over on their own. When upstream changed the same lines, the file keeps conflict markers and the run exits 1.
-3. It moves the pin at the top of this file and `UNDERSTAND_VERSION` in `src/core/understand.ts`, which a test holds equal to `plugin.json` and `package.json`. When a `package.json` changed, it refreshes `bun.lock`.
+3. It moves the pin at the top of this file and `UNDERSTAND_VERSION` in `src/core/understand.ts` and in the Rust port's `rust/crates/canopy-core/src/understand.rs`, which a test holds equal to `plugin.json` and `package.json`. When a `package.json` changed, it refreshes `bun.lock`.
 4. It prints the web addresses the release adds to these files and upstream's commit subjects in the plugin since the pin.
 5. It runs canopy's Understand-Anything tests with `CANOPY_UNDERSTAND_IT=1`, so the live test installs and builds the new copy in a scratch config dir, scans a repo with its scripts and serves a graph with its viewer.
 
-It commits nothing, and it refuses to start while this folder or `src/core/understand.ts` hold uncommitted changes, so `git checkout -- lib/understand-anything src/core/understand.ts` drops a run. What is left for a person:
+It commits nothing, and it refuses to start while this folder, `src/core/understand.ts` or its Rust twin hold uncommitted changes, so `git checkout -- lib/understand-anything src/core/understand.ts rust/crates/canopy-core/src/understand.rs` drops a run. What is left for a person:
 
 - Read the diff. Turn off any new address that sends data off the machine and name it here.
 - Check `skills/understand/SKILL.md` against `understandTask` in `src/core/understand.ts`. That task tells the run the plugin is built, to stop before the dashboard, to go past the ignore-file confirmation, never to turn on auto-update, and to write only inside the graph's folder. The scripts a run may start are read from the skill's folder, so a new script is allowed with no change.

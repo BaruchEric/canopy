@@ -49,6 +49,8 @@ import {
   releaseTagNames,
   sameBytes,
   writePin,
+  writeRustVersionConst,
+  rustConstPath,
   writeVersionConst,
   type FileStep,
 } from "../src/core/floorplanvendor";
@@ -164,13 +166,14 @@ function main(args: Args): number {
   const vendorPath = join(lib, "VENDOR.md");
   const pluginPath = join(lib, ".claude-plugin/plugin.json");
   const constPath = join(args.root, "src/core/archify.ts");
+  const rustPath = rustConstPath(args.root, "archify.rs");
   const vendorMd = readFileSync(vendorPath, "utf8");
   const pin = readPin(vendorMd);
   if (!pin) throw new Stop("lib/archify/VENDOR.md has no line naming the release and commit");
   if (args.check) return check(args.upstream, pin.version);
 
-  const dirty = must(["git", "-C", args.root, "status", "--porcelain", "--", "lib/archify", "src/core/archify.ts"]).trim();
-  if (dirty) throw new Stop(`lib/archify or src/core/archify.ts has uncommitted changes; commit or drop them first:\n${dirty}`);
+  const dirty = must(["git", "-C", args.root, "status", "--porcelain", "--", "lib/archify", "src/core/archify.ts", "rust/crates/canopy-core/src/archify.rs"]).trim();
+  if (dirty) throw new Stop(`lib/archify, src/core/archify.ts or rust/crates/canopy-core/src/archify.rs has uncommitted changes; commit or drop them first:\n${dirty}`);
 
   const tmp = mkdtempSync(join(tmpdir(), "archify-update-"));
   try {
@@ -250,12 +253,13 @@ function main(args: Args): number {
 
     writeFileSync(vendorPath, writePin(vendorMd, { version, commit: target, date: must(["git", "-C", repo, "log", "-1", "--format=%cs", target]).trim() }));
     writeFileSync(constPath, writeVersionConst(readFileSync(constPath, "utf8"), version, "ARCHIFY_VERSION"));
+    if (existsSync(rustPath)) writeFileSync(rustPath, writeRustVersionConst(readFileSync(rustPath, "utf8"), version, "ARCHIFY_VERSION"));
     writeFileSync(pluginPath, writePluginVersion(readFileSync(pluginPath, "utf8"), version));
 
     say();
     say(done.length ? "files:" : `no file under lib/archify/${ARCHIFY_SKILL_PATH} changed`);
     for (const d of done) say(`  ${WORDS[d.step]}  ${ARCHIFY_SKILL_PATH}/${d.path}${d.note ? `  (${d.note})` : ""}`);
-    say(`  moved the version in VENDOR.md's pin, ARCHIFY_VERSION and .claude-plugin/plugin.json to ${version}`);
+    say(`  moved the version in VENDOR.md's pin, ARCHIFY_VERSION (TypeScript and Rust) and .claude-plugin/plugin.json to ${version}`);
 
     const licenses = LICENSE_FILES.filter((f) => !sameBytes(read(join(from, f)), read(join(to, f))));
     if (licenses.length) {
@@ -300,7 +304,7 @@ function main(args: Args): number {
     }
 
     say();
-    if (failed) say("not done: resolve the conflicts or failures above. `git checkout -- lib/archify src/core/archify.ts` and `git clean -fd lib/archify` drop this run.");
+    if (failed) say("not done: resolve the conflicts or failures above. `git checkout -- lib/archify src/core/archify.ts rust/crates/canopy-core/src/archify.rs` and `git clean -fd lib/archify` drop this run.");
     say("left for a person: read the diff (`git diff --stat lib/archify`), check SKILL.md's steps against archifyTask in src/core/archify.ts and the CLI's path against archifyTools (VENDOR.md, step 3), then commit and deploy. Diagrams drawn before keep working: each page stands alone.");
     return failed ? 1 : 0;
   } finally {
