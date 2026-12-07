@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Compare Git push-access responses with scratch remotes and a local gh stand-in."""
+"""Compare Git push-access responses with scratch remotes and a local gh stand-in,
+then repository health checks that fail, against loopback servers that misbehave."""
 import json
+import re
 import shutil
+import socket
+import struct
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request
 
-from rust_parity_http import ROOT, ask, git, server, until
+from rust_parity_http import HTTP, ROOT, ask, git, server, until
 
 
 def exercise(cli, base):
@@ -100,11 +108,221 @@ esac
     return result
 
 
+def listener(serve):
+    """A socket on a free loopback port whose connections `serve` handles."""
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    sock.listen(16)
+    def run():
+        while True:
+            try:
+                conn, _ = sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return sock.getsockname()[1]
+
+
+def held(conn):
+    time.sleep(30)
+    conn.close()
+
+
+def reset(conn):
+    # read the request, then close with no linger: the peer gets an RST. An RST
+    # before the request is read is no case here: Bun's fetch says "Unable to
+    # connect" or "closed unexpectedly" by which its event loop saw first.
+    try:
+        conn.recv(4096)
+    except OSError:
+        pass
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    conn.close()
+
+
+def fin(conn):
+    try:
+        conn.recv(4096)
+        conn.shutdown(socket.SHUT_WR)
+        time.sleep(0.2)
+    except OSError:
+        pass
+    conn.close()
+
+
+def garbage(conn):
+    try:
+        conn.recv(4096)
+        conn.sendall(b'garbage nonsense\r\n\r\n')
+    except OSError:
+        pass
+    conn.close()
+
+
+def plain(conn):
+    try:
+        head = conn.recv(4096)
+        status = b'500 Internal Server Error' if head.startswith(b'GET /500') else b'200 OK'
+        conn.sendall(b'HTTP/1.1 ' + status + b'\r\ncontent-length: 1\r\nconnection: close\r\n\r\nx')
+    except OSError:
+        pass
+    conn.close()
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def raw(origin, method, path, data=None):
+    """The status, the content type and the body's text, for numbers json.loads would hide."""
+    request = Request(origin + path, method=method, data=None if data is None else data.encode(),
+                      headers={'Content-Type': 'application/json'})
+    try:
+        response = HTTP.open(request, timeout=8)
+    except HTTPError as err:
+        response = err
+    with response:
+        return response.status, response.headers.get('Content-Type'), response.read().decode()
+
+
+TIMES = ('at', 'since', 'lastOk')
+
+
+def steady(check):
+    """A health check without its clock: when it changed and how long it took."""
+    out = {k: v for k, v in check.items() if k not in TIMES and k != 'history'}
+    out['history'] = [(h['state'], h.get('why')) for h in check.get('history', [])]
+    if isinstance(out.get('detail'), str):
+        out['detail'] = re.sub(r'\d+ms', '<n>ms', out['detail'])
+    return out
+
+
+def probe_failures(cli, base, ports):
+    """Repository checks that fail every way a probe or a heal can: a refusal,
+    a timeout, a name that does not resolve, a reset, a close, an answer that is
+    not HTTP, TLS to a plain port, a URL fetch cannot parse, a missing command
+    and a missing docker, fixes that fail, and an ssh locator whose host does
+    not answer. Then the numbers JavaScript writes its own way."""
+    root, config, home, bin_dir = [base / n for n in ('tree', 'config', 'home', 'bin')]
+    for directory in (root, config, home, bin_dir):
+        directory.mkdir(parents=True)
+    (bin_dir / 'gh').write_text("#!/bin/sh\n[ \"$*\" = 'api user --jq .login' ] && echo Fixture || exit 1\n")
+    # host flaky answers the scan's commands and refuses the health file's read;
+    # any other host refuses everything, as ssh does with no server there
+    (bin_dir / 'ssh').write_text('''#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+case "$2:$3" in
+  flaky:*health.json*) echo "ssh: connect to host flaky port 22: Connection refused" >&2; exit 255 ;;
+  flaky:*) exec /bin/sh -c "$3" ;;
+  *) echo "ssh: connect to host $2 port 22: Connection refused" >&2; exit 255 ;;
+esac
+''')
+    for tool in ('gh', 'ssh'):
+        (bin_dir / tool).chmod(0o755)
+    env = dict(HOME=str(home), CANOPY_CONFIG_DIR=str(config), PATH=f'{bin_dir}:/usr/bin:/bin',
+               GIT_ALLOW_PROTOCOL='file', GIT_TERMINAL_PROMPT='0', NODE_ENV='test', SHELL='/bin/sh',
+               CANOPY_TMUX='0', CANOPY_TAILCHAN_URL='off', CANOPY_NO_DESKTOP='1',
+               CANOPY_LOOPBACK_AUTH='1', CANOPY_PREVIEW_PORTS='0', CANOPY_AGENT_SCAN='0')
+    dead = ports['dead']
+    far = base / 'far'
+    (far / 'demo').mkdir(parents=True)
+    git(far / 'demo', env, 'init', '-q', '-b', 'main')
+    (config / 'config.json').write_text(json.dumps({'fetch': False, 'sources': [
+        {'id': 'remote', 'kind': 'ssh', 'host': 'flaky', 'path': str(far), 'label': 'Remote'}],
+        'health': {f'ssh://flaky{far}/demo': [
+            {'name': 'loop', 'kind': 'http', 'url': f'http://127.0.0.1:{dead}/'},
+            {'name': 'farport', 'kind': 'port', 'host': 'nohost.invalid', 'port': 22},
+            {'name': 'farcmd', 'kind': 'command', 'run': 'true'}]}}))
+    repo = root / 'probes'
+    repo.mkdir()
+    git(repo, env, 'init', '-q', '-b', 'main')
+    git(repo, env, 'remote', 'add', 'origin', 'https://github.com/fixture/tool')
+    url = lambda name, path='/': f'http://127.0.0.1:{ports[name]}{path}'
+    checks = [
+        {'name': 'refused', 'kind': 'http', 'url': f'http://127.0.0.1:{dead}/'},
+        {'name': 'refusedport', 'kind': 'port', 'port': dead},
+        {'name': 'localdead', 'kind': 'http', 'url': f'http://localhost:{dead}/'},
+        {'name': 'localport', 'kind': 'port', 'host': 'localhost', 'port': dead},
+        {'name': 'v6port', 'kind': 'port', 'host': '::1', 'port': dead},
+        {'name': 'bracket', 'kind': 'port', 'host': '[::1]', 'port': dead},
+        {'name': 'slow', 'kind': 'http', 'url': url('held')},
+        {'name': 'nohost', 'kind': 'http', 'url': 'http://nohost.invalid/'},
+        {'name': 'nohostport', 'kind': 'port', 'host': 'nohost.invalid', 'port': 80},
+        {'name': 'reset', 'kind': 'http', 'url': url('reset')},
+        {'name': 'fin', 'kind': 'http', 'url': url('fin')},
+        {'name': 'garbage', 'kind': 'http', 'url': url('garbage')},
+        {'name': 'junkpath', 'kind': 'http', 'url': url('garbage', '/a/../b?x=1#frag')},
+        {'name': 'tlsplain', 'kind': 'http', 'url': f'https://127.0.0.1:{ports["plain"]}/'},
+        {'name': 'answered', 'kind': 'http', 'url': url('plain', '/500')},
+        {'name': 'badport', 'kind': 'http', 'url': 'http://127.0.0.1:99999/'},
+        {'name': 'badurl', 'kind': 'http', 'url': 'http://[zz/'},
+        {'name': 'emptyhost', 'kind': 'http', 'url': 'http://:80/'},
+        {'name': 'nocmd', 'kind': 'command', 'run': 'no-such-command-xyz'},
+        {'name': 'fixer', 'kind': 'port', 'port': dead, 'fix': 'echo nope >&2; exit 4'},
+        {'name': 'quiet', 'kind': 'port', 'port': dead, 'fix': 'exit 5'},
+        {'name': 'task', 'kind': 'task', 'task': 'dev'},
+        {'name': 'during', 'kind': 'http', 'url': f'http://127.0.0.1:{dead}/', 'while': 'dev'},
+        # past a JavaScript timer's range: Bun polls it every millisecond
+        {'name': 'huge', 'kind': 'port', 'port': dead, 'every': 1e20},
+    ]
+    heals = ['fixer', 'quiet', 'task', 'refused']
+    # a machine with docker on PATH answers otherwise; the missing one is the case
+    if not shutil.which('docker', path='/usr/bin:/bin'):
+        checks.append({'name': 'nodocker', 'kind': 'compose', 'service': 'db', 'every': 1.5})
+        heals.append('nodocker')
+    (repo / '.canopy').mkdir()
+    (repo / '.canopy/health.json').write_text(json.dumps({'checks': checks}))
+    result = []
+    with server(cli, env, root) as origin:
+        until(lambda: {'probes', 'remote:demo'} <= {r['id'] for r in ask(origin, 'GET', '/api/tree')['repos']},
+              'probe repos', timeout=30)
+        def settled():
+            found = [c for c in ask(origin, 'GET', '/api/health')['checks'] if c['id'].startswith('repo:')]
+            return found if len(found) == len(checks) + 3 and all(c['state'] != 'unknown' for c in found) else None
+        until(settled, 'every repo check probed', timeout=40)
+        for name in ('probes', 'remote:demo'):
+            result.append(ask(origin, 'GET', '/api/repos/health?id=' + name, content_type='application/json'))
+        for name in heals:
+            status, kind, body = raw(origin, 'POST', '/api/health/heal?id=repo:probes:' + name)
+            value = json.loads(body)
+            result.append((name, status, kind, steady(value) if status == 200 else value))
+        def after_heals():
+            found = {c['id']: c for c in ask(origin, 'GET', '/api/health')['checks'] if c['id'].startswith('repo:')}
+            return found if all(found['repo:probes:' + n]['state'] != 'healing' for n in heals) else None
+        result.append(sorted((steady(c) for c in until(after_heals, 'heals done').values()),
+                             key=lambda c: c['id']))
+        # numbers as JSON.stringify writes them, in the answer and in config.json
+        for check in ({'name': 'big', 'kind': 'port', 'port': dead, 'every': 1e20},
+                      {'name': 'whole', 'kind': 'port', 'port': 80.0, 'every': 12.4}):
+            status, kind, body = raw(origin, 'POST', '/api/repos/health?id=probes', json.dumps(check))
+            assert status == 200, (check, status, body)
+            result.append((kind, re.findall(r'"every":[^,}]+|"port":[^,}]+', body)))
+        assert '"every":100000000000000000000' in body, body
+        result.append((config / 'config.json').read_text().replace(str(base), '<base>'))
+        for name in (1.0, 1e21, {'a': 2.0}):
+            result.append(raw(origin, 'POST', '/api/repos/health?id=probes', json.dumps({'name': name})))
+        for name in ('big', 'whole'):
+            ask(origin, 'DELETE', '/api/repos/health?id=probes&name=' + name)
+    return result
+
+
 if __name__ == '__main__':
     subprocess.run(['cargo','build','--locked','--manifest-path',str(ROOT/'rust/Cargo.toml'),'-p','canopy-cli'],check=True)
+    ports = {'held': listener(held), 'reset': listener(reset), 'fin': listener(fin),
+             'garbage': listener(garbage), 'plain': listener(plain), 'dead': free_port()}
     with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
         base=Path(tmp).resolve()
         bun=exercise([shutil.which('bun'),str(ROOT/'bin/canopy.ts')],base/'bun')
         rust=exercise([str(ROOT/'rust/target/debug/canopy-rs')],base/'rust')
         assert bun == rust
         print(f'{len(rust)} access, repository health and pull-count checks matched')
+        bun=probe_failures([shutil.which('bun'),str(ROOT/'bin/canopy.ts')],base/'bun-probes',ports)
+        rust=probe_failures([str(ROOT/'rust/target/debug/canopy-rs')],base/'rust-probes',ports)
+        for b, r in zip(bun, rust):
+            assert b == r, (b, r)
+        assert len(bun) == len(rust)
+        checks = sum(len(r) if isinstance(r, list) and r and isinstance(r[0], dict) else 1 for r in rust)
+        print(f'{checks} probe, heal and JSON-number checks matched')

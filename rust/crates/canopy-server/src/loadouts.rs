@@ -10,15 +10,22 @@
 //! `providers/.canopy-kit.json`. The scan runs at the server's start and
 //! every ten minutes, as the kit hub's does. A start reads the last scan.
 //!
-//! Not here, and answered 501 where a route would need them: the kit's
-//! cells (`GET /api/kit` with a kit.json, `POST /api/kit/scan`, the applies);
-//! provider hand-file adopt and restore are handled below. A kit.json that is
-//! there and is not JSON, whose error is JavaScriptCore's words: while one
+//! The kit's machines and cells are kit.rs's. Provider hand-file adopt and
+//! restore are here, and each publishes the kit hub's last info with the new
+//! loadouts, as `providerAct` does. A kit.json that is there and is not
+//! JSON, whose error is JavaScriptCore's words, is not answered: while one
 //! is, `unread` is true, `GET /api/loadouts` answers 501 and so does a
-//! start that would read the loadouts. A failed write's reason is the
-//! operating system's words as Rust has them, not Node's.
+//! start that would read the loadouts.
+//!
+//! A failed write's reason is Node's words for the call that failed (open,
+//! rename, mkdir, rm), as the Bun server's error message carries them. A
+//! write that fails mid-sync marks its provider unresolved and the rest go
+//! on; a record that cannot be written fails the sync, whose views fall
+//! back to the last. An adopt or restore whose record cannot be written
+//! leaves the files where it moved them, as the Bun server does, and
+//! answers 500 with the reason as JSON where Bun answers its HTML error
+//! page.
 
-use crate::routes::BunJson;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +36,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use canopy_core::fserr::{bun_message, bun_rename_message};
 use canopy_core::kit::{self, BuildEntryResult, KitManifest, KitMcpFormat};
 use canopy_core::loadout::{self, LoadoutServer, LoadoutsInfo};
 use canopy_core::pathx::{join, normalize};
@@ -39,7 +47,7 @@ use serde_json::{Map, Value, json};
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::not_ported;
+use crate::routes::{bun_json, not_ported};
 
 /// `KIT_EVERY`: how often the kit is read again.
 pub const KIT_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -77,26 +85,61 @@ pub fn in_container(env: &BTreeMap<String, String>) -> bool {
     }
 }
 
-/// `writePrivate`: through a temp file beside the target and a rename, at 0600.
-fn write_private(path: &str, text: &str) -> std::io::Result<()> {
+/// `writePrivate`: through a temp file beside the target and a rename, at
+/// 0600. A failure is Node's words for the call that failed, as the Bun
+/// server's error message carries them.
+fn write_private(path: &str, text: &str) -> Result<(), String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let tag: String = canopy_core::js::random_uuid().chars().take(6).collect();
     let tmp = format!("{path}.tmp-{}-{tag}", std::process::id());
-    let put = || -> std::io::Result<()> {
+    let put = || -> Result<(), String> {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        std::fs::rename(&tmp, path)
+            .open(&tmp)
+            .map_err(|e| bun_message(&e, "open", &tmp))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| bun_message(&e, "write", ""))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| bun_message(&e, "chmod", &tmp))?;
+        std::fs::rename(&tmp, path).map_err(|e| bun_rename_message(&e, &tmp, path))
     };
     put().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// `rm(path, { force: true })`: a file that is not there is no failure; a
+/// folder is Node's ERR_FS_EISDIR, which macOS's unlink calls EPERM.
+fn rm_file(path: &str) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) => Err(format!(
+            "Path is a directory: rm returned EISDIR (is a directory) {path}"
+        )),
+        Err(e) => Err(bun_message(&e, "rm", path)),
+    }
+}
+
+/// `mkdir(dir, { recursive: true, mode: 0o700 })`
+fn mkdir_private(dir: &str) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| bun_message(&e, "mkdir", dir))
+}
+
+/// `JSON.parse(await readFile(path, "utf8"))`, None for any failure: the
+/// text is read as UTF-8 with bad bytes replaced, as Node reads it.
+fn read_json(path: &str) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
 }
 
 /// What a scan reads beside kit.json: the home the kit's entries are built
@@ -258,44 +301,6 @@ impl LoadoutsHub {
         Some(Value::Object(out))
     }
 
-    /// The native server currently owns only the loadouts portion of a kit
-    /// event.  It can nevertheless publish the exact complete `KitInfo`
-    /// shape for a backend that is not one of kit.json's machines, matching
-    /// KitHub's no-machine scan branch.  For a machine-backed kit, machine
-    /// and cell observations belong to the not-yet-native scan runtime, so
-    /// suppressing the event is safer than replacing a browser's full state
-    /// with an incomplete projection.
-    #[cfg(test)]
-    pub fn provider_kit_event(&self, loadouts: &Value) -> Option<Value> {
-        let kept = self.kept();
-        self.provider_kit_event_locked(&kept, loadouts)
-    }
-
-    fn provider_kit_event_locked(&self, kept: &Kept, loadouts: &Value) -> Option<Value> {
-        let no_mine = match kept.kit.as_ref() {
-            Some(kit) => !kit.machines.iter().any(|machine| {
-                machine.backend.as_deref() == Some(self.me.as_str())
-                    || (machine.ssh.is_some()
-                        && machine.via.as_deref() == Some(self.me.as_str())
-                        && machine.dev.is_some())
-            }),
-            None => kept.machine == Some(None),
-        };
-        if !no_mine {
-            return None;
-        }
-        Some(json!({
-            "type": "kit",
-            "kit": {
-                "ok": true,
-                "error": null,
-                "machines": [],
-                "cells": [],
-                "loadouts": loadouts,
-            },
-        }))
-    }
-
     /// `doScan()`'s loadouts: kit.json read again, and the providers folder
     /// brought in step with it.
     pub fn scan(&self, path: &str) {
@@ -398,44 +403,12 @@ impl LoadoutsHub {
         declared: &[providers::KitProvider],
         machine: Option<&str>,
         setup: &Setup,
-    ) -> std::io::Result<Vec<ProviderView>> {
+    ) -> Result<Vec<ProviderView>, String> {
         let file = join(&self.dir, RECORD);
-        let on_disk: Option<Value> = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok());
-        let record = providers::parse_providers_record(on_disk.as_ref());
         // the record's ids in the file's order, which the file is written
         // back in
-        let mut written: Map<String, Value> = on_disk
-            .as_ref()
-            .and_then(|v| v.get("written"))
-            .and_then(Value::as_object)
-            .map(|w| {
-                w.iter()
-                    .filter(|(id, _)| record.written.contains_key(*id))
-                    .map(|(id, h)| (id.clone(), h.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        // each `<id>.json` in the folder with the hash of its text
-        let mut files: BTreeMap<String, String> = BTreeMap::new();
-        if let Ok(dir) = std::fs::read_dir(&self.dir) {
-            for entry in dir.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(id) = name.strip_suffix(".json") else {
-                    continue;
-                };
-                if name.starts_with('.') || !canopy_core::harness::PROVIDER_RE.is_match(id) {
-                    continue;
-                }
-                if let Ok(bytes) = std::fs::read(entry.path()) {
-                    files.insert(
-                        id.to_string(),
-                        canopy_core::spec::sha256(&String::from_utf8_lossy(&bytes)),
-                    );
-                }
-            }
-        }
+        let (record, mut written) = self.record_parts();
+        let files = self.provider_files();
         let plan = providers::plan_providers(PlanProvidersInput {
             providers: declared,
             machine,
@@ -448,27 +421,16 @@ impl LoadoutsHub {
         let mut failed: BTreeMap<String, String> = BTreeMap::new();
         let mut changed = false;
         for action in &plan.actions {
-            let done: Result<(), (String, std::io::Error)> = match action {
-                ProviderAction::Write { id, text, hash } => {
-                    use std::os::unix::fs::DirBuilderExt;
-                    std::fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(&self.dir)
-                        .and_then(|()| write_private(&join(&self.dir, &format!("{id}.json")), text))
-                        .map(|()| {
-                            written.insert(id.clone(), json!(hash));
-                        })
-                        .map_err(|e| (id.clone(), e))
-                }
+            let done: Result<(), String> = match action {
+                ProviderAction::Write { id, text, hash } => mkdir_private(&self.dir)
+                    .and_then(|()| write_private(&join(&self.dir, &format!("{id}.json")), text))
+                    .map(|()| {
+                        written.insert(id.clone(), json!(hash));
+                    }),
                 ProviderAction::Remove { id } => {
-                    match std::fs::remove_file(join(&self.dir, &format!("{id}.json"))) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err((id.clone(), e)),
-                        _ => {
-                            written.shift_remove(id);
-                            Ok(())
-                        }
-                    }
+                    rm_file(&join(&self.dir, &format!("{id}.json"))).map(|()| {
+                        written.shift_remove(id);
+                    })
                 }
                 ProviderAction::Forget { id } => {
                     written.shift_remove(id);
@@ -477,8 +439,8 @@ impl LoadoutsHub {
             };
             match done {
                 Ok(()) => changed = true,
-                Err((id, e)) => {
-                    failed.insert(id, e.to_string());
+                Err(why) => {
+                    failed.insert(action_id(action).to_string(), why);
                 }
             }
         }
@@ -503,10 +465,10 @@ impl LoadoutsHub {
             .collect())
     }
 
+    /// `readRecord()`: the record, empty when it cannot be read or is not
+    /// JSON, with its `written` in the file's order.
     fn record_parts(&self) -> (providers::ProvidersRecord, Map<String, Value>) {
-        let raw: Option<Value> = std::fs::read_to_string(join(&self.dir, RECORD))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok());
+        let raw = read_json(&join(&self.dir, RECORD));
         let record = providers::parse_providers_record(raw.as_ref());
         let mut written = Map::new();
         if let Some(object) = raw
@@ -523,16 +485,14 @@ impl LoadoutsHub {
         (record, written)
     }
 
-    fn save_record(&self, written: Map<String, Value>, adopted: &[String]) -> std::io::Result<()> {
+    fn save_record(&self, written: Map<String, Value>, adopted: &[String]) -> Result<(), String> {
         #[cfg(test)]
         if *self
             .record_write_failure
             .lock()
             .unwrap_or_else(|error| error.into_inner())
         {
-            return Err(std::io::Error::other(
-                "injected provider record write failure",
-            ));
+            return Err("injected provider record write failure".into());
         }
         let record = json!({ "written": written, "adopted": adopted });
         write_private(
@@ -541,6 +501,10 @@ impl LoadoutsHub {
         )
     }
 
+    /// `readFiles()`: each `<id>.json` in the folder with the hash of its
+    /// text. One that cannot be read (a folder, a dangling link, no read
+    /// permission) is left out, and so is every one when the folder cannot
+    /// be listed.
     fn provider_files(&self) -> BTreeMap<String, String> {
         let mut files = BTreeMap::new();
         if let Ok(dir) = std::fs::read_dir(&self.dir) {
@@ -597,12 +561,12 @@ impl LoadoutsHub {
         self.adopt_provider_locked(id)
     }
 
-    /// Adopt and publish the eligible complete kit frame before releasing the
-    /// mutation lock, preserving action order on the event stream.
+    /// Adopt, then hand the loadouts to `publish` before releasing the
+    /// mutation lock, so frames keep the actions' order on the event stream.
     pub fn adopt_provider_snapshot_and_publish(
         &self,
         id: &str,
-        events: &tokio::sync::broadcast::Sender<String>,
+        publish: impl FnOnce(&Value),
     ) -> Result<Value, ProviderActionError> {
         let _one = self
             .scanning
@@ -610,7 +574,7 @@ impl LoadoutsHub {
             .unwrap_or_else(|error| error.into_inner());
         self.adopt_provider_locked(id)?;
         let snapshot = self.action_snapshot()?;
-        self.publish_provider_event(&snapshot, events);
+        publish(&snapshot);
         Ok(snapshot)
     }
 
@@ -618,17 +582,6 @@ impl LoadoutsHub {
         self.view(None).ok_or_else(|| {
             ProviderActionError::new(500, "kit loadouts are unread after provider action")
         })
-    }
-
-    fn publish_provider_event(
-        &self,
-        loadouts: &Value,
-        events: &tokio::sync::broadcast::Sender<String>,
-    ) {
-        let kept = self.kept();
-        if let Some(frame) = self.provider_kit_event_locked(&kept, loadouts) {
-            let _ = events.send(canopy_core::jsjson::stringify_compact(&frame));
-        }
     }
 
     fn adopt_provider_locked(&self, id: &str) -> Result<Vec<ProviderView>, ProviderActionError> {
@@ -694,14 +647,10 @@ impl LoadoutsHub {
                 format!(".canopy-kit-adopted/{id}.json is taken; put it back or remove it first"),
             ));
         }
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&aside)
-            .map_err(ProviderActionError::io)?;
+        mkdir_private(&aside).map_err(ProviderActionError::io)?;
         let file = join(&self.dir, &format!("{id}.json"));
-        std::fs::rename(&file, &kept_file).map_err(ProviderActionError::io)?;
+        std::fs::rename(&file, &kept_file)
+            .map_err(|e| ProviderActionError::io(bun_rename_message(&e, &file, &kept_file)))?;
         if let Err(error) = write_private(&file, &resolved) {
             let _ = std::fs::rename(&kept_file, &file);
             return Err(ProviderActionError::io(error));
@@ -715,12 +664,11 @@ impl LoadoutsHub {
         if !adopted.iter().any(|current| current == id) {
             adopted.push(id.to_string());
         }
-        if let Err(error) = self.save_record(written, &adopted) {
-            // Keep a failed adopt retryable: the original hand file is still
-            // authoritative until its record commit succeeds.
-            let _ = std::fs::rename(&kept_file, &file);
-            return Err(ProviderActionError::io(error));
-        }
+        // as the Bun server does, a record that cannot be written leaves the
+        // hand file aside and the kit's in its place, with the views as they
+        // were: the next scan reads the kit's file as this machine's own
+        self.save_record(written, &adopted)
+            .map_err(ProviderActionError::io)?;
         Ok(self.resync_providers(&declared, machine.as_deref(), &setup))
     }
 
@@ -740,12 +688,12 @@ impl LoadoutsHub {
         self.restore_provider_locked(id)
     }
 
-    /// Restore and publish the eligible complete kit frame before releasing
-    /// the mutation lock, preserving action order on the event stream.
+    /// Restore, then hand the loadouts to `publish` before releasing the
+    /// mutation lock, so frames keep the actions' order on the event stream.
     pub fn restore_provider_snapshot_and_publish(
         &self,
         id: &str,
-        events: &tokio::sync::broadcast::Sender<String>,
+        publish: impl FnOnce(&Value),
     ) -> Result<Value, ProviderActionError> {
         if !canopy_core::harness::PROVIDER_RE.is_match(id) {
             return Err(ProviderActionError::new(
@@ -759,7 +707,7 @@ impl LoadoutsHub {
             .unwrap_or_else(|error| error.into_inner());
         self.restore_provider_locked(id)?;
         let snapshot = self.action_snapshot()?;
-        self.publish_provider_event(&snapshot, events);
+        publish(&snapshot);
         Ok(snapshot)
     }
 
@@ -776,39 +724,19 @@ impl LoadoutsHub {
             ));
         }
         let file = join(&self.dir, &format!("{id}.json"));
-        let tag: String = canopy_core::js::random_uuid().chars().take(8).collect();
-        let backup = join(&self.dir, &format!(".{id}.restore-{tag}.json"));
-        let had_file = match std::fs::hard_link(&file, &backup) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(ProviderActionError::io(error)),
-        };
-        if let Err(error) = std::fs::rename(&kept_file, &file) {
-            if had_file {
-                let _ = std::fs::remove_file(&backup);
-            }
-            return Err(ProviderActionError::io(error));
-        }
-        written.remove(id);
+        std::fs::rename(&kept_file, &file)
+            .map_err(|e| ProviderActionError::io(bun_rename_message(&e, &kept_file, &file)))?;
+        // `delete record.written[id]`: the others keep their order
+        written.shift_remove(id);
         let adopted = record
             .adopted
             .into_iter()
             .filter(|current| current != id)
             .collect::<Vec<_>>();
-        if let Err(error) = self.save_record(written, &adopted) {
-            // The record still says adopted, so put the hand file back in
-            // the private aside when committing the restore fails.  Keep a
-            // hard-link backup because the first rename replaced the kit
-            // file and would otherwise lose the adopted contents.
-            let _ = std::fs::rename(&file, &kept_file);
-            if had_file {
-                let _ = std::fs::rename(&backup, &file);
-            }
-            return Err(ProviderActionError::io(error));
-        }
-        if had_file {
-            let _ = std::fs::remove_file(&backup);
-        }
+        // as the Bun server does, a record that cannot be written leaves the
+        // hand file back in place with the record still saying adopted
+        self.save_record(written, &adopted)
+            .map_err(ProviderActionError::io)?;
         let (declared, machine) = {
             let kept = self.kept();
             (
@@ -817,6 +745,14 @@ impl LoadoutsHub {
             )
         };
         Ok(self.resync_providers(&declared, machine.as_deref(), &setup))
+    }
+}
+
+fn action_id(action: &ProviderAction) -> &str {
+    match action {
+        ProviderAction::Write { id, .. }
+        | ProviderAction::Remove { id }
+        | ProviderAction::Forget { id } => id,
     }
 }
 
@@ -885,7 +821,7 @@ async fn list(
     let coordinator = crate::runs::caller_of(&caller)
         .is_some_and(|c| c.kind == canopy_auth::rights::CallerKind::Coordinator);
     match s.runs.loadouts.view(coordinator.then_some("coordinator")) {
-        Some(v) => BunJson(v).into_response(),
+        Some(v) => bun_json(StatusCode::OK, v),
         None => not_ported(method, uri).await,
     }
 }
@@ -950,12 +886,12 @@ async fn resolve(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
     };
     let got =
         crate::runstart::inherited_loadout(&s, &raw, &repo, claude_only, Some(&route.from)).await;
-    BunJson(serde_json::to_value(got).unwrap_or(Value::Null)).into_response()
+    bun_json(StatusCode::OK, serde_json::to_value(got).unwrap_or(Value::Null))
 }
 
 /// index.ts's `json()` is `Response.json`, which names the charset
 fn refuse(status: StatusCode, error: String) -> Response {
-    (status, BunJson(json!({ "error": error }))).into_response()
+    bun_json(status, json!({ "error": error }))
 }
 
 /// Kit routes use the same bare content type as `src/server/kit.ts`'s
@@ -989,12 +925,14 @@ async fn provider_action(s: Arc<AppState>, body: Bytes, adopt: bool) -> Response
         );
     };
     let hub = s.runs.loadouts.clone();
-    let events = s.events.clone();
+    let state = s.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // providerAct: the kit hub's last info with these loadouts, to every page
+        let publish = |loadouts: &Value| state.kit.publish_loadouts(loadouts, &state.events);
         if adopt {
-            hub.adopt_provider_snapshot_and_publish(&id, &events)
+            hub.adopt_provider_snapshot_and_publish(&id, publish)
         } else {
-            hub.restore_provider_snapshot_and_publish(&id, &events)
+            hub.restore_provider_snapshot_and_publish(&id, publish)
         }
     })
     .await;
@@ -1064,25 +1002,6 @@ mod tests {
             why: Some("hand".into()),
             adopted: None,
         }
-    }
-
-    fn via_only_kit(ssh: Option<&str>, dev: Option<&str>) -> KitManifest {
-        serde_json::from_value(json!({
-            "machines": [{
-                "name": "remote",
-                "backend": null,
-                "ssh": ssh,
-                "via": "here",
-                "dev": dev
-            }],
-            "targets": [],
-            "default": { "agents": [], "machines": [] },
-            "only": {},
-            "exclude": [],
-            "mcp": [],
-            "tools": []
-        }))
-        .unwrap()
     }
 
     fn seeded() -> (tempfile::TempDir, LoadoutsHub) {
@@ -1177,69 +1096,202 @@ mod tests {
         assert_eq!(hub.adopt_provider("handp").unwrap_err().status, 409);
     }
 
+    /// An adopt or a restore hands its loadouts to the publish before the
+    /// lock goes, and a failed one publishes nothing.
     #[test]
-    fn no_machine_provider_event_is_a_complete_kit_snapshot() {
+    fn a_provider_action_publishes_its_loadouts() {
         let (_scratch, hub) = seeded();
-        let (events, mut received) = tokio::sync::broadcast::channel(1);
+        let mut published = Vec::new();
         let snapshot = hub
-            .adopt_provider_snapshot_and_publish("handp", &events)
+            .adopt_provider_snapshot_and_publish("handp", |l| published.push(l.clone()))
             .unwrap();
-        let event: Value = serde_json::from_str(&received.try_recv().unwrap()).unwrap();
-        assert_eq!(event["type"], "kit");
-        assert_eq!(event["kit"]["ok"], true);
-        assert_eq!(event["kit"]["error"], Value::Null);
-        assert_eq!(event["kit"]["machines"], json!([]));
-        assert_eq!(event["kit"]["cells"], json!([]));
-        assert_eq!(event["kit"]["loadouts"], snapshot);
-
-        {
-            let mut kept = hub.kept();
-            kept.kit = Some(via_only_kit(None, None));
-            kept.machine = Some(None);
-        }
-        assert!(hub.provider_kit_event(&json!({})).is_some());
-
-        {
-            let mut kept = hub.kept();
-            kept.kit = Some(via_only_kit(Some("remote"), Some("/dev")));
-            kept.machine = Some(None);
-        }
-        assert!(hub.provider_kit_event(&json!({})).is_none());
-
-        {
-            let mut kept = hub.kept();
-            kept.machine = Some(Some("here".into()));
-        }
-        assert!(hub.provider_kit_event(&json!({})).is_none());
+        assert_eq!(published, std::slice::from_ref(&snapshot));
+        assert_eq!(snapshot["providers"][0]["adopted"], true);
+        let refused = hub.adopt_provider_snapshot_and_publish("handp", |l| published.push(l.clone()));
+        assert_eq!(refused.unwrap_err().status, 409);
+        let back = hub
+            .restore_provider_snapshot_and_publish("handp", |l| published.push(l.clone()))
+            .unwrap();
+        assert_eq!(published, [snapshot, back]);
     }
 
+    /// `providerAct()` sends `{ ...last, loadouts }` on a backend that is one
+    /// of kit.json's machines too; this port sent nothing there.
     #[test]
-    fn record_write_failure_rolls_back_adopt_and_restore() {
+    fn a_kit_frame_after_an_action_keeps_the_machines_and_cells() {
+        let kit = crate::kit::KitHub::new("here".into(), "/dev".into());
+        let (events, mut received) = tokio::sync::broadcast::channel(4);
+        kit.publish_loadouts(&json!({ "providers": [] }), &events);
+        let first: Value = serde_json::from_str(&received.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            first,
+            json!({ "type": "kit", "kit": {
+                "ok": false, "error": "not scanned yet", "machines": [], "cells": [],
+                "loadouts": { "providers": [] }
+            } })
+        );
+        kit.publish_loadouts(&json!({ "providers": [1] }), &events);
+        let second = received.try_recv().unwrap();
+        // the key keeps its place, as a spread over an object with it does
+        assert_eq!(
+            second,
+            r#"{"type":"kit","kit":{"ok":false,"error":"not scanned yet","machines":[],"cells":[],"loadouts":{"providers":[1]}}}"#
+        );
+        assert_eq!(kit.info()["loadouts"], json!({ "providers": [1] }));
+    }
+
+    /// As the Bun server does: an adopt whose record cannot be written
+    /// leaves the hand file aside and the kit's in its place; a restore
+    /// leaves the hand file back with the record still saying adopted.
+    #[test]
+    fn a_record_that_cannot_be_written_leaves_the_files_where_bun_does() {
         let (_scratch, hub) = seeded();
         let file = join(&hub.dir, "handp.json");
         let aside = join(&hub.dir, ".canopy-kit-adopted/handp.json");
         *hub.record_write_failure.lock().unwrap() = true;
-        assert_eq!(hub.adopt_provider("handp").unwrap_err().status, 500);
-        assert!(
-            std::fs::read_to_string(&file)
-                .unwrap()
-                .contains("http://hand")
-        );
-        assert!(!std::path::Path::new(&aside).exists());
-
+        let failed = hub.adopt_provider("handp").unwrap_err();
+        assert_eq!(failed.status, 500);
+        assert_eq!(failed.message, "injected provider record write failure");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("http://kit"));
+        assert!(std::fs::read_to_string(&aside).unwrap().contains("http://hand"));
+        // the views stay as they were
+        assert_eq!(hub.kept().last[0].state, ProviderState::Hand);
+        // the aside is taken until someone moves it
         *hub.record_write_failure.lock().unwrap() = false;
+        assert_eq!(hub.adopt_provider("handp").unwrap_err().status, 409);
+        std::fs::remove_file(&aside).unwrap();
+        std::fs::write(&file, "{\"env\":{\"URL\":\"http://hand\"}}\n").unwrap();
         hub.adopt_provider("handp").unwrap();
         *hub.record_write_failure.lock().unwrap() = true;
         assert_eq!(hub.restore_provider("handp").unwrap_err().status, 500);
-        assert!(
-            std::fs::read_to_string(&file)
-                .unwrap()
-                .contains("http://kit")
+        assert!(std::fs::read_to_string(&file).unwrap().contains("http://hand"));
+        assert!(!std::path::Path::new(&aside).exists());
+        let (record, _) = hub.record_parts();
+        assert_eq!(record.adopted, ["handp"]);
+    }
+
+    /// `delete record.written[id]` keeps the others in their order; the
+    /// map's `remove` swapped the last one into its place.
+    #[test]
+    fn a_restore_keeps_the_records_order() {
+        let (_scratch, hub) = seeded();
+        hub.adopt_provider("handp").unwrap();
+        let (record, mut written) = hub.record_parts();
+        let ours = written["handp"].clone();
+        written.clear();
+        written.insert("handp".into(), ours);
+        written.insert("b".into(), json!("1"));
+        written.insert("c".into(), json!("2"));
+        hub.save_record(written, &record.adopted).unwrap();
+        hub.restore_provider("handp").unwrap();
+        let text = std::fs::read_to_string(join(&hub.dir, RECORD)).unwrap();
+        assert_eq!(
+            text,
+            "{\n  \"written\": {\n    \"b\": \"1\",\n    \"c\": \"2\"\n  },\n  \"adopted\": []\n}\n"
         );
+    }
+
+    /// Node reads the record as UTF-8 with bad bytes replaced; a strict read
+    /// called the whole record unreadable and every file the kit wrote a
+    /// hand file.
+    #[test]
+    fn a_record_with_a_bad_byte_still_reads() {
+        let (_scratch, hub) = seeded();
+        let mut bytes = b"{\"written\":{\"handp\":\"h\"},\"adopted\":[],\"note\":\"".to_vec();
+        bytes.extend([0xff, b'"', b'}']);
+        std::fs::write(join(&hub.dir, RECORD), bytes).unwrap();
+        let (record, written) = hub.record_parts();
+        assert_eq!(record.written.get("handp").map(String::as_str), Some("h"));
+        assert_eq!(written["handp"], "h");
+    }
+
+    fn declared(id: &str) -> providers::KitProvider {
+        providers::KitProvider {
+            id: id.into(),
+            settings: Some(json!({ "env": { "M": id } }).as_object().unwrap().clone()),
+            ..provider()
+        }
+    }
+
+    /// What Bun 1.4 put in a view's why and the loadouts' errors, read off
+    /// the Bun server on macOS. Rust's own words were "Is a directory (os
+    /// error 21)" and "Permission denied (os error 13)".
+    #[test]
+    fn a_write_that_fails_mid_sync_says_what_node_says_and_the_rest_go_on() {
+        let (_scratch, hub) = seeded();
+        let setup = hub.setup();
+        std::fs::create_dir_all(join(&hub.dir, "dirlike.json/inner")).unwrap();
+        let ids = [declared("dirlike"), declared("fine")];
+        let views = hub.sync(&ids, None, &setup).unwrap();
+        let tmp = |id: &str| {
+            let why = views.iter().find(|v| v.id == id).unwrap().why.clone().unwrap();
+            let cut = why.find(".tmp-").unwrap();
+            why[cut..].split('\'').next().unwrap().to_string()
+        };
+        let dir = &hub.dir;
+        assert_eq!(views[0].state, ProviderState::Unresolved);
+        assert_eq!(
+            views[0].why.as_deref(),
+            Some(
+                format!(
+                    "could not write providers/dirlike.json: EISDIR: illegal operation on a directory, rename '{dir}/dirlike.json{}' -> '{dir}/dirlike.json'",
+                    tmp("dirlike")
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(views[1].state, ProviderState::Ok);
+        assert!(std::fs::read_to_string(join(dir, "fine.json")).unwrap().contains("\"M\": \"fine\""));
+        // no temp file is left behind
+        let names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.contains(".tmp-")), "{names:?}");
+
+        // a record that cannot be written fails the sync, in Node's words
+        std::fs::remove_file(join(dir, RECORD)).unwrap();
+        std::fs::create_dir(join(dir, RECORD)).unwrap();
+        let failed = hub.sync(&[declared("fresh")], None, &setup).unwrap_err();
+        let record = join(dir, RECORD);
         assert!(
-            std::fs::read_to_string(&aside)
-                .unwrap()
-                .contains("http://hand")
+            failed.starts_with(&format!("EISDIR: illegal operation on a directory, rename '{record}.tmp-"))
+                && failed.ends_with(&format!("' -> '{record}'")),
+            "{failed}"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_or_a_folder_to_remove_says_what_node_says() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("p");
+        std::fs::create_dir_all(dir.join("sub.json")).unwrap();
+        let sub = dir.join("sub.json").to_string_lossy().into_owned();
+        assert_eq!(
+            rm_file(&sub).unwrap_err(),
+            format!("Path is a directory: rm returned EISDIR (is a directory) {sub}")
+        );
+        assert_eq!(rm_file(&format!("{sub}/absent")), Ok(()));
+        let file = scratch.path().join("plain").to_string_lossy().into_owned();
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(
+            mkdir_private(&file).unwrap_err(),
+            format!("EEXIST: file already exists, mkdir '{file}'")
+        );
+        if rustix::process::getuid().is_root() {
+            return; // root writes through a folder's permissions
+        }
+        let kept = dir.join("kept.json").to_string_lossy().into_owned();
+        std::fs::write(&kept, "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let removed = rm_file(&kept);
+        let written = write_private(&format!("{}/new.json", dir.display()), "x");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(removed.unwrap_err(), format!("EACCES: permission denied, rm '{kept}'"));
+        let written = written.unwrap_err();
+        assert!(
+            written.starts_with(&format!("EACCES: permission denied, open '{}/new.json.tmp-", dir.display())),
+            "{written}"
         );
     }
 }
