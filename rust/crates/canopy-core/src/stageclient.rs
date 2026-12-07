@@ -129,6 +129,9 @@ struct Watcher {
 }
 
 struct ClientState {
+    /// the newest hello whose answer is in `last`, by the order hellos were
+    /// asked in, so an older hello that answers late never overwrites it
+    applied: u64,
     last: Option<Vec<String>>,
     fence: Option<FenceNow>,
     claude: Option<StageLogin>,
@@ -139,6 +142,7 @@ struct ClientState {
 impl ClientState {
     fn new() -> Self {
         Self {
+            applied: 0,
             last: None,
             fence: None,
             claude: None,
@@ -170,6 +174,8 @@ pub struct StageClient {
     socket: String,
     state: Mutex<ClientState>,
     next_watcher: AtomicU64,
+    /// numbers each hello as it is asked
+    next_hello: AtomicU64,
 }
 
 impl StageClient {
@@ -178,6 +184,7 @@ impl StageClient {
             socket: socket.into(),
             state: Mutex::new(ClientState::new()),
             next_watcher: AtomicU64::new(1),
+            next_hello: AtomicU64::new(1),
         })
     }
 
@@ -630,6 +637,7 @@ impl StageClient {
 
     /// The harnesses the runner can start, or None when it is not answering.
     pub async fn hello(self: &Arc<Self>, timeout_ms: Option<u64>) -> Option<Vec<String>> {
+        let asked = self.next_hello.fetch_add(1, Ordering::SeqCst);
         let answer = self
             .ask(
                 StageRequest::Hello,
@@ -649,6 +657,15 @@ impl StageClient {
 
         let (result, callbacks) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if asked < st.applied {
+                // A hello asked after this one has already answered: it saw
+                // the runner later, so its word stands. A beat's hello sent
+                // just before the runner stopped must not bring it back
+                // after a newer hello found it gone. This one's own answer
+                // is still what it returns.
+                return answer.map(|(harnesses, ..)| harnesses);
+            }
+            st.applied = asked;
             let now = answer.is_some();
             if let Some((harnesses, fence, claude, probe)) = answer {
                 st.last = Some(harnesses.clone());
@@ -1434,6 +1451,54 @@ pub(crate) mod tests {
         while !ok() && Instant::now() < end {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// A hello asked before the runner went away that answers after a newer
+    /// hello found it gone leaves the client away: the newer word stands.
+    #[tokio::test]
+    async fn an_older_hello_that_answers_late_never_brings_the_runner_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = format!("{}/s.sock", tmp.path().display());
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        // the runner takes the first hello and holds its answer
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut reader, mut writer) = stream.into_split();
+            let mut buf = [0u8; 4096];
+            let _ = reader.read(&mut buf).await.unwrap();
+            let _ = release_rx.await;
+            let frame = StageFrame::Hello {
+                harnesses: vec!["claude".into()],
+                fenced: Fenced::True,
+                reason: None,
+                claude: None,
+                probe: None,
+            };
+            writer.write_all(encode_frame(&frame).as_bytes()).await.unwrap();
+            let _ = reader.read(&mut buf).await;
+        });
+        let client = StageClient::new(&sock);
+        let older = tokio::spawn({
+            let client = client.clone();
+            async move { client.hello(Some(5_000)).await }
+        });
+        // the older hello is in: the runner stops listening, and a newer
+        // hello finds it gone
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while client.next_hello.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "the older hello never asked");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(client.hello(Some(1_000)).await, None);
+        assert_eq!(client.harnesses_now(), None);
+        release_tx.send(()).unwrap();
+        // the older hello still returns what it heard, and changes nothing
+        assert_eq!(older.await.unwrap(), Some(vec!["claude".to_string()]));
+        assert_eq!(client.harnesses_now(), None);
+        server.abort();
     }
 
     #[tokio::test]
