@@ -6,11 +6,19 @@
 #
 #   "providers": { "canopy": { "env": { "CANOPY_VOICE_KEY": "...", ... } } }
 #
-# Every CANOPY_ name there with text for a value is exported, then bun takes
-# this process over, so launchd still watches the server itself. The
-# arguments go to canopy as given (`ui ~/dev --port 7850 --no-open`). With no
-# file, no jq or no map the server starts without the keys and says what
-# that turns off. The log gets the names that were loaded, never a value.
+# Every CANOPY_ name there with text for a value is exported, then canopy
+# takes this process over (scripts/canopy-runtime), so launchd still watches
+# the server itself. The arguments go to canopy as given
+# (`ui ~/dev --port 7850 --no-open`). With no file, no jq or no map the
+# server starts without the keys and says what that turns off. The log gets
+# the names that were loaded, never a value.
+#
+# The server is the Rust port's canopy-rs unless CANOPY_RUNTIME=bun (in the
+# plist's EnvironmentVariables or the keys map). Before it starts, cargo
+# brings rust/target/release up to the checkout, so a pull that moved rust/
+# (peer sync fast-forwards this clone without building) never starts a stale
+# binary; with nothing changed that takes a second. A build that fails keeps
+# the binary already there, and canopy-runtime runs Bun when there is none.
 #
 #   CANOPY_KEYS_FILE  the file, default ~/.claude/credentials/.credentials.json
 set -eu
@@ -32,4 +40,15 @@ if [ -n "$exports" ]; then
   printf 'mac-server: from %s: %s\n' "$KEYS" "${names% }" >&2
 fi
 
-exec bun run "$ROOT/bin/canopy.ts" "$@"
+if [ "${CANOPY_RUNTIME:-rust}" = rust ]; then
+  PATH="${HOME:-}/.cargo/bin:$PATH"
+  if command -v cargo >/dev/null 2>&1; then
+    if ! (cd "$ROOT/rust" && cargo build --release --locked --quiet -p canopy-cli) >&2; then
+      printf 'mac-server: the Rust build failed; starting the binary already built, if any\n' >&2
+    fi
+  else
+    printf 'mac-server: no cargo on PATH; starting the binary already built, if any\n' >&2
+  fi
+fi
+
+exec "$ROOT/scripts/canopy-runtime" "$@"

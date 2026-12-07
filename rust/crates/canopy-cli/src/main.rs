@@ -928,18 +928,31 @@ async fn spec_verb(
     finish_out(o, r)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let planned = plan(&args);
     if reads_config(&planned) && canopy_core::store::config_unheld() {
         return delegate(&args);
     }
+    // a server's secrets leave this process's env before the runtime starts
+    // a thread, so no run, check or command it starts inherits them
+    // (`startenv.rs`, as startServer deletes them from process.env)
+    if matches!(planned, Plan::Ui(_)) {
+        canopy_core::startenv::scrub();
+    }
+    match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(run(args, planned)),
+        Err(e) => {
+            eprintln!("canopy-rs: cannot start the async runtime: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: Vec<String>, planned: Plan) -> ExitCode {
     match planned {
         Plan::Delegate => delegate(&args),
-        // The shared config still belongs to Bun until the coordinated cutover.
-        Plan::Ui(_) if !canopy_server::has_config_dir() => delegate(&args),
-        Plan::Ui(rest) => ui::command(rest, &args).await.unwrap_or_else(|e| finish(Err(e))),
+        Plan::Ui(rest) => ui::command(rest).await.unwrap_or_else(|e| finish(Err(e))),
         Plan::Launch(args) => finish_lines(launch::command(args, render::Paint { color: use_color() }).await),
         Plan::Open(rest) => finish(workspaces::open(&canopy_core::desk::Here, rest).await),
         Plan::Workspace(rest) => finish_lines(

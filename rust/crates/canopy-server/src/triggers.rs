@@ -3384,7 +3384,7 @@ pub fn server_hub(
         work,
         outside,
         events,
-        env: canopy_core::term::trigger_secrets(std::env::vars()),
+        env: canopy_core::term::trigger_secrets(canopy_core::startenv::vars()),
         origin: std::env::var("CANOPY_PUBLIC_ORIGIN")
             .ok()
             .filter(|o| !o.is_empty()),

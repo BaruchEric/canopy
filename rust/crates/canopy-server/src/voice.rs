@@ -34,7 +34,8 @@ impl Voice {
         if !enabled {
             return Self::default();
         }
-        let env: HashMap<_, _> = std::env::vars().collect();
+        // the keys left the process's env at start (`startenv.rs`)
+        let env: HashMap<_, _> = canopy_core::startenv::vars().into_iter().collect();
         Self {
             eleven: VoiceConfig::from_env(&env),
             live: LiveConfig::from_env(&env),

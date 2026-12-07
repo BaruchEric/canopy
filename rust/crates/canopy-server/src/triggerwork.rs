@@ -571,7 +571,9 @@ impl ServerOutside {
             forgejo: Forgejo::new(),
             github: GitHub::new(),
             linear: crate::linear::Linear::new(),
-            trigger_secrets: Arc::new(canopy_core::term::trigger_secrets(std::env::vars())),
+            trigger_secrets: Arc::new(canopy_core::term::trigger_secrets(
+                canopy_core::startenv::vars(),
+            )),
         }
     }
 

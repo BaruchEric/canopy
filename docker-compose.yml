@@ -361,6 +361,11 @@ services:
     group_add: ["${STAGECALLER_GID:-7850}", "${SECRETSCALLER_GID:-7851}"]
     environment:
       - CANOPY_CONFIG_DIR=/config
+      # the server's runtime (scripts/canopy-runtime): rust, the Rust port
+      # and the default since 2026-12-06, or bun, the TypeScript kept one
+      # release for rollback. CANOPY_RUNTIME=bun in .env and
+      # `bun run redeploy --restart` moves this backend back.
+      - CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}
       # how a client reaches THIS host over ssh for VS Code Remote-SSH; the
       # repo tree is mounted at the same path it has on the host (below), so
       # the link resolves on the host too
@@ -532,11 +537,12 @@ services:
       - ${HOST_HOME:-/home/eric}/.local/share/canopy-coord/seeds:${HOST_HOME:-/home/eric}/.local/share/canopy-coord/seeds
       # the secrets service's socket, shared with that service alone
       - secrets-sock:/run/canopy-secrets
-    # Refresh the MCP bundle without recreating the shells container.
+    # Refresh the MCP bundle without recreating the shells container, then
+    # start the server on the runtime CANOPY_RUNTIME names.
     command:
       - sh
       - -c
-      - mkdir -p /config/bin && cp /app/dist/canopy-mcp.js /config/bin/canopy-mcp.js && exec bun bin/canopy.ts ui "${DEV_ROOT:-/home/eric/dev}" --port 7850 --no-open
+      - mkdir -p /config/bin && cp /app/dist/canopy-mcp.js /config/bin/canopy-mcp.js && exec scripts/canopy-runtime ui "${DEV_ROOT:-/home/eric/dev}" --port 7850 --no-open
     restart: unless-stopped
 
   # A Cloudflare Tunnel to canopy for a public name (canopy.beric.ca), for

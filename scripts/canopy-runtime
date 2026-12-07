@@ -1,0 +1,39 @@
+#!/bin/sh
+# Run canopy on the runtime CANOPY_RUNTIME names, with the arguments given.
+#
+#   rust (the default since the cutover of 2026-12-06)  canopy-rs from
+#        rust/target/release, the Rust port (docs/rust-port.md)
+#   bun  the TypeScript CLI, bin/canopy.ts, kept one release for rollback
+#
+# The Mac's launchd agent (through scripts/mac-server.sh), the compose
+# backends' canopy service and the `canopy` on the Mac's PATH all start here,
+# so one variable moves all of them back. Rust with no binary built runs Bun
+# and says so on stderr, rather than leaving a backend down. Building is the
+# caller's job: mac-server.sh and mac-update build on the Mac, the Dockerfile
+# in the image. It execs, so launchd and docker watch canopy itself.
+set -eu
+
+# resolve a symlink to this file (~/.local/bin/canopy) to the checkout
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+  /*) self=$link ;;
+  *) self=$(dirname "$self")/$link ;;
+  esac
+done
+ROOT=$(cd "$(dirname "$self")/.." && pwd)
+
+case ${CANOPY_RUNTIME:-rust} in
+bun) exec bun "$ROOT/bin/canopy.ts" "$@" ;;
+rust)
+  bin="$ROOT/rust/target/release/canopy-rs"
+  if [ -x "$bin" ]; then exec "$bin" "$@"; fi
+  printf 'canopy-runtime: %s is not built; running the TypeScript\n' "$bin" >&2
+  exec bun "$ROOT/bin/canopy.ts" "$@"
+  ;;
+*)
+  printf 'canopy-runtime: CANOPY_RUNTIME is rust or bun, not %s\n' "$CANOPY_RUNTIME" >&2
+  exit 2
+  ;;
+esac

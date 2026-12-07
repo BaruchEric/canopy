@@ -4,6 +4,9 @@ dist
 # not needed to build or run, and large
 .git
 ui/node_modules
+# cargo's build folder (the rust-build stage keeps its own in a cache mount)
+rust/target
+rust/target.noindex
 # local scratch that must never enter the image
 *.log
 .DS_Store

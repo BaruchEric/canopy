@@ -16,8 +16,10 @@ use crate::routes::not_ported;
 /// what an env lookup gives: the value, unset or empty alike as None
 type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// As canopy was started: the voice keys left the process's env at start
+/// (`startenv.rs`), and the gates still say voice is on.
 fn env_var(k: &str) -> Option<String> {
-    std::env::var(k).ok().filter(|v| !v.is_empty())
+    canopy_core::startenv::var(k)
 }
 
 const TMUX_PLACES: [&str; 3] = [

@@ -39,10 +39,7 @@ fn port_in_use(dir: &str, port: u16, privileged: bool) -> String {
     format!("{problem}\n  pick another port:\n    canopy ui {dir} --port {another}")
 }
 
-pub async fn command(
-    mut args: Vec<String>,
-    original: &[String],
-) -> Result<std::process::ExitCode, String> {
+pub async fn command(mut args: Vec<String>) -> Result<std::process::ExitCode, String> {
     let no_open = flag(&mut args, "--no-open");
     let port = opt(&mut args, "--port");
     if let Some(word) = &port
@@ -56,10 +53,6 @@ pub async fn command(
         .map(number_of)
         .or_else(|| config["port"].as_f64())
         .unwrap_or(DEFAULT_PORT as f64);
-    // The shared listener still runs Bun until launchd and compose switch.
-    if port == DEFAULT_PORT as f64 {
-        return Ok(crate::delegate(original));
-    }
     let dir = args.first().map_or(".", String::as_str);
     let root = resolve(dir);
     let options = ServerOptions {

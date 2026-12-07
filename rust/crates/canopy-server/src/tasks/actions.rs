@@ -828,8 +828,11 @@ impl TaskHub {
             )));
         }
         let mut env_pairs = Vec::new();
+        // an empty TZ passes nothing, as `tz && ...` does: the shell's own
+        // /etc/localtime then holds, where TZ="" would mean UTC
         if repo.host.is_none()
             && let Ok(tz) = std::env::var("TZ")
+            && !tz.is_empty()
         {
             env_pairs.push(("TZ".to_string(), tz));
         }

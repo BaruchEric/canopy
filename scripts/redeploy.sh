@@ -241,6 +241,16 @@ if [ "$cmd" = status ]; then
   # filter keeps it out should that mapping ever name 7850 again
   echo "port      $(docker port canopy-shells-1 7850 2>/dev/null | grep -v '^10\.250\.14\.1:' | head -1 || true)"
   echo "running   $(docker exec canopy-canopy-1 bun bin/canopy.ts version 2>/dev/null || echo unknown)"
+  # /api/about's "bun" names the runtime that answers: "rust <version>" for
+  # the Rust port, Bun's own version for the TypeScript (CANOPY_RUNTIME)
+  runtime=$(docker exec canopy-canopy-1 bun -e '
+    try {
+      const res = await fetch("http://127.0.0.1:7850/api/about", { signal: AbortSignal.timeout(4000) });
+      const about = await res.json();
+      console.log(String(about.bun).startsWith("rust") ? about.bun : `bun ${about.bun}`);
+    } catch { console.log("unknown"); }
+  ' 2>/dev/null || echo unknown)
+  echo "runtime   $runtime"
   docker compose logs canopy --tail 3 --no-log-prefix 2>/dev/null | sed 's/^/log       /'
   exit 0
 fi

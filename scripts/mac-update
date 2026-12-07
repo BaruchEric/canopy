@@ -9,7 +9,8 @@
 #   update [SHA]   fetch origin, fast-forward main to origin/main (refused
 #                  unless origin/main is SHA, when one is given), install when
 #                  the lockfile moved, build the page when dist/web was not
-#                  built from the checkout's commit, and restart the launchd
+#                  built from the checkout's commit, bring the Rust server's
+#                  release build up to the checkout, and restart the launchd
 #                  server when the code it loads differs from the code it runs
 #
 # It never merges, never moves main backwards, and leaves alone a checkout
@@ -24,8 +25,8 @@ PORT=${CANOPY_MAC_PORT:-7850}
 LABEL=${CANOPY_MAC_LABEL:-ca.beric.canopy-server}
 WAIT=${CANOPY_MAC_WAIT:-60}
 CACHE="$HOME/.cache"
-# a forced command starts with sshd's bare PATH, where bun is not
-PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# a forced command starts with sshd's bare PATH, where bun and cargo are not
+PATH="$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
 
 die() {
@@ -50,11 +51,12 @@ running() {
     sed -n 's/.*"commit":"\([0-9a-f]\{7,40\}\)".*/\1/p' || true
 }
 
-# the files a server process loads at start: its code, its dependencies and
-# the script launchd runs. The page (ui/) is read from dist/web per request.
-SERVER='^(src|bin|lib|spec)/|^(package\.json|bun\.lock|tsconfig\.json|scripts/mac-server\.sh)$'
+# the files a server process loads at start: its code (the Rust port's
+# under rust/, the TypeScript it still hands verbs to), its dependencies and
+# the scripts launchd runs. The page (ui/) is read from dist/web per request.
+SERVER='^(src|bin|lib|spec|rust)/|^(package\.json|bun\.lock|tsconfig\.json|scripts/mac-server\.sh|scripts/canopy-runtime)$'
 serverchanges() {
-  git diff --name-only "$1" "$2" -- 2>/dev/null | grep -E "$SERVER" | grep -vE '\.test\.ts$' || true
+  git diff --name-only "$1" "$2" -- 2>/dev/null | grep -E "$SERVER" | grep -vE '\.test\.ts$|^rust/crates/[^/]+/tests/' || true
 }
 
 cd "$ROOT"
@@ -120,6 +122,16 @@ update)
       die "the build failed; the server still runs what it ran"
     }
     echo "built     the page"
+  fi
+  # The Rust server's binary (the default runtime, scripts/canopy-runtime).
+  # cargo rebuilds only what moved, so an update that changed no Rust takes
+  # a second here; a failed build keeps the server on what it ran.
+  if [ "${CANOPY_RUNTIME:-rust}" = rust ]; then
+    (cd rust && cargo build --release --locked -p canopy-cli) >"$CACHE/canopy-mac-update.log" 2>&1 || {
+      tail -20 "$CACHE/canopy-mac-update.log" >&2
+      die "the Rust build failed; the server still runs what it ran"
+    }
+    if grep -q 'Compiling ' "$CACHE/canopy-mac-update.log"; then echo "built     the Rust server"; fi
   fi
 
   runs=$(running)

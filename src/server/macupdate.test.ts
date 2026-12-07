@@ -6,6 +6,9 @@ import { join } from "node:path";
 
 const SCRIPT = join(import.meta.dir, "../../scripts/mac-update");
 
+/** what the update asks cargo for */
+const CARGO = "cargo build --release --locked -p canopy-cli";
+
 let dir = "";
 let home = "";
 let origin = "";
@@ -57,8 +60,9 @@ const built = async (dir: string) => {
   await writeFile(join(dir, "dist", "web", "assets", "index-a1.js"), `var b={commit:\`${await git(dir, "rev-parse", "HEAD")}\`};\n`);
 };
 
-// The fakes sit in ~/.bun/bin, the first place on the PATH the script sets,
-// so a real bun in /usr/local/bin never answers. curl answers /api/about
+// The fakes sit in ~/.cargo/bin and ~/.bun/bin, the first places on the
+// PATH the script sets, so a real cargo or bun never answers. cargo notes
+// its build and says it compiled when ~/compiles is there. curl answers /api/about
 // with the commit in ~/running; launchctl's restart makes the server run
 // the checkout's HEAD; bun's build writes dist/web/index.html and a bundle
 // that names the commit it was built from, as vite.config.ts stamps it.
@@ -70,6 +74,11 @@ if [ "$1 $2" = "run build" ]; then
   mkdir -p dist/web/assets && : > dist/web/index.html
   printf 'var b={commit:\x60%s\x60};\n' "$(git rev-parse HEAD)" > dist/web/assets/index-a1.js
 fi
+`,
+  cargo: `#!/bin/sh
+echo "cargo $*" >> "$HOME/calls"
+[ ! -f "$HOME/fail-cargo" ] || { echo "error: the Rust broke" >&2; exit 101; }
+[ ! -f "$HOME/compiles" ] || echo "   Compiling canopy-cli v0.2.0" >&2
 `,
   curl: `#!/bin/sh
 [ -s "$HOME/running" ] || exit 7
@@ -88,13 +97,15 @@ describe("scripts/mac-update", () => {
     origin = join(dir, "origin");
     checkout = join(dir, "checkout");
     await mkdir(join(home, ".bun", "bin"), { recursive: true });
+    await mkdir(join(home, ".cargo", "bin"), { recursive: true });
     for (const [name, body] of Object.entries(FAKES)) {
-      await writeFile(join(home, ".bun", "bin", name), body);
-      await chmod(join(home, ".bun", "bin", name), 0o755);
+      const at = join(home, name === "cargo" ? ".cargo" : ".bun", "bin", name);
+      await writeFile(at, body);
+      await chmod(at, 0o755);
     }
     await mkdir(origin);
     await git(origin, "init", "-q");
-    await commitOnOrigin({ "package.json": "{}\n", "bun.lock": "lock 1\n", "src/server.ts": "one\n", "ui/page.tsx": "one\n", ".gitignore": "dist/\n" });
+    await commitOnOrigin({ "package.json": "{}\n", "bun.lock": "lock 1\n", "src/server.ts": "one\n", "ui/page.tsx": "one\n", "rust/Cargo.toml": "[workspace]\n", ".gitignore": "dist/\n" });
     await git(dir, "clone", "-q", origin, checkout);
   });
   afterEach(async () => {
@@ -130,7 +141,7 @@ describe("scripts/mac-update", () => {
     expect(await git(checkout, "rev-parse", "HEAD")).toBe(next);
     expect(r.stdout).toContain(`pulled    ${old.slice(0, 7)}..${next.slice(0, 7)}`);
     expect(r.stdout).toContain("no restart");
-    expect(await calls()).toEqual(["bun run build"]);
+    expect(await calls()).toEqual(["bun run build", CARGO]);
   });
 
   test("a server change restarts the launchd agent and waits for the new commit", async () => {
@@ -138,7 +149,7 @@ describe("scripts/mac-update", () => {
     const next = await commitOnOrigin({ "src/server.ts": "two\n" });
     const r = await run("update");
     expect(r.code).toBe(0);
-    expect(await calls()).toEqual(["bun run build", expect.stringMatching(/^launchctl kickstart -k gui\/\d+\/ca\.beric\.canopy-server$/)]);
+    expect(await calls()).toEqual(["bun run build", CARGO, expect.stringMatching(/^launchctl kickstart -k gui\/\d+\/ca\.beric\.canopy-server$/)]);
     expect(r.stdout).toContain(`restarted on ${next.slice(0, 7)} (its code changed since`);
     expect(r.stdout).toContain("locked until canopy secrets unlock");
   });
@@ -153,7 +164,7 @@ describe("scripts/mac-update", () => {
     const r = await run("update");
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("already at");
-    expect(await calls()).toEqual([expect.stringMatching(/^launchctl kickstart/)]);
+    expect(await calls()).toEqual([CARGO, expect.stringMatching(/^launchctl kickstart/)]);
   });
 
   test("a checkout something else moved past its build is built, though the update pulls nothing", async () => {
@@ -170,10 +181,11 @@ describe("scripts/mac-update", () => {
     expect(r.stdout).toContain("built     the page");
     expect(r.stdout).toContain("no restart");
     // what moved since the last build is not known, so it installs first
-    expect(await calls()).toEqual(["bun install --frozen-lockfile", "bun run build"]);
-    // and once built, a second update has nothing to do
+    expect(await calls()).toEqual(["bun install --frozen-lockfile", "bun run build", CARGO]);
+    // and once built, a second update has nothing to do: cargo is asked,
+    // finds nothing to compile, and says nothing
     expect((await run("update")).stdout).not.toContain("built");
-    expect(await calls()).toEqual(["bun install --frozen-lockfile", "bun run build"]);
+    expect(await calls()).toEqual(["bun install --frozen-lockfile", "bun run build", CARGO, CARGO]);
   });
 
   test("a test file alone is no reason to restart", async () => {
@@ -253,5 +265,35 @@ describe("scripts/mac-update", () => {
     const r = await run("update");
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("another update is running");
+  });
+  test("a Rust change builds the binary and restarts; a Rust test alone does not restart", async () => {
+    await serve(await git(checkout, "rev-parse", "HEAD"));
+    await writeFile(join(home, "compiles"), "");
+    await commitOnOrigin({ "rust/crates/canopy-cli/src/main.rs": "two\n" });
+    const r = await run("update");
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("built     the Rust server");
+    expect(await calls()).toEqual(["bun run build", CARGO, expect.stringMatching(/^launchctl kickstart/)]);
+    await commitOnOrigin({ "rust/crates/canopy-cli/tests/verbs.rs": "two\n" });
+    expect((await run("update")).stdout).toContain("no restart");
+  });
+
+  test("a failed Rust build stops before any restart", async () => {
+    await serve(await git(checkout, "rev-parse", "HEAD"));
+    await writeFile(join(home, "fail-cargo"), "");
+    await commitOnOrigin({ "src/server.ts": "two\n" });
+    const r = await run("update");
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("the Rust broke");
+    expect(r.stderr).toContain("the Rust build failed; the server still runs what it ran");
+    expect(await calls()).toEqual(["bun run build", CARGO]);
+  });
+
+  test("CANOPY_RUNTIME=bun builds no Rust", async () => {
+    await serve(await git(checkout, "rev-parse", "HEAD"));
+    await commitOnOrigin({ "ui/page.tsx": "two\n" });
+    const r = await run("update", { CANOPY_RUNTIME: "bun" });
+    expect(r.code).toBe(0);
+    expect(await calls()).toEqual(["bun run build"]);
   });
 });

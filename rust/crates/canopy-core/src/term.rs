@@ -327,9 +327,9 @@ pub fn shell_handle(repo_name: &str, term_id: &str) -> String {
 }
 
 /// `takeTriggerSecrets()`: every `CANOPY_TRIGGER_` variable of `env` with a
-/// value that is not blank, trimmed. The TypeScript also deletes them from
-/// the server's env; canopy-server leaves its env alone (changing it is
-/// unsafe in Rust) and keeps them from shells instead (`terms.rs`).
+/// value that is not blank, trimmed. The server reads them from the env it
+/// started with, since `startenv::scrub` takes them out of its own env at
+/// start, as the TypeScript deletes them.
 pub fn trigger_secrets(
     env: impl IntoIterator<Item = (String, String)>,
 ) -> std::collections::HashMap<String, String> {

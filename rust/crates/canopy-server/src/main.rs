@@ -1,5 +1,5 @@
 use canopy_core::version::canopy_dir;
-use canopy_server::{ServerOptions, StartError, serve};
+use canopy_server::{ServerOptions, has_config_dir, serve};
 use std::process::ExitCode;
 
 fn parse_args(argv: &[String]) -> Result<ServerOptions, String> {
@@ -31,8 +31,7 @@ fn parse_args(argv: &[String]) -> Result<ServerOptions, String> {
     Ok(a)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let options = match parse_args(&argv) {
         Ok(options) => options,
@@ -41,6 +40,25 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // the parity tool never writes the shared state; `canopy ui` serves that
+    if !has_config_dir() {
+        eprintln!(
+            "canopy-server: set CANOPY_CONFIG_DIR to a folder of its own; `canopy ui` serves ~/.config/canopy"
+        );
+        return ExitCode::from(2);
+    }
+    // the secrets leave the env before any thread starts (`startenv.rs`)
+    canopy_core::startenv::scrub();
+    match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime.block_on(start(options)),
+        Err(e) => {
+            eprintln!("canopy-server: cannot start the async runtime: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn start(options: ServerOptions) -> ExitCode {
     match serve(options, |addr, root| {
         eprintln!("canopy-server on http://{addr} for {root}")
     })
@@ -49,11 +67,7 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("canopy-server: {error}");
-            if matches!(error, StartError::ConfigDir) {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
-            }
+            ExitCode::FAILURE
         }
     }
 }

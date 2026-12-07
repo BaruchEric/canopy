@@ -14,8 +14,8 @@ Start with [Getting started](docs/guides/getting-started.md), or browse the [gui
 - Claude is the `claude` binary on the backend, with your login and your settings, never an API key or an SDK. It runs in canopy's shells, or canopy drives it over stdio for jobs, chats and multi-step workflows, relaying its permission prompts and questions to the browser.
 - The dev loop lives in the panel: tasks run and supervise a repo's dev server, tests and builds on tmux, the preview frames the running app, and the project bench puts changes, app, shells and log on one screen.
 - It usually runs as one always-on backend in a container on a Linux box on the tailnet (the mini), reached from any device over the tailnet or a Cloudflare tunnel. Shells survive a reload and a redeploy, and with keep shell history on, a reboot gives back each one's terminal and history. Several backends can share one board, with a repo checked out on two machines shown as one card. See `docs/deploy.md` and `docs/prd-shared-backend.md`.
-- Bun + TypeScript (strict) server, React 19 + Vite + Zustand SPA, xterm.js, no CSS framework. `bun test`, `tsc --noEmit`, `oxlint`.
-- **Run:** `bun install && bun run build && bun link`, then `canopy ui ~/dev`.
+- Rust server and CLI (`rust/`, tokio and axum; the Rust port of the Bun + TypeScript server, which since 2026-12-06 serves every backend), React 19 + Vite + Zustand SPA, xterm.js, no CSS framework. `cargo test`, `bun test`, `tsc --noEmit`, `oxlint`.
+- **Run:** `bun install && bun run build`, `(cd rust && cargo build --release -p canopy-cli)`, `ln -s "$PWD/scripts/canopy-runtime" ~/.local/bin/canopy`, then `canopy ui ~/dev`. `CANOPY_RUNTIME=bun` runs the TypeScript server instead.
 
 ## What it is for
 

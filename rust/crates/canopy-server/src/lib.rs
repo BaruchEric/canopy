@@ -14,13 +14,17 @@
 //! checkout or on a branch of their own, with their routes, frames and
 //! transcripts (`runs.rs`, `branches.rs`), the live collisions
 //! (`collisions.rs`) and the stall watchdog (`stalls.rs`).
-//! The rest of the API answers 501;
-//! docs/rust-port.md has the ledger.
+//! What the port has not taken answers 501; docs/rust-port.md has the
+//! ledger.
+//!
+//! `canopy ui` (canopy-rs) is the production entry: it calls `serve` on the
+//! shared config and port 7850. The standalone binary is the parity tool:
 //!
 //!   canopy-server [--port 7870] [--host 127.0.0.1] [--web dist/web] [dir]
 //!
-//! It defaults to port 7870, clear of the Bun server's 7850 and of its
-//! preview ports, 7860 to 7869.
+//! It defaults to port 7870, clear of the shared server's 7850 and of its
+//! preview ports, 7860 to 7869, and needs a `CANOPY_CONFIG_DIR` of its own
+//! (`main.rs` checks), so a scratch server never writes the shared state.
 
 mod activity;
 mod actor;
@@ -141,7 +145,6 @@ pub struct ServerOptions {
 
 #[derive(Debug)]
 pub enum StartError {
-    ConfigDir,
     Bind { port: u16, cause: std::io::Error },
     Other(String),
 }
@@ -149,10 +152,6 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ConfigDir => write!(
-                f,
-                "set CANOPY_CONFIG_DIR to a folder of its own; the Bun server owns ~/.config/canopy until the cutover"
-            ),
             Self::Bind { port, cause } => write!(f, "port {port} is unavailable: {cause}"),
             Self::Other(message) => f.write_str(message),
         }
@@ -184,8 +183,9 @@ fn separate_config(config: &Path, home: &Path) -> bool {
             .is_some_and(|dir| Some(dir) != config_location(&home.join(".config/canopy")))
 }
 
-/// While Bun owns the shared backend, an explicit alias for its default
-/// config directory belongs to Bun too.
+/// Whether `CANOPY_CONFIG_DIR` names a folder other than the shared
+/// `~/.config/canopy`, symlinks and `..` resolved. The standalone
+/// `canopy-server` refuses to start without one.
 pub fn has_config_dir() -> bool {
     let Some(dir) = std::env::var_os("CANOPY_CONFIG_DIR") else {
         return false;
@@ -215,9 +215,6 @@ pub async fn serve(
     args: ServerOptions,
     ready: impl FnOnce(SocketAddr, &str),
 ) -> Result<(), StartError> {
-    if !has_config_dir() {
-        return Err(StartError::ConfigDir);
-    }
     // Bun stamps the launch root's real path on records, even when the
     // server was launched through a symlink.
     let root = tokio::fs::canonicalize(&args.root)
@@ -226,6 +223,19 @@ pub async fn serve(
         .map_err(|e| {
             StartError::Other(canopy_core::fserr::bun_message(&e, "realpath", &args.root))
         })?;
+    // codex trusts no incubator seed, so none of a seed's own .codex/ config
+    // is read (`sweepCodexTrust` in startServer, codextrust.rs)
+    {
+        let codex_home = std::env::var("CODEX_HOME").unwrap_or_else(|_| {
+            canopy_core::pathx::join(&std::env::var("HOME").unwrap_or_default(), ".codex")
+        });
+        let seeds = canopy_core::pathx::join(&root, canopy_core::scan::SEEDS_DIR);
+        tokio::task::spawn_blocking(move || {
+            if let Ok(true) = canopy_core::codextrust::sweep_codex_trust(&codex_home, &seeds) {
+                println!("canopy: dropped codex's trust in incubator seeds");
+            }
+        });
+    }
     let config_dir = canopy_core::store::config_dir();
     let people = Arc::new(people::People::new(&config_dir));
     let login = harnesses::LoginHarnesses::new(harnesses::user_shell());

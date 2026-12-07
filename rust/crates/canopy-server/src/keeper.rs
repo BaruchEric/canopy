@@ -106,9 +106,9 @@ fn state(me: &Me) -> Option<Arc<AppState>> {
 /// not Unicode is left out, as none of the readers' names can be.
 fn env_now() -> HashMap<String, String> {
     #[cfg_attr(not(test), allow(unused_mut))]
-    let mut env: HashMap<String, String> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect();
+    // as canopy was started: the vault token, the transcribe key and the
+    // ship tokens left the process's own env at start (`startenv.rs`)
+    let mut env: HashMap<String, String> = canopy_core::startenv::vars().into_iter().collect();
     // a test's own settings, over the machine's (`keeper_testkit.rs`)
     #[cfg(test)]
     testkit::lay_over(&mut env);

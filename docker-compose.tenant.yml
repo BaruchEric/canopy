@@ -60,6 +60,7 @@ services:
       - CANOPY_PREVIEW_PORTS=0
       - CANOPY_TAILCHAN_URL=off
       - TENANT_ROOT=${TENANT_ROOT:?}
+      - CANOPY_RUNTIME=${CANOPY_RUNTIME:-rust}
       - TZ=${TZ:-}
     volumes:
       - ${TENANT_ROOT:?}:${TENANT_ROOT:?}
@@ -73,7 +74,7 @@ services:
     command:
       - sh
       - -c
-      - mkdir -p /config/bin && cp /app/dist/canopy-mcp.js /config/bin/canopy-mcp.js && exec bun bin/canopy.ts ui "$$TENANT_ROOT" --port 7850 --no-open
+      - mkdir -p /config/bin && cp /app/dist/canopy-mcp.js /config/bin/canopy-mcp.js && exec scripts/canopy-runtime ui "$$TENANT_ROOT" --port 7850 --no-open
     restart: unless-stopped
 
 volumes:

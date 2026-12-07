@@ -245,6 +245,46 @@ canopy alone. Plan either for a moment when nothing is running in a shell.
 `docker compose up -d --force-recreate --no-deps canopy` is the crash
 rehearsal: canopy alone comes back and the shells stay.
 
+## The runtime: Rust, with Bun as the rollback
+
+Since 2026-12-06 every backend's server is the Rust port (`rust/`,
+docs/rust-port.md). `scripts/canopy-runtime` starts canopy wherever it is
+started: the compose canopy service's command, the Mac's launchd agent
+(through `scripts/mac-server.sh`) and `canopy` on the Mac's PATH (a symlink
+in `~/.local/bin`). It runs `rust/target/release/canopy-rs` unless
+`CANOPY_RUNTIME=bun`, and runs the TypeScript (`bin/canopy.ts`) when no
+binary is built, saying so on stderr. The TypeScript server stays in the
+image and the checkout one release, for rollback and for the verbs canopy-rs
+still hands to it; the MCP server a run or a shell starts is still its Bun
+bundle.
+
+- **Compose.** The Dockerfile's `rust-build` stage builds canopy-rs in
+  `rust:1.100.1-bookworm` at `/app/rust`, with cache mounts for cargo's
+  registry and target folder, so a Rust change rebuilds incrementally (a
+  cold build takes several minutes on the mini). The final stage copies the
+  binary to `/app/rust/target/release/canopy-rs`. The stage is outside the
+  shells lineage, so it never recreates the shells. To go back to Bun, put
+  `CANOPY_RUNTIME=bun` in the backend's `.env` and run
+  `bun run redeploy --restart`; remove the line and redeploy again to come
+  forward. `bun run redeploy status` names the runtime that answers.
+- **The Mac.** `mac-server.sh` runs `cargo build --release --locked -p
+  canopy-cli` before it starts the server, so a pull that moved `rust/`
+  never starts a stale binary (with nothing changed it takes about a
+  second). A failed build keeps the binary already there. `scripts/mac-update`
+  builds the binary too, and counts a change under `rust/` as server code. To
+  go back to Bun, add `CANOPY_RUNTIME` = `bun` to the plist's
+  EnvironmentVariables and `launchctl kickstart -k gui/$(id -u)/ca.beric.canopy-server`;
+  `rm ~/.local/bin/canopy` puts the CLI back on the `bun link` copy.
+- **What stays on Bun.** The `stages`, `coord`, `secrets` and `coord-proxy`
+  services keep their Bun bundles. The Rust server's sockets to the stage
+  runner, the coordinator runner and the secrets service were compared
+  against those TypeScript runners. Their Rust binaries (`canopy-stage`,
+  `canopy-secrets`, `canopy-egress`) are built and checked in disposable
+  containers, but the Rust secrets writer has not yet opened a real store.
+- **Which one answers.** `/api/about` says `"bun": "rust 0.2.0"` from Rust and
+  Bun's version from the TypeScript. On the Mac, `lsof -nP -iTCP:7850
+  -sTCP:LISTEN` names the process.
+
 ## Host control
 
 Since 2026-10-14 canopy and its shells control the mini the way a canopy running on it directly would: `ssh mini-host` from either container is a shell on the host as `eric`, with Docker (eric is in the `docker` group, so this is root in effect), `systemctl`, `/opt/stacks` and the rest of the home folder. The key is `~/.ssh/canopy_host`, which the containers see through the read-only `~/.ssh` mount. Its `authorized_keys` line carries `from="192.168.48.0/20"` (the `canopy_default` network), so it works from those containers only: not from the stages network, and not from the tailnet or the LAN. `~/.ssh/config` has `Host mini-host` (192.168.48.1, the host's address on that network) and a `canopy_host_known_hosts` file pinned to the host's ed25519 key, since the containers cannot write to `known_hosts`.
@@ -277,7 +317,7 @@ The Mac's own server (the launchd agent `ca.beric.canopy-server` on :7850) runs 
 restrict,from="<the mini's tailnet IPv4>",command="<the Mac's checkout>/scripts/mac-update" ssh-ed25519 … canopy-mac-update@macmini-2018
 ```
 
-Then `bun run redeploy mac` from a canopy shell or the mini's host asks the Mac to update to this checkout's HEAD, and `bun run redeploy mac status` asks what it runs. On the Mac itself `bun run redeploy mac` runs the same script with no ssh. `scripts/mac-update` answers `status` and `update [SHA]` and nothing else. An update fetches origin and fast-forwards the Mac's `main` to origin's, refusing when that is not the commit asked for (push first), when the checkout is on another branch, has uncommitted changes to tracked files, or holds commits origin lacks. It runs `bun run build` when the page in `dist/web` was not built from the checkout's commit (the bundle names it), which also catches a checkout peer sync fast-forwarded without building, and `bun install` first when `package.json` or `bun.lock` moved in the pull or the build is of a commit the update did not pull. It restarts the agent only when the code the server loads (`src/`, `bin/`, `lib/`, `spec/`, the package files, `scripts/mac-server.sh`; tests aside) differs between the commit the server runs and the new one, or when nothing answers on :7850, and then waits for `/api/about` to name the new commit. A page-only change is served without a restart, because the server reads `dist/web` on each request; its `/api/about` keeps naming the commit it started on. A restart locks the secrets key until `canopy secrets unlock` on the Mac, and the update's last line says so.
+Then `bun run redeploy mac` from a canopy shell or the mini's host asks the Mac to update to this checkout's HEAD, and `bun run redeploy mac status` asks what it runs. On the Mac itself `bun run redeploy mac` runs the same script with no ssh. `scripts/mac-update` answers `status` and `update [SHA]` and nothing else. An update fetches origin and fast-forwards the Mac's `main` to origin's, refusing when that is not the commit asked for (push first), when the checkout is on another branch, has uncommitted changes to tracked files, or holds commits origin lacks. It runs `bun run build` when the page in `dist/web` was not built from the checkout's commit (the bundle names it), which also catches a checkout peer sync fast-forwarded without building, and `bun install` first when `package.json` or `bun.lock` moved in the pull or the build is of a commit the update did not pull. It then runs `cargo build --release` for the Rust server, which rebuilds only what moved. It restarts the agent only when the code the server loads (`rust/`, `src/`, `bin/`, `lib/`, `spec/`, the package files, `scripts/mac-server.sh` and `scripts/canopy-runtime`; tests aside) differs between the commit the server runs and the new one, or when nothing answers on :7850, and then waits for `/api/about` to name the new commit. A page-only change is served without a restart, because the server reads `dist/web` on each request; its `/api/about` keeps naming the commit it started on. A restart locks the secrets key until `canopy secrets unlock` on the Mac, and the update's last line says so.
 
 What the key grants: anyone who can push to `main` on GitHub and use this key can have the Mac build and run that commit. A canopy shell on the mini can already do the same to the mini. `from=` limits the key to the mini's tailnet address. To take the key away, delete its `authorized_keys` line on the Mac; `authorized_keys.bak-canopy-mac-update` is the file from before.
 
@@ -1429,7 +1469,7 @@ To see the shared-backend UI without a container, run canopy on your Mac with
 the headless behaviour forced:
 
 ```
-CANOPY_NO_DESKTOP=1 CANOPY_SSH_HOST=canopy bun bin/canopy.ts ui ~/dev --port 7899
+CANOPY_NO_DESKTOP=1 CANOPY_SSH_HOST=canopy scripts/canopy-runtime ui ~/dev --port 7899
 ```
 
 The desktop openers and the launcher drop from the menus, and VS Code shows as a

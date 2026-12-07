@@ -45,6 +45,26 @@ RUN bun build src/secrets/main.ts --target=bun --outfile /app/dist/secrets-servi
 # carries
 RUN bun build src/egress/main.ts --target=bun --outfile /app/dist/egress-proxy.js
 
+# The Rust port's server and CLI (rust/, docs/rust-port.md). canopy-rs serves
+# `canopy ui` since the cutover of 2026-12-06 (CANOPY_RUNTIME in
+# docker-compose.yml, scripts/canopy-runtime); the TypeScript stays in /app
+# one release, for rollback and for the verbs canopy-rs still hands to it.
+# Built at /app so the checkout path the binary compiles in (canopy_dir())
+# is /app, where the final stage keeps dist/web and spec/. Only what cargo
+# reads comes in, so a change elsewhere reuses this layer, and the cache
+# mounts keep the registry and the target folder between builds, so a Rust
+# change rebuilds incrementally. Not in the shells lineage: nothing here
+# recreates the shells.
+FROM rust:1.100.1-bookworm AS rust-build
+WORKDIR /app
+COPY rust ./rust
+COPY src/core/help.ts ./src/core/help.ts
+COPY lib/ranger.md ./lib/ranger.md
+RUN --mount=type=cache,id=canopy-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=canopy-cargo-target,target=/app/rust/target \
+    cd rust && cargo build --release --locked -p canopy-cli \
+    && mkdir -p /out && cp target/release/canopy-rs /out/canopy-rs
+
 FROM bun-base AS shells
 # git for the scan and every mutation; tmux so a shell outlives a canopy
 # restart; python3 for the bundled Library; openssh for ssh sources and for
@@ -314,6 +334,8 @@ USER bun
 # gh comes from the shells stage above, so the server and the shells run the
 # same one
 COPY --from=build --chown=bun:bun /app /app
+# where scripts/canopy-runtime looks for the Rust server
+COPY --from=rust-build --chown=bun:bun /out/canopy-rs /app/rust/target/release/canopy-rs
 
 # and here the server's /api/about; declared after everything slow, since a
 # new value misses the cache from this line on
@@ -325,5 +347,6 @@ ENV NODE_ENV=production
 EXPOSE 7850
 
 # compose overrides this with the real scan root; the path here is only a
-# default for `docker run` without compose.
-CMD ["bun", "bin/canopy.ts", "ui", "/work/dev", "--port", "7850", "--no-open"]
+# default for `docker run` without compose. CANOPY_RUNTIME=bun runs the
+# TypeScript server instead.
+CMD ["scripts/canopy-runtime", "ui", "/work/dev", "--port", "7850", "--no-open"]

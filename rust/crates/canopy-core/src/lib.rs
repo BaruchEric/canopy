@@ -156,6 +156,7 @@ pub mod stageshare;
 pub mod stagetoken;
 pub mod stagewire;
 pub mod stalecopy;
+pub mod startenv;
 pub mod stall;
 pub mod steer;
 pub mod store;
