@@ -19,7 +19,7 @@
 //! change, `saveConfig`), which writes the whole config byte for byte as
 //! the TypeScript writes it. `canopy tenant register` and `unregister` are
 //! that change alone; on Linux add and remove run them inside the main
-//! stack's container, where the TypeScript CLI still answers.
+//! stack's container, where its own canopy (scripts/canopy-runtime) answers.
 
 use crate::ask::{has, take};
 use crate::out::Out;

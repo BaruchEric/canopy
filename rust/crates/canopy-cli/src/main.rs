@@ -16,19 +16,16 @@
 //! (web push, over HTTP), `source` (the listing, add and rm, writing
 //! config.json as `saveConfig` does), `spec` (status, sync, check, and
 //! drift over HTTP), and every verb's `--help`, with output byte for byte
-//! the TypeScript CLI's. A verb that reads the config goes to the
-//! TypeScript CLI when config.json holds JSON JavaScript reads and
-//! serde_json cannot (`store::config_unheld`).
+//! what the TypeScript CLI's was. A verb that reads the config refuses to
+//! run, saying where and why, when config.json holds JSON JavaScript reads
+//! and serde_json cannot (`store::config_unheld`), so a person can fix it.
 //! `HTTP_VERBS` lists the HTTP verbs, `fr` and `peers`: each gets
 //! `--backend` in its own arguments, as in index.ts, and `fr` refuses it
 //! with its usage.
-//! `--token` is read for every verb, as index.ts reads it. Every other
-//! verb, and a local verb with a flag the port does not read yet
-//! (`--backend` on tree or status, or in front of the repo, `commit --ai`),
-//! still goes
-//! to the TypeScript CLI (`bun bin/canopy.ts`) until it is ported, so the
-//! binary can stand in for `canopy` today. docs/rust-port.md has the
-//! ledger.
+//! `--token` is read for every verb, as index.ts read it. A word in
+//! `COMMANDS` that nothing here routes fails as index.ts's did: `unknown
+//! command`, then the help. The TypeScript CLI is gone (2026-12-06);
+//! docs/rust-port.md has the ledger.
 
 mod api;
 mod archify;
@@ -97,11 +94,11 @@ use canopy_core::suggest::{SuggestOptions, suggest_message};
 use canopy_core::treelines::tree_lines;
 use canopy_core::types::now_ms;
 use canopy_core::version::{canopy_dir, read_build, version_line};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
-/// The TypeScript CLI's verbs (`COMMANDS` in src/cli/index.ts). A first
+/// canopy's verbs (`COMMANDS` in the TypeScript CLI's index.ts). A first
 /// argument that is none of these is the directory for the tree. A test
-/// below fails when the two lists part.
+/// below fails when one of them routes nowhere.
 pub const COMMANDS: &[&str] = &[
     "new",
     "incubator",
@@ -234,7 +231,8 @@ enum Plan {
     Workspace(Vec<String>),
     Ui(Vec<String>),
     Launch(launch::LaunchArgs),
-    Delegate,
+    /// a word in `COMMANDS` that nothing routes
+    Unknown(String),
 }
 
 /// The verbs canopy-rs sends to a backend itself.
@@ -432,7 +430,7 @@ fn plan(args: &[String]) -> Plan {
         Some("pull") => Plan::Pull {
             repo: rest.first().cloned(),
         },
-        _ => Plan::Delegate,
+        Some(other) => Plan::Unknown(other.to_string()),
     }
 }
 
@@ -843,24 +841,20 @@ fn finish_out(o: out::Out, r: Result<(), String>) -> ExitCode {
     }
 }
 
-/// Hand the arguments to the TypeScript CLI. bun takes this process's
-/// place (exec), so a signal sent to canopy-rs reaches it and its exit
-/// code, a signal's included, is the command's: a long-running verb
-/// (`ui`) stops on Ctrl-C or SIGTERM as the TypeScript's
-/// own would, and leaves no child behind.
-fn delegate(args: &[String]) -> ExitCode {
-    use std::io::Write as _;
-    use std::os::unix::process::CommandExt as _;
-    let entry = std::env::var("CANOPY_TS_CLI")
-        .unwrap_or_else(|_| format!("{}/bin/canopy.ts", canopy_dir()));
-    let _ = std::io::stdout().flush();
-    let e = Command::new("bun").arg(&entry).args(args).exec();
-    eprintln!("canopy-rs: cannot run bun {entry}: {e}");
-    ExitCode::from(127)
+/// What a verb that reads config.json says when serde_json cannot hold the
+/// file (`store::config_unheld`): where it is and why, for a person to fix.
+fn unheld_refusal(path: &str, why: &str) -> String {
+    format!("canopy: cannot read {path}: {why}. Fix that value in the file and run this again.")
 }
 
-/// Whether a plan reads config.json, so a file serde_json cannot hold
-/// sends it to the TypeScript CLI rather than moving it aside.
+/// What `canopy <verb>` says of a verb in `COMMANDS` that nothing routes,
+/// as index.ts's `default:` said it.
+fn unknown_command(cmd: &str, color: bool) -> String {
+    format!("unknown command: {cmd}\n\n{}", help::help(color))
+}
+
+/// Whether a plan reads config.json, so a file serde_json cannot hold is
+/// refused rather than moved aside.
 fn reads_config(p: &Plan) -> bool {
     match p {
         Plan::Tree { .. } | Plan::Sources { .. } | Plan::Open(_) | Plan::Workspace(_) | Plan::Ui(_) | Plan::Launch(_) => true,
@@ -898,8 +892,14 @@ async fn spec_verb(
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let planned = plan(&args);
-    if reads_config(&planned) && canopy_core::store::config_unheld() {
-        return delegate(&args);
+    if reads_config(&planned)
+        && let Some(why) = canopy_core::store::config_unheld()
+    {
+        eprintln!(
+            "{}",
+            unheld_refusal(&canopy_core::store::config_path(), &why)
+        );
+        return ExitCode::FAILURE;
     }
     // a server's secrets leave this process's env before the runtime starts
     // a thread, so no run, check or command it starts inherits them
@@ -918,7 +918,10 @@ fn main() -> ExitCode {
 
 async fn run(args: Vec<String>, planned: Plan) -> ExitCode {
     match planned {
-        Plan::Delegate => delegate(&args),
+        Plan::Unknown(cmd) => {
+            eprintln!("{}", unknown_command(&cmd, use_color()));
+            ExitCode::FAILURE
+        }
         Plan::Ui(rest) => ui::command(rest).await.unwrap_or_else(|e| finish(Err(e))),
         Plan::Launch(args) => finish_lines(launch::command(args, render::Paint { color: use_color() }).await),
         Plan::Open(rest) => finish(workspaces::open(&canopy_core::desk::Here, rest).await),
@@ -1185,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn the_second_batch_of_backend_verbs_runs_here_and_the_rest_still_delegates() {
+    fn the_second_batch_of_backend_verbs_runs_here() {
         for verb in [
             "scenarios",
             "sweep",
@@ -1594,13 +1597,35 @@ mod tests {
     }
 
     #[test]
-    fn the_command_list_matches_the_typescript_cli() {
-        let src = std::fs::read_to_string(format!("{}/src/cli/index.ts", canopy_dir())).unwrap();
-        let start = src
-            .find("export const COMMANDS = new Set([")
-            .expect("COMMANDS in index.ts");
-        let end = start + src[start..].find("]);").unwrap();
-        let ts: Vec<&str> = src[start..end].split('"').skip(1).step_by(2).collect();
-        assert_eq!(ts, COMMANDS);
+    fn every_verb_in_the_command_list_routes_somewhere() {
+        for verb in COMMANDS {
+            let planned = plan(&args(&[verb]));
+            assert!(!matches!(planned, Plan::Unknown(_)), "{verb}: {planned:?}");
+        }
+        // a word that is no verb is the folder for the tree
+        assert_eq!(
+            plan(&args(&["nope"])),
+            Plan::Tree {
+                dir: "nope".into(),
+                dirty_only: false
+            }
+        );
+    }
+
+    #[test]
+    fn an_unrouted_verb_says_so_then_the_help_as_index_ts_did() {
+        let said = unknown_command("frob", false);
+        assert_eq!(said, format!("unknown command: frob\n\n{}", help::help(false)));
+        assert!(said.contains("\n\ncanopy"), "{said}");
+    }
+
+    #[test]
+    fn a_config_serde_cannot_hold_is_refused_naming_the_file_and_why() {
+        let why = canopy_core::store::config_unheld_in(r#"{"port": 1e400}"#).unwrap();
+        assert_eq!(
+            unheld_refusal("/h/.config/canopy/config.json", &why),
+            "canopy: cannot read /h/.config/canopy/config.json: number out of range at line 1 column 14. Fix that value in the file and run this again."
+        );
+        assert!(reads_config(&plan(&args(&["tree"]))));
     }
 }

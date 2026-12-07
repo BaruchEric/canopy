@@ -8,7 +8,7 @@ use canopy_core::exec::{ExecOptions, exec};
 use canopy_core::harness::{HARNESSES, harness};
 use canopy_core::host::shell_quote;
 pub use canopy_core::openers::{backend_caps, find_binary, has_binary, host_openers};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// how long the login shell gets to answer
@@ -20,19 +20,6 @@ pub const PROBE_AGAIN: Duration = Duration::from_secs(30);
 const PROBE_MARK: &str = "canopy-has:";
 /// `Bun.which`, kept in canopy-core for the CLI's Library too.
 pub(crate) use canopy_core::exec::which;
-
-/// `process.execPath` under the Bun server: this machine's `bun`, by its
-/// real path, found once.
-pub(crate) fn bun_path() -> String {
-    static BUN: OnceLock<String> = OnceLock::new();
-    BUN.get_or_init(|| {
-        let found = find_binary("bun").unwrap_or_else(|| "bun".into());
-        std::fs::canonicalize(&found)
-            .ok()
-            .map_or(found, |real| real.to_string_lossy().into_owned())
-    })
-    .clone()
-}
 
 /// The script the probe runs: one marker line per harness the shell can
 /// run, as a binary, a function or an alias.

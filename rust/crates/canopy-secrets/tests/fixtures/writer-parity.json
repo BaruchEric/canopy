@@ -1,0 +1,129 @@
+{
+  "unauthenticated": [
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    },
+    {
+      "ok": false,
+      "error": "open the passkey gate first",
+      "gate": "passkey"
+    }
+  ],
+  "auditRedacted": true,
+  "add": {
+    "ok": true
+  },
+  "info": {
+    "ok": true,
+    "metadata": {
+      "description": "scratch",
+      "tags": [
+        "test"
+      ]
+    },
+    "hidden": true
+  },
+  "reveal": "value-hidden-0x5eed",
+  "setSink": {
+    "ok": true,
+    "text": "API_KEY=value-hidden-0x5eed\n"
+  },
+  "take": {
+    "ok": true,
+    "value": "hand"
+  },
+  "rotate": {
+    "ok": true,
+    "text": "API_KEY=second\n"
+  },
+  "proposal": {
+    "ok": true
+  }
+}

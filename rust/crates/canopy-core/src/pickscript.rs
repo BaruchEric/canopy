@@ -220,13 +220,18 @@ pub const PICK_SCRIPT: &str = r##"(function () {
 mod tests {
     use super::*;
 
-    /// The script was the TypeScript's template literal, held to it byte for
-    /// byte until that file went with the TypeScript server on 2026-12-06:
-    /// what it filled in and escaped stays as it was.
+    /// The script was compared byte for byte with the TypeScript's template
+    /// literal until the TypeScript went (2026-12-06); this one is the
+    /// source now, so what stays is its shape: the limits it cuts at, the
+    /// tag that loads it, and escapes a template literal would have eaten.
     #[test]
-    fn pick_script_is_whole_with_its_limits_filled_in() {
-        assert!(PICK_SCRIPT.contains(&PICK_HTML_MAX.to_string()));
-        assert!(PICK_SCRIPT.contains(&PICK_TEXT_MAX.to_string()));
+    fn the_pick_script_cuts_at_its_limits_and_the_tag_loads_it() {
+        assert!(PICK_SCRIPT.contains(&format!(
+            r#"String(el.outerHTML || "").slice(0, {PICK_HTML_MAX})"#
+        )));
+        assert!(PICK_SCRIPT.contains(&format!(
+            r#".trim().slice(0, {PICK_TEXT_MAX})"#
+        )));
         assert_eq!(PICK_TAG, format!(r#"<script src="{PICK_PATH}"></script>"#));
         assert!(!PICK_SCRIPT.contains("${"));
         assert!(PICK_SCRIPT.contains(r#"return "\\" + c;"#));

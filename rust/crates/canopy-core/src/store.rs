@@ -155,16 +155,30 @@ fn read_parsed(dir: &str) -> Result<Option<Value>, LoadError> {
     }
 }
 
-/// Whether the config here is one JavaScript reads and serde_json cannot
-/// hold, so a verb that reads it goes to the TypeScript CLI. Reads only.
-pub fn config_unheld() -> bool {
-    jsjson::read_text(&config_path())
-        .ok()
-        .is_some_and(|raw| match jsjson::parse(&raw) {
-            Err(Unheld) => true,
-            Ok(Some(Value::String(s))) => s.chars().any(|c| c.len_utf16() > 1),
-            _ => false,
-        })
+/// Why the config here is one JavaScript reads and serde_json cannot hold,
+/// or None when it is not. A verb that reads such a file is refused, so a
+/// person can fix it, where `load_config` would move it aside as broken.
+/// Reads only.
+pub fn config_unheld() -> Option<String> {
+    config_unheld_in(&jsjson::read_text(&config_path()).ok()?)
+}
+
+/// `config_unheld` on a config's text: serde_json's own words for a lone
+/// surrogate escape, a number past f64 or nesting past 128 (each with its
+/// line and column), or what is wrong with a file that is one string
+/// whose characters JavaScript would spread one UTF-16 unit apiece.
+pub fn config_unheld_in(raw: &str) -> Option<String> {
+    match jsjson::parse(raw) {
+        Err(Unheld) => Some(
+            serde_json::from_str::<Value>(raw)
+                .err()
+                .map_or_else(|| "serde_json cannot hold it".into(), |e| e.to_string()),
+        ),
+        Ok(Some(Value::String(s))) if s.chars().any(|c| c.len_utf16() > 1) => Some(
+            "it is one JSON string, not an object, with a character past U+FFFF in it".into(),
+        ),
+        _ => None,
+    }
 }
 
 /// `DEFAULT_PORT`.

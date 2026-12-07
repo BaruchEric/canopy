@@ -331,10 +331,14 @@ async fn the_peer_gate_the_secret_store_lib_and_spec_need_approval_the_readme_is
         _ => vec![],
     };
     for p in [
-        "src/core/peersync.ts",
-        "src/cli/index.ts",
-        "src/core/secretcrypt.ts",
-        "src/server/secrets.ts",
+        "rust/crates/canopy-core/src/peersync.rs",
+        "rust/crates/canopy-cli/src/main.rs",
+        "src/core/secretwire.ts",
+        "rust/crates/canopy-core/src/secretcrypt.rs",
+        "rust/crates/canopy-core/src/secretfile/metadata.rs",
+        "rust/crates/canopy-server/src/secret_writer.rs",
+        "rust/crates/canopy-server/src/secret_reader/key.rs",
+        "rust/crates/canopy-secrets/src/store.rs",
         "scripts/redeploy.sh",
         "lib/ranger.md",
         "lib/workflows/ship.md",

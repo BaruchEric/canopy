@@ -36,8 +36,8 @@
 //! A flow, a step and a fleet are JSON objects whose keys are set and
 //! deleted as the TypeScript sets and deletes them, so a record written here
 //! (`FlowRecord`, JSON too) is the TypeScript's byte for byte, key order
-//! included: `flow/tests/records.rs` runs the scenarios of
-//! `scripts/flow-records.ts` on both engines and compares the files.
+//! included: `flow/tests/records.rs` runs the scenarios the TypeScript
+//! engine recorded in `testdata/flows` and compares the files.
 //!
 //! Where it differs from the TypeScript: a continuation whose flow was
 //! dismissed or pruned while its await was out

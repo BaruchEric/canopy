@@ -1,0 +1,1562 @@
+[
+ {
+  "format": "dotenv",
+  "text": null,
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "A='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": null,
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "B=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": null,
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": null,
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "A='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": null,
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "B=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": null,
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "A='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "B=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "A='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "B=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "plain note\nA=1\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "1"
+   }
+  },
+  "write": {
+   "text": "plain note\nA='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "plain note\nA=1\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "1"
+   }
+  },
+  "write": {
+   "text": "plain note\nA=1\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "plain note\nA=1\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "1"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "plain note\nA=1\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "plain note\nA=1\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "plain note\nA=1\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "export A=first\nA=second",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "second"
+   }
+  },
+  "write": {
+   "text": "export A='quoted $ literal'\nA='quoted $ literal'"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "export A=first\nA=second",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "second"
+   }
+  },
+  "write": {
+   "text": "export A=first\nA=second\nB=\"new\\nline\""
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "export A=first\nA=second",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "second"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "export A=first\nA=second",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "second"
+   }
+  },
+  "write": {
+   "text": "export A='quoted $ literal'\nA='quoted $ literal'"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "export A=first\nA=second",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "second"
+   }
+  },
+  "write": {
+   "text": "export A=first\nA=second\nB=\"new\\nline\""
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "export A=first\nA=second",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "second"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A =  spaced\nB=  'quoted'\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "spaced",
+    "B": "quoted"
+   }
+  },
+  "write": {
+   "text": "A='quoted $ literal'\nB=  'quoted'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A =  spaced\nB=  'quoted'\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "spaced",
+    "B": "quoted"
+   }
+  },
+  "write": {
+   "text": "A =  spaced\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A =  spaced\nB=  'quoted'\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "spaced",
+    "B": "quoted"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A =  spaced\nB=  'quoted'\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "spaced",
+    "B": "quoted"
+   }
+  },
+  "write": {
+   "text": "A='quoted $ literal'\nB=  'quoted'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A =  spaced\nB=  'quoted'\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "spaced",
+    "B": "quoted"
+   }
+  },
+  "write": {
+   "text": "A =  spaced\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A =  spaced\nB=  'quoted'\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "spaced",
+    "B": "quoted"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=hello\r\nB=ok\r\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=hello\r\nB=ok\r\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "line 2 sets B in a form canopy cannot read"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=hello\r\nB=ok\r\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "line 2 sets B in a form canopy cannot read"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=hello\r\nB=ok\r\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=hello\r\nB=ok\r\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=hello\r\nB=ok\r\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"line one\nHIDDEN=no\nend\"\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"line one\nHIDDEN=no\nend\"\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "text": "A=\"line one\nHIDDEN=no\nend\"\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"line one\nHIDDEN=no\nend\"\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"line one\nHIDDEN=no\nend\"\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"line one\nHIDDEN=no\nend\"\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"line one\nHIDDEN=no\nend\"\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"open\nB=no\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 opens a quote that never closes"
+  },
+  "write": {
+   "error": "line 1 opens a quote that never closes"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"open\nB=no\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 opens a quote that never closes"
+  },
+  "write": {
+   "error": "line 1 opens a quote that never closes"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"open\nB=no\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 opens a quote that never closes"
+  },
+  "write": {
+   "error": "line 1 opens a quote that never closes"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"open\nB=no\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"open\nB=no\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"open\nB=no\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A: custom\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A: custom\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "text": "A: custom\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A: custom\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A: custom\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A: custom\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A: custom\nB=ok\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A='one' extra\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A='one' extra\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "text": "A='one' extra\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A='one' extra\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "error": "line 1 sets A in a form canopy cannot read"
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A='one' extra\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A='one' extra\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A='one' extra\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  },
+  "write": {
+   "error": "line 1 is not KEY=value, a comment or blank"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"hi\\nthere\" #words\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "hi\nthere"
+   }
+  },
+  "write": {
+   "text": "A='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"hi\\nthere\" #words\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "hi\nthere"
+   }
+  },
+  "write": {
+   "text": "A=\"hi\\nthere\" #words\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"hi\\nthere\" #words\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": true,
+  "read": {
+   "values": {
+    "A": "hi\nthere"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"hi\\nthere\" #words\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "A": "quoted $ literal"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "hi\nthere"
+   }
+  },
+  "write": {
+   "text": "A='quoted $ literal'\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"hi\\nthere\" #words\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "new\nline"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "hi\nthere"
+   }
+  },
+  "write": {
+   "text": "A=\"hi\\nthere\" #words\nB=\"new\\nline\"\n"
+  }
+ },
+ {
+  "format": "dotenv",
+  "text": "A=\"hi\\nthere\" #words\n",
+  "keys": [
+   "A",
+   "B"
+  ],
+  "updates": {
+   "B": "'unsafe$"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "A": "hi\nthere"
+   }
+  },
+  "write": {
+   "error": "B: the value has a quote or newline and a $, which no dotenv quoting keeps literal for every reader"
+  }
+ },
+ {
+  "format": "json",
+  "text": null,
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\n  \"a\": {\n    \"b\": \"x\"\n  },\n  \"z\": \"🎄\"\n}\n"
+  }
+ },
+ {
+  "format": "json",
+  "text": null,
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\n  \"nested\": {\n    \"path\": \"one\"\n  },\n  \"a\": \"two\"\n}\n"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{}",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\"a\": {\"b\":\"x\"},\"z\": \"🎄\"}"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{}",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\"nested\": {\"path\":\"one\"},\"a\": \"two\"}"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{  \"\\u0061\": 1.2300, \"b\":\"hi\" }",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "error": "a.b runs through a, which is not an object"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{  \"\\u0061\": 1.2300, \"b\":\"hi\" }",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{  \"\\u0061\": \"two\", \"b\":\"hi\",  \"nested\": {\"path\":\"one\"} }"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{ \"a\" : {\"old\":\"x\"}, \"a\":{\"b\":\"old\"} }",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "a.b": "old"
+   }
+  },
+  "write": {
+   "text": "{ \"a\" : {\"old\":\"x\"}, \"a\":{\"b\":\"x\"}, \"z\": \"🎄\" }"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{ \"a\" : {\"old\":\"x\"}, \"a\":{\"b\":\"old\"} }",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "values": {
+    "a.b": "old"
+   }
+  },
+  "write": {
+   "text": "{ \"a\" : {\"old\":\"x\"}, \"a\":\"two\", \"nested\": {\"path\":\"one\"} }"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{\"10\":4,\"1\":17,\"a\":[1,2]}",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "error": "a.b runs through a, which is not an object"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{\"10\":4,\"1\":17,\"a\":[1,2]}",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\"10\":4,\"1\":17,\"a\":\"two\",\"nested\": {\"path\":\"one\"}}"
+  }
+ },
+ {
+  "format": "json",
+  "text": "false",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "error": "the file is JSON but not an object"
+  },
+  "write": {
+   "error": "the file is JSON but not an object"
+  }
+ },
+ {
+  "format": "json",
+  "text": "false",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "error": "the file is JSON but not an object"
+  },
+  "write": {
+   "error": "the file is JSON but not an object"
+  }
+ },
+ {
+  "format": "json",
+  "text": "bad json",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "error": "the file is not JSON"
+  },
+  "write": {
+   "error": "the file is not JSON"
+  }
+ },
+ {
+  "format": "json",
+  "text": "bad json",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "error": "the file is not JSON"
+  },
+  "write": {
+   "error": "the file is not JSON"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{\"p\":{\"q\":null}}",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "a.b": "x",
+   "z": "🎄"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\"p\":{\"q\":null},\"a\": {\"b\":\"x\"},\"z\": \"🎄\"}"
+  }
+ },
+ {
+  "format": "json",
+  "text": "{\"p\":{\"q\":null}}",
+  "keys": [
+   "a.b",
+   "absent",
+   "z"
+  ],
+  "updates": {
+   "nested.path": "one",
+   "a": "two"
+  },
+  "notes": false,
+  "read": {
+   "values": {}
+  },
+  "write": {
+   "text": "{\"p\":{\"q\":null},\"nested\": {\"path\":\"one\"},\"a\": \"two\"}"
+  }
+ }
+]
