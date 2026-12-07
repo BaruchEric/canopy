@@ -419,3 +419,17 @@ describe("the memory vault", () => {
     }
   });
 });
+
+describe("every compose file", () => {
+  // `environment:` with nothing under it parses as null, which docker compose
+  // refuses ("must be a mapping") and stops a redeploy before it builds
+  test.each(["docker-compose.yml", "docker-compose.tenant.yml"])("%s gives each service's keys a value", async (name) => {
+    const file = Bun.YAML.parse(await Bun.file(new URL(`../${name}`, import.meta.url)).text()) as { services: Record<string, Record<string, unknown>> };
+    const empty = Object.entries(file.services).flatMap(([service, keys]) =>
+      Object.entries(keys)
+        .filter(([, value]) => value === null)
+        .map(([key]) => `${service}.${key}`),
+    );
+    expect(empty).toEqual([]);
+  });
+});

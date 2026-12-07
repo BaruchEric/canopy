@@ -242,7 +242,6 @@ services:
       context: .
       target: egress
     image: canopy-egress:latest
-    environment:
     ports:
       - "10.250.14.1:3128:3128"
     networks: [egress-net]
