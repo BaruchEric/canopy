@@ -25,6 +25,14 @@ pub(crate) struct Ranger {
     enabled: std::sync::atomic::AtomicBool,
     pub(crate) supervisor: tokio::sync::Mutex<supervisor::Supervisor>,
     pub(crate) told: std::sync::Mutex<Option<Value>>,
+    /// What the supervisor last told, so a read during a launch (which holds
+    /// the supervisor for its tmux calls) answers at once, as Bun's `info()`
+    /// does, with the "starting" the launch told.
+    pub(crate) published: std::sync::Mutex<Option<supervisor::Snapshot>>,
+    /// Whether user settings give the Telegram plugin to every session. Bun's
+    /// hub reads it at start, on a settings change and at each fresh check,
+    /// not on every read.
+    pub(crate) contested: std::sync::atomic::AtomicBool,
     pub(crate) wakes: RangerWakes,
     pub(crate) changed: tokio::sync::Notify,
     stop: watch::Sender<bool>,
@@ -45,6 +53,37 @@ impl Ranger {
             patch_settings: tokio::sync::Mutex::new(settings.clone()),
             supervisor: tokio::sync::Mutex::new(supervisor::Supervisor::new(settings)),
             told: std::sync::Mutex::new(None),
+            published: std::sync::Mutex::new(None),
+            contested: std::sync::atomic::AtomicBool::new(
+                crate::settings_reads::telegram_in_user_settings(),
+            ),
+        }
+    }
+
+    /// `readTelegram()`: reads user settings again for the Telegram plugin.
+    pub(crate) async fn read_telegram(&self) {
+        let contested =
+            tokio::task::spawn_blocking(crate::settings_reads::telegram_in_user_settings)
+                .await
+                .unwrap_or(false);
+        self.contested
+            .store(contested, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The supervisor's state for an answer: read now when no one holds the
+    /// supervisor, else what it last told.
+    pub(crate) async fn snapshot(&self) -> supervisor::Snapshot {
+        if let Ok(mut held) = self.supervisor.try_lock() {
+            return held.publish(self).await;
+        }
+        let told = self
+            .published
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match told {
+            Some(snapshot) => snapshot,
+            None => self.supervisor.lock().await.publish(self).await,
         }
     }
 
@@ -97,8 +136,9 @@ pub(crate) fn start(state: &Arc<AppState>) {
         if let Some(s) = weak.upgrade()
             && s.shells.get().and_then(|t| t.tmux_base()).is_none()
         {
-            let _ = s.ranger.supervisor.lock().await.tick(&s).await;
-            crate::settings_reads::tell_ranger(&s).await;
+            let mut supervisor = s.ranger.supervisor.lock().await;
+            let _ = supervisor.tick(&s).await;
+            supervisor.tell(&s).await;
             return;
         }
         let mut tick = interval(Duration::from_secs(2));
@@ -120,21 +160,36 @@ pub(crate) fn start(state: &Arc<AppState>) {
                     None => std::future::pending().await,
                 }
             };
-            let result = tokio::select! {
+            enum Due {
+                Told,
+                Retry,
+                Tick,
+                Fresh,
+            }
+            let due = tokio::select! {
                 _ = stop.changed() => break,
-                _ = s.ranger.changed.notified() => Ok(()),
-                _ = retry => s.ranger.supervisor.lock().await.retry_due(&s).await,
-                _ = tick.tick() => s.ranger.supervisor.lock().await.tick(&s).await,
-                _ = fresh.tick() => s.ranger.supervisor.lock().await.fresh_check(&s).await,
+                _ = s.ranger.changed.notified() => Due::Told,
+                _ = retry => Due::Retry,
+                _ = tick.tick() => Due::Tick,
+                _ = fresh.tick() => Due::Fresh,
                 _ = wakes.tick() => {
                     tokio::spawn(async move { deliver(&s, None).await });
                     continue;
                 }
             };
+            // Each pass tells under the same hold, as the hub's tick ends with
+            // tell(): no request can launch between the change and its frame.
+            let mut supervisor = s.ranger.supervisor.lock().await;
+            let result = match due {
+                Due::Told => Ok(()),
+                Due::Retry => supervisor.retry_due(&s).await,
+                Due::Tick => supervisor.tick(&s).await,
+                Due::Fresh => supervisor.fresh_check(&s).await,
+            };
             if let Err(e) = result {
                 eprintln!("ranger: {e}");
             }
-            crate::settings_reads::tell_ranger(&s).await;
+            supervisor.tell(&s).await;
         }
     });
 }

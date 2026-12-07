@@ -22,7 +22,7 @@ bash scripts/rust-incubator-reader-parity.sh  # incubator reads and write refusa
 bash scripts/rust-stage-parity.sh        # stage runner integration (/api/incubator/stages, canopy:stages/stage-login health, seed git, stage runs & flows) against startStageRunner
 python3 scripts/rust-stage-runner-parity.py  # Bun and Rust stage binaries on a scratch Unix socket
 python3 scripts/rust-stage-linux-check.py /path/to/linux/canopy-stage-runner  # child identity, socket access and settings in a disposable container
-python3 scripts/rust-ranger-parity.py   # ranger startup, restart and adoption on a private tmux stand-in
+python3 scripts/rust-ranger-parity.py   # ranger startup, restart, adoption, frames, overlapping restarts and registry events on a private tmux stand-in
 bash scripts/rust-trigger-parity.sh    # the trigger engine's writes (hooks, fires, polls, stop, dismiss) on both servers, step by step
 bash scripts/rust-shell-parity.sh      # a shell on tmux through each server, step by step (needs tmux)
 python3 scripts/rust-move-parity.py    # moves a shell between scratch peers on Bun and Rust (needs tmux)

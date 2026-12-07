@@ -450,6 +450,7 @@ fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
     if settings["on"] == true {
         view.state = "no-tmux";
     }
+    let contested = telegram_contested(here.claude_home);
     ranger_info(
         settings,
         &rec,
@@ -457,7 +458,21 @@ fn ranger_answer(raw: &Value, here: &RangerHere) -> Answer {
         here,
         ranger_wakes(here.config_dir),
         Vec::new(),
+        contested,
     )
+}
+
+/// `telegramInUserSettings()`: whether user settings at `home` enable the
+/// Telegram plugin for every session.
+fn telegram_contested(home: &str) -> bool {
+    read_json(&join(home, "settings.json")).is_some_and(|s| {
+        s.get("enabledPlugins").and_then(|p| p.get(TELEGRAM_PLUGIN)) == Some(&Value::Bool(true))
+    })
+}
+
+/// The same at `claudeHome()`, where the hub reads it.
+pub(crate) fn telegram_in_user_settings() -> bool {
+    telegram_contested(&claude_home())
 }
 
 fn ranger_info(
@@ -467,11 +482,9 @@ fn ranger_info(
     here: &RangerHere,
     wakes: Vec<Value>,
     viewers: Vec<String>,
+    contested: bool,
 ) -> Answer {
     let dir = join(here.config_dir, "ranger");
-    let contested = read_json(&join(here.claude_home, "settings.json")).is_some_and(|s| {
-        s.get("enabledPlugins").and_then(|p| p.get(TELEGRAM_PLUGIN)) == Some(&Value::Bool(true))
-    });
     let on = settings["on"] == Value::Bool(true);
     let home = if settings["home"] == "root" {
         here.root.to_string()
@@ -490,7 +503,23 @@ fn ranger_info(
     info.insert("root".into(), json!(here.root));
     info.insert("home".into(), json!(home));
     info.insert("session".into(), rec["session"].clone());
-    info.insert("transcript".into(), Value::Null);
+    // the transcript and its size only once the hub has read a size, both
+    // right after the session, in the hub's key order
+    match (view.bytes, rec["session"].as_str()) {
+        (Some(size), Some(session)) => {
+            let folder =
+                canopy_core::sessions::project_folder(rec["home"].as_str().unwrap_or(here.root));
+            let path = std::path::Path::new(here.claude_home)
+                .join("projects")
+                .join(folder)
+                .join(format!("{session}.jsonl"));
+            info.insert("transcript".into(), json!(path));
+            info.insert("transcriptBytes".into(), json!(size));
+        }
+        _ => {
+            info.insert("transcript".into(), Value::Null);
+        }
+    }
     if let Some(at) = rec.get("sessionAt") {
         info.insert("sessionAt".into(), at.clone());
     }
@@ -521,16 +550,6 @@ fn ranger_info(
     info.insert("wakes".into(), Value::Array(wakes));
     info.insert("viewers".into(), json!(viewers));
     info.insert("broker".into(), json!(here.broker));
-    if let (Some(size), Some(session)) = (view.bytes, rec["session"].as_str()) {
-        let folder =
-            canopy_core::sessions::project_folder(rec["home"].as_str().unwrap_or(here.root));
-        let path = std::path::Path::new(here.claude_home)
-            .join("projects")
-            .join(folder)
-            .join(format!("{session}.jsonl"));
-        info.insert("transcript".into(), json!(path));
-        info.insert("transcriptBytes".into(), json!(size));
-    }
     Answer::Body(StatusCode::OK, Value::Object(info))
 }
 
@@ -545,14 +564,23 @@ pub(crate) fn claude_home() -> String {
 const RANGER_UNAVAILABLE: &str =
     "the ranger's settings and wakes could not be read; see the server log";
 
+/// The info for an answer: the supervisor's state now, or what it last told
+/// while a launch holds it.
 async fn current_ranger(s: &AppState, wakes: Vec<Value>) -> Answer {
-    let (settings, rec, mut view) = s
-        .ranger
-        .supervisor
-        .lock()
-        .await
-        .snapshot(&s.ranger.dir)
-        .await;
+    let snapshot = s.ranger.snapshot().await;
+    ranger_answer_of(s, snapshot, wakes).await
+}
+
+async fn ranger_answer_of(
+    s: &AppState,
+    snapshot: crate::ranger::supervisor::Snapshot,
+    wakes: Vec<Value>,
+) -> Answer {
+    let crate::ranger::supervisor::Snapshot {
+        settings,
+        record: rec,
+        mut view,
+    } = snapshot;
     if !s.gates.tmux && view.state == "starting" {
         view.state = "no-tmux";
     }
@@ -563,6 +591,10 @@ async fn current_ranger(s: &AppState, wakes: Vec<Value>) -> Answer {
         .get()
         .map(|t| t.ranger_viewers(term, s))
         .unwrap_or_default();
+    let contested = s
+        .ranger
+        .contested
+        .load(std::sync::atomic::Ordering::Acquire);
     let (dir, root, broker) = (s.config_dir.clone(), s.root.clone(), s.gates.chan);
     blocking(move || {
         ranger_info(
@@ -578,16 +610,25 @@ async fn current_ranger(s: &AppState, wakes: Vec<Value>) -> Answer {
             },
             wakes,
             viewers,
+            contested,
         )
     })
     .await
 }
 
+/// `tell()` from outside the supervisor: only a holder of the supervisor
+/// tells (`Supervisor::tell`), so frames keep the order the states came in.
 pub(crate) async fn tell_ranger(s: &AppState) {
+    s.ranger.supervisor.lock().await.tell(s).await;
+}
+
+/// The `ranger` frame for what the supervisor holds, only when something in
+/// it changed, and the health check it feeds.
+pub(crate) async fn tell_snapshot(s: &AppState, snapshot: crate::ranger::supervisor::Snapshot) {
     let Ok(wakes) = s.ranger.wakes.list().await else {
         return;
     };
-    if let Answer::Body(StatusCode::OK, ranger) = current_ranger(s, wakes).await {
+    if let Answer::Body(StatusCode::OK, ranger) = ranger_answer_of(s, snapshot, wakes).await {
         let mut told = s.ranger.told.lock().unwrap_or_else(|e| e.into_inner());
         if told.as_ref() != Some(&ranger) {
             let _ = s
@@ -672,18 +713,22 @@ async fn ranger(
         }
     }
     use crate::ranger::supervisor::Launch;
+    // the state a change left, read before the next request takes the supervisor
+    let mut after = None;
     match (method.as_str(), uri.path()) {
         ("GET", "/api/ranger") => {}
         ("POST", "/api/ranger") => {
             let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            if let Err((code, message)) = crate::ranger::supervisor::patch(&s, &body).await {
-                return error(
-                    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    &message,
-                );
+            match crate::ranger::supervisor::patch(&s, &body).await {
+                Ok(left) => after = Some(left),
+                Err((code, message)) => {
+                    return error(
+                        StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &message,
+                    );
+                }
             }
             s.ranger.changed.notify_one();
-            tell_ranger(&s).await;
         }
         ("POST", "/api/ranger/restart" | "/api/ranger/fresh") => {
             let kind = if uri.path().ends_with("/fresh") {
@@ -698,14 +743,18 @@ async fn ranger(
             if let Err(e) = runtime.launch(&s, kind).await {
                 return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
             }
+            after = Some(runtime.publish(&s.ranger).await);
             drop(runtime);
             s.ranger.changed.notify_one();
-            tell_ranger(&s).await;
         }
         _ => return error(StatusCode::NOT_FOUND, "not found"),
     }
     let wakes = s.ranger.wakes.list().await.unwrap_or(wakes);
-    reply(current_ranger(&s, wakes).await, method, uri).await
+    let answer = match after {
+        Some(left) => ranger_answer_of(&s, left, wakes).await,
+        None => current_ranger(&s, wakes).await,
+    };
+    reply(answer, method, uri).await
 }
 
 /* ---------- kit ---------- */
@@ -1025,6 +1074,85 @@ mod tests {
         assert_eq!(on["telegram"], "contested");
         assert_eq!(on["wakes"].as_array().unwrap().len(), 1);
         assert_eq!(on.get("startedAt"), None);
+    }
+
+    #[test]
+    fn a_read_transcript_size_follows_the_transcript_as_the_hub_orders_it() {
+        let (_d, cfg) = dir();
+        let (_c, claude) = dir();
+        let settings = canopy_core::ranger::normalize_ranger(Some(&json!({ "on": true })));
+        let rec = json!({ "session": "0123abcd-0123-0123-0123-0123456789ab", "sessionAt": 5, "startedAt": 6, "home": "/home/eric/dev" });
+        let mut view = crate::ranger::supervisor::Supervisor::new(settings.clone()).view;
+        view.state = "running";
+        view.live = true;
+        view.bytes = Some(19);
+        let info = body(ranger_info(
+            settings.clone(),
+            &rec,
+            view.clone(),
+            &here(&cfg, &claude),
+            Vec::new(),
+            Vec::new(),
+            false,
+        ));
+        let keys: Vec<&str> = info
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // Bun's info(): transcriptBytes right after transcript, never last
+        let order = "on state term handle backend root home session transcript transcriptBytes \
+                     sessionAt startedAt fails restarts telegram settings wakes viewers broker";
+        assert_eq!(keys, order.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(
+            info["transcript"],
+            format!("{claude}/projects/-home-eric-dev/0123abcd-0123-0123-0123-0123456789ab.jsonl")
+        );
+        assert_eq!(info["transcriptBytes"], 19);
+        // with no size read yet there is no size and no path
+        view.bytes = None;
+        let unread = body(ranger_info(
+            settings,
+            &rec,
+            view,
+            &here(&cfg, &claude),
+            Vec::new(),
+            Vec::new(),
+            false,
+        ));
+        assert_eq!(unread["transcript"], Value::Null);
+        assert_eq!(unread.get("transcriptBytes"), None);
+    }
+
+    #[test]
+    fn telegram_reads_as_contested_from_what_the_hub_last_read_of_user_settings() {
+        let (_d, cfg) = dir();
+        let (_c, claude) = dir();
+        assert!(!telegram_contested(&claude));
+        write(
+            &join(&claude, "settings.json"),
+            &json!({ "enabledPlugins": { TELEGRAM_PLUGIN: true } }).to_string(),
+        );
+        assert!(telegram_contested(&claude));
+        // the info says what it is handed, not what the file says now: the
+        // hub reads the file at start, on a settings change and each fresh check
+        let settings =
+            canopy_core::ranger::normalize_ranger(Some(&json!({ "on": true, "telegram": true })));
+        let view = crate::ranger::supervisor::Supervisor::new(settings.clone()).view;
+        let rec = json!({ "session": null });
+        for (contested, word) in [(false, "owned"), (true, "contested")] {
+            let info = body(ranger_info(
+                settings.clone(),
+                &rec,
+                view.clone(),
+                &here(&cfg, &claude),
+                Vec::new(),
+                Vec::new(),
+                contested,
+            ));
+            assert_eq!(info["telegram"], word);
+        }
     }
 
     #[test]
