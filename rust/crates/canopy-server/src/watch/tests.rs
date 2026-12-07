@@ -264,6 +264,44 @@ async fn a_new_git_init_under_the_source_is_found_without_the_rescan_watched_a_f
     a_new_repo_is_found_without_the_rescan(true).await;
 }
 
+/// A source given by a path through a symlink: the watcher's events carry
+/// the path as it was given, so they still fall under the source.
+async fn a_source_through_a_symlink_reads_its_repos(per_folder: bool) {
+    let s = serve_with(json!({}), per_folder, |base| {
+        std::fs::create_dir_all(format!("{base}/real")).expect("a folder");
+        std::os::unix::fs::symlink(format!("{base}/real"), format!("{base}/link")).expect("a link");
+        let cfg = json!({ "sources": [
+            { "id": "linked", "label": "Linked", "kind": "local", "path": format!("{base}/link") }
+        ]});
+        save_config_at(&format!("{base}/config"), &cfg).expect("a config");
+    })
+    .await;
+    watching(&s, &["linked"]).await;
+    let lib = format!("{}/link/lib", s.base);
+    git(&["init", "-q", "-b", "main", &lib]).await;
+    until("the repo under the linked source", async || {
+        s.state.result.read().await.repos.iter().any(|r| r.id == "linked:lib")
+    })
+    .await;
+    let mut rx = s.state.events.subscribe();
+    std::fs::write(format!("{lib}/a.txt"), "x").expect("a write");
+    let v = frame_within(&mut rx, DEADLINE, repo_frame("linked:lib"))
+        .await
+        .expect("a frame for the linked repo");
+    assert!(lists(&v, "a.txt"), "{v}");
+    s.state.stop().await;
+}
+
+#[tokio::test]
+async fn a_source_given_through_a_symlink_reads_its_repos() {
+    a_source_through_a_symlink_reads_its_repos(false).await;
+}
+
+#[tokio::test]
+async fn a_source_given_through_a_symlink_reads_its_repos_watched_a_folder_at_a_time() {
+    a_source_through_a_symlink_reads_its_repos(true).await;
+}
+
 #[tokio::test]
 async fn a_watcher_that_cannot_start_reads_down_its_heal_starts_it_and_a_removed_source_lets_it_go() {
     let s = serve_with(json!({}), false, |base| {
