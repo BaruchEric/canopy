@@ -365,6 +365,7 @@ dependencies = [
  "axum",
  "canopy-auth",
  "canopy-core",
+ "canopy-stage",
  "form_urlencoded",
  "futures-util",
  "http-body",

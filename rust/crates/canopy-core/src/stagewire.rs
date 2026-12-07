@@ -352,7 +352,9 @@ pub fn encode_frame(frame: &StageFrame) -> String {
     )
 }
 
-fn parse_login(v: Option<&Value>) -> Option<StageLogin> {
+/// A login as the wire carries it (`{"how": "login", "until": ms}`), or
+/// None for anything else.
+pub fn parse_login(v: Option<&Value>) -> Option<StageLogin> {
     let o = v?.as_object()?;
     let how = o.get("how")?.as_str()?;
     match how {

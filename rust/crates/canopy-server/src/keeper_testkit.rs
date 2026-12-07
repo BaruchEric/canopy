@@ -830,136 +830,131 @@ pub async fn repo_at(path: &str) {
 
 // ---------- a real stage runner ----------
 
-/// What the TypeScript tests hand `startStageRunner`.
+/// What the runner is started with, as the TypeScript tests handed
+/// `startStageRunner` the same.
 pub struct RunnerSetup {
-    /// the folder its script and its two answer files live in
+    /// the folder its two answer files live in
     pub dir: String,
     pub socket: String,
     /// the seeds dir it works in
     pub root: String,
-    /// `env.HOME`
+    /// `HOME` in its environment
     pub home: String,
     /// the command each program name runs (`programs`)
     pub programs: Value,
-    /// `fenceEvery`, ms
+    /// `fence_every`, ms
     pub fence_every: Option<u64>,
-    /// `writable: async () => false`, for a stand-in in the test's own folder
+    /// `writable` always false, for a stand-in in the test's own folder
     pub unwritable: bool,
-    /// `loginProbe: {}`
+    /// `login_probe`
     pub login_probe: bool,
 }
 
-/// The stage runner itself (`startStageRunner` in src/stage/runner.ts), in
-/// a bun process of its own, with a fence probe target as the TypeScript
-/// tests give it. What its probe finds and what it says of its claude
+/// The stage runner itself (`start_stage_runner` in canopy-stage), on a
+/// thread and a runtime of its own, as the runner's own process would be:
+/// it never waits on the test's runtime, nor the test on its. Its
+/// environment is PATH, HOME and a fence probe target, nothing of the test
+/// process's own. What its probe finds and what it says of its claude
 /// login are two files a test rewrites while it runs: `fence` and `login`.
+/// Dropping it, a panicking test's included, stops the runner.
 pub struct StageRunner {
-    child: tokio::process::Child,
-    stdin: Option<tokio::process::ChildStdin>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    done: Option<tokio::sync::oneshot::Receiver<()>>,
     dir: String,
 }
 
-const RUNNER_TS: &str = r#"import { readFileSync } from "node:fs";
-import { startStageRunner } from "@RUNNER@";
-
-const o = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const said = (file) => {
-  try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
-};
-const { stop } = await startStageRunner({
-  socket: o.socket,
-  root: o.root,
-  env: { PATH: process.env["PATH"], HOME: o.home, CANOPY_FENCE_PROBE: "http://probe.test/" },
-  programs: o.programs,
-  probe: async () => ({ result: said(o.fence) ?? "blocked" }),
-  login: async () => said(o.login) ?? undefined,
-  ...(o.fenceEvery ? { fenceEvery: o.fenceEvery } : {}),
-  ...(o.unwritable ? { writable: async () => false } : {}),
-  ...(o.loginProbe ? { loginProbe: {} } : {}),
-});
-console.log("ready");
-let ending = false;
-const end = async () => {
-  if (ending) return;
-  ending = true;
-  await stop();
-  process.exit(0);
-};
-process.on("SIGTERM", end);
-process.on("SIGINT", end);
-// open until the test lets go of it
-for await (const _ of Bun.stdin.stream()) {
+/// An answer file as JSON, None when it is missing.
+fn said(file: &str) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
 }
-await end();
-"#;
 
 impl StageRunner {
     /// Starts the runner and waits until it listens on its socket.
     pub async fn start(setup: &RunnerSetup) -> StageRunner {
-        use tokio::io::AsyncBufReadExt;
-        let bun = canopy_core::exec::which("bun").expect("bun, which runs the stage runner");
-        let repo = format!("{}/../../..", env!("CARGO_MANIFEST_DIR"));
-        let repo = std::fs::canonicalize(repo)
-            .expect("the repo")
-            .to_string_lossy()
-            .into_owned();
-        let dir = &setup.dir;
-        let script = format!("{dir}/runner.ts");
-        std::fs::write(
-            &script,
-            RUNNER_TS.replace("@RUNNER@", &format!("{repo}/src/stage/runner")),
-        )
-        .expect("the script");
-        let opts = json!({
-            "socket": setup.socket, "root": setup.root, "home": setup.home,
-            "programs": setup.programs,
-            "fence": format!("{dir}/fence"), "login": format!("{dir}/login"),
-            "fenceEvery": setup.fence_every,
-            "unwritable": setup.unwritable, "loginProbe": setup.login_probe,
-        });
-        std::fs::write(format!("{dir}/runner.json"), opts.to_string()).expect("its options");
-        let said = std::fs::File::create(format!("{dir}/runner.err")).expect("its stderr");
-        let mut cmd = tokio::process::Command::new(bun);
-        cmd.arg(&script)
-            .arg(format!("{dir}/runner.json"))
-            .current_dir(&repo)
-            .env("NODE_ENV", "test")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(said)
-            .kill_on_drop(true);
-        // what a canopy shell sets reaches no test (src/test-env.ts)
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("CANOPY_") {
-                cmd.env_remove(name);
-            }
+        use canopy_stage::fencecheck::{Probe, ProbeResult};
+        use canopy_stage::runner::{LoginFuture, ProbeFuture, RunnerOptions, start_stage_runner};
+        use tokio::sync::oneshot;
+        let dir = setup.dir.clone();
+        // the machine's PATH, the test's HOME, a probe target; no CANOPY_*
+        // of a canopy shell reaches it
+        let env = vec![
+            ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
+            ("HOME".to_string(), setup.home.clone()),
+            ("CANOPY_FENCE_PROBE".to_string(), "http://probe.test/".to_string()),
+        ];
+        let mut opts = RunnerOptions::new(&setup.socket, &setup.root, env);
+        opts.programs = setup
+            .programs
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, command)| Some((name.clone(), command.as_str()?.to_string())))
+            .collect();
+        let fence = format!("{dir}/fence");
+        opts.probe = Some(Arc::new(move |_target: String| {
+            let result = match said(&fence).as_ref().and_then(Value::as_str) {
+                Some("open") => ProbeResult::Open,
+                Some("error") => ProbeResult::Error,
+                _ => ProbeResult::Blocked,
+            };
+            Box::pin(async move { Probe { result, why: None } }) as ProbeFuture
+        }));
+        let login = format!("{dir}/login");
+        opts.login = Some(Arc::new(move |_env: canopy_core::runtypes::Env| {
+            let said = said(&login);
+            Box::pin(async move { canopy_core::stagewire::parse_login(said.as_ref()) })
+                as LoginFuture
+        }));
+        if let Some(ms) = setup.fence_every {
+            opts.fence_every = Duration::from_millis(ms);
         }
-        let mut child = cmd.spawn().expect("bun starts");
-        let stdin = child.stdin.take();
-        let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("its stdout")).lines();
-        let ready = tokio::time::timeout(Duration::from_secs(60), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.trim() == "ready" {
-                    return true;
-                }
-            }
-            false
-        })
-        .await
-        .unwrap_or(false);
-        assert!(
-            ready,
-            "the stage runner did not start: {}",
-            std::fs::read_to_string(format!("{dir}/runner.err")).unwrap_or_default()
-        );
+        if setup.unwritable {
+            opts.writable = Some(Arc::new(|_: &std::path::Path| false));
+        }
+        opts.login_probe = setup.login_probe;
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        std::thread::Builder::new()
+            .name("stage-runner".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    match start_stage_runner(opts).await {
+                        Ok(handle) => {
+                            let _ = ready_tx.send(Ok(()));
+                            // a send or a dropped sender, either ends it
+                            let _ = stop_rx.await;
+                            handle.stop().await;
+                        }
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                        }
+                    }
+                });
+                runtime.shutdown_timeout(Duration::from_secs(5));
+                let _ = done_tx.send(());
+            })
+            .expect("a thread for the stage runner");
+        match tokio::time::timeout(Duration::from_secs(60), ready_rx).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(e))) => panic!("the stage runner did not start: {e}"),
+            _ => panic!("the stage runner did not start"),
+        }
         StageRunner {
-            child,
-            stdin,
-            dir: dir.clone(),
+            stop: Some(stop_tx),
+            done: Some(done_rx),
+            dir,
         }
     }
 
@@ -975,12 +970,9 @@ impl StageRunner {
 
     /// `stop()`: the runner closes its socket and ends.
     pub async fn stop(mut self) {
-        drop(self.stdin.take());
-        if tokio::time::timeout(Duration::from_secs(15), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.kill().await;
+        drop(self.stop.take());
+        if let Some(done) = self.done.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(15), done).await;
         }
     }
 }
