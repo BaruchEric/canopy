@@ -4,10 +4,20 @@
 //! repo of its own. The page's api layer drives them from bun
 //! (`src/core/testdata/multi-backends.ts`) with a registry that names both.
 //! Shells are plain ptys (`CANOPY_TMUX=0`), so neither server starts a tmux
-//! server. The gate is in its default log mode, as the TS test ran it, and
-//! a request from loopback is the page's (`CANOPY_LOOPBACK_AUTH=1`). Each
-//! server has a scratch HOME, and its PATH starts with stand-ins for
-//! `claude`, `codex` and `agy` that fail, so no real harness runs.
+//! server. Each server has a scratch HOME, and its PATH starts with
+//! stand-ins for `claude`, `codex` and `agy` that fail, so no real harness
+//! runs.
+//!
+//! The gate runs two ways. `two_backends_behind_one_page` keeps it in its
+//! default log mode, as the TS test ran it, and a request from loopback is
+//! the page's (`CANOPY_LOOPBACK_AUTH=1`). The `_under_enforce` test runs it
+//! as production does (`CANOPY_CALLERS=enforce`, no loopback sign-in): the
+//! page signs in to each backend with the first code its log printed,
+//! through the page's own pair, first-code and claim calls, and keeps each
+//! token under that backend's origin. Its calls carry A's origin, which B
+//! lists in `CANOPY_ORIGINS` as a second backend behind one page does. The
+//! same four cases then run with those tokens and the tickets they ask for,
+//! and a fifth checks what each gate refuses.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -81,6 +91,18 @@ struct Server {
     child: Child,
     log: PathBuf,
     base: String,
+    /// the first sign-in code its log printed, under enforce
+    first_code: Option<String>,
+}
+
+/// How a server checks who calls.
+enum Gate<'a> {
+    /// `CANOPY_CALLERS` unset, so the check only logs, and a request from
+    /// loopback is the page's (`CANOPY_LOOPBACK_AUTH=1`)
+    Log,
+    /// `CANOPY_CALLERS=enforce` with no loopback sign-in, and the other
+    /// pages' origins allowed to drive it (`CANOPY_ORIGINS`), when any
+    Enforce { origins: Option<&'a str> },
 }
 
 impl Drop for Server {
@@ -112,8 +134,10 @@ fn stand_ins(scratch: &Path) -> PathBuf {
 }
 
 /// canopy-server on a free port for `root`, with `name`'s own HOME and
-/// config dir under `scratch`. The port is read off its ready line.
-fn start(scratch: &Path, name: &str, root: &Path) -> Server {
+/// config dir under `scratch`, checking callers as `gate` says. The port is
+/// read off its ready line, and under enforce the first sign-in code off
+/// the line that prints it.
+fn start(scratch: &Path, name: &str, root: &Path, gate: &Gate<'_>) -> Server {
     let home = scratch.join(format!("home-{name}"));
     let config = scratch.join(format!("config-{name}"));
     let web = scratch.join("web");
@@ -130,7 +154,8 @@ fn start(scratch: &Path, name: &str, root: &Path) -> Server {
     let log = scratch.join(format!("server-{name}.log"));
     let out = std::fs::File::create(&log).unwrap();
     let err = out.try_clone().unwrap();
-    let child = Command::new(SERVER)
+    let mut command = Command::new(SERVER);
+    command
         .args(["--port", "0", "--host", "127.0.0.1", "--web"])
         .arg(&web)
         .arg(root)
@@ -144,11 +169,24 @@ fn start(scratch: &Path, name: &str, root: &Path) -> Server {
         .env("NODE_ENV", "test")
         .env("CANOPY_CONFIG_DIR", &config)
         .env("CANOPY_TMUX", "0")
-        .env("CANOPY_LOOPBACK_AUTH", "1")
         .env("CANOPY_PREVIEW_PORTS", "0")
         .env("CANOPY_NO_DESKTOP", "1")
         .env("CANOPY_AGENT_SCAN", "0")
-        .env("CANOPY_TAILCHAN_URL", "off")
+        .env("CANOPY_TAILCHAN_URL", "off");
+    let enforce = match gate {
+        Gate::Log => {
+            command.env("CANOPY_LOOPBACK_AUTH", "1");
+            false
+        }
+        Gate::Enforce { origins } => {
+            command.env("CANOPY_CALLERS", "enforce");
+            if let Some(origins) = origins {
+                command.env("CANOPY_ORIGINS", origins);
+            }
+            true
+        }
+    };
+    let child = command
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
@@ -158,16 +196,23 @@ fn start(scratch: &Path, name: &str, root: &Path) -> Server {
         child,
         log,
         base: String::new(),
+        first_code: None,
     };
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let text = server.log_text();
-        if let Some(addr) = text
+        let addr = text
             .lines()
             .find_map(|l| l.strip_prefix("canopy-server on http://"))
-            .and_then(|rest| rest.split(' ').next())
+            .and_then(|rest| rest.split(' ').next());
+        // under enforce the way in is the code the log prints, whichever
+        // line comes first
+        let code = canopy_core::tenant::first_code_in(&text);
+        if let Some(addr) = addr
+            && (!enforce || code.is_some())
         {
             server.base = format!("http://{addr}");
+            server.first_code = code.filter(|_| enforce);
             return server;
         }
         if let Ok(Some(status)) = server.child.try_wait() {
@@ -181,9 +226,9 @@ fn start(scratch: &Path, name: &str, root: &Path) -> Server {
     }
 }
 
-/// The harness for one case against both servers: its output, and whether
-/// it passed.
-fn run_case(a: &Server, b: &Server, case: &str) -> (bool, String) {
+/// The harness for one case against both servers, with `env` on top: its
+/// output, and whether it passed.
+fn run_case(a: &Server, b: &Server, case: &str, env: &[(&str, &str)]) -> (bool, String) {
     let mut child = Command::new(bun())
         .current_dir(repo_root())
         .arg(harness())
@@ -194,6 +239,7 @@ fn run_case(a: &Server, b: &Server, case: &str) -> (bool, String) {
         .env("HOME", std::env::var("HOME").unwrap_or_default())
         .env("MULTI_A", &a.base)
         .env("MULTI_B", &b.base)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -226,13 +272,9 @@ fn run_case(a: &Server, b: &Server, case: &str) -> (bool, String) {
     (passed, text)
 }
 
-#[test]
-fn two_backends_behind_one_page() {
-    let scratch = tempfile::Builder::new()
-        .prefix("canopy-multi-")
-        .tempdir()
-        .unwrap();
-    let s = scratch.path();
+/// The two roots under `s`: A with `proj`, B with its own `proj` (with a
+/// new file in it) and `only-b`. Both `proj` checkouts name one remote.
+fn roots(s: &Path) -> (PathBuf, PathBuf) {
     let home = s.join("git-home");
     std::fs::create_dir_all(&home).unwrap();
     let origin = Some("https://github.com/o/proj");
@@ -242,15 +284,15 @@ fn two_backends_behind_one_page() {
     make_repo(&root_b.join("proj"), &home, "made on b", origin);
     make_repo(&root_b.join("only-b"), &home, "only on b", None);
     std::fs::write(root_b.join("proj/new.txt"), "new\n").unwrap();
+    (root_a, root_b)
+}
 
-    let a = start(s, "a", &root_a);
-    let b = start(s, "b", &root_b);
-
-    // the four tests of multi.test.ts, in its order
-    let cases = ["trees", "log-and-stage", "shell", "events"];
+/// Runs each case in order with its env on top, then fails when any did,
+/// with both servers' logs printed.
+fn run_all(a: &Server, b: &Server, cases: &[(&str, &[(&str, &str)])]) {
     let mut failed = Vec::new();
-    for case in cases {
-        let (passed, text) = run_case(&a, &b, case);
+    for (case, env) in cases {
+        let (passed, text) = run_case(a, b, case, env);
         print!("{text}");
         if !passed {
             failed.push(format!("{case}:\n{text}"));
@@ -269,5 +311,79 @@ fn two_backends_behind_one_page() {
         failed.len(),
         cases.len(),
         failed.join("\n")
+    );
+}
+
+fn scratch() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("canopy-multi-")
+        .tempdir()
+        .unwrap()
+}
+
+#[test]
+fn two_backends_behind_one_page() {
+    let scratch = scratch();
+    let s = scratch.path();
+    let (root_a, root_b) = roots(s);
+    let a = start(s, "a", &root_a, &Gate::Log);
+    let b = start(s, "b", &root_b, &Gate::Log);
+
+    // the four tests of multi.test.ts, in its order
+    run_all(
+        &a,
+        &b,
+        &[
+            ("trees", &[]),
+            ("log-and-stage", &[]),
+            ("shell", &[]),
+            ("events", &[]),
+        ],
+    );
+}
+
+#[test]
+fn two_backends_behind_one_page_under_enforce() {
+    let scratch = scratch();
+    let s = scratch.path();
+    let (root_a, root_b) = roots(s);
+    let a = start(s, "a", &root_a, &Gate::Enforce { origins: None });
+    // the page is A's, so B lets A's origin drive it, as a second backend
+    // behind one page does
+    let b = start(
+        s,
+        "b",
+        &root_b,
+        &Gate::Enforce {
+            origins: Some(&a.base),
+        },
+    );
+    let (Some(code_a), Some(code_b)) = (a.first_code.as_deref(), b.first_code.as_deref())
+    else {
+        panic!("an enforcing server is ready only once it prints its first code");
+    };
+    // the browser's storage, where the page keeps its tokens between the
+    // cases, and the origin every call and socket carries
+    let storage = s.join("page-storage.json");
+    let storage = storage.to_str().unwrap();
+    let page = [("MULTI_STORAGE", storage), ("MULTI_ORIGIN", a.base.as_str())];
+    let signin = [
+        page[0],
+        page[1],
+        ("MULTI_A_CODE", code_a),
+        ("MULTI_B_CODE", code_b),
+    ];
+
+    run_all(
+        &a,
+        &b,
+        &[
+            ("signin", &signin),
+            ("trees", &page),
+            ("log-and-stage", &page),
+            ("shell", &page),
+            ("events", &page),
+            ("refusals", &page),
+        ],
     );
 }
