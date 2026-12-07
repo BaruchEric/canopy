@@ -28,6 +28,8 @@ pub(crate) struct Relay {
     socket: PathBuf,
     origin: String,
     backend: String,
+    /// the home whose dotclaude an mcp-allow checks; this process's HOME when unset
+    home: Option<String>,
     last: Mutex<String>,
 }
 
@@ -40,12 +42,17 @@ impl Relay {
         let socket = std::env::var("CANOPY_SECRETS_SOCKET")
             .ok()
             .filter(|s| !s.is_empty())?;
-        Some(Self {
-            socket: socket.into(),
-            origin: origin(),
+        Some(Self::new(socket.into(), origin(), backend, None))
+    }
+
+    pub(crate) fn new(socket: PathBuf, origin: String, backend: &str, home: Option<String>) -> Self {
+        Self {
+            socket,
+            origin,
             backend: backend.into(),
+            home,
             last: Mutex::new(String::new()),
-        })
+        }
     }
 
     pub(super) async fn info(&self, headers: &HeaderMap) -> Response {
@@ -146,7 +153,10 @@ impl Relay {
                     Err(e) => return error(StatusCode::BAD_REQUEST, &e),
                 };
                 if act["a"] == "mcp-allow" {
-                    let home = std::env::var("HOME").unwrap_or_default();
+                    let home = self
+                        .home
+                        .clone()
+                        .unwrap_or_else(|| std::env::var("HOME").unwrap_or_default());
                     if let Some(why) =
                         mcp_ignore_refusal(&home, act["server"].as_str().unwrap_or_default()).await
                     {
@@ -286,12 +296,7 @@ mod tests {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = dir.path().join("writer.sock");
         let listener = UnixListener::bind(&socket).unwrap();
-        let writer = Relay {
-            socket,
-            backend: "mini".into(),
-            origin: "https://page.example.test".into(),
-            last: Mutex::new(String::new()),
-        };
+        let writer = Relay::new(socket, "https://page.example.test".into(), "mini", None);
         let service = tokio::spawn(async move {
             for head in ["one", "one", "two"] {
                 let (mut s, _) = listener.accept().await.unwrap();

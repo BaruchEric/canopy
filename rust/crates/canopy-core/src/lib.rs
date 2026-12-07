@@ -83,8 +83,7 @@ pub mod jsjson;
 pub mod keep;
 pub mod kit;
 pub mod kitapply;
-#[cfg(test)]
-pub(crate) mod kitfake;
+pub mod kitfake;
 pub mod kitmcp;
 pub mod kitscan;
 pub mod landing;

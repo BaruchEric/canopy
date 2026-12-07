@@ -9,6 +9,7 @@ use crate::{
     config::ServiceEnv,
     gate::{Gate, GateKind, GateOptions},
     proposals::ProposalQueue,
+    stacks::StackRunner,
     store::{Log, Store, StoreOptions, store_paths},
 };
 use canopy_core::{
@@ -71,6 +72,16 @@ fn subject(act: &Value) -> Option<String> {
 
 impl Service {
     pub async fn open(env: ServiceEnv, log: Log) -> Result<Arc<Self>, String> {
+        Self::open_with(env, log, None).await
+    }
+
+    /// `open` with the host's compose projects reached through `stacks`
+    /// in place of the restart key's ssh, as the Bun service's `stacks` dep was.
+    pub async fn open_with(
+        env: ServiceEnv,
+        log: Log,
+        stacks: Option<Box<dyn StackRunner>>,
+    ) -> Result<Arc<Self>, String> {
         tokio::fs::create_dir_all(&env.data)
             .await
             .map_err(|e| e.to_string())?;
@@ -95,7 +106,7 @@ impl Service {
         })
         .await?;
         let audit = Arc::new(Audit::new(paths.audit));
-        let projects = Projects::new(&env).await;
+        let projects = Projects::new(&env, stacks).await;
         let mut proposals = ProposalQueue::new(paths.proposals);
         match proposals.restore(&store.file, store.identity()).await {
             Ok(restored) => {
@@ -143,6 +154,12 @@ impl Service {
         });
         service.tick().await?;
         Ok(service)
+    }
+
+    /// Write the sinks this machine owns where the store changed and read
+    /// the rest, the timer's pass without its project list (`syncSinks`).
+    pub async fn sync_sinks(&self) -> Result<(), String> {
+        self.state.lock().await.writer.sync().await
     }
 
     async fn tick(&self) -> Result<(), String> {

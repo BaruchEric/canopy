@@ -1,6 +1,9 @@
 //! Cache Compose's project list independently of the writer mutation queue.
 use super::writer::Writer;
-use crate::{config::ServiceEnv, stacks::SshStacks};
+use crate::{
+    config::ServiceEnv,
+    stacks::{SshStacks, StackRunner},
+};
 use canopy_core::{
     secretfile::{SecretStack, stack_for},
     types::now_ms,
@@ -16,16 +19,20 @@ pub(super) struct Listing {
 }
 
 pub(super) struct Projects {
-    runner: Result<SshStacks, String>,
+    runner: Result<Box<dyn StackRunner>, String>,
     listing: RwLock<Listing>,
     refreshing: Mutex<()>,
 }
 
 impl Projects {
-    pub async fn new(env: &ServiceEnv) -> Self {
+    /// `runner` stands in for the restart key's ssh; without one the key
+    /// must be in place.
+    pub async fn new(env: &ServiceEnv, runner: Option<Box<dyn StackRunner>>) -> Self {
         let key = env.restart_dir.join("key");
-        let runner = if tokio::fs::metadata(&key).await.is_ok() {
-            Ok(SshStacks::new(env))
+        let runner = if let Some(runner) = runner {
+            Ok(runner)
+        } else if tokio::fs::metadata(&key).await.is_ok() {
+            Ok(Box::new(SshStacks::new(env)) as Box<dyn StackRunner>)
         } else {
             Err(format!(
                 "no canopy-restart key at {}; run scripts/restart-setup.sh on the mini, then redeploy",

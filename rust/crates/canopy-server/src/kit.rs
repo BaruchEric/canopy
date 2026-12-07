@@ -125,9 +125,24 @@ impl Default for KitState {
     }
 }
 
+/// What the hub's commands and plans read from the environment, as the
+/// Bun hub's `env`, `hostHome` and `procEnv` deps were. A field left unset
+/// reads this process's environment when it is needed.
+#[derive(Clone, Default)]
+pub struct KitEnv {
+    /// variables laid over this process's environment for every command
+    /// the hub runs
+    pub extra: Vec<(String, String)>,
+    /// the host's home, where this process's differs
+    pub host_home: Option<String>,
+    /// where `${env:NAME}` resolves
+    pub proc_env: Option<BTreeMap<String, String>>,
+}
+
 pub struct KitHub {
     self_name: String,
     dev_root: String,
+    env: KitEnv,
     state: Mutex<KitState>,
     scans: AtomicU64,
     publishes: AtomicU64,
@@ -162,9 +177,14 @@ fn convert_plugin_agent(a: canopy_core::kit::PluginAgent) -> PluginAgent {
 
 impl KitHub {
     pub fn new(self_name: String, dev_root: String) -> Self {
+        Self::with_env(self_name, dev_root, KitEnv::default())
+    }
+
+    pub fn with_env(self_name: String, dev_root: String, env: KitEnv) -> Self {
         Self {
             self_name,
             dev_root,
+            env,
             state: Mutex::new(KitState::default()),
             scans: AtomicU64::new(0),
             publishes: AtomicU64::new(0),
@@ -258,22 +278,40 @@ impl KitHub {
         Ok((with_canopy_server(&kit), raw))
     }
 
-    fn claude_home(m: &Mine) -> Option<String> {
+    fn host_home(&self) -> String {
+        self.env.host_home.clone().unwrap_or_else(host_home)
+    }
+
+    fn claude_home(&self, m: &Mine) -> Option<String> {
         if m.host.is_some() {
             return None;
         }
-        let host = host_home();
-        let mine = std::env::var("HOME").unwrap_or_default();
+        let host = self.host_home();
+        let mine = self
+            .env
+            .extra
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "HOME")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| std::env::var("HOME").unwrap_or_default());
         (!host.is_empty() && host != mine).then_some(host)
     }
 
-    fn cli_env(m: &Mine, agent: PluginAgent) -> Vec<(String, String)> {
-        if agent == PluginAgent::Claude
-            && let Some(h) = Self::claude_home(m)
-        {
-            return vec![("HOME".into(), h)];
+    /// the hub's own variables with `over` laid on top
+    fn env_with(&self, over: Option<(&str, String)>) -> Vec<(String, String)> {
+        let mut env = self.env.extra.clone();
+        if let Some((k, v)) = over {
+            env.push((k.into(), v));
         }
-        Vec::new()
+        env
+    }
+
+    fn cli_env(&self, m: &Mine, agent: PluginAgent) -> Vec<(String, String)> {
+        let host = (agent == PluginAgent::Claude)
+            .then(|| self.claude_home(m))
+            .flatten();
+        self.env_with(host.map(|h| ("HOME", h)))
     }
 
     pub async fn scan(&self, s: &Arc<AppState>) -> Value {
@@ -367,7 +405,7 @@ impl KitHub {
         self.info()
     }
 
-    async fn see_plugins_of(kit: &KitManifest, m: &Mine, seen: &KitSeen) -> Option<PluginMachineSeen> {
+    async fn see_plugins_of(&self, kit: &KitManifest, m: &Mine, seen: &KitSeen) -> Option<PluginMachineSeen> {
         let agents: Vec<PluginAgent> = plugin_agents_on(kit, &m.name)
             .into_iter()
             .map(convert_plugin_agent)
@@ -391,10 +429,7 @@ impl KitHub {
                 agents: Vec::new(),
             });
         }
-        let env: Vec<(String, String)> = match Self::claude_home(m) {
-            Some(h) => vec![("KIT_CLAUDE_HOME".into(), h)],
-            None => Vec::new(),
-        };
+        let env = self.env_with(self.claude_home(m).map(|h| ("KIT_CLAUDE_HOME", h)));
         Some(
             see_plugins(
                 &m.name,
@@ -411,9 +446,10 @@ impl KitHub {
 
     async fn scan_one(&self, s: &Arc<AppState>, kit: &KitManifest, kit_gen: u64, m: &Mine) {
         let n = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut seen = see_kit(kit, &m.name, m.host.as_deref(), &m.dev, &[], None, now_ms()).await;
+        let env = &self.env.extra;
+        let mut seen = see_kit(kit, &m.name, m.host.as_deref(), &m.dev, env, None, now_ms()).await;
         if seen.away.is_none() && !kit.tools.is_empty() {
-            match see_tools(kit, m.host.as_deref(), &[], None).await {
+            match see_tools(kit, m.host.as_deref(), env, None).await {
                 Ok(t) => {
                     seen.os = Some(t.os);
                     seen.os_like = Some(t.os_like);
@@ -429,12 +465,12 @@ impl KitHub {
         let (mcp, mcp_error) = if seen.away.is_some() {
             (None, None)
         } else {
-            match see_mcp(kit, &m.name, m.host.as_deref(), &[], None).await {
+            match see_mcp(kit, &m.name, m.host.as_deref(), env, None).await {
                 Ok(v) => (v, None),
                 Err(e) => (None, Some(e)),
             }
         };
-        let plugins = Self::see_plugins_of(kit, m, &seen).await;
+        let plugins = self.see_plugins_of(kit, m, &seen).await;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.kit_gen != kit_gen {
@@ -469,11 +505,11 @@ impl KitHub {
         }
     }
 
-    fn home_of(v: &MachineView) -> String {
+    fn home_of(&self, v: &MachineView) -> String {
         if v.ssh {
             v.seen.home.clone()
         } else {
-            let h = host_home();
+            let h = self.host_home();
             if h.is_empty() { v.seen.home.clone() } else { h }
         }
     }
@@ -493,7 +529,7 @@ impl KitHub {
             .loadouts
             .view(None)
             .unwrap_or_else(|| json!({ "base": [], "loadouts": [], "errors": [], "servers": [] }));
-        let env = proc_env_map();
+        let env = self.env.proc_env.clone().unwrap_or_else(proc_env_map);
         let info = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.kit_gen != kit_gen || self.publishes.load(Ordering::SeqCst) != pub_n {
@@ -509,7 +545,7 @@ impl KitHub {
             let mut machines_data = Vec::new();
             let mut ctxs: Vec<Option<KitMcpCtx>> = Vec::with_capacity(vs.len());
             for v in &vs {
-                let home = Self::home_of(v);
+                let home = self.home_of(v);
                 let ctx = v.mcp.as_ref().map(|mcp| KitMcpCtx {
                     mcp: mcp.clone(),
                     hashes: hashes.clone(),
@@ -651,7 +687,7 @@ impl KitHub {
             entries: &entries,
             formats: &formats,
         });
-        let res = apply_kit(&seen, m.host.as_deref(), todo, &[], None, mcp_input).await;
+        let res = apply_kit(&seen, m.host.as_deref(), todo, &self.env.extra, None, mcp_input).await;
         let (now_kit, now_gen) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (st.kit.clone().unwrap_or(kit), st.kit_gen)
@@ -1010,6 +1046,7 @@ impl KitHub {
             &["sh", "-c", INSTALL_SCRIPT, "kit-install", line],
             &ExecOptions {
                 timeout_ms: Some(INSTALL_TIMEOUT),
+                env: self.env.extra.clone(),
                 ..Default::default()
             },
         )
@@ -1085,7 +1122,7 @@ impl KitHub {
             ));
         };
         let plan = op_plan(&spec).map_err(|e| KitError::new(StatusCode::BAD_REQUEST, e))?;
-        let Some(ps) = Self::see_plugins_of(&kit, &m, &seen).await else {
+        let Some(ps) = self.see_plugins_of(&kit, &m, &seen).await else {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
                 format!("the kit reads no plugins on {machine}; kit.json's plugins names the agents"),
@@ -1124,7 +1161,7 @@ impl KitHub {
         let out = match plan {
             OpPlan::Config { id, on } => self.switch_codex(&m, &path, &id, on).await,
             OpPlan::Cli { args } => {
-                let env = Self::cli_env(&m, spec.agent);
+                let env = self.cli_env(&m, spec.agent);
                 let r = run_cli(m.host.as_deref(), &path, &args, &env, OP_TIMEOUT, None).await;
                 outcome_of(spec.agent, r.code, &r.stdout, &r.stderr)
             }
@@ -1159,7 +1196,7 @@ impl KitHub {
         let set = codex_switch(
             m.host.as_deref(),
             &["set".into(), id.into(), on.to_string()],
-            &[],
+            &self.env.extra,
             None,
         )
         .await;
@@ -1185,7 +1222,7 @@ impl KitHub {
             m.host.as_deref(),
             path,
             &["plugin".into(), "list".into(), "--json".into()],
-            &[],
+            &self.env.extra,
             OP_TIMEOUT,
             None,
         )
@@ -1199,7 +1236,7 @@ impl KitHub {
             None
         };
         if listed.as_ref().is_some_and(|p| p.enabled == on) {
-            let _ = codex_switch(m.host.as_deref(), &["keep".into()], &[], None).await;
+            let _ = codex_switch(m.host.as_deref(), &["keep".into()], &self.env.extra, None).await;
             return PluginOutcome::Ok {
                 message: format!("turned {word} in config.toml"),
             };
@@ -1207,7 +1244,7 @@ impl KitHub {
         let undo = codex_switch(
             m.host.as_deref(),
             &["undo".into(), sum.into()],
-            &[],
+            &self.env.extra,
             None,
         )
         .await;
@@ -1273,7 +1310,7 @@ impl KitHub {
     }
 
     async fn read_commit(&self, machine: &str, m: &Mine) -> Result<PluginCommitPreview, KitError> {
-        let r = read_settings_git(m.host.as_deref(), &[], None).await;
+        let r = read_settings_git(m.host.as_deref(), &self.env.extra, None).await;
         if r.code != 0 {
             let first_out = js_trim(&r.stdout).split('\n').next().unwrap_or("");
             let first_err = js_trim(&r.stderr).split('\n').next().unwrap_or("");
@@ -1329,7 +1366,7 @@ impl KitHub {
                 "settings.json changed since it was shown; look at it again",
             ));
         }
-        let r = commit_settings_git(m.host.as_deref(), sha, &p.message, &[], None).await;
+        let r = commit_settings_git(m.host.as_deref(), sha, &p.message, &self.env.extra, None).await;
         let c = parse_commit_run(&r.stdout);
         let pair = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1399,7 +1436,7 @@ impl KitHub {
         let entries = match cached {
             Some(e) => e,
             None => {
-                let env = Self::cli_env(&m, agent);
+                let env = self.cli_env(&m, agent);
                 let r = run_cli(
                     m.host.as_deref(),
                     &path,
@@ -1471,7 +1508,7 @@ impl KitHub {
             ));
         }
         let (_, m, _, path) = self.plugins_of(machine, agent)?;
-        let env = Self::cli_env(&m, agent);
+        let env = self.cli_env(&m, agent);
         let r = run_cli(
             m.host.as_deref(),
             &path,

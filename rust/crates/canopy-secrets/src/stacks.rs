@@ -6,6 +6,7 @@ use canopy_core::{
     secretfile::{PROJECT, SecretStack},
 };
 use serde::Serialize;
+use std::{future::Future, pin::Pin};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Container {
@@ -61,9 +62,29 @@ pub struct Restart {
     pub containers: Vec<Container>,
 }
 
+/// What a stack runner answers with.
+pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// The host's compose projects as the service reaches them (`StackRunner`
+/// in stacks.ts). The service runs `SshStacks`; a test hands in its own.
+pub trait StackRunner: Send + Sync {
+    fn list(&self) -> Answer<'_, Vec<SecretStack>>;
+    fn restart<'a>(&'a self, project: &'a str) -> Answer<'a, Restart>;
+}
+
 pub struct SshStacks {
     dir: String,
     destination: String,
+}
+
+impl StackRunner for SshStacks {
+    fn list(&self) -> Answer<'_, Vec<SecretStack>> {
+        Box::pin(SshStacks::list(self))
+    }
+
+    fn restart<'a>(&'a self, project: &'a str) -> Answer<'a, Restart> {
+        Box::pin(SshStacks::restart(self, project))
+    }
 }
 
 impl SshStacks {
