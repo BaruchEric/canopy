@@ -598,3 +598,41 @@ fn the_flows_lock_reads_as_the_bun_servers_probe_words_it() {
         }
     );
 }
+
+/// tailchan.onHealthGaveUp's words: a repo's check under its repo's name, or
+/// its id when the scan lost it; the reason is the why, else the state.
+#[test]
+fn a_check_that_gave_up_is_named_for_the_dm() {
+    use canopy_core::health::{CheckShape, new_check};
+    let shape = |scope| CheckShape {
+        id: "x".into(),
+        label: "tests".into(),
+        scope,
+        heal: HealMode::Auto,
+        button: false,
+    };
+    let mut repo = new_check(
+        shape(HealthScope::Repo {
+            repo_id: "/dev/app".into(),
+        }),
+        0.0,
+        None,
+    );
+    repo.state = HealthState::GaveUp;
+    repo.why = Some("exit 1".into());
+    assert_eq!(
+        gave_up_text(&repo, Some("app")),
+        "app: tests keeps failing (exit 1); canopy stopped healing it"
+    );
+    assert_eq!(
+        gave_up_text(&repo, None),
+        "/dev/app: tests keeps failing (exit 1); canopy stopped healing it"
+    );
+    let mut own = new_check(shape(HealthScope::Canopy), 0.0, None);
+    own.label = "tmux server".into();
+    own.state = HealthState::GaveUp;
+    assert_eq!(
+        gave_up_text(&own, None),
+        "tmux server keeps failing (gave-up); canopy stopped healing it"
+    );
+}

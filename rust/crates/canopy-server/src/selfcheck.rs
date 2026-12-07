@@ -54,7 +54,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use canopy_auth::CallersMode;
 use canopy_core::exec::{ExecOptions, exec};
-use canopy_core::health::{HealMode, HealthScope, ProbeResult};
+use canopy_core::health::{HealMode, HealthCheck, HealthScope, ProbeResult};
 use canopy_core::pathx::join;
 use canopy_core::ranger::normalize_ranger;
 use canopy_core::scan::is_seed_path;
@@ -68,7 +68,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::app::AppState;
-use crate::health::{CheckDef, Heal, HealthHub, HubDeps, ProbeFn, ranger_result};
+use crate::health::{CheckDef, GaveUpFn, Heal, HealthHub, HubDeps, ProbeFn, ranger_result};
 use crate::healthstore::HealthRecords;
 use crate::repohealth::{ProbeDeps, RepoHealth, RepoHealthDeps, run_here};
 use crate::routes::not_ported;
@@ -202,12 +202,59 @@ fn probe(
     Arc::new(f)
 }
 
+/// `chan.onHealthGaveUp`: a check that gave up healing DMs the human,
+/// whatever the notify switch says, since someone has to look. Best effort:
+/// tailchan may be the piece that is down, and the check shows Waiting
+/// either way.
+fn gave_up_dm(weak: Weak<AppState>) -> GaveUpFn {
+    Arc::new(move |check: &HealthCheck| {
+        let Some(s) = weak.upgrade() else {
+            return;
+        };
+        let check = check.clone();
+        tokio::spawn(async move {
+            let name = match &check.scope {
+                HealthScope::Repo { repo_id } => s
+                    .result
+                    .read()
+                    .await
+                    .repos
+                    .iter()
+                    .find(|r| &r.id == repo_id)
+                    .map(|r| r.name.clone()),
+                HealthScope::Canopy => None,
+            };
+            s.broker
+                .notify_human(gave_up_text(&check, name.as_deref()), s.events.clone());
+        });
+    })
+}
+
+/// The DM's words: a repo's check is named after its repo (its id when the
+/// scan no longer lists it), and the reason is the check's why, else its state.
+pub(crate) fn gave_up_text(check: &HealthCheck, repo_name: Option<&str>) -> String {
+    let what = match &check.scope {
+        HealthScope::Repo { repo_id } => {
+            format!("{}: {}", repo_name.unwrap_or(repo_id), check.label)
+        }
+        HealthScope::Canopy => check.label.clone(),
+    };
+    let why = check
+        .why
+        .clone()
+        .unwrap_or_else(|| check.state.word().to_string());
+    format!("{what} keeps failing ({why}); canopy stopped healing it")
+}
+
 /// The hub, canopy's checks and the repos' checks, started on the app's
 /// state; the passes and the syncs run until the process ends.
 pub fn start(state: &Arc<AppState>, deps: SelfDeps) -> Arc<HealthServer> {
     let records = Arc::new(HealthRecords::in_config(&state.config_dir));
-    let hub = HealthHub::new(HubDeps::new(state.events.clone(), Some(records)));
     let weak = Arc::downgrade(state);
+    let hub = HealthHub::new(HubDeps {
+        on_gave_up: Some(gave_up_dm(weak.clone())),
+        ..HubDeps::new(state.events.clone(), Some(records))
+    });
     let repos_of = {
         let weak = weak.clone();
         Arc::new(move || {

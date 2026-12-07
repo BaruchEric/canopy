@@ -9,8 +9,8 @@
 //!   that hangs costs one failed probe, not the loop.
 //! - An auto heal runs at the check's `nextHeal`, then the probe again; a
 //!   check with no probe waits for its next report to say how the heal went.
-//! - A give-up calls `on_gave_up` once (the Bun server DMs the human when
-//!   tailchan is up; canopy-server has no tailchan, so nothing is told).
+//! - A give-up calls `on_gave_up` once; the server's, `selfcheck::gave_up_dm`,
+//!   DMs the human over tailchan when there is a broker.
 //! - With `records`, a check added for the first time takes the record it
 //!   had before a restart, and every change is handed back to be kept
 //!   (`healthstore.rs`, FR-088).
