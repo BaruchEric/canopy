@@ -200,22 +200,28 @@ fn run_case(a: &Server, b: &Server, case: &str) -> (bool, String) {
         .spawn()
         .expect("bun runs the harness");
     let deadline = Instant::now() + Duration::from_secs(60);
+    let mut timed_out = false;
     loop {
         if child.try_wait().unwrap().is_some() {
             break;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
+            timed_out = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let out = child.wait_with_output().unwrap();
-    let text = format!(
+    let mut text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    // a hang says so, not an empty failure
+    if timed_out {
+        text.push_str(&format!("FAIL {case}: timed out after 60 s\n"));
+    }
     let passed = out.status.success() && text.lines().any(|l| l == format!("ok {case}"));
     (passed, text)
 }
