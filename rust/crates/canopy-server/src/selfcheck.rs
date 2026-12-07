@@ -823,7 +823,13 @@ async fn repo_health(
         .handle(method.as_str(), &query, &body, repo)
         .await
     {
-        Some((status, v)) => (status, Json(v)).into_response(),
+        // JSON.stringify's numbers: an every of 1e20 seconds is written out
+        Some((status, v)) => (
+            status,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            canopy_core::jsjson::stringify_compact(&v),
+        )
+            .into_response(),
         None => not_ported(method, uri).await,
     }
 }

@@ -232,6 +232,19 @@ pub fn num(n: f64) -> Value {
     }
 }
 
+/// The wait `setTimeout` and `setInterval` keep for a delay of `ms`. Node's
+/// rule, which Bun keeps: a delay past 2^31 - 1 ms (about 24.8 days), below
+/// 1 or not a number becomes 1 ms, with a TimeoutOverflowWarning; any other
+/// is cut to whole milliseconds.
+pub fn timer_delay(ms: f64) -> std::time::Duration {
+    let ms = if (1.0..=2_147_483_647.0).contains(&ms) {
+        ms.trunc()
+    } else {
+        1.0
+    };
+    std::time::Duration::from_millis(ms as u64)
+}
+
 /// `Math.round()`: the nearer whole number, a half toward +∞.
 pub fn round(x: f64) -> f64 {
     let f = x.floor();
@@ -418,6 +431,22 @@ pub fn slice_units(s: &str, start: usize, end: Option<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bun 1.4 ran `setInterval(f, 1e23)` 122 times in 200 ms, warning
+    /// that the delay was set to 1.
+    #[test]
+    fn a_timer_past_its_range_waits_one_millisecond() {
+        let ms = |n: f64| timer_delay(n).as_millis();
+        assert_eq!(ms(30_000.0), 30_000);
+        assert_eq!(ms(2_147_483_647.0), 2_147_483_647);
+        assert_eq!(ms(2_147_483_648.0), 1);
+        assert_eq!(ms(1e23), 1);
+        assert_eq!(ms(0.5), 1);
+        assert_eq!(ms(-5.0), 1);
+        assert_eq!(ms(f64::NAN), 1);
+        assert_eq!(ms(f64::INFINITY), 1);
+        assert_eq!(ms(1500.9), 1500);
+    }
 
     #[test]
     fn string_of_a_number_is_javascripts() {

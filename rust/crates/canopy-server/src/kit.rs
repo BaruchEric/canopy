@@ -191,6 +191,17 @@ impl KitHub {
             .clone()
     }
 
+    /// `providerAct()`'s publish: `{ ...last, loadouts }` kept and sent as a
+    /// kit frame, whether or not this backend is one of kit.json's machines.
+    pub fn publish_loadouts(&self, loadouts: &Value, events: &tokio::sync::broadcast::Sender<String>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = st.last.as_object_mut() {
+            last.insert("loadouts".into(), loadouts.clone());
+        }
+        let frame = json!({ "type": "kit", "kit": st.last });
+        let _ = events.send(canopy_core::jsjson::stringify_compact(&frame));
+    }
+
     #[allow(dead_code)]
     pub fn ssh_machines(&self) -> Vec<(String, String)> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());

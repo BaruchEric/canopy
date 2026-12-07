@@ -37,9 +37,10 @@ fn str_of(v: Option<&Value>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// `JSON.stringify(v)`, `undefined` for a missing value.
+/// `JSON.stringify(v)`, `undefined` for a missing value: a whole number
+/// with no point and a large one written out, as JavaScript prints them.
 fn stringify(v: Option<&Value>) -> String {
-    v.map_or_else(|| "undefined".into(), Value::to_string)
+    v.map_or_else(|| "undefined".into(), crate::jsjson::stringify_compact)
 }
 
 /// A number as JSON.stringify writes it: a whole one without a point.
@@ -440,6 +441,23 @@ mod tests {
             "bad check name: \"Bad Name\""
         );
         assert_eq!(err(json!({"kind": "port"})), "bad check name: undefined");
+    }
+
+    /// A name that is not a string is printed as JSON.stringify prints it,
+    /// numbers included (serde_json wrote `1.0` and `1e20`).
+    #[test]
+    fn a_bad_name_is_printed_as_javascript_prints_it() {
+        assert_eq!(err(json!({"name": 1.0})), "bad check name: 1");
+        assert_eq!(
+            err(json!({"name": 1e20})),
+            "bad check name: 100000000000000000000"
+        );
+        assert_eq!(err(json!({"name": 1e21})), "bad check name: 1e+21");
+        assert_eq!(
+            err(json!({"name": {"a": 2.0, "b": [0.5]}})),
+            r#"bad check name: {"a":2,"b":[0.5]}"#
+        );
+        assert_eq!(err(json!({"name": null})), "bad check name: null");
     }
 
     #[test]

@@ -16,10 +16,17 @@
 //! redirect followed and five seconds to answer, a port check opens a TCP
 //! connection, a command check runs `sh -lc` in the checkout and a compose
 //! check `docker compose ps --format json`, both with `CANOPY_CLI` and
-//! `CANOPY_BUN` laid over the server's environment. A refused connection is
-//! "nothing listening" and a name that does not resolve is Bun's
-//! "getaddrinfo ENOTFOUND <host>"; other connection failures carry this
-//! port's words.
+//! `CANOPY_BUN` laid over the server's environment. A failure reads as
+//! Bun's: a refused connection is "nothing listening", a name that does not
+//! resolve is "getaddrinfo ENOTFOUND <host>", and a reset, a close before
+//! the answer, an answer that is not HTTP, a failed TLS handshake, no route
+//! and a URL fetch cannot parse carry Bun's fetch's words (`fetch_why`). A
+//! port check says nothing listening for any connection that fails, as
+//! `Bun.connect` does. A program that cannot start says what `Bun.spawn`
+//! throws. A certificate the platform's verifier refuses keeps rustls's
+//! words: BoringSSL's name for it hangs on the chain the server sent.
+//! An `every` past a JavaScript timer's range polls every millisecond, as
+//! the Bun hub's setInterval does.
 //!
 //! Repository ownership comes from the shared access checker. The task hub
 //! supplies the status for task and conditional probes. Machine overrides
@@ -75,10 +82,19 @@ pub fn check_env() -> Vec<(String, String)> {
     ]
 }
 
-/// through a login shell, as a workflow check runs, so the user's PATH applies
+/// through a login shell, as a workflow check runs, so the user's PATH
+/// applies. A program that cannot start (no docker on PATH, a checkout gone)
+/// fails with what `Bun.spawn` throws, as core/exec.ts hands it back.
 pub fn run_here() -> RunFn {
     Arc::new(|argv, cwd, timeout_ms| {
         Box::pin(async move {
+            let path = std::env::var("PATH").ok();
+            let refusal = argv.first().and_then(|argv0| {
+                canopy_core::fserr::bun_spawn_refusal(argv0, Some(&cwd), path.as_deref())
+            });
+            if let Some(words) = refusal {
+                return ExecResult::fail(127, words);
+            }
             exec(
                 &argv,
                 &ExecOptions {
@@ -120,16 +136,121 @@ fn ms_since(t0: Instant) -> String {
     canopy_core::js::number_string(canopy_core::js::round(t0.elapsed().as_secs_f64() * 1000.0))
 }
 
-/// why a connection failed, plainly: a refusal is nothing listening, a name
-/// that does not resolve is Bun's words for it
-fn connect_why(e: &std::io::Error, host: &str) -> String {
-    if e.kind() == std::io::ErrorKind::ConnectionRefused {
-        return "nothing listening".into();
+/// Bun's fetch, for a connection that closed or reset before an answer.
+const CLOSED: &str = "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()";
+/// Bun's fetch, for a TLS handshake that failed other than on the
+/// certificate (a server that does not speak TLS on the port).
+const TLS_FAILED: &str = "EPROTO: The TLS handshake failed. Does the server speak TLS on this port?";
+/// `connectWhy` of the TypeError Bun's fetch throws for a URL it cannot
+/// parse: the message with its code after it.
+const BAD_URL: &str = "fetch() URL is invalid (ERR_INVALID_URL)";
+/// hyper's words for an answer it could not read, which Bun's fetch calls
+/// a Malformed_HTTP_Response.
+const HYPER_PARSE: [&str; 8] = [
+    "invalid HTTP method parsed",
+    "invalid HTTP version parsed",
+    "invalid HTTP status-code parsed",
+    "invalid HTTP header parsed",
+    "invalid URI",
+    "message head is too large",
+    "unexpected transfer-encoding parsed",
+    "content-length parsed multiple times",
+];
+/// hyper's words for a connection that ended before the answer's head.
+const HYPER_CLOSED: &str = "connection closed before message completed";
+
+/// Bun's fetch for an answer it could not read, naming the URL as the WHATWG
+/// parser writes it back.
+fn malformed(href: &str) -> String {
+    format!(
+        "Malformed_HTTP_Response fetching \"{href}\". For more information, pass `verbose: true` in the second argument to fetch()"
+    )
+}
+
+/// libuv's name of a connect error Bun's fetch says is no route.
+fn unreachable_code(e: &std::io::Error) -> Option<&'static str> {
+    let errno = rustix::io::Errno::from_io_error(e)?;
+    [
+        (rustix::io::Errno::HOSTUNREACH, "EHOSTUNREACH"),
+        (rustix::io::Errno::NETUNREACH, "ENETUNREACH"),
+    ]
+    .into_iter()
+    .find(|(n, _)| *n == errno)
+    .map(|(_, code)| code)
+}
+
+/// `connectWhy()` of what Bun's fetch throws for an I/O failure: a refusal
+/// is nothing listening, a name that does not resolve is getaddrinfo's
+/// words, a connection closed or reset before the answer is ECONNRESET, no
+/// route to the host is the fetch's typo hint, and a TLS handshake that
+/// fails on anything but the certificate is EPROTO.
+fn fetch_io_why(e: &std::io::Error, host: &str) -> String {
+    use std::io::ErrorKind as K;
+    // reqwest wraps the stream's error in one of its own, and io::Error's
+    // source() skips the error it holds, so walk in by hand
+    if let Some(inner) = e.get_ref() {
+        if let Some(io) = inner.downcast_ref::<std::io::Error>() {
+            return fetch_io_why(io, host);
+        }
+        if let Some(tls) = inner.downcast_ref::<rustls::Error>() {
+            return tls_why(tls);
+        }
+    }
+    match e.kind() {
+        K::ConnectionRefused => return "nothing listening".into(),
+        K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe | K::UnexpectedEof => {
+            return CLOSED.into();
+        }
+        _ => {}
+    }
+    if let Some(code) = unreachable_code(e) {
+        return format!("{code}: Was there a typo in the url or port?");
     }
     if dns_failed(&e.to_string()) {
         return format!("getaddrinfo ENOTFOUND {host}");
     }
     e.to_string()
+}
+
+/// A TLS failure: the handshake's own is Bun's EPROTO; one on the
+/// certificate keeps rustls's words, since BoringSSL's name for it hangs on
+/// the chain the server sent, which the error does not carry.
+fn tls_why(e: &rustls::Error) -> String {
+    match e {
+        rustls::Error::InvalidCertificate(_) => e.to_string(),
+        _ => TLS_FAILED.into(),
+    }
+}
+
+/// `connectWhy()` of a probe's fetch that failed with no answer.
+fn fetch_why(e: &reqwest::Error, href: &str, host: &str) -> String {
+    if e.is_builder() {
+        return BAD_URL.into();
+    }
+    let mut chain = vec![e.to_string()];
+    let mut src = std::error::Error::source(e);
+    while let Some(s) = src {
+        if let Some(io) = s.downcast_ref::<std::io::Error>() {
+            return fetch_io_why(io, host);
+        }
+        if let Some(tls) = s.downcast_ref::<rustls::Error>() {
+            return tls_why(tls);
+        }
+        let words = s.to_string();
+        if HYPER_PARSE.contains(&words.as_str()) {
+            return malformed(href);
+        }
+        if words == HYPER_CLOSED {
+            return CLOSED.into();
+        }
+        chain.push(words);
+        src = s.source();
+    }
+    let words = chain.join(": ");
+    if dns_failed(&words) {
+        return format!("getaddrinfo ENOTFOUND {host}");
+    }
+    words
 }
 
 pub(crate) fn dns_failed(words: &str) -> bool {
@@ -155,11 +276,14 @@ pub async fn probe_http(url: &str, expect: Option<u16>) -> ProbeResult {
     let Some(client) = client() else {
         return fail("no http client", None);
     };
-    let host = reqwest::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(String::from))
-        .unwrap_or_default();
-    match client.get(url).send().await {
+    // the url crate is a WHATWG parser, as Bun's fetch is: a URL it refuses
+    // Bun refuses too, and the href is what Bun names in its errors
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return fail(BAD_URL, None);
+    };
+    let host = parsed.host_str().map(String::from).unwrap_or_default();
+    let href = parsed.as_str().to_string();
+    match client.get(parsed).send().await {
         Ok(res) => {
             let status = res.status().as_u16();
             drop(res);
@@ -178,30 +302,22 @@ pub async fn probe_http(url: &str, expect: Option<u16>) -> ProbeResult {
         Err(e) if e.is_timeout() => {
             fail(&format!("no answer in {}s", HTTP_TIMEOUT.as_secs()), None)
         }
-        Err(e) => {
-            let mut chain = vec![e.to_string()];
-            let mut src = std::error::Error::source(&e);
-            while let Some(s) = src {
-                if let Some(io) = s.downcast_ref::<std::io::Error>() {
-                    return fail(&connect_why(io, &host), None);
-                }
-                chain.push(s.to_string());
-                src = s.source();
-            }
-            let words = chain.join(": ");
-            if dns_failed(&words) {
-                return fail(&format!("getaddrinfo ENOTFOUND {host}"), None);
-            }
-            fail(&words, None)
-        }
+        Err(e) => fail(&fetch_why(&e, &href, &host), None),
     }
 }
 
-/// `probePort()`
+/// `probePort()`. `Bun.connect` throws ECONNREFUSED for every connection
+/// that fails once the name resolves (no route to an IPv6 host included),
+/// so every such failure is nothing listening. A host in brackets is the
+/// address inside them, as Bun dials it.
 pub async fn probe_port(host: &str, port: u16) -> ProbeResult {
     let t0 = Instant::now();
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
     let dial = async {
-        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare, port))
             .await
             .map_err(|_| format!("getaddrinfo ENOTFOUND {host}"))?
             .collect();
@@ -212,7 +328,7 @@ pub async fn probe_port(host: &str, port: u16) -> ProbeResult {
                     drop(s);
                     return Ok(());
                 }
-                Err(e) => last = connect_why(&e, host),
+                Err(_) => last = "nothing listening".into(),
             }
         }
         Err(last)
@@ -731,7 +847,10 @@ impl RepoHealth {
             .unwrap_or(CHECK_EVERY as f64);
         let do_heal = heal_for(c, repo, &self.deps.probes);
         CheckDef {
-            every: Some(Duration::from_secs_f64(every)),
+            // the Bun hub's setInterval: an every past about 24.8 days polls
+            // every millisecond there, where Duration::from_secs_f64 panicked
+            // here and dropped the sync's later checks
+            every: Some(canopy_core::js::timer_delay(every * 1000.0)),
             probe: Some(probe_for(c, repo, &self.deps.probes)),
             timeout: Some(probe_timeout(c)),
             heal_timeout: do_heal.as_ref().map(|_| Duration::from_secs(65)),
@@ -771,7 +890,13 @@ impl RepoHealth {
             "GET" => known(self.of(&repo.id)),
             "POST" | "DELETE" => {
                 let (name, check) = if method == "POST" {
-                    let parsed = serde_json::from_slice(body).unwrap_or(Value::Null);
+                    // a body JavaScript reads and serde_json cannot hold (a
+                    // number past a double, a lone surrogate) gets the 501:
+                    // its check would read otherwise than Bun's
+                    let parsed = match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
+                        Ok(v) => v.unwrap_or(Value::Null),
+                        Err(_) => return None,
+                    };
                     match normalize_check(&parsed) {
                         Ok(c) => (word(&c, "name").unwrap_or_default().to_owned(), Some(c)),
                         Err(e) => return Some((StatusCode::BAD_REQUEST, json!({"error":e}))),

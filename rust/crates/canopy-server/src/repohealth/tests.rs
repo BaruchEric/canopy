@@ -767,4 +767,205 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
             json!({ "error": "method not allowed" })
         ))
     );
+    // JavaScript reads a number past a double and a lone surrogate, serde
+    // cannot: the check Bun would judge is not answered here
+    for body in [&br#"{"name":"x","kind":"port","port":1,"every":1e999}"#[..], br#"{"name":"\ud800"}"#] {
+        let unheld = s.rh.handle("POST", &q(&[("id", "app")]), body, Some(repo())).await;
+        assert_eq!(unheld, None, "{}", String::from_utf8_lossy(body));
+    }
+    let empty = s.rh.handle("POST", &q(&[("id", "app")]), b"", Some(repo())).await;
+    assert_eq!(
+        empty,
+        Some((StatusCode::BAD_REQUEST, json!({ "error": "a check is an object" })))
+    );
+}
+
+/// A raw server that reads each request, then does one thing: `reset`
+/// closes with no linger (an RST), `fin` closes its side cleanly, `garbage`
+/// answers a line that is not HTTP. An RST before the request is read is no
+/// case: Bun's fetch says "Unable to connect" or "closed unexpectedly" by
+/// which its event loop sees first.
+async fn misbehave(mode: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
+    let task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                if mode == "reset" {
+                    let _ = s.set_zero_linger();
+                    drop(s);
+                    return;
+                }
+                if mode == "garbage" {
+                    let _ = s.write_all(b"garbage nonsense\r\n\r\n").await;
+                }
+                let _ = s.shutdown().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            });
+        }
+    });
+    (port, task)
+}
+
+/// What Bun 1.4's fetch threw for each, through `connectWhy`, read off a
+/// Bun probe of the same kinds of server on macOS. rustls and hyper said
+/// "Connection reset by peer (os error 54)", "invalid HTTP version
+/// parsed", "received corrupt message of type InvalidContentType" and
+/// "builder error: invalid port number".
+#[tokio::test]
+async fn an_http_check_that_gets_no_answer_says_what_buns_fetch_says() {
+    let http = |url: String| async move {
+        probe(json!({ "name": "a", "kind": "http", "url": url }), &no_tasks()).await
+    };
+    let (reset, a) = misbehave("reset").await;
+    let (fin, b) = misbehave("fin").await;
+    let (garbage, c) = misbehave("garbage").await;
+    let closed = fail(CLOSED, None);
+    assert_eq!(http(format!("http://127.0.0.1:{reset}/")).await, closed);
+    assert_eq!(http(format!("http://127.0.0.1:{fin}/")).await, closed);
+    // the URL as the WHATWG parser writes it back, fragment and all
+    assert_eq!(
+        http(format!("http://127.0.0.1:{garbage}")).await,
+        fail(&malformed(&format!("http://127.0.0.1:{garbage}/")), None)
+    );
+    assert_eq!(
+        http(format!("http://127.0.0.1:{garbage}/a/../b?x=1#frag")).await,
+        fail(&malformed(&format!("http://127.0.0.1:{garbage}/b?x=1#frag")), None)
+    );
+    assert_eq!(
+        malformed("http://h/"),
+        "Malformed_HTTP_Response fetching \"http://h/\". For more information, pass `verbose: true` in the second argument to fetch()"
+    );
+    // TLS to a port that speaks plain HTTP
+    let (plain, d) = serve().await;
+    assert_eq!(
+        http(format!("https://127.0.0.1:{plain}/")).await,
+        fail("EPROTO: The TLS handshake failed. Does the server speak TLS on this port?", None)
+    );
+    for url in ["http://127.0.0.1:99999/", "http://[zz/", "http://:80/"] {
+        assert_eq!(
+            http(url.into()).await,
+            fail("fetch() URL is invalid (ERR_INVALID_URL)", None),
+            "{url}"
+        );
+    }
+    for t in [a, b, c, d] {
+        t.abort();
+    }
+}
+
+/// No route to the host is the fetch's typo hint under the errno's name,
+/// however deep reqwest wraps the stream's error.
+#[test]
+fn no_route_reads_as_buns_fetch_however_deep_it_is_wrapped() {
+    let raw = |n: rustix::io::Errno| std::io::Error::from_raw_os_error(n.raw_os_error());
+    let wrapped = |e: std::io::Error| {
+        std::io::Error::other(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    };
+    assert_eq!(
+        fetch_io_why(&wrapped(raw(rustix::io::Errno::HOSTUNREACH)), "h"),
+        "EHOSTUNREACH: Was there a typo in the url or port?"
+    );
+    assert_eq!(
+        fetch_io_why(&raw(rustix::io::Errno::NETUNREACH), "h"),
+        "ENETUNREACH: Was there a typo in the url or port?"
+    );
+    assert_eq!(
+        fetch_io_why(&wrapped(raw(rustix::io::Errno::CONNREFUSED)), "h"),
+        "nothing listening"
+    );
+    assert_eq!(
+        fetch_io_why(&wrapped(raw(rustix::io::Errno::CONNRESET)), "h"),
+        CLOSED
+    );
+    let tls = std::io::Error::other(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType),
+    ));
+    assert_eq!(fetch_io_why(&tls, "h"), TLS_FAILED);
+}
+
+/// `Bun.connect` threw ECONNREFUSED for an IPv6 host with no route, and
+/// dialled `[::1]` as `::1`. A port check says nothing listening for both.
+#[tokio::test]
+async fn a_port_check_that_cannot_connect_is_nothing_listening() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let port = client.local_addr().unwrap().port();
+    for host in ["[::1]", "::1", "localhost"] {
+        assert_eq!(
+            probe(json!({ "name": "a", "kind": "port", "port": port, "host": host }), &no_tasks()).await,
+            fail("nothing listening", None),
+            "{host}"
+        );
+    }
+}
+
+/// core/exec.ts hands back what Bun.spawn throws when a program cannot
+/// start; a compose check on a machine with no docker said "No such file
+/// or directory (os error 2)" here.
+#[tokio::test]
+async fn a_program_that_cannot_start_fails_with_buns_spawn_words() {
+    let work = tempfile::tempdir().unwrap();
+    let dir = work.path().to_string_lossy().into_owned();
+    let missing = run_here()(vec!["no-such-program-xyz".into()], dir.clone(), 5_000).await;
+    assert_eq!(
+        missing,
+        ran(127, "", "Error: Executable not found in $PATH: \"no-such-program-xyz\"")
+    );
+    let gone = run_here()(
+        vec!["sh".into(), "-c".into(), "true".into()],
+        format!("{dir}/gone"),
+        5_000,
+    )
+    .await;
+    assert_eq!(
+        gone,
+        ran(127, "", "Error: ENOENT: no such file or directory, posix_spawn 'sh'")
+    );
+    let deps = no_tasks();
+    let compose = json!({ "name": "db", "kind": "compose", "service": "db" });
+    let heal = heal_for(&compose, &repo_at(&format!("{dir}/gone")), &deps);
+    let Some(Heal::Run(heal)) = heal else {
+        panic!("a compose check restarts its service");
+    };
+    let why = heal().await.unwrap_err();
+    assert!(
+        why == "Error: Executable not found in $PATH: \"docker\"" || why.starts_with("Error: ENOENT"),
+        "{why}"
+    );
+}
+
+/// An every past what a JavaScript timer holds polled every millisecond in
+/// Bun; here Duration::from_secs_f64 panicked inside the sync and every
+/// check after it, and every repo after its repo, went missing.
+#[tokio::test]
+async fn an_every_past_a_timers_range_keeps_the_sync_going() {
+    let file = json!({ "checks": [
+        { "name": "huge", "kind": "port", "port": 1, "every": 1e20 },
+        { "name": "after", "kind": "port", "port": 1 }
+    ] })
+    .to_string();
+    let s = setup(
+        &[("/tmp/app", file)],
+        json!({}),
+        vec![repo()],
+        true,
+        no_tasks(),
+    );
+    s.rh.sync().await;
+    assert_eq!(s.hub.ids("repo:"), ["repo:app:after", "repo:app:huge"]);
+    let info = s.rh.of("app").to_json();
+    assert_eq!(
+        canopy_core::jsjson::stringify_compact(&info["checks"][0]["every"]),
+        "100000000000000000000"
+    );
 }
