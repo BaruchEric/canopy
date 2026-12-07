@@ -29,7 +29,12 @@
 # the runtime field of /api/about masked, a volume's free bytes masked (the
 # disk moves between two reads) and canopy-server's config dir named as the
 # Bun server's. A few routes are asked again with a query (clips by id,
-# history over 90 days).
+# history over 90 days). Every route and step asked of both servers also
+# compares the Content-Type each answered with, counted apart: index.ts
+# answers `application/json;charset=utf-8` through Response.json, and a
+# feature module that builds its own Response plain `application/json`.
+# A foreign page's read, write and preflight and a shell's socket asked for
+# without the upgrade check the gate's own refusals the same way.
 #
 # Before the route diff the script waits for each server's first trigger
 # tick (30 seconds after its start) and checks that both delivered the
@@ -385,6 +390,16 @@ compare() {
     diff "$S/bun.$1" "$S/rs.$1" | head -20 || true
   fi
 }
+# ctcompare <name> - the Content-Type each server answered <name> with
+# (bun.<name>.ct, rs.<name>.ct), counted apart from the answers
+ct_checked=0
+ct_differ=()
+ctcompare() {
+  ct_checked=$((ct_checked + 1))
+  if ! cmp -s "$S/bun.$1.ct" "$S/rs.$1.ct"; then
+    ct_differ+=("$1 (bun: $(cat "$S/bun.$1.ct"), rs: $(cat "$S/rs.$1.ct"))")
+  fi
+}
 # A first launch remembers the root and seeds the harness from package.json.
 for side in bun rs; do
   cp "$S/config-$side/config.json" "$S/$side.startup-config"
@@ -448,7 +463,9 @@ for p in $routes; do
   for side in bun rs; do
     port=$bp
     [ $side = rs ] && port=$rp
-    code=$(curl -s -o "$S/$side.$f.body" -w '%{http_code}' "http://127.0.0.1:$port/api/$p")
+    out=$(curl -s -o "$S/$side.$f.body" -w '%{http_code} %{content_type}' "http://127.0.0.1:$port/api/$p")
+    code=${out%% *}
+    echo "${out#* }" >"$S/$side.$f.ct"
     {
       echo "status $code"
       python3 - "$S/$side.$f.body" <<'PY'
@@ -465,6 +482,7 @@ except Exception: print(raw)
 PY
     } >"$S/$side.$f"
   done
+  ctcompare "$f"
   if [ "$(head -1 "$S/rs.$f")" = "status 501" ]; then
     unported+=("$p")
   elif diff -q "$S/bun.$f" "$S/rs.$f" >/dev/null; then
@@ -484,11 +502,13 @@ for side in bun rs; do
 done
 
 # nstep <name> <method> <path> [body] [slot] - the same call to both
-# servers, the status and the answer compared under mask.py. @A to @D in
-# the path or the body are the ids each side's own adds minted; a slot
-# letter keeps the id this call's answer carries.
+# servers, the status and the answer compared under mask.py, and the
+# Content-Type apart. @A to @D in the path or the body are the ids each
+# side's own adds minted; a slot letter keeps the id this call's answer
+# carries. While nstep_args is set, every call takes those curl arguments.
+nstep_args=()
 nstep() {
-  local name=$1 method=$2 path=$3 body=${4:-} slot=${5:-} side port p b k code
+  local name=$1 method=$2 path=$3 body=${4:-} slot=${5:-} side port p b k code out
   for side in bun rs; do
     port=$bp
     [ $side = rs ] && port=$rp
@@ -499,15 +519,19 @@ nstep() {
       p=${p//@$k/$(cat "$S/$side.id$k")}
       b=${b//@$k/$(cat "$S/$side.id$k")}
     done
-    local args=(-s -o "$S/$side.n-$name.body" -w '%{http_code}' -X "$method")
+    local args=(-s -o "$S/$side.n-$name.body" -w '%{http_code} %{content_type}' -X "$method")
     [ -n "$b" ] && args+=(-H 'Content-Type: application/json' --data-binary "$b")
-    code=$(curl "${args[@]}" "http://127.0.0.1:$port$p")
+    args+=(${nstep_args[@]+"${nstep_args[@]}"})
+    out=$(curl "${args[@]}" "http://127.0.0.1:$port$p")
+    code=${out%% *}
+    echo "${out#* }" >"$S/$side.n-$name.ct"
     if [ -n "$slot" ]; then
       python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$S/$side.n-$name.body" >"$S/$side.id$slot"
     fi
     { echo "status $code"; mask "$S/$side.n-$name.body"; echo; } >"$S/$side.n-$name"
   done
   compare "n-$name"
+  ctcompare "n-$name"
 }
 
 # Compare both responses with the reference server and require the expected
@@ -619,6 +643,16 @@ expectstep 404 open-absent POST /api/prs/open '{"run":"missing-branch"}'
 expectstep 404 set-absent POST /api/prs/set '{"run":"missing-watch"}'
 expectstep 404 close-absent POST /api/prs/close '{"run":"missing-watch"}'
 expectstep 404 rebase-absent POST /api/prs/rebase '{"run":"missing-watch"}'
+
+# The gate's own refusals: a read, a write and a preflight from a page on
+# another origin, and a shell's socket asked for without the upgrade.
+nstep_args=(-H 'Origin: https://elsewhere.example')
+expectstep 403 gate-foreign GET /api/tree
+expectstep 403 gate-foreign-post POST /api/notes '{"text":"x"}'
+expectstep 403 gate-foreign-preflight OPTIONS /api/runs
+nstep_args=()
+nstep gate-no-upgrade GET '/api/term?repo=app'
+nstep gate-no-upgrade-bare GET /api/term
 
 # A finished group stays on disk with its private dispatch journal. The
 # public reads and an idempotent drop return only the public projection.
@@ -786,10 +820,15 @@ echo "same: $same"
 echo "reminder, trigger file, PR, group and notes steps same: $((nsame - health_same)) of $((nsteps - health_count))"
 echo "health and capacity steps same: $health_same of $health_count"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
+echo "content types same: $((ct_checked - ${#ct_differ[@]})) of $ct_checked"
+if [ ${#ct_differ[@]} -gt 0 ]; then
+  printf 'CONTENT TYPE DIFFERS: %s\n' "${ct_differ[@]}" >&2
+fi
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2
   exit 1
 fi
+[ ${#ct_differ[@]} -eq 0 ] || exit 1
 [ ${#unported[@]} -eq 0 ] || exit 1
 [ "${CANOPY_PARITY_KEEP:-}" = 1 ] && echo "bun on :$bp, canopy-server on :$rp"
 exit 0

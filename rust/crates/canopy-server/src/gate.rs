@@ -3,7 +3,7 @@
 //! who is calling, the lane, the rights gate, team folder scope, then
 //! the origin check and the route.
 
-use axum::Json;
+use crate::routes::BunJson;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -184,9 +184,11 @@ impl Gatekeeper {
     }
 }
 
+/// A refusal or an answer of the gate or the auth routes, which callers.ts
+/// gives through `Response.json`.
 fn reply(r: Reply) -> Response {
     let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(r.body)).into_response()
+    (status, BunJson(r.body)).into_response()
 }
 
 fn foreign() -> Response {

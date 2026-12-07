@@ -2,9 +2,10 @@
 # Drives flows through a scratch Bun server and a scratch canopy-server side
 # by side and diffs what each did: every answer, the flow and run frames
 # each event stream heard (each kind on its own, in order), the flow record
-# files each kept, each run's run log, and what the stand-in claude was told.
-# Exits 1 when canopy-server did something other than what the Bun server
-# did; a step it answers 501 is listed and passes.
+# files each kept, each run's run log, what the stand-in claude was told,
+# and each step's Content-Type apart from its answer. Exits 1 when
+# canopy-server did something other than what the Bun server did; a step it
+# answers 501 is listed and passes.
 #
 # Each server gets a scan root of its own holding one git repo, app, made
 # the same way (names and dates pinned, so both have the same commits), with
@@ -402,6 +403,8 @@ cat >"$S/drive.py" <<'PY'
 import json, os, sys, time, urllib.request, urllib.error
 round_, port, out, mode_file = sys.argv[1:5]
 base = f"http://127.0.0.1:{port}"
+# the Content-Type of the last answer, which step keeps beside it
+last = {"type": ""}
 
 def call(method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
@@ -410,14 +413,18 @@ def call(method, path, body=None, raw=None):
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
+            last["type"] = r.headers.get("Content-Type") or ""
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
+        last["type"] = e.headers.get("Content-Type") or ""
         return e.code, e.read().decode()
 
 def step(name, method, path, body=None, raw=None):
     code, text = call(method, path, body, raw)
     with open(os.path.join(out, name), "w") as f:
         f.write(f"status {code}\n{text}\n")
+    with open(os.path.join(out, name + ".ct"), "w") as f:
+        f.write(last["type"] + "\n")
     try:
         return code, json.loads(text)
     except Exception:
@@ -723,8 +730,19 @@ compare() {
   fi
 }
 
+# each step's Content-Type, counted apart from the answers
+ct_checked=0
+ct_differ=()
+for f in $(ls "$S/bun" | grep '\.ct$'); do
+  [ -f "$S/rs/$f" ] || continue
+  ct_checked=$((ct_checked + 1))
+  if ! cmp -s "$S/bun/$f" "$S/rs/$f"; then
+    ct_differ+=("${f%.ct} (bun: $(cat "$S/bun/$f"), rs: $(cat "$S/rs/$f"))")
+  fi
+done
+
 # each step's answer
-for f in $(ls "$S/bun" | grep -v -e '^flows$' -e '^runs$' -e '^events' -e '^fake.log$' -e '^root$' -e '^tree$' -e '^flows-at-stop$' -e '^timeouts$'); do
+for f in $(ls "$S/bun" | grep -v -e '^flows$' -e '^runs$' -e '^events' -e '^fake.log$' -e '^root$' -e '^tree$' -e '^flows-at-stop$' -e '^timeouts$' -e '\.ct$'); do
   if [ ! -f "$S/rs/$f" ]; then
     differ+=("$f (canopy-server never got to it)")
     continue
@@ -839,9 +857,14 @@ for side in bun rs; do
 done
 echo "flow steps same: $same of $steps"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
+echo "content types same: $((ct_checked - ${#ct_differ[@]})) of $ct_checked"
+if [ ${#ct_differ[@]} -gt 0 ]; then
+  printf 'CONTENT TYPE DIFFERS: %s\n' "${ct_differ[@]}" >&2
+fi
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2
   exit 1
 fi
+[ ${#ct_differ[@]} -eq 0 ] || exit 1
 [ "${CANOPY_PARITY_KEEP:-}" = 1 ] && echo "bun on :$bp, canopy-server on :$rp"
 exit 0

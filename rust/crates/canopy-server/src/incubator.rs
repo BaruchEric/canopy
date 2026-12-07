@@ -29,7 +29,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::any};
+use axum::{Router, routing::any};
 use canopy_core::incubator::IncubatorError;
 use canopy_core::jsjson::{self, Unheld};
 use canopy_core::pathx::join;
@@ -283,7 +283,11 @@ async fn accept_advice(
         &repo.path,
     ) {
         return Err(Box::new(
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": why }))).into_response(),
+            (
+                StatusCode::BAD_REQUEST,
+                crate::routes::BunJson(json!({ "error": why })),
+            )
+                .into_response(),
         ));
     }
     let mut args = canopy_core::runner::StartArgs::new(
@@ -357,11 +361,12 @@ async fn advice_route(
     answer(StatusCode::OK, &reply)
 }
 
-/// an error thrown with no status: the Bun server's 500
+/// an error thrown with no status: incubator.ts rethrows it, and index.ts's
+/// catch answers 500 through `json()`, with Bun's `Response.json` type
 fn thrown(message: &str) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": message })),
+        crate::routes::BunJson(json!({ "error": message })),
     )
         .into_response()
 }

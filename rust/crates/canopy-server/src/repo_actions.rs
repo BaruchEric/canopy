@@ -453,7 +453,7 @@ async fn post_suggest(
     };
     let raw = match config(&s).await {
         Ok(raw) => raw,
-        Err((status, axum::Json(v))) => return bun_json(status, v),
+        Err((status, crate::routes::BunJson(v))) => return bun_json(status, v),
     };
     let routing = Routing::from_config(&raw);
     let agent = resolve_agent(&routing, &repo.path, "suggest", None, None).settings;

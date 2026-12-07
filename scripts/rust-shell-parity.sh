@@ -17,8 +17,9 @@
 # refusals, an agent start, its exit frame and close code. Each answer is
 # compared as JSON with keys sorted, millisecond clocks masked and
 # canopy-server's config dir named as the Bun server's. Files a step leaves
-# on disk are compared as their bytes with only the clocks masked. Exits 1
-# when a step differs.
+# on disk are compared as their bytes with only the clocks masked. Each HTTP
+# step's Content-Type is compared apart from its answer. Exits 1 when a step
+# differs.
 #
 # Each side keeps one worktree of app of its own (feat-bun, feat-rs), since
 # one branch checks out in one place; the names are masked to match.
@@ -241,6 +242,8 @@ function checkJson(res: Response, status: number) {
 async function call(step: string, path: string, init?: RequestInit, status?: number) {
   const res = await fetch(base + path, init);
   if (status !== undefined) checkJson(res, status);
+  // the Content-Type goes beside the answer, compared apart from it
+  await Bun.write(`${out}.${step}.ct`, `${res.headers.get("content-type") ?? ""}\n`);
   await save(step, res.status, await res.text());
 }
 const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -631,9 +634,24 @@ PY
     diff "$S/bun.$step" "$S/rs.$step" | head -20 || true
   fi
 done
+# the Content-Type of every step that was an HTTP call, apart from its answer
+ct_checked=0
+ct_differ=()
+for f in $(cd "$S" && ls | grep '^raw-bun\..*\.ct$'); do
+  rs_f=raw-rs.${f#raw-bun.}
+  ct_checked=$((ct_checked + 1))
+  if ! cmp -s "$S/$f" "$S/$rs_f" 2>/dev/null; then
+    ct_differ+=("${f#raw-bun.} (bun: $(cat "$S/$f"), rs: $(cat "$S/$rs_f" 2>/dev/null))")
+  fi
+done
 echo "same: $same of $(echo $steps | wc -w)"
+echo "content types same: $((ct_checked - ${#ct_differ[@]})) of $ct_checked"
+if [ ${#ct_differ[@]} -gt 0 ]; then
+  printf 'CONTENT TYPE DIFFERS: %s\n' "${ct_differ[@]}" >&2
+fi
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2
   exit 1
 fi
+[ ${#ct_differ[@]} -eq 0 ] || exit 1
 exit 0

@@ -82,7 +82,8 @@ use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Router};
+use crate::routes::BunJson;
 use canopy_auth::rights::CallerKind;
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
 use canopy_core::redact::redact_line;
@@ -152,17 +153,17 @@ pub struct RunWire {
 fn refuse(status: u16, error: impl Into<String>) -> Response {
     (
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(json!({ "error": error.into() })),
+        BunJson(json!({ "error": error.into() })),
     )
         .into_response()
 }
 
 fn ok(v: Value) -> Response {
-    Json(v).into_response()
+    BunJson(v).into_response()
 }
 
 fn created(v: Value) -> Response {
-    (StatusCode::CREATED, Json(v)).into_response()
+    (StatusCode::CREATED, BunJson(v)).into_response()
 }
 
 /// A start or a steer refused, as the Bun server's routes answer it.
@@ -172,7 +173,7 @@ fn run_error(e: RunError, steering: bool) -> Response {
         RunError::Steer(m) if steering => refuse(409, m),
         RunError::CapacityHeld { message, until } => (
             StatusCode::CONFLICT,
-            Json(json!({ "error": message, "until": until })),
+            BunJson(json!({ "error": message, "until": until })),
         )
             .into_response(),
         RunError::StageAway(m) => refuse(503, m),

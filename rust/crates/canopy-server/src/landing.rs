@@ -3330,15 +3330,28 @@ pub async fn keep_records(hub: Arc<LandingHub>, config_dir: String) {
 
 /* ---------- the routes ---------- */
 
-/// What a landing route answers: JSON with its status, or 501.
+/// What a landing route answers: JSON with its status, or 501. `Json` is
+/// landing.ts's own answer, plain `application/json`; `BunJson` is one of
+/// index.ts's routes ahead of the hub, which its `json()` gives with the
+/// content type of Bun's `Response.json`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Json(u16, Value),
+    BunJson(u16, Value),
     NotPorted,
 }
 
 fn error(status: u16, words: &str) -> Reply {
     Reply::Json(status, json!({ "error": words }))
+}
+
+/// A hub answer as index.ts gives it: its success and every refusal it
+/// throws reach the caller through `json()`.
+fn from_index(r: Reply) -> Reply {
+    match r {
+        Reply::Json(status, v) => Reply::BunJson(status, v),
+        other => other,
+    }
 }
 
 fn refusal(e: LandError) -> Reply {
@@ -3376,15 +3389,15 @@ pub async fn handle(
 ) -> Reply {
     if path == "/api/landing" && method == Method::GET {
         return match hub.deps.groups() {
-            Some(groups) => Reply::Json(200, with_groups(hub.info(), groups)),
+            Some(groups) => Reply::BunJson(200, with_groups(hub.info(), groups)),
             None => Reply::NotPorted,
         };
     }
     if path == "/api/landing/followup" && method == Method::POST {
-        return match object_body(body) {
+        return from_index(match object_body(body) {
             Ok(b) => followup(hub, &b).await,
             Err(r) => r,
-        };
+        });
     }
     if path == "/api/landing/diff" && method == Method::GET {
         let id = param(query, "id").filter(|v| !v.is_empty());
@@ -3543,6 +3556,11 @@ async fn landing_route(
         Reply::Json(status, v) => (
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Json(jsjson::to_js(&v)),
+        )
+            .into_response(),
+        Reply::BunJson(status, v) => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            crate::routes::BunJson(jsjson::to_js(&v)),
         )
             .into_response(),
         Reply::NotPorted => not_ported(method, uri).await,

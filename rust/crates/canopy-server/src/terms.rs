@@ -346,27 +346,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// a JSON error with a status
 /// A JSON answer with the content type the Bun server gives one
 /// (`Response.json`): axum's own `Json` leaves the charset out.
-struct Json<T>(T);
+use crate::routes::BunJson as Json;
 
-impl<T: serde::Serialize> IntoResponse for Json<T> {
-    fn into_response(self) -> Response {
-        match serde_json::to_string(&self.0) {
-            Ok(body) => (
-                [(
-                    axum::http::header::CONTENT_TYPE,
-                    "application/json;charset=utf-8",
-                )],
-                body,
-            )
-                .into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        }
-    }
-}
-
+/// a JSON error with a status
 fn refuse(status: u16, error: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(json!({ "error": error }))).into_response()

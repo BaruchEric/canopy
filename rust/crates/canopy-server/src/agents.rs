@@ -192,7 +192,7 @@ async fn get_resolve(
     };
     let raw = match config(&s).await {
         Ok(raw) => raw,
-        Err((status, axum::Json(v))) => return bun_json(status, v),
+        Err((status, crate::routes::BunJson(v))) => return bun_json(status, v),
     };
     let routing = Routing::from_config(&raw);
     let kind = param(&uri, "kind");

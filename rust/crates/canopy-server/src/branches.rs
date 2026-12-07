@@ -68,7 +68,7 @@
 //! the tools' brief again; one on a branch that ran with a loadout is fixed
 //! with it, rebuilt from the run's equip (`runstart::with_loadout`).
 
-use axum::Json;
+use crate::routes::BunJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use canopy_core::actions::{ActionSpec, action_spec, branch_line, branch_prompt_with_notes};
@@ -141,20 +141,20 @@ impl StartError {
         match self {
             StartError::Http(status, m) => (
                 StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                Json(json!({ "error": m })),
+                BunJson(json!({ "error": m })),
             )
                 .into_response(),
             StartError::SlotsFull(m) => {
-                (StatusCode::CONFLICT, Json(json!({ "error": m }))).into_response()
+                (StatusCode::CONFLICT, BunJson(json!({ "error": m }))).into_response()
             }
             StartError::CapacityHeld { message, until } => (
                 StatusCode::CONFLICT,
-                Json(json!({ "error": message, "until": until })),
+                BunJson(json!({ "error": message, "until": until })),
             )
                 .into_response(),
             StartError::NotPorted(_) => (
                 StatusCode::NOT_IMPLEMENTED,
-                Json(json!({ "error": self.message() })),
+                BunJson(json!({ "error": self.message() })),
             )
                 .into_response(),
         }
