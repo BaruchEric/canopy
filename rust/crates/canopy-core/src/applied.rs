@@ -4,15 +4,18 @@
 //! be overwritten. Stamps only, never values.
 
 use crate::jsjson::stringify_pretty;
+use indexmap::IndexMap;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub type Applied = BTreeMap<String, BTreeMap<String, String>>;
+/// Kept in the order the file and later writes give, as a JavaScript object
+/// keeps it, so a pass that changes nothing writes the same bytes back
+/// (`stringify_pretty` puts array-index keys first, as JavaScript does).
+pub type Applied = IndexMap<String, IndexMap<String, String>>;
 
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
@@ -27,7 +30,7 @@ pub fn read_applied_sync(path: &Path) -> Applied {
     };
     let mut out = Applied::new();
     for (id, keys) in map {
-        let mut inner = BTreeMap::new();
+        let mut inner = IndexMap::new();
         match keys {
             Value::Object(entries) => {
                 for (k, v) in entries {
@@ -101,7 +104,7 @@ mod tests {
         let mut want = Applied::new();
         want.insert(
             "dns".into(),
-            BTreeMap::from([("CF_TOKEN".into(), "2026-10-14T12:00:00.000Z".into())]),
+            IndexMap::from([("CF_TOKEN".into(), "2026-10-14T12:00:00.000Z".into())]),
         );
         write_applied(&p, &want).await.unwrap();
         assert_eq!(read_applied(&p).await, want);
@@ -112,6 +115,31 @@ mod tests {
         assert_eq!(
             raw,
             "{\n  \"dns\": {\n    \"CF_TOKEN\": \"2026-10-14T12:00:00.000Z\"\n  }\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_changes_nothing_writes_the_file_back_byte_for_byte() {
+        // as the Bun service leaves it: sinks and keys in the order they
+        // were first written, not sorted; an index key goes first, as
+        // JavaScript orders it
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("applied.json");
+        let text = "{\n  \"7\": {\n    \"B\": \"s3\"\n  },\n  \"tailchan\": {\n    \"ZED\": \"s1\",\n    \"ALPHA\": \"s2\"\n  },\n  \"buzz\": {\n    \"10\": \"s5\",\n    \"KEY\": \"s4\"\n  }\n}\n";
+        fs::write(&p, text).unwrap();
+        let mut a = read_applied(&p).await;
+        write_applied(&p, &a).await.unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), text);
+
+        // a rotation stamps a key where it sits; a new key and a new sink go last
+        a.get_mut("tailchan").unwrap().insert("ZED".into(), "s6".into());
+        a.get_mut("tailchan").unwrap().insert("NEW".into(), "s7".into());
+        a.insert("dns".into(), IndexMap::from([("X".into(), "s8".into())]));
+        a.retain(|id, _| id != "7");
+        write_applied(&p, &a).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "{\n  \"tailchan\": {\n    \"ZED\": \"s6\",\n    \"ALPHA\": \"s2\",\n    \"NEW\": \"s7\"\n  },\n  \"buzz\": {\n    \"10\": \"s5\",\n    \"KEY\": \"s4\"\n  },\n  \"dns\": {\n    \"X\": \"s8\"\n  }\n}\n"
         );
     }
 
@@ -131,12 +159,10 @@ mod tests {
         )
         .unwrap();
         let got = read_applied(&p).await;
-        assert_eq!(
-            got,
-            BTreeMap::from([(
-                "dns".into(),
-                BTreeMap::from([("OK".into(), "2026-10-14T12:00:00.000Z".into())])
-            )])
-        );
+        let want: Applied = IndexMap::from([(
+            "dns".into(),
+            IndexMap::from([("OK".into(), "2026-10-14T12:00:00.000Z".into())]),
+        )]);
+        assert_eq!(got, want);
     }
 }

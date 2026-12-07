@@ -77,5 +77,30 @@ done
 docker stop "$tag-bun" "$tag-rs" >/dev/null
 echo "files the two left that differ (names only):"
 docker run --rm --network none -v "$tag-a":/a:ro -v "$tag-b":/b:ro --entrypoint sh "$old" -c 'diff -rq /a /b | sed "s#/a/#bun:#; s#/b/#rust:#" ; true'
+# a JSON file that differs: the paths where it does and what kind of value
+# sits there on each side (a clock is named as one), never the value
+docker run --rm --network none -v "$tag-a":/a:ro -v "$tag-b":/b:ro --entrypoint bun "$old" -e '
+const { readdirSync, readFileSync, statSync } = require("node:fs");
+const kind = (v) => {
+  if (typeof v === "number") return v > 1e12 && v < 1e13 ? "ms clock" : "number";
+  if (typeof v === "string") return /^\d{4}-\d{2}-\d{2}T/.test(v) ? "iso clock" : "string";
+  return v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+};
+const walk = (a, b, at, out) => {
+  if (a !== null && b !== null && typeof a === "object" && typeof b === "object" && Array.isArray(a) === Array.isArray(b)) {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], at + "/" + k, out);
+    if (!Array.isArray(a) && JSON.stringify(Object.keys(a)) !== JSON.stringify(Object.keys(b)) && new Set(Object.keys(a)).size === new Set([...Object.keys(a), ...Object.keys(b)]).size) out.push(at + " (key order)");
+  } else if (JSON.stringify(a) !== JSON.stringify(b)) out.push(at + ": bun " + (a === undefined ? "absent" : kind(a)) + ", rust " + (b === undefined ? "absent" : kind(b)));
+};
+for (const name of readdirSync("/a")) {
+  if (!name.endsWith(".json") || !statSync("/a/" + name).isFile()) continue;
+  let ta, tb;
+  try { ta = readFileSync("/a/" + name, "utf8"); tb = readFileSync("/b/" + name, "utf8"); } catch { continue; }
+  if (ta === tb) continue;
+  const out = [];
+  try { walk(JSON.parse(ta), JSON.parse(tb), "", out); } catch { out.push("(not JSON on one side)"); }
+  if (out.length === 0) out.push("(same value, other bytes: spacing or a final newline)");
+  console.log(name + ":\n  " + out.slice(0, 40).join("\n  "));
+}'
 echo "log lines each printed (counts; a first-passkey code is never shown):"
 for c in bun rs; do printf '%s %s\n' "$c" "$(docker logs "$tag-$c" 2>&1 | wc -l)"; done

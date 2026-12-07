@@ -294,9 +294,10 @@ go through `scripts/canopy-runtime` too.
   same `CANOPY_RUNTIME=bun` and `bun run redeploy --restart` move them back
   with the server. The fence check is `/app/canopy-stage-fence-check` (or
   `bun /app/fence-check.js`). Before the switch the Rust secrets service
-  opened a copy of the mini's and De Soto's real store, with no network
-  and no sink root, and answered `info` and `audit` as the Bun service did
-  on a second copy.
+  opened a copy of a backend's real store, with no network and no sink
+  root, and answered `info` and `audit` and left the same files as the Bun
+  service did on a second copy (`scripts/rust-secrets-copy-check.sh`, run
+  on the compose host).
 - **Which one answers.** `/api/about` says `"bun": "rust 0.2.0"` from Rust and
   Bun's version from the TypeScript. On the Mac, `lsof -nP -iTCP:7850
   -sTCP:LISTEN` names the process.
