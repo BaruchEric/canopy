@@ -1059,9 +1059,11 @@ async fn events(
     // absent. The id is looked up again below for each frame: a stream hears
     // data only while its caller remains in the live book, just as the Bun
     // server's `streamScope` does after a revoke.
+    // the gate puts its mode on every request it lets through; a stream
+    // without it is read as enforced, so it never hears a pair's code
     let mode = caller
         .as_ref()
-        .map_or(canopy_auth::CallersMode::Off, |Extension(GateCaller(_, m))| *m);
+        .map_or(canopy_auth::CallersMode::Enforce, |Extension(GateCaller(_, m))| *m);
     let stream_caller = caller
         .and_then(|Extension(GateCaller(c, _))| c)
         .map(|c| c.id);
