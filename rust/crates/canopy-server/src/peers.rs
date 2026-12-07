@@ -11,7 +11,7 @@ use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::Response;
 use canopy_core::actions::busy_with;
-use canopy_core::peers::{self, Peer, PeerRole, PeerSeen, PeerSettings, PeerState};
+use canopy_core::peers::{self, Peer, PeerBranch, PeerRole, PeerSeen, PeerSettings, PeerState};
 use canopy_core::peersync::{self, PassOptions, PassSeen, Take, WORKTREE_NOT_SYNCED};
 use canopy_core::types::{LAUNCH_SOURCE, Repo};
 use serde_json::{Value, json};
@@ -56,6 +56,10 @@ pub struct PeerHub {
     seen: RwLock<Vec<PeerSeen>>,
     states: RwLock<HashMap<String, PeerState>>,
     inited: Mutex<HashSet<String>>,
+    /// each repo's diverged pairs already told, for `new_divergences`
+    diverged_seen: Mutex<HashMap<String, HashSet<String>>>,
+    /// where `ctl` is looked for; this process's PATH when unset
+    ctl_path: std::sync::RwLock<Option<String>>,
 }
 
 impl Default for PeerHub {
@@ -72,6 +76,8 @@ impl PeerHub {
             seen: RwLock::new(Vec::new()),
             states: RwLock::new(HashMap::new()),
             inited: Mutex::new(HashSet::new()),
+            diverged_seen: Mutex::new(HashMap::new()),
+            ctl_path: std::sync::RwLock::new(None),
         }
     }
 
@@ -213,13 +219,62 @@ impl PeerHub {
             return;
         }
         let value = serde_json::to_value(&peer_state).unwrap_or(Value::Null);
-        let mut board = state.result.write().await;
-        if let Some(repo) = board.repos.iter_mut().find(|repo| repo.id == id) {
+        let next = {
+            let mut board = state.result.write().await;
+            let Some(repo) = board.repos.iter_mut().find(|repo| repo.id == id) else {
+                return;
+            };
             repo.peers = Some(value);
-            let _ = state
-                .events
-                .send(json!({"type":"repo", "repo": repo}).to_string());
+            repo.clone()
+        };
+        let fresh = new_divergences(
+            &mut *self.diverged_seen.lock().await,
+            id,
+            &peer_state.diverged,
+            peer_state.error.is_some(),
+        );
+        for d in fresh {
+            self.notify_diverged(id, &d);
         }
+        let _ = state
+            .events
+            .send(json!({"type":"repo", "repo": &next}).to_string());
+        state.branches.collisions.on_repo(&next);
+        let moved = !peer_state.moved.is_empty()
+            || peer_state.upstreams.as_ref().is_some_and(|u| !u.is_empty());
+        if moved {
+            // a peer moved a branch here: the card's status follows it
+            let state = Arc::clone(state);
+            let id = id.to_string();
+            tokio::spawn(async move {
+                tokio::time::sleep(REREAD_AFTER).await;
+                let _ = crate::repo_actions::refresh_and_broadcast(&state, &id).await;
+            });
+        }
+    }
+
+    /// `notifyDiverged`: a soft notice through `ctl`, best effort, since
+    /// `ctl` is there only where _control is installed.
+    fn notify_diverged(&self, id: &str, d: &PeerBranch) {
+        let path = self
+            .ctl_path
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(ctl) = canopy_core::exec::which_in("ctl", path.as_deref()) else {
+            return;
+        };
+        let text = format!(
+            "{id}: {} diverged from {} ({} here, {} there)",
+            d.branch, d.peer, d.behind, d.ahead
+        );
+        tokio::spawn(async move {
+            let opts = canopy_core::exec::ExecOptions {
+                timeout_ms: Some(10_000),
+                ..Default::default()
+            };
+            let _ = canopy_core::exec::exec(&[ctl.as_str(), "notify", "soft", text.as_str()], &opts).await;
+        });
     }
 
     async fn drop_missing(&self, state: &Arc<AppState>) {
@@ -396,6 +451,42 @@ impl PeerHub {
             .send(json!({"type":"repo", "repo": next}).to_string());
         Ok(serde_json::to_value(next).unwrap_or(Value::Null))
     }
+}
+
+/// how long after a pass that moved a branch here the card's status is read
+/// again, as the Bun server's `scheduleRefresh` waited
+const REREAD_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// `newDivergences`: the pairs in a repo's new state not told yet. `seen`
+/// keeps exactly the pairs diverged now, so one that settles and diverges
+/// again is told again; a state that errored may have stopped before it
+/// compared anything, so its short list forgets nothing.
+fn new_divergences(
+    seen: &mut HashMap<String, HashSet<String>>,
+    id: &str,
+    diverged: &[PeerBranch],
+    errored: bool,
+) -> Vec<PeerBranch> {
+    let had = seen.get(id);
+    let mut now: HashSet<String> = if errored {
+        had.cloned().unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
+    let mut fresh = Vec::new();
+    for d in diverged {
+        let key = format!("{} {}", d.branch, d.peer);
+        if !had.is_some_and(|h| h.contains(&key)) {
+            fresh.push(d.clone());
+        }
+        now.insert(key);
+    }
+    if now.is_empty() {
+        seen.remove(id);
+    } else {
+        seen.insert(id.to_string(), now);
+    }
+    fresh
 }
 
 fn state_key(state: &PeerState) -> Value {
@@ -631,6 +722,161 @@ mod tests {
         assert_eq!(settings.self_name.as_deref(), Some("mac"));
         assert_eq!(settings.sync, "on");
         assert_eq!(settings.peers[0], Peer::local("mini", "/tmp/peer"));
+    }
+
+    fn branch(name: &str, ahead: u64) -> PeerBranch {
+        PeerBranch {
+            branch: name.into(),
+            peer: "mini".into(),
+            ahead,
+            behind: 1,
+        }
+    }
+
+    #[test]
+    fn a_divergence_is_new_once_and_again_after_it_settled() {
+        let (main, feat) = (branch("main", 1), branch("feat", 2));
+        let mut seen = HashMap::new();
+        assert_eq!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false).is_empty());
+        // main settled (a merge, a fast-forward), feat diverged
+        assert_eq!(new_divergences(&mut seen, "app", std::slice::from_ref(&feat), false), vec![feat.clone()]);
+        assert!(new_divergences(&mut seen, "app", &[], false).is_empty());
+        assert_eq!(
+            new_divergences(&mut seen, "app", &[main.clone(), feat.clone()], false),
+            vec![main, feat]
+        );
+    }
+
+    #[test]
+    fn a_state_that_errored_keeps_what_was_seen() {
+        let main = branch("main", 1);
+        let mut seen = HashMap::new();
+        assert_eq!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert!(new_divergences(&mut seen, "app", &[], true).is_empty());
+        assert!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false).is_empty());
+    }
+
+    #[test]
+    fn one_repos_divergences_never_speak_for_anothers() {
+        let main = branch("main", 1);
+        let mut seen = HashMap::new();
+        assert_eq!(new_divergences(&mut seen, "a", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert_eq!(new_divergences(&mut seen, "a b", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert!(new_divergences(&mut seen, "a b", &[], false).is_empty());
+        assert!(new_divergences(&mut seen, "a", std::slice::from_ref(&main), false).is_empty());
+    }
+
+    /// A pass's state: a new divergence is told through ctl once, the card
+    /// is broadcast with it, and a branch a peer moved here brings the
+    /// card's status read again.
+    #[tokio::test]
+    async fn a_pass_tells_a_divergence_once_and_rereads_a_moved_repo() {
+        use crate::keeper::testkit::{Opts, scratch, serve};
+        use canopy_core::exec::{ExecOptions, exec};
+        use canopy_core::peers::Moved;
+
+        let (dir, root, config) = scratch();
+        let app = format!("{root}/app");
+        std::fs::create_dir_all(&app).unwrap();
+        for args in [
+            vec!["git", "-C", &app, "init", "-q", "-b", "main"],
+            vec!["git", "-C", &app, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            assert_eq!(exec(&args, &ExecOptions::default()).await.code, 0);
+        }
+        let server = serve(&root, &config, Opts::default()).await;
+        let state = &server.state;
+        state.rescan().await.unwrap();
+        let id = state
+            .result
+            .read()
+            .await
+            .repos
+            .iter()
+            .find(|r| r.path == app)
+            .map(|r| r.id.clone())
+            .expect("the repo on the board");
+
+        // a ctl stand-in that logs its calls, so no notice reaches anyone
+        let bin = dir.path().join("ctlbin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = dir.path().join("ctl.log");
+        let ctl = bin.join("ctl");
+        std::fs::write(&ctl, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hub = &state.peer_hub;
+        *hub.ctl_path.write().unwrap() = Some(bin.to_string_lossy().into_owned());
+        let lines = || {
+            std::fs::read_to_string(&log)
+                .map(|t| t.lines().map(String::from).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let wait = async |what: &str, ok: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ok() {
+                assert!(std::time::Instant::now() < deadline, "gave up waiting for {what}");
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        };
+
+        let mut events = state.events.subscribe();
+        let diverged = PeerState {
+            diverged: vec![branch("main", 2)],
+            at: 1,
+            ..PeerState::default()
+        };
+        hub.apply_state(state, &id, diverged.clone()).await;
+        wait("the notice", &|| !lines().is_empty()).await;
+        assert_eq!(
+            lines(),
+            vec![format!("notify soft {id}: main diverged from mini (1 here, 2 there)")]
+        );
+        let frame: Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+        assert_eq!(frame["type"], "repo");
+        assert_eq!(frame["repo"]["peers"]["diverged"][0]["branch"], "main");
+
+        // the same divergence on a later pass, then the same pair with a new
+        // count: neither is told again
+        hub.apply_state(state, &id, PeerState { at: 2, ..diverged.clone() }).await;
+        hub.apply_state(state, &id, PeerState { diverged: vec![branch("main", 3)], at: 3, ..PeerState::default() }).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(lines().len(), 1);
+
+        // a peer moved main here: the card's status is read again, and the
+        // file written after the last read shows on it
+        std::fs::write(format!("{app}/new.txt"), "x").unwrap();
+        while events.try_recv().is_ok() {}
+        hub.apply_state(
+            state,
+            &id,
+            PeerState {
+                moved: vec![Moved {
+                    branch: "main".into(),
+                    from: "a".into(),
+                    to: "b".into(),
+                    peer: "mini".into(),
+                }],
+                at: 4,
+                ..PeerState::default()
+            },
+        )
+        .await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let text = tokio::time::timeout(left, events.recv())
+                .await
+                .expect("a re-read before the deadline")
+                .unwrap();
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            let files = frame["repo"]["status"]["files"].as_array().cloned().unwrap_or_default();
+            if frame["type"] == "repo" && files.iter().any(|f| f["path"] == "new.txt") {
+                break;
+            }
+        }
+        server.stop().await;
     }
 
     #[tokio::test]
