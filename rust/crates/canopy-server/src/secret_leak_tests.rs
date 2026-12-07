@@ -17,7 +17,7 @@ mod fixture;
 
 use crate::app::{AppState, Setup, about};
 use crate::gated::Gates;
-use crate::kit::{KitEnv, KitHub};
+use crate::kit::{KitDeps, KitHub};
 use crate::people::People;
 use crate::secret_writer::Relay;
 use axum::Router;
@@ -269,11 +269,12 @@ impl Rig {
             "mini",
             Some(lossy(&home)),
         ));
-        state.kit = Arc::new(KitHub::with_env(
+        // commands run here and the store is the relay's, as in production
+        state.kit = Arc::new(KitHub::with_deps(
             "mini".into(),
             lossy(&home.join("dev")),
-            KitEnv {
-                extra: vec![
+            KitDeps {
+                env: vec![
                     ("HOME".into(), lossy(&home)),
                     ("KIT_CLAUDE".into(), fake),
                     ("FAKE_CLAUDE_LOG".into(), lossy(&argv_log)),
@@ -281,6 +282,7 @@ impl Rig {
                 ],
                 host_home: Some(lossy(&home)),
                 proc_env: Some(BTreeMap::new()),
+                ..KitDeps::default()
             },
         ));
         *state.runs.kit.lock().unwrap() = lossy(&home.join(".claude/kit.json"));
