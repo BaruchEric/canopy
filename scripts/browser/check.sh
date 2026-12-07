@@ -91,8 +91,17 @@ if [ ! -x "$RS" ] || [ -n "$(find "$REPO/rust/crates" "$REPO/src/core/help.ts" -
   fi
 fi
 
+# claude, codex and agy that fail at once head the server's PATH, so the
+# capacity readers, which look on PATH before the fixed folders, never start
+# the real ones under the scratch HOME
+mkdir -p "$work/stand-ins"
+for name in claude codex agy; do
+  printf '#!/bin/sh\nexit 1\n' >"$work/stand-ins/$name"
+  chmod 755 "$work/stand-ins/$name"
+done
+
 port="$("$BUN" -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop(true);')"
-env -i HOME="$work/home" PATH="$(dirname "$BUN"):/usr/local/bin:/usr/bin:/bin" SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 \
+env -i HOME="$work/home" PATH="$work/stand-ins:$(dirname "$BUN"):/usr/local/bin:/usr/bin:/bin" SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 \
   CANOPY_CONFIG_DIR="$work/config" CANOPY_LOOPBACK_AUTH=1 CANOPY_PREVIEW_PORTS=0 CANOPY_NO_DESKTOP=1 \
   CANOPY_AGENT_SCAN=0 CANOPY_TAILCHAN_URL=off \
   "$RS" ui "$work/root" --port "$port" --no-open >"$work/server.log" 2>&1 &
