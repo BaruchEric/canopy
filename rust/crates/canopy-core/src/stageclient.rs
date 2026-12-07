@@ -214,6 +214,15 @@ impl StageClient {
             .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
+    /// Whether a hello asked now finds the runner gone: by its own answer,
+    /// or by a newer hello's that answered first. A hello asked before the
+    /// runner stopped can come back after one that found it gone, and that
+    /// late "here" must not hide the newer word from a run or check asking
+    /// why its process ended.
+    pub async fn away_confirmed(self: &Arc<Self>) -> bool {
+        self.hello(None).await.is_none() || self.harnesses_now().is_none()
+    }
+
     /// The last hello's answer, which watch keeps fresh.
     pub fn harnesses_now(&self) -> Option<Vec<String>> {
         self.state
@@ -1498,6 +1507,49 @@ pub(crate) mod tests {
         // the older hello still returns what it heard, and changes nothing
         assert_eq!(older.await.unwrap(), Some(vec!["claude".to_string()]));
         assert_eq!(client.harnesses_now(), None);
+        server.abort();
+    }
+
+    /// The run's or check's question after its process ended: a hello of its
+    /// own that answers "here" late, after a newer hello found the runner
+    /// gone, still confirms it away.
+    #[tokio::test]
+    async fn a_late_here_never_hides_a_newer_gone_from_the_away_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = format!("{}/s.sock", tmp.path().display());
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut reader, mut writer) = stream.into_split();
+            let mut buf = [0u8; 4096];
+            let _ = reader.read(&mut buf).await.unwrap();
+            let _ = release_rx.await;
+            let frame = StageFrame::Hello {
+                harnesses: vec!["claude".into()],
+                fenced: Fenced::True,
+                reason: None,
+                claude: None,
+                probe: None,
+            };
+            writer.write_all(encode_frame(&frame).as_bytes()).await.unwrap();
+            let _ = reader.read(&mut buf).await;
+        });
+        let client = StageClient::new(&sock);
+        let asking = tokio::spawn({
+            let client = client.clone();
+            async move { client.away_confirmed().await }
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while client.next_hello.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "the run's hello never asked");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(client.hello(Some(1_000)).await, None);
+        release_tx.send(()).unwrap();
+        assert!(asking.await.unwrap());
         server.abort();
     }
 

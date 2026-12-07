@@ -116,7 +116,7 @@ pub async fn run_check_stage(
                 let output = capped(&exec_res);
                 if r.code == 127
                     && exec_res.stderr.starts_with(STAGE_AWAY)
-                    && c.hello(None).await.is_none()
+                    && c.away_confirmed().await
                 {
                     return CheckResult {
                         exit: i64::from(r.code),

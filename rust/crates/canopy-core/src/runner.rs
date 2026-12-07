@@ -2003,7 +2003,7 @@ impl Runner {
                         && let Some(c) = &client_c
                     {
                         let stopping = live.ctx.lock().stopping;
-                        if !stopping && c.hello(None).await.is_none() {
+                        if !stopping && c.away_confirmed().await {
                             live.ctx.lock().away = true;
                         }
                     }
