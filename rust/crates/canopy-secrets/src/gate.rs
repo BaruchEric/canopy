@@ -359,7 +359,7 @@ impl Gate {
             let PendingState::Register(state) = challenge.state else {
                 return Ok(GateResult::failure("start the passkey prompt again"));
             };
-            let parsed = match serde_json::from_value::<RegistrationResponse>(response) {
+            let parsed = match serde_json::from_value::<RegistrationResponse>(browser_fields(response)) {
                 Ok(parsed) => parsed,
                 Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
             };
@@ -395,7 +395,7 @@ impl Gate {
         else {
             return Ok(GateResult::failure("that passkey is not registered here"));
         };
-        let parsed = match serde_json::from_value::<AuthenticationResponse>(response) {
+        let parsed = match serde_json::from_value::<AuthenticationResponse>(browser_fields(response)) {
             Ok(parsed) => parsed,
             Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
         };
@@ -583,6 +583,24 @@ fn bun_registration_options(challenge: passkey_auth::RegistrationChallenge) -> V
         selection.insert("requireResidentKey".into(), Value::Bool(false));
     }
     data
+}
+
+/// The fields `passkey-auth` reads, from the JSON the page posts. The page's
+/// `startRegistration` and `startAuthentication` hand back the browser's
+/// shape, the ceremony's fields under `response` beside `id`, `rawId` and
+/// `type`; the crate wants them at the top. An answer already flat passes
+/// through.
+fn browser_fields(response: Value) -> Value {
+    let Value::Object(mut outer) = response else {
+        return response;
+    };
+    let Some(Value::Object(mut inner)) = outer.remove("response") else {
+        return Value::Object(outer);
+    };
+    if let Some(id) = outer.remove("id") {
+        inner.insert("id".into(), id);
+    }
+    Value::Object(inner)
 }
 
 fn credential_from_passkey(key: &Passkey) -> Result<PasskeyCredential, String> {

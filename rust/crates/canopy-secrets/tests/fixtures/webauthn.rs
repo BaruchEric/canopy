@@ -1,7 +1,8 @@
 //! A generated, local WebAuthn fixture for gate and service integration tests.
 //!
-//! It uses a deterministic P-256 key and constructs the same browser JSON
-//! shape as the Secrets view.  It never reaches an authenticator or network;
+//! It uses a deterministic P-256 key and constructs the JSON the Secrets view
+//! posts: `@simplewebauthn/browser`'s nested shape, the ceremony's fields
+//! under `response`.  It never reaches an authenticator or network;
 //! the production gate still verifies every byte with `passkey-auth`.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -107,11 +108,24 @@ pub fn registration_with(challenge: &str, origin: &str, rp_id: &str) -> Value {
     auth.extend_from_slice(&(CREDENTIAL_ID.len() as u16).to_be_bytes());
     auth.extend_from_slice(CREDENTIAL_ID);
     auth.extend_from_slice(&cose_key());
-    json!({
-        "id": credential_id(),
-        "transports": ["internal"],
+    browser(json!({
         "attestationObject": attestation_object(auth),
         "clientDataJSON": URL_SAFE_NO_PAD.encode(client),
+        "transports": ["internal"],
+    }))
+}
+
+/// The page's `startRegistration` and `startAuthentication` post the
+/// browser's shape: the ceremony's own fields under `response`, beside the
+/// credential's id, raw id, type and extension results.
+fn browser(response: Value) -> Value {
+    json!({
+        "id": credential_id(),
+        "rawId": credential_id(),
+        "response": response,
+        "type": "public-key",
+        "clientExtensionResults": {},
+        "authenticatorAttachment": "platform",
     })
 }
 
@@ -139,10 +153,10 @@ pub fn authentication_with(
     let mut signed = auth.clone();
     signed.extend_from_slice(&Sha256::digest(&client));
     let signature: Signature = key().sign(&signed);
-    json!({
-        "id": credential_id(),
+    browser(json!({
         "authenticatorData": URL_SAFE_NO_PAD.encode(auth),
-        "signature": URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
         "clientDataJSON": URL_SAFE_NO_PAD.encode(client),
-    })
+        "signature": URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
+        "userHandle": URL_SAFE_NO_PAD.encode(b"fixture-user"),
+    }))
 }
