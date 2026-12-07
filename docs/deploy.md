@@ -250,8 +250,8 @@ rehearsal: canopy alone comes back and the shells stay.
 Since 2026-12-06 every backend's server is the Rust port (`rust/`,
 docs/rust-port.md). `scripts/canopy-runtime` starts canopy wherever it is
 started: the compose canopy service's command, the Mac's launchd agent
-(through `scripts/mac-server.sh`) and `canopy` on the Mac's PATH (a symlink
-in `~/.local/bin`). It runs `rust/target/release/canopy-rs` unless
+(through `scripts/mac-server.sh`), the Mac's two helper agents and `canopy`
+on the Mac's PATH (a symlink in `~/.local/bin`). It runs `rust/target/release/canopy-rs` unless
 `CANOPY_RUNTIME=bun`, and runs the TypeScript (`bin/canopy.ts`) when no
 binary is built, saying so on stderr. The TypeScript server stays in the
 image and the checkout one release, for rollback and for the verbs canopy-rs
@@ -483,10 +483,14 @@ browser is seen as.
 canopy shell sets it to the backend's name, which the helper ignores). On Linux the openers are kitty
 (`--detach`, also for the agent, held open), `code`, and `xdg-open` for the
 folder; there is no Terminal.app there. Keep it running as a user service: on
-a Mac a launchd agent with `bun /path/to/canopy/bin/canopy.ts helper --backend
-…` and `KeepAlive` (on the MacBook that is `ca.beric.canopy-helper` in
-`~/Library/LaunchAgents`, logging to `~/Library/Logs/canopy-helper.log`), on
-Linux a systemd user unit with `Restart=always`. A
+a Mac a launchd agent with `/path/to/canopy/scripts/canopy-runtime helper
+--backend …` and `KeepAlive` (on the MacBook those are `ca.beric.canopy-helper`
+for the mini and `ca.beric.canopy-helper-mac` for the Mac's own server, in
+`~/Library/LaunchAgents`, logging to `~/Library/Logs/canopy-helper.log` and
+`canopy-helper-mac.log`), on Linux a systemd user unit with `Restart=always`.
+Since 2026-12-06 the MacBook's two agents run canopy-rs that way; `bun
+/path/to/canopy/bin/canopy.ts helper` in their ProgramArguments, or
+`CANOPY_RUNTIME=bun` in their EnvironmentVariables, puts one back on Bun. A
 browser with no helper picked still gets the shell, the VS Code link and the
 whole in-browser core; the open routes answer 400 saying to run the helper.
 
