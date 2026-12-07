@@ -118,8 +118,7 @@ fn xml(s: &str) -> String {
 /// What `launchdPlist()` is given.
 pub struct PlistArgs<'a> {
     pub name: &'a str,
-    /// the words before `ui`: canopy-rs's `scripts/canopy-runtime`, where
-    /// the Bun server's own names its bun and `run bin/canopy.ts`
+    /// the words before `ui`: `scripts/canopy-runtime` in canopy's checkout
     pub program: &'a [&'a str],
     pub root: &'a str,
     pub port: u16,

@@ -1,8 +1,0 @@
-#!/bin/sh
-# canopy's CLI for a workflow check, which runs in the repo the step worked
-# in: the Rust port's canopy-rs, from this checkout's release build, else
-# the canopy-rs on PATH.
-here=$(dirname -- "$0")
-bin="$here/../rust/target/release/canopy-rs"
-[ -x "$bin" ] || bin=canopy-rs
-exec "$bin" "$@"
