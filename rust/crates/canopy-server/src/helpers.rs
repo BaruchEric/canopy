@@ -6,7 +6,7 @@ use crate::{
     runs::json_body,
 };
 use axum::{
-    Extension, Json, Router,
+    Extension, Router,
     body::Bytes,
     extract::{
         ConnectInfo, State,
@@ -339,8 +339,8 @@ async fn session(
     let _ = ws.send(Message::Close(Some(why.frame()))).await;
 }
 
-async fn list(State(s): State<Arc<AppState>>) -> Json<Vec<Value>> {
-    Json(s.helpers.list())
+async fn list(State(s): State<Arc<AppState>>) -> crate::routes::BunJson<Vec<Value>> {
+    crate::routes::BunJson(s.helpers.list())
 }
 
 async fn open(
@@ -426,7 +426,9 @@ async fn open(
         let target = destination()?;
         let raw = crate::routes::config(&s)
             .await
-            .map_err(|(status, Json(v))| Failure(status, canopy_core::js::field(&v, "error")))?;
+            .map_err(|(status, crate::routes::BunJson(v))| {
+                Failure(status, canopy_core::js::field(&v, "error"))
+            })?;
         let routing = Routing::from_config(&raw);
         let agent_for = |p: &str| resolve_agent(&routing, p, "shell", None, None).settings;
         if let Some(repo) = repo {

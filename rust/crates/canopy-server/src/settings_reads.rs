@@ -63,9 +63,20 @@ pub enum Answer {
     NotPorted,
 }
 
+/// The answer of a feature module's read (the ranger's), plain
+/// `application/json` as its `new Response` gives it.
 async fn reply(a: Answer, method: Method, uri: Uri) -> Response {
     match a {
         Answer::Body(status, body) => (status, Json(body)).into_response(),
+        Answer::NotPorted => not_ported(method, uri).await,
+    }
+}
+
+/// The answer of a read index.ts gives through `json()` (history), with
+/// the content type of Bun's `Response.json`.
+async fn bun_reply(a: Answer, method: Method, uri: Uri) -> Response {
+    match a {
+        Answer::Body(status, body) => (status, crate::routes::BunJson(body)).into_response(),
         Answer::NotPorted => not_ported(method, uri).await,
     }
 }
@@ -216,7 +227,7 @@ async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
         .load(days, scanned_at, refresh, async {
             let raw = match config(&s).await {
                 Ok(raw) => raw,
-                Err((status, Json(body))) => return Answer::Body(status, body),
+                Err((status, crate::routes::BunJson(body))) => return Answer::Body(status, body),
             };
             let repos = s.result.read().await.repos.clone();
             history_answer(
@@ -230,7 +241,7 @@ async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
             .await
         })
         .await;
-    reply(a, method, uri).await
+    bun_reply(a, method, uri).await
 }
 
 pub(crate) async fn history_context(
@@ -240,7 +251,7 @@ pub(crate) async fn history_context(
     let scanned_at = s.result.read().await.scanned_at;
     let raw = match config(s).await {
         Ok(raw) => raw,
-        Err((status, Json(body))) => {
+        Err((status, crate::routes::BunJson(body))) => {
             return Err((
                 status,
                 body.get("error")

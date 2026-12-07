@@ -150,16 +150,19 @@ hmask() {
 
 # hstep <name> <method> <path> [body] - nstep with the probe times masked
 hstep() {
-  local name=$1 method=$2 path=$3 body=${4:-} side port code
+  local name=$1 method=$2 path=$3 body=${4:-} side port code out
   for side in bun rs; do
     port=$bp
     [ $side = rs ] && port=$rp
-    local args=(-s -o "$S/$side.h-$name.body" -w '%{http_code}' -X "$method")
+    local args=(-s -o "$S/$side.h-$name.body" -w '%{http_code} %{content_type}' -X "$method")
     [ -n "$body" ] && args+=(-H 'Content-Type: application/json' --data-binary "$body")
-    code=$(curl "${args[@]}" "http://127.0.0.1:$port$path")
+    out=$(curl "${args[@]}" "http://127.0.0.1:$port$path")
+    code=${out%% *}
+    echo "${out#* }" >"$S/$side.h-$name.ct"
     { echo "status $code"; hmask "$S/$side.h-$name.body"; echo; } >"$S/$side.h-$name"
   done
   compare "h-$name"
+  ctcompare "h-$name"
 }
 
 # lastframe <side> <type>: the last frame of a type that side's stream

@@ -606,7 +606,7 @@ async fn reply(hub: &LandingHub, method: Method, path: &str, body: Option<Value>
     let (p, q) = path.split_once('?').unwrap_or((path, ""));
     let bytes = body.map(|b| b.to_string()).unwrap_or_default();
     match handle(hub, &method, p, q, bytes.as_bytes()).await {
-        Reply::Json(s, v) => (s, v),
+        Reply::Json(s, v) | Reply::BunJson(s, v) => (s, v),
         Reply::NotPorted => (501, Value::Null),
     }
 }

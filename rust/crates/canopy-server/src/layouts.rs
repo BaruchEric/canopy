@@ -12,7 +12,8 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::{Json, Router};
+use axum::Router;
+use crate::routes::BunJson;
 use canopy_core::jsjson;
 use canopy_core::pathx::{basename, dirname, join};
 use canopy_core::screenlayouts::{is_preset_id, list_profiles, parse_profile};
@@ -424,7 +425,7 @@ async fn route(State(s): State<Arc<AppState>>, method: Method, uri: Uri, body: B
         .handle(&method, uri.path(), uri.query().unwrap_or(""), &body)
         .await;
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(answer)).into_response()
+    (status, BunJson(answer)).into_response()
 }
 
 pub fn routes() -> Router<Arc<AppState>> {

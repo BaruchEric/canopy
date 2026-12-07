@@ -162,15 +162,27 @@ impl Refusal {
         }
     }
 
+    /// What index.ts's catch answers for it: a new goal or a start refused.
     pub fn response(self) -> Response {
-        answer(self.status, json!({ "error": self.error }))
+        bun_answer(self.status, json!({ "error": self.error }))
     }
 }
 
+/// The hub's own answer (coordinator.ts), plain `application/json`.
 fn answer(status: u16, body: Value) -> Response {
     (
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Json(body),
+    )
+        .into_response()
+}
+
+/// An answer index.ts gives through `json()` (the workflows, a new goal and a
+/// start), with the content type of Bun's `Response.json`.
+fn bun_answer(status: u16, body: Value) -> Response {
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        crate::routes::BunJson(body),
     )
         .into_response()
 }
@@ -2479,7 +2491,7 @@ async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Ur
     let entries = tokio::task::spawn_blocking(move || load_workflows(&bundled, &config_dir, None))
         .await
         .unwrap_or_default();
-    answer(200, json!(coord_workflows(&entries)))
+    bun_answer(200, json!(coord_workflows(&entries)))
 }
 
 /// `POST /api/coordinator/new`.
@@ -2494,7 +2506,7 @@ async fn new_route(
     let who = crate::runs::by_whom(&crate::runs::caller_of(&caller));
     let (parts, body) = req.into_parts();
     match new_goal(&s, who, &parts.headers, body).await {
-        Ok(run) => answer(201, serde_json::to_value(run).unwrap_or(Value::Null)),
+        Ok(run) => bun_answer(201, serde_json::to_value(run).unwrap_or(Value::Null)),
         Err(e) => e.response(),
     }
 }
@@ -2543,7 +2555,7 @@ pub async fn start_route(
     who: String,
 ) -> Response {
     match start_coordinator(s, repo, goal, client, who, GoalStart::default()).await {
-        Ok(run) => answer(201, serde_json::to_value(run).unwrap_or(Value::Null)),
+        Ok(run) => bun_answer(201, serde_json::to_value(run).unwrap_or(Value::Null)),
         Err(e) => e.response(),
     }
 }

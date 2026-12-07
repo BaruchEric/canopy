@@ -4,7 +4,8 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::Uri;
 use axum::response::sse::{Event, Sse};
 use axum::routing::get;
-use axum::{Extension, Json, Router};
+use axum::{Extension, Router};
+use crate::routes::BunJson;
 use canopy_core::scan::{DEFAULT_IGNORE, ScanOptions};
 use canopy_core::scope::ScopeView;
 use canopy_core::store::{CanopyConfig, load_config};
@@ -903,10 +904,10 @@ pub fn about(root: &str) -> Value {
 
 /// The tree, with what this backend can do as it stands now: the login
 /// shell's answer may have come since the last scan.
-async fn tree(State(s): State<Arc<AppState>>) -> Json<ScanResult> {
+async fn tree(State(s): State<Arc<AppState>>) -> BunJson<ScanResult> {
     let mut t = s.result.read().await.clone();
     t.backend = s.backend();
-    Json(t)
+    BunJson(t)
 }
 
 async fn rescan_route(state: State<Arc<AppState>>) -> axum::response::Response {
@@ -915,13 +916,13 @@ async fn rescan_route(state: State<Arc<AppState>>) -> axum::response::Response {
         Ok(()) => tree(state).await.into_response(),
         Err(error) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error})),
+            BunJson(json!({"error": error})),
         )
             .into_response(),
     }
 }
 
-async fn about_route(State(s): State<Arc<AppState>>) -> Json<Value> {
+async fn about_route(State(s): State<Arc<AppState>>) -> BunJson<Value> {
     // read at each request, as the Bun server's getter is: whether a
     // coordinator can start here changes with its runner and its listener
     let mut about = s.about.clone();
@@ -930,7 +931,7 @@ async fn about_route(State(s): State<Arc<AppState>>) -> Json<Value> {
     {
         m.insert("coordinator".into(), json!(s.coordinator.about_flag()));
     }
-    Json(about)
+    BunJson(about)
 }
 
 /// The people list as every page gets it (`publish()`): `{ type, people, teams }`.
@@ -1337,6 +1338,15 @@ mod tests {
 
     async fn get(addr: &str, path: &str, limit: usize) -> String {
         req(addr, "GET", path, &[], limit).await
+    }
+
+    /// The Content-Type of a raw HTTP answer.
+    fn content_type(raw: &str) -> Option<String> {
+        raw.split("\r\n\r\n").next()?.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-type")
+                .then(|| value.trim().to_string())
+        })
     }
 
     #[tokio::test]
@@ -1965,6 +1975,11 @@ mod tests {
                 (reqwest::Method::POST, "/api/rescan"),
             ] {
                 let res = call(method.clone(), path).send().await.unwrap();
+                assert_eq!(
+                    res.headers()["content-type"],
+                    crate::routes::BUN_JSON_TYPE,
+                    "{path} for {user}"
+                );
                 if user == "p-bbbbbbbb" && method == reqwest::Method::POST {
                     assert_eq!(res.status(), 403);
                     continue;
@@ -1975,6 +1990,20 @@ mod tests {
                 assert!(repos.iter().any(|r| r["name"] == "repo"));
                 assert_eq!(repos.iter().any(|r| r["name"] == "tool"), !scoped);
             }
+            // A filtered list is cut and sent again through `Response.json`
+            // (scope.ts's `scopeCut`), so a scoped caller gets that content
+            // type even from a feature module that answers plain.
+            let trees = call(reqwest::Method::GET, "/api/trees").send().await.unwrap();
+            assert_eq!(trees.status(), 200, "/api/trees for {user}");
+            assert_eq!(
+                trees.headers()["content-type"],
+                if scoped {
+                    crate::routes::BUN_JSON_TYPE
+                } else {
+                    "application/json"
+                },
+                "/api/trees for {user}"
+            );
             if user == "p-aaaaaaaa" {
                 let result = server.state.result.read().await;
                 let team = result
@@ -2104,6 +2133,73 @@ mod tests {
                 .await
                 .starts_with("HTTP/1.1 405")
         );
+    }
+
+    /// Each answer carries the content type the Bun server gives that route:
+    /// `application/json;charset=utf-8` where its TypeScript answers through
+    /// `Response.json` (index.ts's `json()` and its catch, callers.ts), and
+    /// plain `application/json` where a feature module builds its own.
+    #[tokio::test]
+    async fn json_answers_carry_the_content_type_the_bun_server_gives_each_route() {
+        use crate::routes::BUN_JSON_TYPE;
+        const PLAIN: &str = "application/json";
+        let s = serve(CallersMode::Log, &["https://ok.test"]).await;
+        // index.ts's own reads
+        for path in [
+            "/api/tree",
+            "/api/about",
+            "/api/backends",
+            "/api/verdict",
+            "/api/runs",
+            "/api/remembered",
+        ] {
+            let res = get(&s.addr, path, 1 << 16).await;
+            assert!(res.starts_with("HTTP/1.1 200"), "{path}: {res}");
+            assert_eq!(content_type(&res).as_deref(), Some(BUN_JSON_TYPE), "{path}");
+        }
+        // a refusal index.ts's catch answers, and a path with no route
+        let refused = send(&s.addr, "POST", "/api/runs/stop", "{}").await;
+        assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+        assert_eq!(content_type(&refused).as_deref(), Some(BUN_JSON_TYPE));
+        let unknown = get(&s.addr, "/api/no-such-route", 1 << 14).await;
+        assert_eq!(
+            content_type(&unknown).as_deref(),
+            Some(BUN_JSON_TYPE),
+            "{unknown}"
+        );
+        // feature modules that build their own Response (tasks says 503
+        // here: the server has no tmux)
+        for (path, status) in [
+            ("/api/notes", 200),
+            ("/api/groups", 200),
+            ("/api/tailchan", 200),
+            ("/api/tasks", 503),
+        ] {
+            let res = get(&s.addr, path, 1 << 16).await;
+            assert!(res.starts_with(&format!("HTTP/1.1 {status}")), "{path}: {res}");
+            assert_eq!(content_type(&res).as_deref(), Some(PLAIN), "{path}");
+        }
+        // the gate's refusals: a foreign page's read and its preflight
+        for method in ["GET", "OPTIONS"] {
+            let res = req(
+                &s.addr,
+                method,
+                "/api/tree",
+                &["Origin: https://evil.test", "Sec-Fetch-Site: cross-site"],
+                1 << 14,
+            )
+            .await;
+            assert!(
+                res.starts_with("HTTP/1.1 403") && res.contains("Foreign origin"),
+                "{res}"
+            );
+            assert_eq!(content_type(&res).as_deref(), Some(BUN_JSON_TYPE), "{method}");
+        }
+        // and a call with no token where tokens are enforced
+        let enforced = serve(CallersMode::Enforce, &[]).await;
+        let bare = get(&enforced.addr, "/api/tree", 1 << 14).await;
+        assert!(bare.starts_with("HTTP/1.1 401"), "{bare}");
+        assert_eq!(content_type(&bare).as_deref(), Some(BUN_JSON_TYPE));
     }
 
     async fn send(addr: &str, method: &str, path: &str, body: &str) -> String {

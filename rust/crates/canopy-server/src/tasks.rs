@@ -35,7 +35,7 @@ use tokio::task::JoinHandle;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{not_found, repo_of};
+use crate::routes::repo_of;
 
 use crate::app::OwnRepoFn;
 pub type ViewersFn = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
@@ -584,10 +584,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/repos/tasks/def",
             axum::routing::any(definitions::route),
         )
-        .route("/api/tasks", get(read).fallback(not_found))
+        // another method meets tasks.ts's own refusals in its order (tmux, the
+        // repo, the forge, then "not found"), plain as its `json()` gives them
+        .route("/api/tasks", get(read).fallback(read))
         .route(
             "/api/repos/tasks",
-            get(read).post(actions::route).fallback(not_found),
+            get(read).post(actions::route).fallback(read),
         )
 }
 

@@ -7,7 +7,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Router};
 use canopy_auth::is_loopback;
 use canopy_core::backends::{config_self, normalize_backends, self_name};
 use canopy_core::launch::normalize_launchers;
@@ -22,18 +22,38 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::gate::GateCaller;
 
+/// The content type of Bun's `Response.json`. A route answers with it when
+/// its TypeScript answers through `Response.json`: index.ts's `json()`
+/// (every throw `handleApi` catches included), callers.ts, layouts.ts,
+/// peers.ts, people.ts and scope.ts. A feature module that builds its own
+/// `new Response(JSON.stringify(x), …)` says plain `application/json`,
+/// which is what axum's `Json` sends, so its port keeps `Json`.
+pub const BUN_JSON_TYPE: &str = "application/json;charset=utf-8";
+
 /// `Response.json(body, { status })`: a JSON answer with the content type
-/// Bun gives it, `application/json;charset=utf-8`.
+/// Bun gives it, the value written as `JSON.stringify` would write it.
 pub fn bun_json(status: StatusCode, body: Value) -> Response {
     (
         status,
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "application/json;charset=utf-8",
-        )],
+        [(axum::http::header::CONTENT_TYPE, BUN_JSON_TYPE)],
         canopy_core::jsjson::stringify_compact(&body),
     )
         .into_response()
+}
+
+/// axum's `Json` with the content type of Bun's `Response.json`, for a
+/// route whose TypeScript answers through it. It serializes as `Json`
+/// does, so swapping one for the other changes only the header; use
+/// `bun_json` for a value that must print as `JSON.stringify` prints it.
+pub struct BunJson<T>(pub T);
+
+impl<T: serde::Serialize> IntoResponse for BunJson<T> {
+    fn into_response(self) -> Response {
+        match serde_json::to_string(&self.0) {
+            Ok(body) => ([(axum::http::header::CONTENT_TYPE, BUN_JSON_TYPE)], body).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
 }
 
 /// Bun's `Request.json()` uses a distinct error for an empty body. Ordinary
@@ -51,20 +71,19 @@ pub(crate) fn request_json_error(text: &str, empty: bool) -> Option<Response> {
     Some(
         (
             status,
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/json;charset=utf-8",
-            )],
+            [(axum::http::header::CONTENT_TYPE, BUN_JSON_TYPE)],
             format!("{{\"error\":{}}}", quoted.get()),
         )
             .into_response(),
     )
 }
 
-/// An API path this port does not answer yet.
+/// An API path this port does not answer yet. The Bun server's answer for
+/// a path it has no route for comes from index.ts's `json()`, so this
+/// carries its content type.
 pub async fn not_ported(method: Method, uri: Uri) -> Response {
     let body = json!({ "error": format!("{method} {} is not in the Rust port yet", uri.path()) });
-    (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
+    (StatusCode::NOT_IMPLEMENTED, BunJson(body)).into_response()
 }
 
 /// The first value of a query parameter, decoded as `URLSearchParams` does.
@@ -103,39 +122,39 @@ where
 }
 
 /// a config that will not read, as the Bun server's 500 says it
-pub(crate) type Refusal = (StatusCode, Json<Value>);
+pub(crate) type Refusal = (StatusCode, BunJson<Value>);
 
 pub(crate) async fn config(s: &AppState) -> Result<Value, Refusal> {
     (s.config)().map(|c| c.raw).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
+            BunJson(json!({ "error": e })),
         )
     })
 }
 
 /// `{ self, backends }`: this backend's name and the others the page may
 /// talk to.
-async fn backends(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusal> {
+async fn backends(State(s): State<Arc<AppState>>) -> Result<BunJson<Value>, Refusal> {
     let raw = config(&s).await?;
     let me = self_name(config_self(&raw).as_deref(), &s.hostname);
     let list = normalize_backends(raw.get("backends").unwrap_or(&Value::Null));
-    Ok(Json(json!({ "self": me, "backends": list })))
+    Ok(BunJson(json!({ "self": me, "backends": list })))
 }
 
-async fn workspaces_route(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusal> {
-    Ok(Json(Value::from(workspaces(&config(&s).await?))))
+async fn workspaces_route(State(s): State<Arc<AppState>>) -> Result<BunJson<Value>, Refusal> {
+    Ok(BunJson(Value::from(workspaces(&config(&s).await?))))
 }
 
-async fn launchers(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusal> {
+async fn launchers(State(s): State<Arc<AppState>>) -> Result<BunJson<Value>, Refusal> {
     let raw = config(&s).await?;
-    Ok(Json(Value::Object(normalize_launchers(
+    Ok(BunJson(Value::Object(normalize_launchers(
         raw.get("launchers").unwrap_or(&Value::Null),
     ))))
 }
 
-async fn agents(State(s): State<Arc<AppState>>) -> Result<Json<Value>, Refusal> {
-    Ok(Json(Routing::from_config(&config(&s).await?).routes()))
+async fn agents(State(s): State<Arc<AppState>>) -> Result<BunJson<Value>, Refusal> {
+    Ok(BunJson(Routing::from_config(&config(&s).await?).routes()))
 }
 
 /// The empty list a backend that runs nothing answers.
@@ -146,7 +165,7 @@ async fn jobs(State(s): State<Arc<AppState>>) -> Response {
 /// `flows.hasEvaluator`: whether the flows have a gateway to ask, which
 /// is whether a gateway key was set when the server started (`jev.rs`).
 async fn verdict(State(s): State<Arc<AppState>>) -> Response {
-    Json(json!({ "ready": s.flows.flows.has_evaluator() })).into_response()
+    BunJson(json!({ "ready": s.flows.flows.has_evaluator() })).into_response()
 }
 
 /// Transcript activity for live registry agents on this backend.
@@ -245,7 +264,7 @@ async fn client(
     State(s): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Json<Value> {
+) -> BunJson<Value> {
     let key = client_key(&peer.ip().to_string());
     let here = on_this_machine(&key, &headers);
     let local = here && crate::harnesses::host_openers();
@@ -256,13 +275,13 @@ async fn client(
         None
     };
     match emulators {
-        Some(list) => Json(json!({
+        Some(list) => BunJson(json!({
             "address": key,
             "local": local,
             "shared": shared,
             "emulators": list,
         })),
-        None => Json(json!({ "address": key, "local": local, "shared": shared })),
+        None => BunJson(json!({ "address": key, "local": local, "shared": shared })),
     }
 }
 
@@ -270,15 +289,15 @@ async fn client(
 async fn people(
     State(s): State<Arc<AppState>>,
     caller: Option<Extension<GateCaller>>,
-) -> Json<Value> {
+) -> BunJson<Value> {
     let caller = caller.and_then(|Extension(GateCaller(c, _))| c);
     let devices = s.presence.devices();
-    Json(s.people.info(caller.as_ref(), &devices, now_ms() as f64))
+    BunJson(s.people.info(caller.as_ref(), &devices, now_ms() as f64))
 }
 
 /// `GET /api/devices`: the browsers on the event stream now.
-async fn devices(State(s): State<Arc<AppState>>) -> Json<Value> {
-    Json(Value::from(s.presence.devices()))
+async fn devices(State(s): State<Arc<AppState>>) -> BunJson<Value> {
+    BunJson(Value::from(s.presence.devices()))
 }
 
 /// `POST /api/people/at`: the repos a browser has open.
@@ -297,7 +316,7 @@ async fn place(
         crate::app::tell_people(&s, &devices);
     }
     let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::OK);
-    (status, Json(r.body)).into_response()
+    (status, BunJson(r.body)).into_response()
 }
 
 fn scope_refusal() -> Response {

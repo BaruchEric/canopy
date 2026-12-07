@@ -3,8 +3,9 @@
 # by side and diffs what each did: every answer, the run frames each event
 # stream heard, the run log each wrote (run.json, the wire, index.json) and
 # what each stand-in harness was told (its argv and every line on its
-# stdin). Exits 1 when canopy-server did something other than what the Bun
-# server did; a step it answers 501 is listed and passes.
+# stdin), and each step's Content-Type apart from its answer. Exits 1 when
+# canopy-server did something other than what the Bun server did; a step it
+# answers 501 is listed and passes.
 #
 # Each server gets a copy of one seeded config dir, a copy of one scan root
 # (three git repos, copied whole so both hold the same commits: app on
@@ -227,6 +228,8 @@ import json, os, re, subprocess, sys, time, urllib.request, urllib.error
 port, out, mode_file, cli, cli_home = sys.argv[1:6]
 base = f"http://127.0.0.1:{port}"
 ids = []
+# the Content-Type of the last answer, which step keeps beside it
+last = {"type": ""}
 
 def call(method, path, body=None, raw=None):
     data = raw.encode() if raw is not None else (json.dumps(body).encode() if body is not None else None)
@@ -235,14 +238,18 @@ def call(method, path, body=None, raw=None):
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
+            last["type"] = r.headers.get("Content-Type") or ""
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
+        last["type"] = e.headers.get("Content-Type") or ""
         return e.code, e.read().decode()
 
 def step(name, method, path, body=None, raw=None):
     code, text = call(method, path, body, raw)
     with open(os.path.join(out, name), "w") as f:
         f.write(f"status {code}\n{text}\n")
+    with open(os.path.join(out, name + ".ct"), "w") as f:
+        f.write(last["type"] + "\n")
     try:
         return code, json.loads(text)
     except Exception:
@@ -1072,8 +1079,33 @@ compare() {
   fi
 }
 
+# each step's Content-Type, counted apart from the answers. ct_pending names
+# the steps whose difference is known and waits on a file another session
+# holds (loadouts.rs still answers through axum's Json, docs/rust-port.md);
+# they are listed and pass, and one that has come to match fails the run so
+# its name leaves this list.
+ct_pending=" loadouts load-resolve load-resolve-norepo "
+ct_checked=0
+ct_differ=()
+ct_known=()
+for f in $(ls "$S/bun" | grep '\.ct$'); do
+  [ -f "$S/rs/$f" ] || continue
+  ct_checked=$((ct_checked + 1))
+  name=${f%.ct}
+  if cmp -s "$S/bun/$f" "$S/rs/$f"; then
+    case "$ct_pending" in
+      *" $name "*) ct_differ+=("$name matches now: take it out of ct_pending") ;;
+    esac
+  else
+    case "$ct_pending" in
+      *" $name "*) ct_known+=("$name") ;;
+      *) ct_differ+=("$name (bun: $(cat "$S/bun/$f"), rs: $(cat "$S/rs/$f"))") ;;
+    esac
+  fi
+done
+
 # each step's answer
-for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^origins$' -e '^rules$' -e '^timed$' -e '^events$' -e '^fake.log$' -e '^codex.log$' -e '^agy.log$'); do
+for f in $(ls "$S/bun" | grep -v -e '^ids$' -e '^origins$' -e '^rules$' -e '^timed$' -e '^events$' -e '^fake.log$' -e '^codex.log$' -e '^agy.log$' -e '\.ct$'); do
   if [ ! -f "$S/rs/$f" ]; then
     differ+=("$f (canopy-server never got to it)")
     continue
@@ -1214,9 +1246,15 @@ done
 
 echo "run steps same: $same of $steps"
 echo "not ported (501): ${#unported[@]} (${unported[*]})"
+echo "content types same: $((ct_checked - ${#ct_differ[@]} - ${#ct_known[@]})) of $ct_checked"
+echo "content types known to differ: ${#ct_known[@]} (${ct_known[*]-})"
+if [ ${#ct_differ[@]} -gt 0 ]; then
+  printf 'CONTENT TYPE DIFFERS: %s\n' "${ct_differ[@]}" >&2
+fi
 if [ ${#differ[@]} -gt 0 ]; then
   echo "DIFFERS: ${differ[*]}" >&2
   exit 1
 fi
+[ ${#ct_differ[@]} -eq 0 ] || exit 1
 [ "${CANOPY_PARITY_KEEP:-}" = 1 ] && echo "bun on :$bp, canopy-server on :$rp"
 exit 0

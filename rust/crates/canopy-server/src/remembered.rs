@@ -21,7 +21,7 @@
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Router;
 use canopy_core::driver::{ApprovalFacts, BoxFut, RememberHook};
 use canopy_core::remember::{RememberedRules, RunScope, paths_inside, remembered_for};
 use canopy_core::runner::RememberFactory;
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::routes::not_ported;
+use crate::routes::{BunJson, not_ported};
 
 /// the header a browser's answer key rides in (`ANSWER_KEY_HEADER`)
 #[cfg(test)]
@@ -41,7 +41,7 @@ fn refuse(status: u16, error: impl Into<String>) -> Response {
     (
         axum::http::StatusCode::from_u16(status)
             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
-        Json(json!({ "error": error.into() })),
+        BunJson(json!({ "error": error.into() })),
     )
         .into_response()
 }
@@ -132,7 +132,7 @@ pub fn broadcast(s: &AppState) {
 
 /// `GET /api/remembered`.
 async fn list(State(s): State<Arc<AppState>>) -> Response {
-    Json(json!({ "rules": s.runs.remembered.list() })).into_response()
+    BunJson(json!({ "rules": s.runs.remembered.list() })).into_response()
 }
 
 /// `localRoots`: the folders of the repos on this machine.
@@ -166,7 +166,7 @@ async fn check(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Respo
         cwd,
     )
     .await;
-    Json(json!({ "rule": rule })).into_response()
+    BunJson(json!({ "rule": rule })).into_response()
 }
 
 /// `POST /api/remembered/forget`.
@@ -187,7 +187,7 @@ async fn forget(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Resp
         Err(e) => return refuse(500, e),
     }
     broadcast(&s);
-    Json(json!({ "rules": s.runs.remembered.list() })).into_response()
+    BunJson(json!({ "rules": s.runs.remembered.list() })).into_response()
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
