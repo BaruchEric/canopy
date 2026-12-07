@@ -80,6 +80,8 @@ pub struct AppState {
     pub config: Box<ConfigFn>,
     harnesses: Box<HarnessesFn>,
     pub result: Arc<RwLock<ScanResult>>,
+    /// a file watcher per local source (`watch.rs`), started after the bind
+    pub(crate) watchers: crate::watch::Watchers,
     pub(crate) scan_turn: tokio::sync::Mutex<()>,
     pub(crate) pull_counts: std::sync::Mutex<canopy_core::github::PullCounts>,
     pub mark_revision: std::sync::atomic::AtomicU64,
@@ -172,13 +174,24 @@ pub fn read_config() -> Result<CanopyConfig, String> {
     load_config().map_err(|e| e.to_string())
 }
 
+/// `DEFAULT_IGNORE` as owned names.
+pub(crate) fn default_ignore() -> Vec<String> {
+    DEFAULT_IGNORE.iter().map(|s| s.to_string()).collect()
+}
+
+/// The folder names the scan and the watchers skip: the defaults and the
+/// config's own.
+pub(crate) fn ignore_list(cfg: &CanopyConfig) -> Vec<String> {
+    let mut ignore = default_ignore();
+    ignore.extend(cfg.ignore.iter().cloned());
+    ignore
+}
+
 /// The config's scan settings, as the Bun server reads them.
 fn scan_options(cfg: &CanopyConfig, own: Arc<crate::activity::OwnRemotes>) -> ScanOptions {
-    let mut ignore: Vec<String> = DEFAULT_IGNORE.iter().map(|s| s.to_string()).collect();
-    ignore.extend(cfg.ignore.iter().cloned());
     ScanOptions {
         max_depth: Some(cfg.max_depth),
-        ignore: Some(ignore),
+        ignore: Some(ignore_list(cfg)),
         tip_remotes: Some(Box::new(move |path| Some(own.tips(path)))),
     }
 }
@@ -532,6 +545,7 @@ impl AppState {
             config: s.config,
             harnesses: s.harnesses,
             result,
+            watchers: Default::default(),
             scan_turn: Default::default(),
             pull_counts: Default::default(),
             mark_revision: 0.into(),
@@ -703,6 +717,7 @@ impl AppState {
     /// the records keep what was running for the next server; then every
     /// flow and run stops, and the flows lock is released.
     pub async fn stop(&self) {
+        self.watchers.stop();
         self.sweep.stop();
         self.card_trees.stop_follow();
         self.preview.stop().await;
@@ -780,6 +795,7 @@ impl AppState {
             .mark_revision
             .load(std::sync::atomic::Ordering::Relaxed);
         let cfg = (self.config)()?;
+        let ignore = ignore_list(&cfg);
         let last = self.result.read().await.clone();
         let result = build_tree(
             &self.root,
@@ -842,6 +858,9 @@ impl AppState {
                 );
             }
         }
+        // a source added or removed is watched or let go before any page
+        // or check hears of the tree
+        self.watchers.sync(&result.sources, ignore);
         let frame = json!({ "type": "scan", "result": &result }).to_string();
         *board = result;
         // no stream listening is not an error

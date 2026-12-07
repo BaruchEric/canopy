@@ -13,7 +13,8 @@
 //! `capacity.rs`), as do runs on Claude Code, codex and Antigravity, in a
 //! checkout or on a branch of their own, with their routes, frames and
 //! transcripts (`runs.rs`, `branches.rs`), the live collisions
-//! (`collisions.rs`) and the stall watchdog (`stalls.rs`).
+//! (`collisions.rs`) and the stall watchdog (`stalls.rs`). A file watcher
+//! per local source puts a change on its card at once (`watch.rs`).
 //! What the port has not taken answers 501; docs/rust-port.md has the
 //! ledger.
 //!
@@ -120,6 +121,7 @@ mod triggers;
 mod triggerwork;
 mod voice;
 mod warm;
+mod watch;
 mod work_reads;
 mod workspaces;
 // branch runs, the landing queue's runs, the work ledger and the live
@@ -370,6 +372,9 @@ pub async fn serve(
     state.sweep.start().await;
     // the coordinator's own listener, where every request is in its lane
     coordrunner::listen(&state, app.clone(), &args.host, addr.port()).await;
+    // a file watcher per local source, only now that the port is ours, as
+    // the Bun server started them; before health, whose checks read them
+    watch::start(&state).await;
     // health and the capacity readings, once the gate and the shells are up
     let gate = keeper.clone();
     let health = selfcheck::start(

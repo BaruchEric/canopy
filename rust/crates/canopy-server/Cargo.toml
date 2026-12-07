@@ -34,6 +34,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 jiff = "1.0.3"
+notify = "9.0.0"
 
 [dev-dependencies]
 canopy-stage = { path = "../canopy-stage" }
