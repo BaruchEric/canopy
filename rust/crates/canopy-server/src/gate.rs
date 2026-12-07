@@ -148,19 +148,60 @@ pub struct OnLane(pub Vec<String>);
 #[derive(Debug, Clone)]
 pub struct GateCaller(pub Option<Caller>, pub canopy_auth::CallersMode);
 
+/// A caller's role on the roster: the owner's for a token minted before the
+/// roster existed, none for a person who is gone.
+pub fn role_of(people: &People, caller: &Caller) -> Option<canopy_auth::people::Role> {
+    let Some(user) = caller.user.as_deref() else {
+        return Some(canopy_auth::people::Role::Owner);
+    };
+    people.file().person_of(Some(user)).map(|p| p.role)
+}
+
+/// The start every pairs frame has, so a stream knows one without parsing it.
+pub const PAIRS_FRAME: &str = r#"{"type":"auth","pending":"#;
+
+/// The frame `pairs_changed` sends: the pair requests waiting, as
+/// `GET /api/auth` lists them. The event stream gives the whole list only to
+/// a caller who may read it (`sees_pairs`).
+pub fn pairs_frame(pending: &[canopy_auth::PendingPair]) -> String {
+    format!(
+        "{PAIRS_FRAME}{}}}",
+        serde_json::to_string(pending).unwrap_or_else(|_| "[]".into())
+    )
+}
+
+/// Whether a stream hears the pair requests themselves, as the Bun server's
+/// `broadcastPairs` decided: a caller holding admin by its kind and its
+/// person's role, or any stream that is not a scoped person's while the gate
+/// does not enforce. The rest hear an empty list: a request names a device,
+/// an address and its code, which a read token must not learn.
+pub fn sees_pairs(
+    people: &People,
+    caller: Option<&Caller>,
+    mode: canopy_auth::CallersMode,
+    scoped: bool,
+) -> bool {
+    use canopy_auth::{Right, allows, role_allows};
+    let admin = caller.is_some_and(|c| {
+        allows(c.kind, Right::Admin) && role_of(people, c).is_some_and(|r| role_allows(r, Right::Admin))
+    });
+    let open = mode != canopy_auth::CallersMode::Enforce;
+    (open && !scoped) || admin
+}
+
 impl Gatekeeper {
     pub fn with_roster(gate: CallerGate, people: Arc<People>) -> CallerGate {
-        gate.with_role_of(Arc::new(move |caller| {
-            // Tokens minted before the roster existed belong to the owner.
-            let Some(user) = caller.user.as_deref() else {
-                return Some(canopy_auth::people::Role::Owner);
-            };
-            people.file().person_of(Some(user)).map(|p| p.role)
-        }))
+        gate.with_role_of(Arc::new(move |caller| role_of(&people, caller)))
     }
 
-    /// The gate as the environment sets it, over the book at `book`.
-    pub fn from_env(book: CallerBook, host: &str, people: Arc<People>) -> Gatekeeper {
+    /// The gate as the environment sets it, over the book at `book`, with
+    /// `on_pairs` told each time the pair requests waiting change.
+    pub fn from_env(
+        book: CallerBook,
+        host: &str,
+        people: Arc<People>,
+        on_pairs: canopy_auth::gate::PairsHook,
+    ) -> Gatekeeper {
         let open = open_bind_env() || !is_loopback(host);
         let policy = OriginPolicy {
             public_origin: std::env::var("CANOPY_PUBLIC_ORIGIN")
@@ -173,7 +214,7 @@ impl Gatekeeper {
         let log: canopy_auth::gate::LogHook = Arc::new(|line: &str| eprintln!("{line}"));
         Gatekeeper {
             gate: Self::with_roster(
-                CallerGate::new(Arc::new(book), callers_mode_env(), log),
+                CallerGate::new(Arc::new(book), callers_mode_env(), log).with_on_pairs(on_pairs),
                 people.clone(),
             ),
             policy,
@@ -407,4 +448,75 @@ pub async fn check(
         add_headers(&mut res, &cors);
     }
     res
+}
+
+#[cfg(test)]
+mod pairs_tests {
+    use super::*;
+    use canopy_auth::{CallerKind, CallersMode, PairKind, PendingPair};
+
+    fn caller(kind: CallerKind, user: Option<&str>) -> Caller {
+        Caller {
+            id: "c".into(),
+            kind,
+            label: "l".into(),
+            created: 0,
+            used: 0,
+            term: None,
+            run: None,
+            user: user.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn the_pair_requests_reach_an_admin_and_an_open_gates_whole_backend_streams_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = json!({
+            "owner": { "name": "Eric" },
+            "people": [
+                { "id": "p-emmaemma", "name": "Emma", "role": "admin", "teams": [], "created": 1 },
+                { "id": "p-guestgue", "name": "Guest", "role": "viewer", "teams": [], "created": 1 }
+            ],
+            "teams": [],
+            "invites": []
+        });
+        std::fs::write(dir.path().join("people.json"), roster.to_string()).unwrap();
+        let people = People::new(&dir.path().to_string_lossy());
+        let owner = caller(CallerKind::Page, None);
+        let admin = caller(CallerKind::Page, Some("p-emmaemma"));
+        let viewer = caller(CallerKind::Page, Some("p-guestgue"));
+        let gone = caller(CallerKind::Page, Some("p-goneaway"));
+        let shell = caller(CallerKind::Shell, None);
+        let enforce = CallersMode::Enforce;
+
+        // enforced: admin by kind and by role, both
+        assert!(sees_pairs(&people, Some(&owner), enforce, false));
+        assert!(sees_pairs(&people, Some(&admin), enforce, false));
+        assert!(sees_pairs(&people, Some(&admin), enforce, true));
+        assert!(!sees_pairs(&people, Some(&viewer), enforce, false));
+        assert!(!sees_pairs(&people, Some(&gone), enforce, false));
+        assert!(!sees_pairs(&people, Some(&shell), enforce, false));
+        assert!(!sees_pairs(&people, None, enforce, false));
+        // not enforced: every stream but a scoped person's
+        for mode in [CallersMode::Log, CallersMode::Off] {
+            assert!(sees_pairs(&people, Some(&viewer), mode, false));
+            assert!(sees_pairs(&people, None, mode, false));
+            assert!(!sees_pairs(&people, Some(&viewer), mode, true));
+        }
+
+        let pair = PendingPair {
+            id: "q1".into(),
+            label: "phone".into(),
+            addr: "100.64.0.9".into(),
+            code: "ABCD-1234".into(),
+            at: 5,
+            kind: PairKind::Page,
+        };
+        let whole = pairs_frame(&[pair]);
+        assert!(whole.starts_with(PAIRS_FRAME));
+        let read: serde_json::Value = serde_json::from_str(&whole).unwrap();
+        assert_eq!(read["type"], "auth");
+        assert_eq!(read["pending"][0]["code"], "ABCD-1234");
+        assert_eq!(pairs_frame(&[]), r#"{"type":"auth","pending":[]}"#);
+    }
 }

@@ -292,10 +292,16 @@ pub async fn serve(
     } else if std::env::var("NODE_ENV").as_deref() != Ok("test") {
         tokio::spawn(secret_writer::poll(Arc::downgrade(&state)));
     }
+    // a pair request asked, approved or refused reaches every page at once,
+    // each stream deciding whether it hears the list (`gate::sees_pairs`)
+    let pairs_events = state.events.clone();
     let keeper = Arc::new(gate::Gatekeeper::from_env(
         canopy_auth::CallerBook::open_default(),
         &args.host,
         people,
+        Arc::new(move |pending: &[canopy_auth::PendingPair]| {
+            let _ = pairs_events.send(gate::pairs_frame(pending));
+        }),
     ));
     // a run's tools (`runtools.rs`): the book its token is minted in and the
     // address its MCP server calls back, then every run's token and file the
@@ -309,9 +315,16 @@ pub async fn serve(
     loadouts::rescan(&state).await;
     loadouts::start(state.clone());
     if std::env::var("NODE_ENV").as_deref() != Ok("test") {
+        // the machines' kit now and every `KIT_EVERY` after, as the Bun
+        // server's `KitHub.start()` read it (the scan reads the loadouts too)
         let s_kit = state.clone();
         tokio::spawn(async move {
-            let _ = s_kit.kit.scan(&s_kit).await;
+            let mut tick = tokio::time::interval(loadouts::KIT_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let _ = s_kit.kit.scan(&s_kit).await;
+            }
         });
     }
     state.push.set_app(Arc::downgrade(&state));

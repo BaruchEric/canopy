@@ -1059,6 +1059,9 @@ async fn events(
     // absent. The id is looked up again below for each frame: a stream hears
     // data only while its caller remains in the live book, just as the Bun
     // server's `streamScope` does after a revoke.
+    let mode = caller
+        .as_ref()
+        .map_or(canopy_auth::CallersMode::Off, |Extension(GateCaller(_, m))| *m);
     let stream_caller = caller
         .and_then(|Extension(GateCaller(c, _))| c)
         .map(|c| c.id);
@@ -1089,6 +1092,19 @@ async fn events(
                         let current = stream_scope(&state, &book, caller_id.as_deref()).await;
                         if !same_stream_scope(baseline.as_ref(), &current) {
                             return None;
+                        }
+                        if data.starts_with(crate::gate::PAIRS_FRAME) {
+                            if matches!(current, StreamScope::Closed) {
+                                return None;
+                            }
+                            let who = caller_id.as_deref().and_then(|id| book.by_id(id));
+                            let scoped = matches!(current, StreamScope::Scoped(_));
+                            let event = if crate::gate::sees_pairs(&state.people, who.as_ref(), mode, scoped) {
+                                Event::default().data(data)
+                            } else {
+                                Event::default().data(crate::gate::pairs_frame(&[]))
+                            };
+                            return Some((Ok(event), (rx, heartbeat)));
                         }
                         let event = match current {
                             StreamScope::Whole => Event::default().data(data),
