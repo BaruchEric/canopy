@@ -103,7 +103,10 @@ fn scan_function_lines() -> Vec<String> {
 pub fn scan_command(root: &str, home: &str) -> Vec<String> {
     let mut lines = scan_function_lines();
     lines.extend([
-        format!("R=$(cd {} 2>/dev/null && pwd -P) || exit 3", tilde_quote(root)),
+        format!(
+            "R=$(cd {} 2>/dev/null && pwd -P) || exit 3",
+            tilde_quote(root)
+        ),
         "H=${1:-$HOME}".into(),
         "cmds \"$H/.claude/commands\" user".into(),
         "skills \"$H/.claude/skills\" user".into(),
@@ -179,7 +182,9 @@ pub fn parse_scan(out: &str) -> Vec<ScanRecord> {
 
 fn unquote(v: &str) -> &str {
     let bytes = v.as_bytes();
-    if bytes.len() > 1 && (bytes[0] == b'"' || bytes[0] == b'\'') && bytes[bytes.len() - 1] == bytes[0]
+    if bytes.len() > 1
+        && (bytes[0] == b'"' || bytes[0] == b'\'')
+        && bytes[bytes.len() - 1] == bytes[0]
     {
         &v[1..v.len() - 1]
     } else {
@@ -361,7 +366,10 @@ pub fn enabled_plugins(manifest: &str, settings: &str) -> Vec<PluginDir> {
     let m = json_obj(manifest);
     let s = json_obj(settings);
     let empty = serde_json::Map::new();
-    let installed = m.get("plugins").and_then(Value::as_object).unwrap_or(&empty);
+    let installed = m
+        .get("plugins")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
     let on_by_settings = s
         .get("enabledPlugins")
         .and_then(Value::as_object)
@@ -529,17 +537,18 @@ impl MentionsRegistry {
         let cmds = self.cli_commands.lock().unwrap_or_else(|e| e.into_inner());
         all_builtin_mentions()
             .into_iter()
-            .filter(|w| {
-                cmds.get(&w.harness)
-                    .is_none_or(|set| set.contains(&w.name))
-            })
+            .filter(|w| cmds.get(&w.harness).is_none_or(|set| set.contains(&w.name)))
             .collect()
     }
 
     /// Every mention for a repo, read where it lives: the folders pass, then
     /// the plugin pass for the plugins the manifest and settings enable, then
     /// the CLI's own commands. `home` is for tests; the host's own otherwise.
-    pub async fn scan_mentions(&self, repo_path: &str, home: &str) -> Result<Vec<Mention>, FinderError> {
+    pub async fn scan_mentions(
+        &self,
+        repo_path: &str,
+        home: &str,
+    ) -> Result<Vec<Mention>, FinderError> {
         let loc = parse_locator(repo_path);
         let opts = ExecOptions {
             timeout_ms: Some(30_000),
@@ -722,7 +731,10 @@ mod tests {
             first_line("---\nmodel: haiku\n---\n\n# Commit\n\nLet's commit the changes.\n"),
             "Let's commit the changes."
         );
-        assert_eq!(first_line("Reply with PINEAPPLE.\n"), "Reply with PINEAPPLE.");
+        assert_eq!(
+            first_line("Reply with PINEAPPLE.\n"),
+            "Reply with PINEAPPLE."
+        );
         let long = first_line(&"x".repeat(200));
         assert_eq!(js_len(&long), 120);
         assert!(long.ends_with('…'));
@@ -817,7 +829,10 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            vec!["claude project desk: This repo's", "codex user desk: Codex's"]
+            vec![
+                "claude project desk: This repo's",
+                "codex user desk: Codex's"
+            ]
         );
     }
 
@@ -1017,21 +1032,42 @@ mod tests {
             .map(|w| (format!("{} {}", w.harness, w.name), w))
             .collect();
         let m = by["claude commit"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.description.as_str()), ("command", "user", "Commit it"));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.description.as_str()),
+            ("command", "user", "Commit it")
+        );
         let m = by["claude component"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.description.as_str()), ("command", "user:frontend", "Make a component."));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.description.as_str()),
+            ("command", "user:frontend", "Make a component.")
+        );
         let m = by["claude desk"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.description.as_str()), ("skill", "user", "Triage the mail"));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.description.as_str()),
+            ("skill", "user", "Triage the mail")
+        );
         let m = by["claude ripe"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.alias.as_deref()), ("skill", "user", Some("cli-anything-ripe")));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.alias.as_deref()),
+            ("skill", "user", Some("cli-anything-ripe"))
+        );
         let m = by["claude redeploy"];
         assert_eq!((m.kind.as_str(), m.from.as_str()), ("skill", "project"));
         let m = by["codex buzz"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.description.as_str()), ("skill", "user", "Buzz"));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.description.as_str()),
+            ("skill", "user", "Buzz")
+        );
         let m = by["claude vercel:deploy"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.plugin.as_deref()), ("command", "plugin:vercel", Some("vercel@official")));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.plugin.as_deref()),
+            ("command", "plugin:vercel", Some("vercel@official"))
+        );
         let m = by["claude vercel:eve"];
-        assert_eq!((m.kind.as_str(), m.from.as_str(), m.plugin.as_deref()), ("skill", "plugin:vercel", Some("vercel@official")));
+        assert_eq!(
+            (m.kind.as_str(), m.from.as_str(), m.plugin.as_deref()),
+            ("skill", "plugin:vercel", Some("vercel@official"))
+        );
         assert_eq!(by["claude compact"].kind, "builtin");
         assert!(!by.contains_key("claude telegram:chat"));
         assert!(!by.contains_key("claude empty"));
@@ -1053,7 +1089,10 @@ mod tests {
         let names: Vec<String> = all_builtin_mentions().into_iter().map(|w| w.name).collect();
         reg.note_cli_commands("claude", &names);
         assert_eq!(
-            reg.builtin_mentions().into_iter().map(|w| w.name).collect::<Vec<_>>(),
+            reg.builtin_mentions()
+                .into_iter()
+                .map(|w| w.name)
+                .collect::<Vec<_>>(),
             names
         );
 
@@ -1066,7 +1105,10 @@ mod tests {
 
         reg.note_cli_commands("claude", &["compact", "clear", "model", "zq"]);
         assert_eq!(
-            reg.builtin_mentions().into_iter().map(|w| w.name).collect::<Vec<_>>(),
+            reg.builtin_mentions()
+                .into_iter()
+                .map(|w| w.name)
+                .collect::<Vec<_>>(),
             vec!["compact", "clear"]
         );
         // Codex's list says nothing about Claude's

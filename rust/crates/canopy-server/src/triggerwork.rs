@@ -638,8 +638,7 @@ fn rules_changed_on(hub: &HealthHub, names: &[String]) {
 /// Whether a rule's poll check last said this server cannot list issues.
 pub fn cannot_list_report(hub: &HealthHub) -> bool {
     hub.list().iter().any(|c| {
-        c.id.starts_with(TRIGGERS_CHECK)
-            && c.why.as_deref() == Some(crate::triggers::CANNOT_LIST)
+        c.id.starts_with(TRIGGERS_CHECK) && c.why.as_deref() == Some(crate::triggers::CANNOT_LIST)
     })
 }
 

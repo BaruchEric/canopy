@@ -154,7 +154,10 @@ fn refuse(status: StatusCode, error: &str) -> Response {
 
 pub(crate) async fn preview(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Response {
     if s.preview.slots.is_empty() {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "previews are off (CANOPY_PREVIEW_PORTS)");
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "previews are off (CANOPY_PREVIEW_PORTS)",
+        );
     }
     let body = match crate::routes::object_body(&body) {
         Ok(body) => body,
@@ -169,10 +172,16 @@ pub(crate) async fn preview(State(s): State<Arc<AppState>>, body: axum::body::By
         .get("port")
         .and_then(|value| canopy_core::preview::previewable(value, &s.preview.reserved()))
     else {
-        return refuse(StatusCode::BAD_REQUEST, "a port to preview is needed (not canopy's own)");
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "a port to preview is needed (not canopy's own)",
+        );
     };
     let Some(slot) = s.preview.serve(port).await else {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "no preview port could be opened");
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no preview port could be opened",
+        );
     };
     crate::routes::bun_json(StatusCode::OK, json!({ "slot": slot, "port": port }))
 }

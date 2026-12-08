@@ -552,7 +552,10 @@ mod tests {
     #[test]
     fn move_path_moves_repo_and_children_not_siblings() {
         assert_eq!(move_path(FROM, FROM, TO), TO);
-        assert_eq!(move_path(&format!("{FROM}/ui/src"), FROM, TO), format!("{TO}/ui/src"));
+        assert_eq!(
+            move_path(&format!("{FROM}/ui/src"), FROM, TO),
+            format!("{TO}/ui/src")
+        );
         assert_eq!(move_path(&format!("{FROM}2"), FROM, TO), format!("{FROM}2"));
         assert_eq!(move_path("/tmp", FROM, TO), "/tmp");
     }
@@ -574,8 +577,10 @@ mod tests {
 
     #[test]
     fn rewrite_transcript_codex_moves_payload_cwd() {
-        let meta = json!({ "type": "session_meta", "payload": { "id": S, "cwd": FROM } }).to_string();
-        let turn = json!({ "type": "turn_context", "payload": { "cwd": format!("{FROM}/a") } }).to_string();
+        let meta =
+            json!({ "type": "session_meta", "payload": { "id": S, "cwd": FROM } }).to_string();
+        let turn = json!({ "type": "turn_context", "payload": { "cwd": format!("{FROM}/a") } })
+            .to_string();
         let out = rewrite_transcript(&format!("{meta}\n{turn}\n"), FROM, TO).unwrap();
         let recs: Vec<Value> = out
             .trim()
@@ -765,7 +770,10 @@ mod tests {
         let err = place_transcript(&agy).await.unwrap_err();
         assert_eq!(err.status(), Some(501));
         assert_eq!(err.to_string(), "Antigravity session moves are unavailable");
-        assert_eq!(transcript_conflict(&agy).await.unwrap_err().status(), Some(501));
+        assert_eq!(
+            transcript_conflict(&agy).await.unwrap_err().status(),
+            Some(501)
+        );
 
         // Bad codex names -> 400
         for bad_name in [
@@ -831,7 +839,10 @@ mod tests {
         let place_err = place_transcript(&at).await.unwrap_err();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
 
-        assert_eq!(conflict_err.io_kind(), Some(io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            conflict_err.io_kind(),
+            Some(io::ErrorKind::PermissionDenied)
+        );
         assert_eq!(place_err.io_kind(), Some(io::ErrorKind::PermissionDenied));
         assert_eq!(fs::read_to_string(&file).unwrap(), original);
     }
@@ -937,7 +948,12 @@ mod tests {
         assert!(end_agent(&pane, "claude", QUICK).await.unwrap());
         assert_eq!(
             pane.sent(),
-            vec![vec!["Escape"], vec!["C-c"], vec!["-l", "/exit"], vec!["Enter"]]
+            vec![
+                vec!["Escape"],
+                vec!["C-c"],
+                vec!["-l", "/exit"],
+                vec!["Enter"]
+            ]
         );
         assert!(pane.said().is_empty());
     }
@@ -960,7 +976,10 @@ mod tests {
     async fn end_agent_codex_with_draft_quits_with_slash_quit() {
         let pane = FakePane::new(Some("codex"), true, "and then", None);
         assert!(end_agent(&pane, "codex", QUICK).await.unwrap());
-        assert!(pane.sent().contains(&vec!["-l".to_string(), "/quit".to_string()]));
+        assert!(
+            pane.sent()
+                .contains(&vec!["-l".to_string(), "/quit".to_string()])
+        );
         assert!(pane.said().is_empty());
     }
 

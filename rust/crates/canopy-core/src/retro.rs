@@ -196,10 +196,7 @@ pub fn flow_digest(f: &Value) -> Value {
                     "exit".into(),
                     check.get("exit").cloned().unwrap_or(Value::Null),
                 );
-                let out = check
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let out = check.get("output").and_then(Value::as_str).unwrap_or("");
                 c.insert("output".into(), json!(tail(js_trim(out), 600)));
                 d.insert("check".into(), Value::Object(c));
             }
@@ -320,11 +317,7 @@ pub fn flow_digest(f: &Value) -> Value {
 /// every flow with its digest (`now` holds digests read at retro time for
 /// flows that ended without one), every park with the end of its detail, and
 /// the keys already on the list. Every string has any url's secret taken out.
-pub fn retro_record(
-    s: &Value,
-    now: &HashMap<String, Value>,
-    known: &[KnownAdvice],
-) -> Value {
+pub fn retro_record(s: &Value, now: &HashMap<String, Value>, known: &[KnownAdvice]) -> Value {
     let inputs_raw = list_at(s, "inputs");
     let clarified_with_questions = inputs_raw
         .iter()
@@ -374,10 +367,7 @@ pub fn retro_record(
         .map(|e| {
             let mut m = Map::new();
             m.insert("n".into(), e.get("n").cloned().unwrap_or(Value::Null));
-            m.insert(
-                "kind".into(),
-                e.get("kind").cloned().unwrap_or(Value::Null),
-            );
+            m.insert("kind".into(), e.get("kind").cloned().unwrap_or(Value::Null));
             m.insert(
                 "summary".into(),
                 json!(one_line_lossy(str_at(e, "summary").unwrap_or(""), 300)),
@@ -434,7 +424,10 @@ pub fn retro_record(
         .map(|k| {
             let mut m = Map::new();
             m.insert("key".into(), json!(k.key));
-            m.insert("lesson".into(), json!(one_line_lossy(&k.lesson, LESSON_MAX)));
+            m.insert(
+                "lesson".into(),
+                json!(one_line_lossy(&k.lesson, LESSON_MAX)),
+            );
             m.insert("count".into(), js_num(k.count as f64));
             Value::Object(m)
         })
@@ -685,13 +678,7 @@ pub fn fold_advice(
         let pos = out.iter().position(|e| e.key == a.key);
         let had = pos.map(|i| &out[i]);
         let mut others: Vec<AdviceFrom> = had
-            .map(|h| {
-                h.from
-                    .iter()
-                    .filter(|f| f.id != from_id)
-                    .cloned()
-                    .collect()
-            })
+            .map(|h| h.from.iter().filter(|f| f.id != from_id).cloned().collect())
             .unwrap_or_default();
         others.push(AdviceFrom {
             id: from_id.to_string(),
@@ -699,14 +686,8 @@ pub fn fold_advice(
             at,
         });
         // a retro that names no file or edit keeps the last one given
-        let file = a
-            .file
-            .clone()
-            .or_else(|| had.and_then(|h| h.file.clone()));
-        let edit = a
-            .edit
-            .clone()
-            .or_else(|| had.and_then(|h| h.edit.clone()));
+        let file = a.file.clone().or_else(|| had.and_then(|h| h.file.clone()));
+        let edit = a.edit.clone().or_else(|| had.and_then(|h| h.edit.clone()));
         let decided = had.and_then(|h| h.decided.clone());
         let next = AdviceEntry {
             key: a.key.clone(),
@@ -1184,7 +1165,10 @@ mod tests {
 
     #[test]
     fn retro_record_keeps_park_detail_end_with_secrets_stripped() {
-        let detail = format!("{}\npush to https://u:tok@host/x failed\nexit 1", "y".repeat(2000));
+        let detail = format!(
+            "{}\npush to https://u:tok@host/x failed\nexit 1",
+            "y".repeat(2000)
+        );
         let rec = retro_record(
             &sprout(json!({
                 "parks": [
@@ -1520,13 +1504,21 @@ mod tests {
             }
             sprout(base)
         };
-        assert!(park_retro_due(&parked(json!({})), 1_000.0 + RETRO_PARK_WAIT, false));
+        assert!(park_retro_due(
+            &parked(json!({})),
+            1_000.0 + RETRO_PARK_WAIT,
+            false
+        ));
         assert!(!park_retro_due(
             &parked(json!({})),
             1_000.0 + RETRO_PARK_WAIT - 1.0,
             false
         ));
-        assert!(!park_retro_due(&parked(json!({})), 1_000.0 + RETRO_PARK_WAIT, true));
+        assert!(!park_retro_due(
+            &parked(json!({})),
+            1_000.0 + RETRO_PARK_WAIT,
+            true
+        ));
         // a park from before phase 5 has no parkedAt
         assert!(!park_retro_due(
             &sprout(json!({ "status": "parked", "parked": "deploy failed" })),
@@ -1543,7 +1535,11 @@ mod tests {
             "retro": { "for": "park", "state": "done", "at": 500, "flowsSeen": 1, "tries": 1 }
         }));
         assert!(park_retro_due(&older, 1_000.0 + RETRO_PARK_WAIT, false));
-        assert!(!park_retro_due(&sprout(json!({ "parkedAt": 1 })), 1e15, false));
+        assert!(!park_retro_due(
+            &sprout(json!({ "parkedAt": 1 })),
+            1e15,
+            false
+        ));
     }
 
     #[test]
@@ -1551,13 +1547,18 @@ mod tests {
         assert!(end_retro_due(&sprout(json!({}))));
         assert!(end_retro_due(&sprout(json!({ "status": "rejected" }))));
         assert!(!end_retro_due(&sprout(json!({ "status": "parked" }))));
-        let park_retro = json!({ "for": "park", "state": "done", "at": 5, "flowsSeen": 1, "tries": 1 });
-        assert!(!end_retro_due(&sprout(json!({ "status": "stopped", "retro": park_retro }))));
+        let park_retro =
+            json!({ "for": "park", "state": "done", "at": 5, "flowsSeen": 1, "tries": 1 });
+        assert!(!end_retro_due(&sprout(
+            json!({ "status": "stopped", "retro": park_retro })
+        )));
         assert!(end_retro_due(&sprout(json!({
             "status": "stopped",
             "retro": { "for": "park", "state": "done", "at": 5, "flowsSeen": 0, "tries": 1 }
         }))));
-        assert!(end_retro_due(&sprout(json!({ "status": "live", "retro": park_retro }))));
+        assert!(end_retro_due(&sprout(
+            json!({ "status": "live", "retro": park_retro })
+        )));
         assert!(!end_retro_due(&sprout(json!({
             "retro": { "for": "end", "state": "done", "at": 5, "flowsSeen": 1, "tries": 1 }
         }))));

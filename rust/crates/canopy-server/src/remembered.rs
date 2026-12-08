@@ -16,10 +16,10 @@
 //!   (`canopy_core::sessionrules`). `POST /api/remembered/forget` drops a
 //!   rule and tells the pages.
 
+use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use canopy_core::driver::{ApprovalFacts, BoxFut, RememberHook};
 use canopy_core::remember::{RememberedRules, RunScope, paths_inside, remembered_for};
 use canopy_core::runner::RememberFactory;

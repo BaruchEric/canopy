@@ -223,12 +223,10 @@ impl Broker {
             message: "no tailchan broker".into(),
         })?;
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .build()
-            .map_err(|e| ChanError {
-                status: 502,
-                message: format!("tailchan unreachable at {}: {e}", config.url),
-            })?;
+        let client = reqwest::Client::builder().build().map_err(|e| ChanError {
+            status: 502,
+            message: format!("tailchan unreachable at {}: {e}", config.url),
+        })?;
         let url = format!(
             "{}/v1/blobs/{}",
             config.url,
@@ -244,7 +242,11 @@ impl Broker {
                 message: format!("tailchan unreachable at {}: {e}", config.url),
             })?;
         if !res.status().is_success() {
-            let status = if res.status().as_u16() == 404 { 404 } else { 502 };
+            let status = if res.status().as_u16() == 404 {
+                404
+            } else {
+                502
+            };
             return Err(ChanError {
                 status,
                 message: "no such blob (expired?)".into(),

@@ -19,7 +19,11 @@ pub const MARKER: &str = "# canopy-kit: managed";
 pub const OWNED_FILE: &str = ".canopy-kit-mcp.json";
 
 pub type HostRun = Box<
-    dyn Fn(Option<String>, Vec<String>, ExecOptions) -> Pin<Box<dyn Future<Output = ExecResult> + Send>>
+    dyn Fn(
+            Option<String>,
+            Vec<String>,
+            ExecOptions,
+        ) -> Pin<Box<dyn Future<Output = ExecResult> + Send>>
         + Send
         + Sync,
 >;
@@ -231,7 +235,10 @@ fn foreign_region(lines: &[&str], name: &str) -> ForeignRegion {
         return ForeignRegion::None;
     };
     let end = table_end(lines, start + 1, name);
-    if lines[end..].iter().any(|l| under(toml_path(l).as_deref(), name)) {
+    if lines[end..]
+        .iter()
+        .any(|l| under(toml_path(l).as_deref(), name))
+    {
         return ForeignRegion::Error(format!(
             "config.toml splits [mcp_servers.{name}] across the file; adopt it by hand"
         ));
@@ -265,9 +272,7 @@ fn toml_value(v: &Value) -> Result<String, String> {
             }
             Ok(format!("{{ {} }}", parts.join(", ")))
         }
-        Value::Null => {
-            Err("config.toml takes strings, numbers, booleans, lists and tables".into())
-        }
+        Value::Null => Err("config.toml takes strings, numbers, booleans, lists and tables".into()),
     }
 }
 
@@ -422,12 +427,7 @@ if cat "$tmp" > "$f"; then rm -f "$tmp"; echo ok; else printf 'staged %s\n' "$tm
     )
 }
 
-pub async fn inplace_write(
-    io: &McpIo<'_>,
-    path: &str,
-    stamp: &str,
-    text: &str,
-) -> Option<String> {
+pub async fn inplace_write(io: &McpIo<'_>, path: &str, stamp: &str, text: &str) -> Option<String> {
     let r = io
         .exec(
             vec![
@@ -668,14 +668,15 @@ struct CodexBatch {
 }
 
 fn apply_record(owned: &mut KitMcpOwned, a: &KitMcpAction, current: Option<&KitMcpEntry>) {
-    let set_own = |placed: &mut BTreeMap<String, Vec<String>>, agent: &str, name: &str, on: bool| {
-        let entry = placed.entry(agent.to_string()).or_default();
-        entry.retain(|n| n != name);
-        if on {
-            entry.push(name.to_string());
-            entry.sort();
-        }
-    };
+    let set_own =
+        |placed: &mut BTreeMap<String, Vec<String>>, agent: &str, name: &str, on: bool| {
+            let entry = placed.entry(agent.to_string()).or_default();
+            entry.retain(|n| n != name);
+            if on {
+                entry.push(name.to_string());
+                entry.sort();
+            }
+        };
     match a {
         KitMcpAction::McpSet { agent, name } => set_own(&mut owned.placed, agent, name, true),
         KitMcpAction::McpRemove { agent, name } => set_own(&mut owned.placed, agent, name, false),
@@ -805,7 +806,11 @@ pub async fn apply_mcp(
             .get(agent)
             .is_some_and(|list| list.iter().any(|n| n == name));
         let want = entries.get(&format!("{agent}/{name}"));
-        let before = owned.adopted_from.get(agent).and_then(|m| m.get(name)).cloned();
+        let before = owned
+            .adopted_from
+            .get(agent)
+            .and_then(|m| m.get(name))
+            .cloned();
         let refuse = match a {
             KitMcpAction::McpSet { .. } if want.is_none() => {
                 Some("nothing to write for it; rescan")
@@ -901,11 +906,13 @@ pub async fn apply_mcp(
             continue;
         }
 
-        let batch = codex.entry(file.path.clone()).or_insert_with(|| CodexBatch {
-            text: file.text.clone(),
-            actions: Vec::new(),
-            records: Vec::new(),
-        });
+        let batch = codex
+            .entry(file.path.clone())
+            .or_insert_with(|| CodexBatch {
+                text: file.text.clone(),
+                actions: Vec::new(),
+                records: Vec::new(),
+            });
         let how = match a {
             KitMcpAction::McpAdopt { .. } => SpliceHow::Adopt,
             KitMcpAction::McpRestore { .. } => SpliceHow::Restore,
@@ -1015,7 +1022,8 @@ mod tests {
     #[test]
     fn codex_splice_sets_updates_adopts_restores_and_removes() {
         let base = "model = \"gpt-5\"\n";
-        let gh = entry(json!({ "command": "npx", "args": ["-y", "gh-mcp"], "env": { "TOKEN": "abc" } }));
+        let gh =
+            entry(json!({ "command": "npx", "args": ["-y", "gh-mcp"], "env": { "TOKEN": "abc" } }));
         let added = splice_codex(base, "github", Some(&gh), SpliceHow::Kit).unwrap();
         assert!(added.contains(MARKER));
         assert!(added.contains("[mcp_servers.github]"));
@@ -1040,7 +1048,10 @@ mod tests {
         let old = entry(json!({ "command": "old" }));
         let restored = splice_codex(&adopted, "github", Some(&old), SpliceHow::Restore).unwrap();
         assert!(codex_blocks(&restored).is_empty());
-        assert_eq!(codex_servers(&restored).unwrap()["github"]["command"], "old");
+        assert_eq!(
+            codex_servers(&restored).unwrap()["github"]["command"],
+            "old"
+        );
     }
 
     #[test]

@@ -273,8 +273,12 @@ pub(crate) async fn history_context(
             .to_string();
         return Err((StatusCode::SERVICE_UNAVAILABLE, reason));
     }
-    let bin = located
-        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "claude-history is not available".into()))?;
+    let bin = located.map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "claude-history is not available".into(),
+        )
+    })?;
     let project = body
         .get("repos")
         .and_then(|r| r.get(&repo.id))

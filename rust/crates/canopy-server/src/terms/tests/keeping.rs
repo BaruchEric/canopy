@@ -754,7 +754,10 @@ async fn the_sweep_reads_a_shells_output_time_from_its_tmux_session() {
     // start is the server's own milliseconds, which a missed lookup returned
     let out = shell["lastOutput"].as_i64().unwrap();
     assert_eq!(out % 1000, 0, "{shell}");
-    assert!(out + 1000 >= shell["startedAt"].as_i64().unwrap(), "{shell}");
+    assert!(
+        out + 1000 >= shell["startedAt"].as_i64().unwrap(),
+        "{shell}"
+    );
     // no card names it, so the pane's command goes to the planner
     assert_eq!(shell["agent"], Value::Null, "{shell}");
     assert!(

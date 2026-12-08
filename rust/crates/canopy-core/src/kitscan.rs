@@ -573,7 +573,10 @@ pub async fn see_mcp(
         on_host(host, &cmd, &opts).await
     };
     if r.code != 0 {
-        return Err(format!("the MCP scan failed: {}", reason(&r.stderr, r.code)));
+        return Err(format!(
+            "the MCP scan failed: {}",
+            reason(&r.stderr, r.code)
+        ));
     }
     let formats: HashMap<String, KitMcpFormat> = ts
         .into_iter()
@@ -681,12 +684,7 @@ pub async fn see_tools(
     env: &[(String, String)],
     run: Option<&HostRun>,
 ) -> Result<ToolsScan, String> {
-    let mut cmd = vec![
-        "sh".into(),
-        "-c".into(),
-        tools_script(),
-        "kit-tools".into(),
-    ];
+    let mut cmd = vec!["sh".into(), "-c".into(), tools_script(), "kit-tools".into()];
     cmd.extend(tools_args(kit));
     let timeout = 15_000 + TOOL_TIMEOUT_S * 1000 * (kit.tools.len() as u64);
     let opts = ExecOptions {
@@ -700,7 +698,10 @@ pub async fn see_tools(
         on_host(host, &cmd, &opts).await
     };
     if r.code != 0 {
-        return Err(format!("the tools check failed: {}", reason(&r.stderr, r.code)));
+        return Err(format!(
+            "the tools check failed: {}",
+            reason(&r.stderr, r.code)
+        ));
     }
     Ok(parse_tools(&r.stdout))
 }

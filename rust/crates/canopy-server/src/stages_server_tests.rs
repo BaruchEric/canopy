@@ -734,7 +734,12 @@ async fn codex_stages_start_and_routing_changes_refresh_the_queue_j() {
         })
         .await;
         assert_eq!(sprout(&s, &id).await["status"], "queued");
-        let back = post_json(&s.addr, "/api/agents/role", &json!({ "role": "flow", "pick": codex })).await;
+        let back = post_json(
+            &s.addr,
+            "/api/agents/role",
+            &json!({ "role": "flow", "pick": codex }),
+        )
+        .await;
         assert_eq!(back.status, 200, "{login}");
         let _ = route;
         until("the codex route to say nothing of a login", async || {

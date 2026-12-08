@@ -1935,10 +1935,7 @@ impl Runner {
 
     /// `stopAll`: stops everything, for server shutdown.
     pub fn stop_all(&self) {
-        let holds: Vec<QuietHold> = lock(&self.me.holds)
-            .drain(..)
-            .map(|(_, h)| h)
-            .collect();
+        let holds: Vec<QuietHold> = lock(&self.me.holds).drain(..).map(|(_, h)| h).collect();
         for h in holds {
             h.cancel();
         }

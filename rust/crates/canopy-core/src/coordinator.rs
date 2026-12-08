@@ -163,12 +163,7 @@ const NOT_ON_A_PROJECT: &[&str] = &["times", "workflow", "workflowRepo", "tree",
 const EQUIP_KEYS: &[&str] = &["loadout", "model", "effort", "skills", "mcp", "provider"];
 
 /// One text field of a task, trimmed, or why it cannot be.
-fn text(
-    t: &Map<String, Value>,
-    at: &str,
-    key: &str,
-    max: usize,
-) -> Result<String, String> {
+fn text(t: &Map<String, Value>, at: &str, key: &str, max: usize) -> Result<String, String> {
     let Some(v) = t.get(key).and_then(Value::as_str) else {
         return Err(format!("{at}.{key} must be text"));
     };
@@ -234,10 +229,7 @@ fn check_equip(v: &Value, at: &str, ctx: &PlanContext<'_>) -> Result<Option<Valu
         ));
     }
     if let Some(model) = obj.get("model") {
-        if model
-            .as_str()
-            .is_none_or(|m| !takes_model(&lo.harness, m))
-        {
+        if model.as_str().is_none_or(|m| !takes_model(&lo.harness, m)) {
             return Err(format!(
                 "{at}.equip.model: {} does not take {}",
                 lo.harness,
@@ -405,9 +397,9 @@ fn check_card(
     let (repo, action) = card_repo(obj, at, ctx, holds)?;
     let mut times_kept: Option<u64> = None;
     if let Some(times) = obj.get("times") {
-        let valid = times.as_f64().filter(|n| {
-            n.is_finite() && n.fract() == 0.0 && *n >= 1.0 && *n <= GROUP_MAX as f64
-        });
+        let valid = times
+            .as_f64()
+            .filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= 1.0 && *n <= GROUP_MAX as f64);
         let Some(n) = valid else {
             return Err(format!("{at}.times must be 1 to {GROUP_MAX}"));
         };
@@ -474,7 +466,10 @@ fn check_card(
     }
 
     if let Some(after) = obj.get("after") {
-        let Some(arr) = after.as_array().filter(|xs| xs.iter().all(Value::is_string)) else {
+        let Some(arr) = after
+            .as_array()
+            .filter(|xs| xs.iter().all(Value::is_string))
+        else {
             return Err(format!("{at}.after must be a list of card ids"));
         };
         let mut seen = HashSet::new();
@@ -496,7 +491,10 @@ fn check_card(
     }
 
     if let Some(files) = obj.get("files") {
-        let Some(arr) = files.as_array().filter(|xs| xs.iter().all(Value::is_string)) else {
+        let Some(arr) = files
+            .as_array()
+            .filter(|xs| xs.iter().all(Value::is_string))
+        else {
             return Err(format!(
                 "{at}.files must be a list of the goal's file names"
             ));
@@ -533,7 +531,9 @@ fn check_card(
             return Err(format!("{at}.tree must be a branch name"));
         };
         if !is_branch_name(tree) {
-            return Err(format!("{at}.tree: {tree} is not a branch name git accepts"));
+            return Err(format!(
+                "{at}.tree: {tree} is not a branch name git accepts"
+            ));
         }
         if out.contains_key("times") || out.contains_key("workflow") {
             return Err(format!(
@@ -557,9 +557,7 @@ fn check_card(
             return Err(format!("{at}: {no}"));
         }
     }
-    let loadout_name = out_val
-        .get("equip")
-        .and_then(|e| str_at(e, "loadout"));
+    let loadout_name = out_val.get("equip").and_then(|e| str_at(e, "loadout"));
     if let Some(refused) = harness_refusal(
         at,
         loadout_name,
@@ -769,9 +767,7 @@ pub fn edit_card(
             merged.insert(k.into(), v);
         }
     }
-    if equip_set
-        && let Some(v) = b.get("equip").filter(|v| !v.is_null())
-    {
+    if equip_set && let Some(v) = b.get("equip").filter(|v| !v.is_null()) {
         merged.insert("equip".into(), v.clone());
     }
     if flow_set && b.get("workflow") != Some(&Value::Null) {
@@ -787,9 +783,7 @@ pub fn edit_card(
             merged.insert("workflowRepo".into(), wr);
         }
     }
-    if after_set
-        && let Some(v) = b.get("after").filter(|v| !v.is_null())
-    {
+    if after_set && let Some(v) = b.get("after").filter(|v| !v.is_null()) {
         merged.insert("after".into(), v.clone());
     }
     if files_set {
@@ -846,7 +840,11 @@ pub fn edit_card(
     } else {
         str_list_at(t, "files")
     };
-    let holds = if !has("repo") { str_at(t, "repo") } else { None };
+    let holds = if !has("repo") {
+        str_at(t, "repo")
+    } else {
+        None
+    };
 
     let got = check_card(
         &Value::Object(merged),
@@ -973,9 +971,7 @@ pub fn edit_card(
     }
     if let Some(v) = tree.filter(|v| truthy(Some(v))) {
         out.insert("tree".into(), v.clone());
-        if !tree_set
-            && let Some(tr) = t.get("treeRepo").filter(|x| truthy(Some(x)))
-        {
+        if !tree_set && let Some(tr) = t.get("treeRepo").filter(|x| truthy(Some(x))) {
             out.insert("treeRepo".into(), tr.clone());
         }
     }
@@ -1094,9 +1090,7 @@ pub fn after_wait(task: &Value, cards: &[Value]) -> Option<AfterWait> {
                 reopens_tree: None,
             });
         }
-        if c_state == "done"
-            && !str_at(c, "outcome").is_some_and(|o| MAY_LAND_LATER.contains(&o))
-        {
+        if c_state == "done" && !str_at(c, "outcome").is_some_and(|o| MAY_LAND_LATER.contains(&o)) {
             let outcome = c
                 .get("outcome")
                 .filter(|v| !v.is_null())
@@ -2243,11 +2237,7 @@ pub fn goal_file_names(labels: &[impl AsRef<str>]) -> Vec<String> {
     labels
         .iter()
         .map(|label| {
-            let cleaned: String = label
-                .as_ref()
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect();
+            let cleaned: String = label.as_ref().chars().filter(|c| !c.is_control()).collect();
             let last = cleaned.rsplit(['/', '\\']).next().unwrap_or("");
             let plain = clamp_name(trim_tail(last));
             let base = if plain.is_empty() {

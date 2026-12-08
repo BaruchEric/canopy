@@ -696,13 +696,27 @@ mod scenario_tests {
             "satisfied": { "choice": "yes", "probabilities": { "yes": 0.9, "partly": 0.07, "no": 0.03 } },
             "evidence": { "probability": 0.8 }
         }));
-        assert_eq!(ok, ScenarioJudgment { p: 0.9, ok: true, reason: None });
+        assert_eq!(
+            ok,
+            ScenarioJudgment {
+                p: 0.9,
+                ok: true,
+                reason: None
+            }
+        );
 
         let at = decide_scenario(&json!({
             "satisfied": { "choice": "yes", "probabilities": { "yes": 0.7 } },
             "evidence": { "probability": 0.35 }
         }));
-        assert_eq!(at, ScenarioJudgment { p: 0.7, ok: true, reason: None });
+        assert_eq!(
+            at,
+            ScenarioJudgment {
+                p: 0.7,
+                ok: true,
+                reason: None
+            }
+        );
 
         let under_p = decide_scenario(&json!({
             "satisfied": { "choice": "yes", "probabilities": { "yes": 0.69 } },
@@ -755,7 +769,14 @@ mod scenario_tests {
             "satisfied": { "choice": "yes" },
             "evidence": { "probability": 0.8 }
         }));
-        assert_eq!(yes_missing, ScenarioJudgment { p: 1.0, ok: true, reason: None });
+        assert_eq!(
+            yes_missing,
+            ScenarioJudgment {
+                p: 1.0,
+                ok: true,
+                reason: None
+            }
+        );
     }
 
     #[test]
@@ -786,9 +807,7 @@ mod scenario_tests {
                 text: Some("x".repeat(EVIDENCE_EACH)),
             })
             .collect();
-        assert!(
-            scenario_state("s", None, &five).contains("(1 more file left out for room)")
-        );
+        assert!(scenario_state("s", None, &five).contains("(1 more file left out for room)"));
     }
 
     #[test]

@@ -468,10 +468,7 @@ where
         let _ = git(dir, &["rebase", "--abort"]).await;
     }
     let rewritten = rewritten_under(dir, base).await;
-    let from = rewritten
-        .as_ref()
-        .map(|(f, _)| f.as_str())
-        .unwrap_or(base);
+    let from = rewritten.as_ref().map(|(f, _)| f.as_str()).unwrap_or(base);
     let subjects = subjects_since(dir, from).await;
     let mut swept = false;
     if opts.commit {
@@ -498,9 +495,7 @@ where
     }
     let count = subjects.len() + usize::from(swept);
     let squashed = opts.squash && count > 1;
-    if squashed
-        && let Err(e) = squash_since(dir, from, &squash_message(&subjects, branch)).await
-    {
+    if squashed && let Err(e) = squash_since(dir, from, &squash_message(&subjects, branch)).await {
         return MergeOutcome::Stopped(e);
     }
     if count > 0 {
@@ -547,9 +542,7 @@ where
                 .code
                 != 0
             {
-                return MergeOutcome::Stopped(format!(
-                    "{base} cannot fast-forward to {branch}"
-                ));
+                return MergeOutcome::Stopped(format!("{base} cannot fast-forward to {branch}"));
             }
             let moved = git(repo, &["branch", "-f", base, branch]).await;
             if moved.code != 0 {
@@ -782,6 +775,9 @@ mod tests {
             MergeOutcome::Stopped(why) => panic!("merge stopped: {why}"),
         }
         assert!(!std::path::Path::new(&dir).exists());
-        assert_eq!(std::fs::read_to_string(format!("{r}/d.txt")).unwrap(), "four\n");
+        assert_eq!(
+            std::fs::read_to_string(format!("{r}/d.txt")).unwrap(),
+            "four\n"
+        );
     }
 }

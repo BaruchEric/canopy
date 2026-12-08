@@ -96,11 +96,7 @@ fn there(path: &str) -> bool {
 /// Removes what is left over, by the rules above, as of `now`, and answers
 /// the paths it removed. `sprouts` is every sprout on the incubator's list,
 /// ended or not.
-pub async fn sweep_leftovers(
-    at: &LeftoverPlaces,
-    sprouts: &[SproutRef],
-    now: i64,
-) -> Vec<String> {
+pub async fn sweep_leftovers(at: &LeftoverPlaces, sprouts: &[SproutRef], now: i64) -> Vec<String> {
     let at = at.clone();
     let sprouts = sprouts.to_vec();
     tokio::task::spawn_blocking(move || sweep_leftovers_blocking(&at, &sprouts, now))
@@ -108,11 +104,7 @@ pub async fn sweep_leftovers(
         .unwrap_or_default()
 }
 
-fn sweep_leftovers_blocking(
-    at: &LeftoverPlaces,
-    sprouts: &[SproutRef],
-    now: i64,
-) -> Vec<String> {
+fn sweep_leftovers_blocking(at: &LeftoverPlaces, sprouts: &[SproutRef], now: i64) -> Vec<String> {
     let ids: HashSet<&str> = sprouts.iter().map(|s| s.id.as_str()).collect();
     let slugs: HashSet<&str> = sprouts.iter().map(|s| s.slug.as_str()).collect();
     let seeds = join(&at.root, SEEDS_DIR);
@@ -170,7 +162,9 @@ fn sweep_leftovers_blocking(
     let mirrors_dir = join(&at.root, MIRRORS_DIR);
     for name in names(&mirrors_dir) {
         // a mirror is a seed's while the seed is there, or its sprout is on the list
-        if mirror_slug(&name).is_none() || slugs.contains(name.as_str()) || there(&join(&seeds, &name))
+        if mirror_slug(&name).is_none()
+            || slugs.contains(name.as_str())
+            || there(&join(&seeds, &name))
         {
             continue;
         }
@@ -299,7 +293,10 @@ mod tests {
     #[tokio::test]
     async fn old_leftovers_no_sprout_holds_go_each_kind() {
         let env = Env::new();
-        let making = make_dir(join(&env.root, &format!(".canopy-making/tip.{GONE}")), env.old);
+        let making = make_dir(
+            join(&env.root, &format!(".canopy-making/tip.{GONE}")),
+            env.old,
+        );
         let rework = make_dir(
             join(&env.root, &format!(".canopy-making/tip.{GONE}.rework")),
             env.old,
@@ -333,7 +330,10 @@ mod tests {
     async fn never_what_a_sprout_on_the_list_holds() {
         let env = Env::new();
         let mut held = vec![
-            make_dir(join(&env.root, &format!(".canopy-making/jar.{LIVE}")), env.old),
+            make_dir(
+                join(&env.root, &format!(".canopy-making/jar.{LIVE}")),
+                env.old,
+            ),
             make_dir(
                 join(&env.root, &format!(".canopy-making/jar.{LIVE}.rework")),
                 env.old,
@@ -354,7 +354,11 @@ mod tests {
         // even with a stray dismissed record under the same id
         make_dir(join(&env.store, &format!(".dismissed/{LIVE}")), env.old);
 
-        assert!(sweep_leftovers(&env.places(), &sprouts(), env.now).await.is_empty());
+        assert!(
+            sweep_leftovers(&env.places(), &sprouts(), env.now)
+                .await
+                .is_empty()
+        );
         for p in &held {
             assert!(Path::new(p).exists(), "expected {p} kept");
         }
@@ -369,13 +373,20 @@ mod tests {
                 env.fresh,
             ),
             make_dir(join(&env.seeds, ".shared/.tmp-123-abcdef"), env.fresh),
-            make_dir(join(&env.seeds, &format!(".shared/inputs/{GONE}")), env.fresh),
+            make_dir(
+                join(&env.seeds, &format!(".shared/inputs/{GONE}")),
+                env.fresh,
+            ),
             make_dir(join(&env.root, ".canopy-mirrors/tip"), env.fresh),
             // a dismissed record is kept two weeks, not a day
             make_dir(join(&env.store, ".dismissed/sp_dddddddddddd"), env.old),
         ];
         make_dir(join(&env.store, &format!(".dismissed/{GONE}")), env.old);
-        assert!(sweep_leftovers(&env.places(), &sprouts(), env.now).await.is_empty());
+        assert!(
+            sweep_leftovers(&env.places(), &sprouts(), env.now)
+                .await
+                .is_empty()
+        );
         for p in &young {
             assert!(Path::new(p).exists(), "expected {p} kept");
         }
@@ -386,7 +397,11 @@ mod tests {
         let env = Env::new();
         make_dir(join(&env.root, ".canopy-mirrors/tip/.git"), env.fresh);
         let mirror = make_dir(join(&env.root, ".canopy-mirrors/tip"), env.old);
-        assert!(sweep_leftovers(&env.places(), &sprouts(), env.now).await.is_empty());
+        assert!(
+            sweep_leftovers(&env.places(), &sprouts(), env.now)
+                .await
+                .is_empty()
+        );
         assert!(Path::new(&mirror).exists());
     }
 
@@ -396,11 +411,12 @@ mod tests {
         let mirror = make_dir(join(&env.root, ".canopy-mirrors/tip"), env.old);
         make_dir(join(&env.seeds, "tip"), env.old);
         // another canopy's sprout on the same root: not on this list, and never dismissed here
-        let theirs = make_dir(
-            join(&env.seeds, ".shared/inputs/sp_eeeeeeeeeeee"),
-            env.old,
+        let theirs = make_dir(join(&env.seeds, ".shared/inputs/sp_eeeeeeeeeeee"), env.old);
+        assert!(
+            sweep_leftovers(&env.places(), &sprouts(), env.now)
+                .await
+                .is_empty()
         );
-        assert!(sweep_leftovers(&env.places(), &sprouts(), env.now).await.is_empty());
         assert!(Path::new(&mirror).exists());
         assert!(Path::new(&theirs).exists());
     }
@@ -417,7 +433,11 @@ mod tests {
             join(&env.seeds, &format!(".shared/record/{GONE}")),
             env.fresh,
         );
-        assert!(sweep_leftovers(&env.places(), &sprouts(), env.now).await.is_empty());
+        assert!(
+            sweep_leftovers(&env.places(), &sprouts(), env.now)
+                .await
+                .is_empty()
+        );
         assert!(Path::new(&dismissed).exists());
         assert!(Path::new(&shared).exists());
     }
@@ -437,8 +457,12 @@ mod tests {
                 .is_empty()
         );
         assert!(Path::new(&dismissed).exists());
-        let gone =
-            sweep_leftovers(&env.places(), &sprouts(), now_ms() + DISMISSED_KEEP + 60_000).await;
+        let gone = sweep_leftovers(
+            &env.places(),
+            &sprouts(),
+            now_ms() + DISMISSED_KEEP + 60_000,
+        )
+        .await;
         assert_eq!(gone, vec![dismissed.clone()]);
         assert!(!Path::new(&dismissed).exists());
     }
@@ -454,7 +478,11 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(join(&env.seeds, ".shared/inputs")).unwrap();
-        symlink(&elsewhere, join(&env.seeds, &format!(".shared/inputs/{GONE}"))).unwrap();
+        symlink(
+            &elsewhere,
+            join(&env.seeds, &format!(".shared/inputs/{GONE}")),
+        )
+        .unwrap();
         make_dir(
             join(&env.store, &format!(".dismissed/{GONE}")),
             env.now - DISMISSED_KEEP - 60_000,
@@ -476,6 +504,10 @@ mod tests {
         let env = Env::new();
         std::fs::remove_dir_all(&env.root).unwrap();
         std::fs::remove_dir_all(&env.store).unwrap();
-        assert!(sweep_leftovers(&env.places(), &sprouts(), env.now).await.is_empty());
+        assert!(
+            sweep_leftovers(&env.places(), &sprouts(), env.now)
+                .await
+                .is_empty()
+        );
     }
 }

@@ -303,8 +303,7 @@ async fn scratch_socket_covers_gate_redaction_values_sinks_and_restart() {
     // writer-parity.ts, through the same normalization). The fixture is what
     // the TypeScript produced on 2026-12-06; the TypeScript is gone and
     // nothing regenerates it.
-    let bun: Value =
-        serde_json::from_str(include_str!("fixtures/writer-parity.json")).unwrap();
+    let bun: Value = serde_json::from_str(include_str!("fixtures/writer-parity.json")).unwrap();
     assert_eq!(native, bun, "native/Bun writer parity mismatch");
 
     let _ = scratch;

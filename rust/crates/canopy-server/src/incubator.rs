@@ -111,9 +111,15 @@ where
         .iter()
         .filter(|r| r.host.as_deref().is_none_or(str::is_empty))
         .collect();
-    let mine = real(own.to_string()).await.unwrap_or_else(|_| own.to_string());
+    let mine = real(own.to_string())
+        .await
+        .unwrap_or_else(|_| own.to_string());
     for r in &local {
-        if real(r.path.clone()).await.unwrap_or_else(|_| r.path.clone()) == mine {
+        if real(r.path.clone())
+            .await
+            .unwrap_or_else(|_| r.path.clone())
+            == mine
+        {
             return Some((*r).clone());
         }
     }
@@ -316,12 +322,7 @@ async fn accept_advice(
 }
 
 /// `adviceRoute`: `GET` the keys on offer; `POST {key, accept}` answers one.
-async fn advice_route(
-    s: &AppState,
-    method: &Method,
-    headers: &HeaderMap,
-    body: Body,
-) -> Response {
+async fn advice_route(s: &AppState, method: &Method, headers: &HeaderMap, body: Body) -> Response {
     let files = &s.inc_keeper.advice;
     let offers = |list: Vec<canopy_core::retro::AdviceOffer>| {
         Value::Array(list.iter().map(|o| o.to_value()).collect())
@@ -334,7 +335,9 @@ async fn advice_route(
     }
     let b = object_body(headers, body).await;
     let (Some(key), Some(accept)) = (
-        b.as_ref().and_then(|b| b.get("key")).and_then(Value::as_str),
+        b.as_ref()
+            .and_then(|b| b.get("key"))
+            .and_then(Value::as_str),
         b.as_ref()
             .and_then(|b| b.get("accept"))
             .and_then(Value::as_bool),
@@ -395,7 +398,8 @@ async fn owner(
         // good. A server that holds its queue starts nothing anyway and
         // takes it.
         let mode = s.stages.stages_now(None, None)["mode"].clone();
-        if let Some(why) = takes_projects(&Keeping::Owner, mode.as_str().unwrap_or(""), inc.starts())
+        if let Some(why) =
+            takes_projects(&Keeping::Owner, mode.as_str().unwrap_or(""), inc.starts())
         {
             return Ok(refuse(409, &why));
         }
@@ -475,7 +479,9 @@ async fn route(
     // any server can say where stages run, and one that does not keep the
     // incubator says that too, with the canopy that does when it knows
     if uri.path() == "/api/incubator/stages" && method == Method::GET {
-        let now = s.stages.stages_now(keeping.why(), s.inc_keeper.inc.waiting());
+        let now = s
+            .stages
+            .stages_now(keeping.why(), s.inc_keeper.inc.waiting());
         return answer(StatusCode::OK, &now);
     }
     if keeping != Keeping::Owner {

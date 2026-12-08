@@ -3,7 +3,7 @@
 use super::*;
 use crate::jsjson::Unheld;
 use crate::runtypes::{RunQuestion, RunQuestionOption};
-use serde_json::{json, Map};
+use serde_json::{Map, json};
 
 fn gh(owner: &str, name: &str) -> Option<GithubRepo> {
     Some(GithubRepo {
@@ -108,7 +108,12 @@ fn a_new_pick_on_vercel_reads_back_with_its_why_clipped_to_one_line() {
     assert!(p.why.starts_with("fits the stack x"));
     assert_eq!(p.why.len(), 500);
     let kept = p.to_value();
-    let mut keys: Vec<&str> = kept.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut keys: Vec<&str> = kept
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     keys.sort_unstable();
     assert_eq!(keys, ["host", "kind", "why"]);
     assert_eq!((p.target, p.license), (None, None));
@@ -194,19 +199,23 @@ fn pickrefusal_holds_the_license_rules() {
 }
 
 #[test]
-fn phaserefusal_new_and_renovate_on_vercel_or_vercel_firebase_convex_and_mini_park_extend_never_deploys(
-) {
+fn phaserefusal_new_and_renovate_on_vercel_or_vercel_firebase_convex_and_mini_park_extend_never_deploys()
+ {
     for host in ["vercel", "vercel+firebase"] {
         assert_eq!(phase_refusal(&new_pick(host)), None);
         assert_eq!(phase_refusal(&picked("renovate", host, Some("MIT"))), None);
     }
     assert_eq!(
         phase_refusal(&new_pick("vercel+convex")).as_deref(),
-        Some("vercel+convex is parked: canopy cannot run a Convex deploy without handing it files outside the project; pick vercel+firebase for a database")
+        Some(
+            "vercel+convex is parked: canopy cannot run a Convex deploy without handing it files outside the project; pick vercel+firebase for a database"
+        )
     );
     assert_eq!(
         phase_refusal(&picked("renovate", "mini", Some("MIT"))).as_deref(),
-        Some("the mini host is not built yet: a stage's compose file would be root on the mini; pick vercel or vercel+firebase")
+        Some(
+            "the mini host is not built yet: a stage's compose file would be root on the mini; pick vercel or vercel+firebase"
+        )
     );
     // an extend is a branch, never a deploy, so whatever host scout wrote stands aside
     for host in ["vercel", "vercel+convex", "mini"] {
@@ -724,9 +733,11 @@ fn inputs_index_matches_the_sprout_size_and_summary_rules() {
 
     let mut invalid_date = entries[0].clone();
     invalid_date["at"] = json!(9_000_000_000_000_000i64);
-    assert!(inputs_index(&[invalid_date])
-        .unwrap()
-        .contains("NaN-NaN-NaN NaN:NaN"));
+    assert!(
+        inputs_index(&[invalid_date])
+            .unwrap()
+            .contains("NaN-NaN-NaN NaN:NaN")
+    );
 
     let mut unrepresentable_date = entries[0].clone();
     unrepresentable_date["at"] = json!(8_000_000_000_000_000i64);
@@ -889,10 +900,7 @@ fn parameters_drop_and_the_kinds_canopy_takes_pass() {
 
 #[test]
 fn an_empty_or_generic_type_is_read_off_the_extension() {
-    assert_eq!(
-        input_type("", "notes.md").as_deref(),
-        Some("text/markdown")
-    );
+    assert_eq!(input_type("", "notes.md").as_deref(), Some("text/markdown"));
     assert_eq!(
         input_type("application/octet-stream", "notes.md").as_deref(),
         Some("text/markdown")
@@ -940,12 +948,27 @@ fn an_upload_s_type_reads_the_edges_as_bun_reads_them() {
 
 #[test]
 fn input_type_reads_mime_or_extension() {
-    assert_eq!(input_type("audio/webm; codecs=opus", "clip"), Some("audio/webm".into()));
+    assert_eq!(
+        input_type("audio/webm; codecs=opus", "clip"),
+        Some("audio/webm".into())
+    );
     assert_eq!(input_type("IMAGE/PNG", "x"), Some("image/png".into()));
-    assert_eq!(input_type("application/pdf", "doc"), Some("application/pdf".into()));
-    assert_eq!(input_type("text/plain; charset=utf-8", "x"), Some("text/plain".into()));
-    assert_eq!(input_type("text/markdown", "x"), Some("text/markdown".into()));
-    assert_eq!(input_type("application/octet-stream", "notes.MD"), Some("text/markdown".into()));
+    assert_eq!(
+        input_type("application/pdf", "doc"),
+        Some("application/pdf".into())
+    );
+    assert_eq!(
+        input_type("text/plain; charset=utf-8", "x"),
+        Some("text/plain".into())
+    );
+    assert_eq!(
+        input_type("text/markdown", "x"),
+        Some("text/markdown".into())
+    );
+    assert_eq!(
+        input_type("application/octet-stream", "notes.MD"),
+        Some("text/markdown".into())
+    );
     assert_eq!(input_type("", "logo.png"), Some("image/png".into()));
     assert_eq!(input_type("", "memo.m4a"), Some("audio/mp4".into()));
     assert_eq!(input_type("", "data.json"), None);

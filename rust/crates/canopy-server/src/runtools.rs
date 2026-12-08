@@ -350,9 +350,18 @@ mod tests {
         let tested = Path::new("/target/debug/deps/canopy_server-0123");
         let on_path = || Some("/usr/local/bin/canopy-rs".to_string());
         // nothing built: this process when it is canopy-rs, else PATH's
-        assert_eq!(canopy_rs_in(&dir, Some(served), on_path), "/config/bin/canopy-rs");
-        assert_eq!(canopy_rs_in(&dir, Some(tested), on_path), "/usr/local/bin/canopy-rs");
-        assert_eq!(canopy_rs_in(&dir, None, on_path), "/usr/local/bin/canopy-rs");
+        assert_eq!(
+            canopy_rs_in(&dir, Some(served), on_path),
+            "/config/bin/canopy-rs"
+        );
+        assert_eq!(
+            canopy_rs_in(&dir, Some(tested), on_path),
+            "/usr/local/bin/canopy-rs"
+        );
+        assert_eq!(
+            canopy_rs_in(&dir, None, on_path),
+            "/usr/local/bin/canopy-rs"
+        );
         // none anywhere: the bare name, which the spawn refuses
         assert_eq!(canopy_rs_in(&dir, Some(tested), || None), "canopy-rs");
         // a release build comes first

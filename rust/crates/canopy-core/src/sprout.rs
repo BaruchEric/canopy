@@ -449,7 +449,12 @@ pub fn input_type(content_type: &str, name: &str) -> Option<String> {
                     .bytes()
                     .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'+' | b'-'))
         });
-    if media_ok || matches!(t.as_str(), "application/pdf" | "text/plain" | "text/markdown") {
+    if media_ok
+        || matches!(
+            t.as_str(),
+            "application/pdf" | "text/plain" | "text/markdown"
+        )
+    {
         return Some(t);
     }
     let ext = name.rsplit_once('.').map(|(_, e)| e)?;

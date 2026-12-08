@@ -912,7 +912,10 @@ impl RepoHealth {
                     let parsed = match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
                         Ok(v) => v.unwrap_or(Value::Null),
                         Err(_) => {
-                            return (StatusCode::BAD_REQUEST, json!({ "error": "malformed body" }));
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                json!({ "error": "malformed body" }),
+                            );
                         }
                     };
                     match normalize_check(&parsed) {

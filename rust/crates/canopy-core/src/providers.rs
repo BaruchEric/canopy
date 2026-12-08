@@ -352,21 +352,22 @@ pub fn plan_providers<H: Fn(&str) -> String>(o: PlanProvidersInput<'_, H>) -> Pl
         } else {
             None
         };
-        let push_view = |views: &mut Vec<ProviderView>, state: ProviderState, why: Option<String>| {
-            let why = why.filter(|w| !w.is_empty());
-            views.push(ProviderView {
-                id: p.id.clone(),
-                note: p.note.clone(),
-                harness: p.harness.clone(),
-                machines: p.machines.clone(),
-                central: p.settings.is_some(),
-                env_names: env_names.clone(),
-                keys: keys.clone(),
-                state,
-                why,
-                adopted,
-            });
-        };
+        let push_view =
+            |views: &mut Vec<ProviderView>, state: ProviderState, why: Option<String>| {
+                let why = why.filter(|w| !w.is_empty());
+                views.push(ProviderView {
+                    id: p.id.clone(),
+                    note: p.note.clone(),
+                    harness: p.harness.clone(),
+                    machines: p.machines.clone(),
+                    central: p.settings.is_some(),
+                    env_names: env_names.clone(),
+                    keys: keys.clone(),
+                    state,
+                    why,
+                    adopted,
+                });
+            };
         let have = o.files.get(&p.id).map(String::as_str);
         let ours = o.record.written.get(&p.id).map(String::as_str);
         if !provider_here(p.machines.as_deref(), o.machine) {
@@ -614,8 +615,14 @@ mod tests {
                 "providers.default: an id of letters, digits, _ and -, starting with a letter, and not default",
             ),
             (json!({ "a": "x" }), "providers.a: not an object"),
-            (json!({ "a": { "env": {} } }), "providers.a.env: not a provider field"),
-            (json!({ "a": { "harness": "gpt" } }), "providers.a.harness: claude or codex"),
+            (
+                json!({ "a": { "env": {} } }),
+                "providers.a.env: not a provider field",
+            ),
+            (
+                json!({ "a": { "harness": "gpt" } }),
+                "providers.a.harness: claude or codex",
+            ),
             (
                 json!({ "a": { "machines": ["desk"] } }),
                 "providers.a.machines: names desk, which machines does not declare",
@@ -647,11 +654,16 @@ mod tests {
         ];
         let ms = machines();
         for (mut bad, why) in cases {
-            bad.as_object_mut().unwrap().insert("good".into(), json!({}));
+            bad.as_object_mut()
+                .unwrap()
+                .insert("good".into(), json!({}));
             let got = parse_providers(Some(&bad), &ms);
             assert_eq!(got.errors, vec![why]);
             assert_eq!(
-                got.providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                got.providers
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>(),
                 vec!["good"]
             );
         }
@@ -886,7 +898,10 @@ mod tests {
             hash,
         });
         assert_eq!(got.views[0].state, ProviderState::Off);
-        assert_eq!(got.actions, vec![ProviderAction::Remove { id: "gw".into() }]);
+        assert_eq!(
+            got.actions,
+            vec![ProviderAction::Remove { id: "gw".into() }]
+        );
 
         // FR-083: this machine's own file beats kit.json provider for other machines
         let own_files = BTreeMap::from([("gw".into(), "mine".into())]);

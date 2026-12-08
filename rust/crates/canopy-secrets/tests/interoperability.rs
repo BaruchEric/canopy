@@ -60,8 +60,14 @@ async fn rust_opens_verifies_and_continues_the_stores_bun_wrote() {
     let receipts = receipts();
     let breakglass = receipts["breakglass"].as_str().unwrap().to_string();
     // Rust's own commit is the one Bun's in rust-made went on from
-    assert_eq!(receipts["bunContinued"]["parent"], receipts["rustMade"]["head"]);
-    assert_eq!(receipts["bunContinued"]["before"], receipts["rustMade"]["seq"]);
+    assert_eq!(
+        receipts["bunContinued"]["parent"],
+        receipts["rustMade"]["head"]
+    );
+    assert_eq!(
+        receipts["bunContinued"]["before"],
+        receipts["rustMade"]["seq"]
+    );
     for (name, bun) in [
         ("bun-made", &receipts["bunMade"]),
         ("rust-made", &receipts["bunContinued"]),

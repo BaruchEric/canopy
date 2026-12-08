@@ -15,10 +15,10 @@ use canopy_core::{
     fserr::bun_message,
     kit::{
         CellView, KitAction, KitApplyResult, KitCell, KitCellKind, KitCellState, KitManifest,
-        KitMcpCtx, KitMcpEntry, KitMcpFormat, KitMcpSeen, KitSeen, OWNED_NOT_IGNORED,
-        SecretsInfo, cells_of, has_secrets, mask_entry, mcp_def_of, mcp_hash, mcp_targets,
-        mcp_wanted, needs_sudo, parse_kit, plan_kit, plan_mcp, plugin_agents_on, secrets_of,
-        want_link, with_canopy_server,
+        KitMcpCtx, KitMcpEntry, KitMcpFormat, KitMcpSeen, KitSeen, OWNED_NOT_IGNORED, SecretsInfo,
+        cells_of, has_secrets, mask_entry, mcp_def_of, mcp_hash, mcp_targets, mcp_wanted,
+        needs_sudo, parse_kit, plan_kit, plan_mcp, plugin_agents_on, secrets_of, want_link,
+        with_canopy_server,
     },
     kitapply::{ApplyMcpInput, apply_kit},
     kitmcp::HostRun,
@@ -127,7 +127,8 @@ impl Default for KitState {
 }
 
 /// The store's metadata as this backend sees it, as the secrets hub's info.
-pub type SecretsRead = Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, Value> + Send + Sync>;
+pub type SecretsRead =
+    Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, Value> + Send + Sync>;
 
 /// What the hub runs with beside kit.json (`KitHubDeps` in the TS). Each
 /// default is this process's own: its environment, `on_host`, its host
@@ -202,10 +203,7 @@ impl KitHub {
     }
 
     fn machine_lock(&self, machine: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut map = self
-            .machine_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut map = self.machine_locks.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(
             map.entry(machine.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
@@ -222,7 +220,11 @@ impl KitHub {
 
     /// `providerAct()`'s publish: `{ ...last, loadouts }` kept and sent as a
     /// kit frame, whether or not this backend is one of kit.json's machines.
-    pub fn publish_loadouts(&self, loadouts: &Value, events: &tokio::sync::broadcast::Sender<String>) {
+    pub fn publish_loadouts(
+        &self,
+        loadouts: &Value,
+        events: &tokio::sync::broadcast::Sender<String>,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(last) = st.last.as_object_mut() {
             last.insert("loadouts".into(), loadouts.clone());
@@ -273,10 +275,7 @@ impl KitHub {
             )
         })?;
         let raw: Value = serde_json::from_str(&raw_text).map_err(|e| {
-            KitError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("kit.json: {e}"),
-            )
+            KitError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("kit.json: {e}"))
         })?;
         let kit = parse_kit(&raw).map_err(|errs| {
             KitError::new(
@@ -327,18 +326,20 @@ impl KitHub {
     pub async fn scan(&self, s: &Arc<AppState>) -> Value {
         let path = s.runs.kit.lock().unwrap_or_else(|e| e.into_inner()).clone();
         crate::loadouts::rescan(s).await;
-        let loadouts = s
-            .runs
-            .loadouts
-            .view(None)
-            .unwrap_or_else(|| json!({ "base": [], "loadouts": [], "errors": [], "servers": [] }));
+        let loadouts =
+            s.runs.loadouts.view(None).unwrap_or_else(
+                || json!({ "base": [], "loadouts": [], "errors": [], "servers": [] }),
+            );
 
         let parsed = tokio::task::spawn_blocking(move || Self::read_manifest(&path)).await;
         let (kit, _raw) = match parsed {
             Ok(Ok(pair)) => pair,
             Ok(Err(err)) => {
                 let mut l = loadouts;
-                if l.get("errors").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+                if l.get("errors")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+                {
                     l["errors"] = json!([err.message]);
                 }
                 let info = json!({
@@ -546,11 +547,10 @@ impl KitHub {
             s.secret_reader.info(&self.self_name, &origin)
         };
         let secrets: Option<SecretsInfo> = serde_json::from_value(secrets_val).ok();
-        let loadouts = s
-            .runs
-            .loadouts
-            .view(None)
-            .unwrap_or_else(|| json!({ "base": [], "loadouts": [], "errors": [], "servers": [] }));
+        let loadouts =
+            s.runs.loadouts.view(None).unwrap_or_else(
+                || json!({ "base": [], "loadouts": [], "errors": [], "servers": [] }),
+            );
         let env = d.proc_env.clone().unwrap_or_else(proc_env_map);
         let info = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -654,7 +654,10 @@ impl KitHub {
             .send(canopy_core::jsjson::stringify_compact(&frame));
     }
 
-    fn reach(&self, machine: &str) -> Result<(KitManifest, u64, KitSeen, Vec<KitAction>, Mine), KitError> {
+    fn reach(
+        &self,
+        machine: &str,
+    ) -> Result<(KitManifest, u64, KitSeen, Vec<KitAction>, Mine), KitError> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(kit) = st.kit.clone() else {
             let err = st
@@ -664,7 +667,11 @@ impl KitHub {
                 .unwrap_or("kit.json not read");
             return Err(KitError::new(StatusCode::CONFLICT, err));
         };
-        let Some((_, seen, plan, _)) = st.machines.iter().find(|(n, _, _, _)| n == machine).cloned()
+        let Some((_, seen, plan, _)) = st
+            .machines
+            .iter()
+            .find(|(n, _, _, _)| n == machine)
+            .cloned()
         else {
             return Err(KitError::new(
                 StatusCode::BAD_REQUEST,
@@ -710,7 +717,15 @@ impl KitHub {
             formats: &formats,
         });
         let d = self.deps();
-        let res = apply_kit(&seen, m.host.as_deref(), todo, &d.env, d.run.as_deref(), mcp_input).await;
+        let res = apply_kit(
+            &seen,
+            m.host.as_deref(),
+            todo,
+            &d.env,
+            d.run.as_deref(),
+            mcp_input,
+        )
+        .await;
         let (now_kit, now_gen) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (st.kit.clone().unwrap_or(kit), st.kit_gen)
@@ -1060,7 +1075,9 @@ impl KitHub {
             if install != line {
                 return Err(KitError::new(
                     StatusCode::CONFLICT,
-                    format!("{tool}'s install line has changed since it was shown; look at it again"),
+                    format!(
+                        "{tool}'s install line has changed since it was shown; look at it again"
+                    ),
                 ));
             }
         }
@@ -1106,7 +1123,9 @@ impl KitHub {
         let Some(ps) = st.views.get(machine).and_then(|v| v.plugins.clone()) else {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
-                format!("the kit reads no plugins on {machine}; kit.json's plugins names the agents"),
+                format!(
+                    "the kit reads no plugins on {machine}; kit.json's plugins names the agents"
+                ),
             ));
         };
         if let Some(away) = &ps.away {
@@ -1123,7 +1142,9 @@ impl KitHub {
         else {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
-                format!("{agent} is not installed on {machine}, or the kit does not read its plugins there"),
+                format!(
+                    "{agent} is not installed on {machine}, or the kit does not read its plugins there"
+                ),
             ));
         };
         Ok((kit, m, ps, path))
@@ -1153,7 +1174,9 @@ impl KitHub {
         let Some(ps) = Self::see_plugins_of(d, &kit, &m, &seen).await else {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
-                format!("the kit reads no plugins on {machine}; kit.json's plugins names the agents"),
+                format!(
+                    "the kit reads no plugins on {machine}; kit.json's plugins names the agents"
+                ),
             ));
         };
         if let Some(away) = &ps.away {
@@ -1190,8 +1213,15 @@ impl KitHub {
             OpPlan::Config { id, on } => self.switch_codex(d, &m, &path, &id, on).await,
             OpPlan::Cli { args } => {
                 let env = Self::cli_env(d, &m, spec.agent);
-                let r = run_cli(m.host.as_deref(), &path, &args, &env, OP_TIMEOUT, d.run.as_deref())
-                    .await;
+                let r = run_cli(
+                    m.host.as_deref(),
+                    &path,
+                    &args,
+                    &env,
+                    OP_TIMEOUT,
+                    d.run.as_deref(),
+                )
+                .await;
                 outcome_of(spec.agent, r.code, &r.stdout, &r.stderr)
             }
         };
@@ -1278,13 +1308,7 @@ impl KitHub {
                 message: format!("turned {word} in config.toml"),
             };
         }
-        let undo = codex_switch(
-            m.host.as_deref(),
-            &["undo".into(), sum.into()],
-            env,
-            run,
-        )
-        .await;
+        let undo = codex_switch(m.host.as_deref(), &["undo".into(), sum.into()], env, run).await;
         let seen = if list.code != 0 {
             let err_first = js_trim(&list.stderr).split('\n').next().unwrap_or("");
             let why = if !err_first.is_empty() {
@@ -1322,7 +1346,9 @@ impl KitHub {
         let Some(ps) = st.views.get(machine).and_then(|v| v.plugins.as_ref()) else {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
-                format!("the kit reads no plugins on {machine}; kit.json's plugins names the agents"),
+                format!(
+                    "the kit reads no plugins on {machine}; kit.json's plugins names the agents"
+                ),
             ));
         };
         if let Some(away) = &ps.away {
@@ -1334,7 +1360,9 @@ impl KitHub {
         if !ps.commits {
             return Err(KitError::new(
                 StatusCode::CONFLICT,
-                format!("kit.json does not mark {machine} as the machine dotclaude is committed on (machines.{machine}.commits)"),
+                format!(
+                    "kit.json does not mark {machine} as the machine dotclaude is committed on (machines.{machine}.commits)"
+                ),
             ));
         }
         if !ps.shared {
@@ -1359,7 +1387,10 @@ impl KitHub {
             } else {
                 format!("the read exited {}", r.code)
             };
-            return Err(KitError::new(StatusCode::CONFLICT, format!("{machine}: {why}")));
+            return Err(KitError::new(
+                StatusCode::CONFLICT,
+                format!("{machine}: {why}"),
+            ));
         }
         let g = parse_settings_read(&r.stdout);
         if !g.dirty {
@@ -1679,7 +1710,10 @@ async fn post_scan(State(s): State<Arc<AppState>>) -> Response {
 async fn post_apply(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
     let b: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     let Some(machine) = b.get("machine").and_then(Value::as_str) else {
-        return kit_json(StatusCode::BAD_REQUEST, json!({ "error": "machine is required" }));
+        return kit_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "machine is required" }),
+        );
     };
     let actions = b.get("actions").and_then(Value::as_array).map(|arr| {
         arr.iter()
@@ -1737,7 +1771,10 @@ async fn post_restore(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
         );
     };
     let Some(name) = b.get("name").and_then(Value::as_str) else {
-        return kit_json(StatusCode::BAD_REQUEST, json!({ "error": "name is required" }));
+        return kit_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "name is required" }),
+        );
     };
     kit_res(s.kit.restore(&s, machine, agent, name).await)
 }
@@ -1877,6 +1914,6 @@ async fn get_plugins_details(State(s): State<Arc<AppState>>, uri: Uri) -> Respon
 #[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod testkit;
+#[cfg(test)]
+mod tests;

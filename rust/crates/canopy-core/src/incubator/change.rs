@@ -44,8 +44,7 @@ impl Incubator {
     /// an ended sprout's retro, marked at the transition
     fn end_retro(&self, st: &mut State, h: &H) {
         let s = st.at(h);
-        if s.get("retro").and_then(|r| str_at(r, "state")) == Some("running") || !end_retro_due(s)
-        {
+        if s.get("retro").and_then(|r| str_at(r, "state")) == Some("running") || !end_retro_due(s) {
             return;
         }
         let flows = list_at(s, "flows").len();
@@ -261,7 +260,10 @@ impl Incubator {
                 } else {
                     line
                 };
-                (l.clone(), notes.append(text(l, "path"), line, text(l, "head")))
+                (
+                    l.clone(),
+                    notes.append(text(l, "path"), line, text(l, "head")),
+                )
             };
             if let Err(err) = append.await {
                 failed.get_or_insert(err);

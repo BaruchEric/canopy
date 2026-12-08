@@ -132,8 +132,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&p).unwrap(), text);
 
         // a rotation stamps a key where it sits; a new key and a new sink go last
-        a.get_mut("tailchan").unwrap().insert("ZED".into(), "s6".into());
-        a.get_mut("tailchan").unwrap().insert("NEW".into(), "s7".into());
+        a.get_mut("tailchan")
+            .unwrap()
+            .insert("ZED".into(), "s6".into());
+        a.get_mut("tailchan")
+            .unwrap()
+            .insert("NEW".into(), "s7".into());
         a.insert("dns".into(), IndexMap::from([("X".into(), "s8".into())]));
         a.retain(|id, _| id != "7");
         write_applied(&p, &a).await.unwrap();

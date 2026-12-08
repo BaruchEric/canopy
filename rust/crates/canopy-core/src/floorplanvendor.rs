@@ -11,11 +11,7 @@ use std::sync::LazyLock;
 pub const FLOORPLAN_UPSTREAM: &str = "https://github.com/haydenschmitty/floorplan";
 
 /// The upstream paths canopy keeps, as upstream lays them out.
-pub const FLOORPLAN_KEPT: [&str; 3] = [
-    ".claude-plugin/plugin.json",
-    "LICENSE",
-    "skills/floorplan",
-];
+pub const FLOORPLAN_KEPT: [&str; 3] = [".claude-plugin/plugin.json", "LICENSE", "skills/floorplan"];
 
 /// Canopy's own files inside `lib/floorplan`, which a merge never touches.
 pub const FLOORPLAN_OWN: [&str; 1] = ["VENDOR.md"];
@@ -178,11 +174,7 @@ pub fn same_bytes(a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
     a == b
 }
 
-pub fn plan_file(
-    base: Option<&[u8]>,
-    ours: Option<&[u8]>,
-    theirs: Option<&[u8]>,
-) -> FileStep {
+pub fn plan_file(base: Option<&[u8]>, ours: Option<&[u8]>, theirs: Option<&[u8]>) -> FileStep {
     if same_bytes(ours, theirs) {
         return FileStep::Same;
     }
@@ -414,9 +406,7 @@ mod tests {
         assert!(!is_text(&[0x89, 0x50, 0, 1]));
 
         assert_eq!(
-            addresses_in(
-                "see https://example.com/a. and 'http://x.test/b?c=1', (https://y.test)"
-            ),
+            addresses_in("see https://example.com/a. and 'http://x.test/b?c=1', (https://y.test)"),
             vec![
                 "https://example.com/a",
                 "http://x.test/b?c=1",

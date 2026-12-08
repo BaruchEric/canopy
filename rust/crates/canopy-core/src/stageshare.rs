@@ -194,7 +194,8 @@ fn share_workspace_blocking(
     let tmp = scratch(seeds)?;
     let res = (|| {
         let readmes_dir = join(&tmp, "READMEs");
-        std::fs::create_dir_all(&readmes_dir).map_err(|e| bun_message(&e, "mkdir", &readmes_dir))?;
+        std::fs::create_dir_all(&readmes_dir)
+            .map_err(|e| bun_message(&e, "mkdir", &readmes_dir))?;
         let real_root = std::fs::canonicalize(root)
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
@@ -561,9 +562,7 @@ mod tests {
     #[tokio::test]
     async fn record_written_whole_replaced_validated_and_unshared() {
         let f = Fixture::new();
-        let file = share_record(&f.seeds, "sp_r", r#"{"n": 1}"#)
-            .await
-            .unwrap();
+        let file = share_record(&f.seeds, "sp_r", r#"{"n": 1}"#).await.unwrap();
         assert_eq!(file, join(&f.seeds, ".shared/record/sp_r/record.json"));
         share_record(&f.seeds, "sp_r", r#"{"n": 2}"#).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"n": 2}"#);

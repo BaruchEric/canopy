@@ -277,11 +277,7 @@ async fn head(file: &str, bytes: usize) -> Option<String> {
 
 /// The Claude Code conversations started in `path` on this machine, newest
 /// first, at most `limit`. A folder Claude Code has never run in has none.
-pub async fn claude_sessions(
-    path: &str,
-    limit: usize,
-    home: Option<&str>,
-) -> Vec<AgentSession> {
+pub async fn claude_sessions(path: &str, limit: usize, home: Option<&str>) -> Vec<AgentSession> {
     let home = home.map(String::from).unwrap_or_else(claude_home);
     let dir = join(&join(&home, "projects"), &project_folder(path));
     let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
@@ -339,9 +335,7 @@ pub async fn has_claude_session(path: &str, session: &str, home: Option<&str>) -
         &join(&join(&home, "projects"), &project_folder(path)),
         &format!("{session}.jsonl"),
     );
-    tokio::fs::metadata(file)
-        .await
-        .is_ok_and(|m| m.is_file())
+    tokio::fs::metadata(file).await.is_ok_and(|m| m.is_file())
 }
 
 /* ---------- codex: rollouts filed by day ---------- */
@@ -714,7 +708,10 @@ pub async fn newest_transcript_in(
     let home = claude_home_override
         .map(String::from)
         .unwrap_or_else(claude_home);
-    let newest = claude_sessions(path, 1, Some(&home)).await.into_iter().next()?;
+    let newest = claude_sessions(path, 1, Some(&home))
+        .await
+        .into_iter()
+        .next()?;
     Some(join(
         &join(&join(&home, "projects"), &project_folder(path)),
         &format!("{}.jsonl", newest.id),
@@ -799,10 +796,7 @@ mod tests {
         } else {
             SystemTime::UNIX_EPOCH + delta
         };
-        File::open(path)
-            .unwrap()
-            .set_modified(at)
-            .unwrap();
+        File::open(path).unwrap().set_modified(at).unwrap();
     }
 
     fn local_ms(year: i16, month: i8, day: i8, hour: i8) -> i64 {
@@ -824,7 +818,10 @@ mod tests {
         payload.insert("originator".into(), json!("codex-tui"));
         payload.insert("cli_version".into(), json!("0.158.0"));
         payload.insert("source".into(), source);
-        payload.insert("base_instructions".into(), json!({ "text": "x".repeat(20_000) }));
+        payload.insert(
+            "base_instructions".into(),
+            json!({ "text": "x".repeat(20_000) }),
+        );
         if let Some(g) = git {
             payload.insert("git".into(), g);
         }
@@ -945,7 +942,9 @@ mod tests {
         codex["model"] = json!("gpt-5.5");
         assert_eq!(
             resume_line(A, &codex, &[]),
-            format!("codex resume -m gpt-5.5 --dangerously-bypass-approvals-and-sandbox --no-daemon {A}")
+            format!(
+                "codex resume -m gpt-5.5 --dangerously-bypass-approvals-and-sandbox --no-daemon {A}"
+            )
         );
     }
 
@@ -956,7 +955,9 @@ mod tests {
         let dir = "/cfg/providers";
         assert_eq!(
             resume_line_with_providers(A, &local, dir, &[]),
-            format!("claude --settings {dir}/local.json --dangerously-skip-permissions --resume {A}")
+            format!(
+                "claude --settings {dir}/local.json --dangerously-skip-permissions --resume {A}"
+            )
         );
     }
 
@@ -964,7 +965,10 @@ mod tests {
     async fn antigravity_session_files_are_unavailable_rather_than_claude_fallback() {
         let home = tempfile::tempdir().unwrap();
         let home_str = home.path().to_string_lossy().into_owned();
-        let dir = join(&join(&home_str, "projects"), &project_folder("/srv/dev/app"));
+        let dir = join(
+            &join(&home_str, "projects"),
+            &project_folder("/srv/dev/app"),
+        );
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             join(&dir, &format!("{A}.jsonl")),
@@ -977,7 +981,15 @@ mod tests {
             None
         );
         assert_eq!(
-            transcript_file("antigravity", "/srv/dev/app", A, Some(&home_str), None, None).await,
+            transcript_file(
+                "antigravity",
+                "/srv/dev/app",
+                A,
+                Some(&home_str),
+                None,
+                None
+            )
+            .await,
             None
         );
     }
@@ -991,7 +1003,8 @@ mod tests {
         let dir_path = join(&join(&home_str, "projects"), &project_folder(repo));
         let dir = Path::new(&dir_path);
         std::fs::create_dir_all(dir).unwrap();
-        let user = |t: &str| line(json!({ "type": "user", "message": { "role": "user", "content": t } }));
+        let user =
+            |t: &str| line(json!({ "type": "user", "message": { "role": "user", "content": t } }));
         let fa = dir.join(format!("{A}.jsonl"));
         let fb = dir.join(format!("{B}.jsonl"));
         let fc = dir.join(format!("{C}.jsonl"));
@@ -1026,7 +1039,11 @@ mod tests {
         assert_eq!(one[0].id, B);
 
         // folder Claude never ran in has none
-        assert!(claude_sessions("/nowhere", 20, Some(&home_str)).await.is_empty());
+        assert!(
+            claude_sessions("/nowhere", 20, Some(&home_str))
+                .await
+                .is_empty()
+        );
 
         // a session belongs to the repo it was started in
         assert!(has_claude_session(repo, A, Some(&home_str)).await);
@@ -1070,7 +1087,12 @@ mod tests {
             None
         );
         assert_eq!(
-            parse_codex_meta(&codex_meta_line("not-a-uuid", "/srv/dev/app", json!("cli"), None)),
+            parse_codex_meta(&codex_meta_line(
+                "not-a-uuid",
+                "/srv/dev/app",
+                json!("cli"),
+                None
+            )),
             None
         );
         assert_eq!(
@@ -1255,7 +1277,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let w = "01a0939c-0000-7000-8000-00000000000a";
-            let f = join(&day("2026/09/30"), &format!("rollout-2026-09-30T11-00-00-{w}.jsonl"));
+            let f = join(
+                &day("2026/09/30"),
+                &format!("rollout-2026-09-30T11-00-00-{w}.jsonl"),
+            );
             std::fs::write(
                 &f,
                 format!(
@@ -1337,9 +1362,17 @@ mod tests {
         let older = claude_dir.join(format!("{A}.jsonl"));
         let empty = claude_dir.join(format!("{B}.jsonl"));
         let newer = claude_dir.join(format!("{C}.jsonl"));
-        std::fs::write(&older, "{\"type\":\"user\",\"message\":{\"content\":\"older\"}}\n").unwrap();
+        std::fs::write(
+            &older,
+            "{\"type\":\"user\",\"message\":{\"content\":\"older\"}}\n",
+        )
+        .unwrap();
         std::fs::write(&empty, "{\"type\":\"system\"}\n").unwrap();
-        std::fs::write(&newer, "{\"type\":\"user\",\"message\":{\"content\":\"newer\"}}\n").unwrap();
+        std::fs::write(
+            &newer,
+            "{\"type\":\"user\",\"message\":{\"content\":\"newer\"}}\n",
+        )
+        .unwrap();
         set_mtime_ms(&older, 1_000);
         set_mtime_ms(&empty, 3_000);
         set_mtime_ms(&newer, 2_000);

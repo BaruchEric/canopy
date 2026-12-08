@@ -682,9 +682,7 @@ async fn cut(
         crate::warm::Take::Took { setup_again } => (true, setup_again, true),
         crate::warm::Take::None { wanted } => (false, false, wanted),
     };
-    if !took
-        && let Err(e) = add_run_tree(&repo.path, &dir, &name, &base).await
-    {
+    if !took && let Err(e) = add_run_tree(&repo.path, &dir, &name, &base).await {
         // git can leave the new tree or branch behind when a hook fails
         let _ = remove_run_tree(&repo.path, &dir, Some(&name), None).await;
         return Err(StartError::Http(
@@ -1144,8 +1142,13 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
                     .as_ref()
                     .map(|b| b.origin.clone())
                     .unwrap_or_default();
-                let mut start_args =
-                    StartArgs::new(repo.clone(), &action, spec.clone(), &run_note, agent.clone());
+                let mut start_args = StartArgs::new(
+                    repo.clone(),
+                    &action,
+                    spec.clone(),
+                    &run_note,
+                    agent.clone(),
+                );
                 start_args.by = by.clone();
                 start_args.branch = Some(cut);
                 let base = StartExtras {

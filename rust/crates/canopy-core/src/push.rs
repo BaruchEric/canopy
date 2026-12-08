@@ -107,10 +107,7 @@ pub fn pr_red_no_fix(pr: &Value) -> bool {
     if !has_fail {
         return false;
     }
-    let auto_fix = pr
-        .get("autoFix")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let auto_fix = pr.get("autoFix").and_then(Value::as_bool).unwrap_or(false);
     !auto_fix || pr.get("gaveUp").is_some_and(|v| !v.is_null())
 }
 
@@ -370,10 +367,7 @@ pub fn push_snapshot(input: &PushInput<'_>) -> PushSnapshot {
                 .filter_map(|c| str_at(c, "name"))
                 .collect();
             let tail = match pr.get("gaveUp").filter(|v| !v.is_null()) {
-                Some(g) => format!(
-                    "auto-fix gave up: {}",
-                    g.as_str().unwrap_or("")
-                ),
+                Some(g) => format!("auto-fix gave up: {}", g.as_str().unwrap_or("")),
                 None => "auto-fix is off".into(),
             };
             format!("{} failed; {tail}", names.join(", "))
@@ -591,7 +585,11 @@ pub fn parse_subscribe(b: &Value) -> Result<SubscribeBody, String> {
                 .into(),
         );
     };
-    let Some(client) = o.get("client").and_then(Value::as_str).filter(|c| CLIENT_RE.is_match(c)) else {
+    let Some(client) = o
+        .get("client")
+        .and_then(Value::as_str)
+        .filter(|c| CLIENT_RE.is_match(c))
+    else {
         return Err("client must be this browser's 16-hex id".into());
     };
     let Some(sub) = o.get("subscription").and_then(Value::as_object) else {
@@ -668,7 +666,11 @@ pub fn after_send(
     now: i64,
 ) -> Vec<PushSubscription> {
     if outcome == PushOutcome::Gone {
-        return list.iter().filter(|s| s.client != client).cloned().collect();
+        return list
+            .iter()
+            .filter(|s| s.client != client)
+            .cloned()
+            .collect();
     }
     list.iter()
         .map(|s| {
@@ -816,7 +818,10 @@ mod tests {
     #[test]
     fn guard_due_payload_subscribe_and_list_rules_match_bun() {
         let a_asks = vec![ask_v()];
-        let b_asks = vec![ask_v(), json!({ "id": "a2", "agent": "claude", "state": "open", "title": "two" })];
+        let b_asks = vec![
+            ask_v(),
+            json!({ "id": "a2", "agent": "claude", "state": "open", "title": "two" }),
+        ];
         let c_asks = vec![
             ask_v(),
             json!({ "id": "a2", "agent": "claude", "state": "open", "title": "two" }),

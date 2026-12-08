@@ -957,7 +957,10 @@ async fn server_people_presence_keeps_places_for_the_right_browser() {
         "platform": "mac",
         "person": AVERY
     });
-    let with_late_browser = server.state.people.here(std::slice::from_ref(&late_browser), 4.0);
+    let with_late_browser = server
+        .state
+        .people
+        .here(std::slice::from_ref(&late_browser), 4.0);
     assert_eq!(with_late_browser["people"][2]["at"], json!(["later"]));
 
     // Once the browser list closes, old places expire instead of leaking into

@@ -559,7 +559,11 @@ mod tests {
         assert_eq!(excess.len(), 1);
         let (reconciled, remove) = reconcile(
             &rec,
-            &["/w/r/warm-1".into(), "/w/r/warm-2".into(), "/w/r/other".into()],
+            &[
+                "/w/r/warm-1".into(),
+                "/w/r/warm-2".into(),
+                "/w/r/other".into(),
+            ],
         );
         assert_eq!(reconciled.trees.len(), 1);
         assert_eq!(remove, vec!["/w/r/warm-2"]);

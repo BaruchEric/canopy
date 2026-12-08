@@ -263,7 +263,10 @@ async fn an_old_lock_a_live_git_still_holds_stays() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(std::path::Path::new(&lock).exists(), "no lock while the editor is open");
+    assert!(
+        std::path::Path::new(&lock).exists(),
+        "no lock while the editor is open"
+    );
     age(&lock);
     let e = clear_stale_lock(&dir).await;
     let _ = commit.kill();

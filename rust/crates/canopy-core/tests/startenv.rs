@@ -18,7 +18,9 @@ fn a_child_started_after_the_scrub_sees_none_of_the_servers_secrets() {
     // a second call keeps what the first one kept
     canopy_core::startenv::scrub();
 
-    let out = std::process::Command::new("env").output().expect("env runs");
+    let out = std::process::Command::new("env")
+        .output()
+        .expect("env runs");
     let child = String::from_utf8_lossy(&out.stdout);
     for secret in [
         "vault-secret",

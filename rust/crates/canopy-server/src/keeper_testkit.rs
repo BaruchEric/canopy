@@ -878,9 +878,15 @@ impl StageRunner {
         // the machine's PATH, the test's HOME, a probe target; no CANOPY_*
         // of a canopy shell reaches it
         let env = vec![
-            ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
+            (
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_default(),
+            ),
             ("HOME".to_string(), setup.home.clone()),
-            ("CANOPY_FENCE_PROBE".to_string(), "http://probe.test/".to_string()),
+            (
+                "CANOPY_FENCE_PROBE".to_string(),
+                "http://probe.test/".to_string(),
+            ),
         ];
         let mut opts = RunnerOptions::new(&setup.socket, &setup.root, env);
         opts.programs = setup

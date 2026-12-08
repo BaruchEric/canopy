@@ -259,10 +259,7 @@ pub(crate) struct AskHub {
 
 impl AskHub {
     pub(crate) fn list(&self) -> Vec<Ask> {
-        self.data
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .list()
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).list()
     }
 
     pub(crate) fn list_json(&self) -> Vec<Value> {
@@ -273,7 +270,10 @@ impl AskHub {
     }
 
     pub(crate) fn stop(&self) {
-        self.runtime.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 
     fn broadcast_asks(events: &broadcast::Sender<String>, asks: Vec<Ask>, gone: Vec<String>) {
@@ -383,7 +383,10 @@ impl AskHub {
             let mut read: Option<Ask> = None;
             if i < LOOKUP_MAX {
                 let path = format!("/v1/asks/{}", encode_uri_component(&a.id));
-                match broker.request_json(&cfg.bot, "GET", &path, None, None).await {
+                match broker
+                    .request_json(&cfg.bot, "GET", &path, None, None)
+                    .await
+                {
                     Ok(v) => read = as_ask(&v),
                     Err(e) if e.status == 404 => {}
                     Err(_) => continue,
@@ -422,7 +425,13 @@ impl AskHub {
             return false;
         };
         match broker
-            .request_json(&cfg.bot, "POST", "/v1/presence/beat", Some("{}".into()), Some(&key))
+            .request_json(
+                &cfg.bot,
+                "POST",
+                "/v1/presence/beat",
+                Some("{}".into()),
+                Some(&key),
+            )
             .await
             .ok()
             .and_then(|v| as_presence(&v))
@@ -494,7 +503,8 @@ pub(crate) fn start(state: &Arc<AppState>) {
 
     let relist_weak = Arc::downgrade(state);
     let relist_task = tokio::spawn(async move {
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + RELIST_EVERY, RELIST_EVERY);
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + RELIST_EVERY, RELIST_EVERY);
         loop {
             tick.tick().await;
             let Some(s) = relist_weak.upgrade() else {
@@ -506,7 +516,8 @@ pub(crate) fn start(state: &Arc<AppState>) {
 
     let sweep_weak = Arc::downgrade(state);
     let sweep_task = tokio::spawn(async move {
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + SWEEP_EVERY, SWEEP_EVERY);
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + SWEEP_EVERY, SWEEP_EVERY);
         loop {
             tick.tick().await;
             let Some(s) = sweep_weak.upgrade() else {
@@ -566,7 +577,10 @@ async fn handle(
 ) -> Response {
     let path = uri.path();
     let Some(cfg) = s.broker.config().cloned() else {
-        return asks_json(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": NO_BROKER }));
+        return asks_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": NO_BROKER }),
+        );
     };
     let is_write = (path == "/api/asks/answer" && method == Method::POST)
         || ((path == "/api/presence" || path == "/api/presence/beat") && method == Method::POST)
@@ -581,15 +595,8 @@ async fn handle(
     };
 
     if path == "/api/asks" && method == Method::GET {
-        let listed = s
-            .asks
-            .data
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .listed;
-        if !listed
-            && let Err(err) = s.asks.relist(&s.broker, &s.events).await
-        {
+        let listed = s.asks.data.lock().unwrap_or_else(|e| e.into_inner()).listed;
+        if !listed && let Err(err) = s.asks.relist(&s.broker, &s.events).await {
             return asks_json(StatusCode::BAD_GATEWAY, json!({ "error": err }));
         }
         let presence = match s
@@ -663,7 +670,13 @@ async fn handle(
                 json!({ "error": "an answer is {id, behavior: allow|deny, message?, answers?, always?}" }),
             );
         };
-        let device = device_name_of(&s, b.client.as_deref().map(|c| Value::String(c.into())).as_ref());
+        let device = device_name_of(
+            &s,
+            b.client
+                .as_deref()
+                .map(|c| Value::String(c.into()))
+                .as_ref(),
+        );
         let by = answerer(device.as_deref());
         // A remember rule is checked before anything is answered: one canopy
         // would not keep answers nothing.
@@ -707,11 +720,7 @@ async fn handle(
                 );
             }
             let tool = held.tool.as_deref().unwrap_or("");
-            let card = s
-                .registry
-                .list()
-                .into_iter()
-                .find(|c| c.id == held.agent);
+            let card = s.registry.list().into_iter().find(|c| c.id == held.agent);
             let roots: Vec<String> = {
                 let res = s.result.read().await;
                 res.repos
@@ -720,9 +729,7 @@ async fn handle(
                     .map(|r| r.path.clone())
                     .collect()
             };
-            let root = card
-                .as_ref()
-                .and_then(|c| repo_holding(&roots, &c.cwd));
+            let root = card.as_ref().and_then(|c| repo_holding(&roots, &c.cwd));
             let (Some(card), Some(root)) = (card, root) else {
                 return asks_json(
                     StatusCode::BAD_REQUEST,
@@ -760,7 +767,13 @@ async fn handle(
         let req_path = format!("/v1/asks/{}/answer", encode_uri_component(&b.id));
         return match s
             .broker
-            .request_json(&cfg.bot, "POST", &req_path, Some(payload.to_string()), Some(&key))
+            .request_json(
+                &cfg.bot,
+                "POST",
+                &req_path,
+                Some(payload.to_string()),
+                Some(&key),
+            )
             .await
         {
             Ok(v) => match as_ask(&v) {

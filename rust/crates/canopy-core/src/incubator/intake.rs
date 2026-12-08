@@ -35,7 +35,14 @@ fn web_link(u: &str) -> bool {
 }
 
 /// an input's fields as an intake names them, in the order the record keeps
-fn entry_of(kind: &str, label: &str, media: &str, via: &str, summary: &str, processed: bool) -> Map<String, Value> {
+fn entry_of(
+    kind: &str,
+    label: &str,
+    media: &str,
+    via: &str,
+    summary: &str,
+    processed: bool,
+) -> Map<String, Value> {
     let mut e = Map::new();
     e.insert("kind".into(), kind.into());
     e.insert("label".into(), label.into());
@@ -145,7 +152,10 @@ impl Incubator {
         if let Some(from) = clone_from.as_deref().filter(|f| !network_origin(f)) {
             return Err(IncubatorError::new(
                 400,
-                format!("not a git url canopy can clone: {}", url_without_secret(from)),
+                format!(
+                    "not a git url canopy can clone: {}",
+                    url_without_secret(from)
+                ),
             ));
         }
         let repo = clone_from.as_deref().map(url_without_secret);
@@ -162,11 +172,17 @@ impl Incubator {
             let Some(media) = input_type(&f.media_type, &f.label) else {
                 return Err(IncubatorError::new(
                     415,
-                    format!("{}: canopy takes audio, images, pdf, text and markdown", f.label),
+                    format!(
+                        "{}: canopy takes audio, images, pdf, text and markdown",
+                        f.label
+                    ),
                 ));
             };
             if f.data.len() > INPUT_FILE_MAX {
-                return Err(IncubatorError::new(413, format!("{} is over 25 MB", f.label)));
+                return Err(IncubatorError::new(
+                    413,
+                    format!("{} is over 25 MB", f.label),
+                ));
             }
             if f.data.is_empty() {
                 return Err(IncubatorError::new(400, format!("{} is empty", f.label)));
@@ -265,20 +281,37 @@ impl Incubator {
     async fn take_inputs(&self, h: &H, intake: Intake) -> Result<(), String> {
         let via = intake.via.as_str();
         if !js_trim(&intake.text).is_empty() {
-            let e = entry_of("text", "text", "text/markdown", via, &first_line(&intake.text, 120), true);
-            self.add_entry(h, e, "text.md", intake.text.clone().into_bytes()).await?;
+            let e = entry_of(
+                "text",
+                "text",
+                "text/markdown",
+                via,
+                &first_line(&intake.text, 120),
+                true,
+            );
+            self.add_entry(h, e, "text.md", intake.text.clone().into_bytes())
+                .await?;
         }
         for u in &intake.urls {
             let e = entry_of("url", u, "text/uri-list", via, "", false);
-            self.add_entry(h, e, "link.url", format!("{u}\n").into_bytes()).await?;
+            self.add_entry(h, e, "link.url", format!("{u}\n").into_bytes())
+                .await?;
         }
         if let Some(repo) = &intake.repo {
             let summary = "the repo to start from, cloned into the seed";
             let e = entry_of("url", repo, "text/uri-list", via, summary, true);
-            self.add_entry(h, e, "repo.url", format!("{repo}\n").into_bytes()).await?;
+            self.add_entry(h, e, "repo.url", format!("{repo}\n").into_bytes())
+                .await?;
         }
         for f in intake.files {
-            let e = entry_of(input_kind_of(&f.media_type), &f.label, &f.media_type, via, "", false);
+            let e = entry_of(
+                input_kind_of(&f.media_type),
+                &f.label,
+                &f.media_type,
+                via,
+                "",
+                false,
+            );
             self.add_entry(h, e, &f.label, f.data).await?;
         }
         Ok(())
@@ -304,7 +337,11 @@ impl Incubator {
                 Some(gh) => format!("{}/{}", gh.owner, gh.name),
                 None => r.to_string(),
             });
-            let slugs: Vec<String> = sect.handles().iter().map(|x| text(sect.at(x), "slug")).collect();
+            let slugs: Vec<String> = sect
+                .handles()
+                .iter()
+                .map(|x| text(sect.at(x), "slug"))
+                .collect();
             let taken = |slug: &str| {
                 sect.reserved.contains(slug)
                     || self.deps().seeds.exists(&join(&seeds_dir, slug))
@@ -389,7 +426,9 @@ impl Incubator {
         let sect = self.lock();
         let s = sect.at(&h);
         let index = index_of(s).map_err(IncubatorError::threw)?;
-        Ok(json!({ "sprout": s, "brief": brief, "intent": intent, "inputsIndex": index, "research": research, "retro": retro }))
+        Ok(
+            json!({ "sprout": s, "brief": brief, "intent": intent, "inputsIndex": index, "research": research, "retro": retro }),
+        )
     }
 
     /// the clarify batch answered, or skipped with None ("go on assumptions")
@@ -416,7 +455,10 @@ impl Incubator {
             let words = answers_text(&questions, answers.as_ref(), self.now());
             let n = questions.len();
             let summary = match &answers {
-                Some(_) => format!("answered {n} {}", if n == 1 { "question" } else { "questions" }),
+                Some(_) => format!(
+                    "answered {n} {}",
+                    if n == 1 { "question" } else { "questions" }
+                ),
                 None => "went on assumptions".to_string(),
             };
             let seed = text(s, "seedPath");
@@ -425,9 +467,22 @@ impl Incubator {
         let mut entry: Option<Value> = None;
         let wrote: Result<(), String> = async {
             let seeds = &self.deps().seeds;
-            let intent = seeds.read(&seed, ".canopy/intent.md").await?.unwrap_or_default();
-            let e = entry_of("answers", "answers", "text/markdown", "answer", &summary, true);
-            entry = Some(self.add_entry(&h, e, "answers.md", words.clone().into_bytes()).await?);
+            let intent = seeds
+                .read(&seed, ".canopy/intent.md")
+                .await?
+                .unwrap_or_default();
+            let e = entry_of(
+                "answers",
+                "answers",
+                "text/markdown",
+                "answer",
+                &summary,
+                true,
+            );
+            entry = Some(
+                self.add_entry(&h, e, "answers.md", words.clone().into_bytes())
+                    .await?,
+            );
             let index = index_of(self.lock().at(&h))?;
             self.deps().store.write_index(id, &index).await?;
             seeds.write(&seed, ".canopy/inputs.md", &index).await?;
@@ -478,9 +533,9 @@ impl Incubator {
             set(sect.sp(&h), "status", "queued");
             let c = self.changed_a(&mut sect, &h, None);
             let me = self.clone();
-            let saved = futures_util::FutureExt::shared(
-                Box::pin(async move { me.changed_b(c).await }) as super::BoxFut<()>
-            );
+            let saved = futures_util::FutureExt::shared(Box::pin(
+                async move { me.changed_b(c).await },
+            ) as super::BoxFut<()>);
             // busy from here, before anything awaits, so no pump starts the next
             // stage; the commit goes after the save, so a park it brings is saved last.
             // A dismiss does not wait for it (seed_commit).
@@ -490,7 +545,9 @@ impl Incubator {
                 let (committer, at) = (me.clone(), hh.clone());
                 let commit = async move {
                     let title = text(committer.lock().at(&at), "title");
-                    committer.commit(&at, &format!("answers: {title}"), "answers").await;
+                    committer
+                        .commit(&at, &format!("answers: {title}"), "answers")
+                        .await;
                 };
                 me.seed_commit(&hh, commit).await;
                 Ok(())
@@ -507,14 +564,21 @@ impl Incubator {
     /// that asked, so it never sends the chain back to clarify. False when no
     /// sprout's current stage holds the run (a retro's flow is never in
     /// `flows`, and its runs deny every question anyway).
-    pub fn run_answered(&self, run_id: &str, questions: &[Value], answers: &Map<String, Value>) -> bool {
+    pub fn run_answered(
+        &self,
+        run_id: &str,
+        questions: &[Value],
+        answers: &Map<String, Value>,
+    ) -> bool {
         if self.detached() || questions.is_empty() {
             return false;
         }
         let mut sect = self.lock();
         for h in sect.handles() {
             let s = sect.at(&h);
-            let Some((_, entry)) = last_flow(s) else { continue };
+            let Some((_, entry)) = last_flow(s) else {
+                continue;
+            };
             if truthy_at(entry, "outcome") || sprout_ended(s) {
                 continue;
             }
@@ -554,8 +618,21 @@ impl Incubator {
         // the input, the index, the vault note and the seed get the summary:
         // the questions and the labels picked, never the user's own words
         let summary = run_answers_summary(&record);
-        let e = entry_of("answers", "answers", "text/markdown", "answer", &summary, true);
-        self.add_entry(h, e, "answers.md", seed_answers_section(&record).into_bytes()).await?;
+        let e = entry_of(
+            "answers",
+            "answers",
+            "text/markdown",
+            "answer",
+            &summary,
+            true,
+        );
+        self.add_entry(
+            h,
+            e,
+            "answers.md",
+            seed_answers_section(&record).into_bytes(),
+        )
+        .await?;
         let (index, seed, prepared) = {
             let sect = self.lock();
             let s = sect.at(h);
@@ -565,7 +642,9 @@ impl Incubator {
         if prepared {
             // rewritten whole from the store, so nothing a stage put in the file survives
             let seeds = &self.deps().seeds;
-            seeds.write(&seed, ANSWERS_FILE, &seed_answers_text(&all)).await?;
+            seeds
+                .write(&seed, ANSWERS_FILE, &seed_answers_text(&all))
+                .await?;
             seeds.write(&seed, ".canopy/inputs.md", &index).await?;
         }
         self.changed(h, Some("input")).await;
@@ -586,7 +665,10 @@ impl Incubator {
     /// canopy's own records at the gate, never read from the seed: the
     /// inner None when the sprout has none, the outer None when no sprout
     /// of this server's is there.
-    pub async fn answers_evidence(&self, seed_path: &str) -> Result<Option<Option<String>>, String> {
+    pub async fn answers_evidence(
+        &self,
+        seed_path: &str,
+    ) -> Result<Option<Option<String>>, String> {
         let Some((h, _)) = self.at_seed(seed_path) else {
             return Ok(None);
         };
@@ -662,13 +744,21 @@ impl Incubator {
                 ));
             }
             if str_at(s, "status") == Some("approving") {
-                return Err(IncubatorError::new(409, "this project's branch waits for your yes; push it or decline it before adding to it"));
+                return Err(IncubatorError::new(
+                    409,
+                    "this project's branch waits for your yes; push it or decline it before adding to it",
+                ));
             }
-            let already: f64 = list_at(s, "inputs").iter().filter_map(|e| num_at(e, "bytes")).sum();
+            let already: f64 = list_at(s, "inputs")
+                .iter()
+                .filter_map(|e| num_at(e, "bytes"))
+                .sum();
             let (clean, _) = self.check_intake(intake, already as usize, false)?;
             (h.clone(), clean)
         };
-        self.take_inputs(&h, clean).await.map_err(IncubatorError::threw)?;
+        self.take_inputs(&h, clean)
+            .await
+            .map_err(IncubatorError::threw)?;
         let c = {
             let mut sect = self.lock();
             // a clarify still under way (running, waiting or parked at a gate) has
@@ -677,7 +767,10 @@ impl Incubator {
             let open_clarify = last_flow(s).is_some_and(|(_, last)| {
                 str_at(last, "workflow") == Some("clarify") && !truthy_at(last, "outcome")
             });
-            if truthy_at(s, "clarified") || str_at(s, "status") == Some("clarifying") || open_clarify {
+            if truthy_at(s, "clarified")
+                || str_at(s, "status") == Some("clarifying")
+                || open_clarify
+            {
                 reclarify(s);
             }
             // a scout or a build under way works on the pick this input voids: it
@@ -698,7 +791,9 @@ impl Incubator {
             // parked: its flow waits on the human.
             let mut requeued = false;
             if str_at(sect.at(&h), "status") == Some("parked")
-                && !self.current_flow(sect.at(&h)).is_some_and(|f| flow_active(&f))
+                && !self
+                    .current_flow(sect.at(&h))
+                    .is_some_and(|f| flow_active(&f))
             {
                 let s = sect.sp(&h);
                 del(s, "parked");
@@ -777,7 +872,10 @@ impl Incubator {
         };
         self.deps().store.write_index(&h.id, &index).await?;
         if prepared {
-            self.deps().seeds.write(&seed, ".canopy/inputs.md", &index).await?;
+            self.deps()
+                .seeds
+                .write(&seed, ".canopy/inputs.md", &index)
+                .await?;
             // a stage may be running, so a refusal parks nothing: the next stage's own commit says it
             let (me, hh) = (self.clone(), h.clone());
             let committing = async move {
@@ -785,7 +883,10 @@ impl Incubator {
                     let sect = me.lock();
                     (text(sect.at(&hh), "title"), text(sect.at(&hh), "slug"))
                 };
-                if let Err(err) = me.commit_files(&hh, SEED_FILES, &format!("inputs: {title}")).await {
+                if let Err(err) = me
+                    .commit_files(&hh, SEED_FILES, &format!("inputs: {title}"))
+                    .await
+                {
                     me.log(&format!("{slug}: could not commit the inputs index: {err}"));
                 }
             };
@@ -811,7 +912,9 @@ impl Incubator {
                 return Ok(None);
             }
             let rels = rels.iter().map(|r| r.to_string()).collect();
-            self.deps().seeds.commit(&text(s, "seedPath"), rels, message)
+            self.deps()
+                .seeds
+                .commit(&text(s, "seedPath"), rels, message)
         };
         commit.await
     }
@@ -821,7 +924,13 @@ impl Incubator {
         match self.commit_files(h, SEED_FILES, message).await {
             Ok(_) => true,
             Err(err) => {
-                self.park(h, &format!("could not commit the {what}: {err}"), true, None).await;
+                self.park(
+                    h,
+                    &format!("could not commit the {what}: {err}"),
+                    true,
+                    None,
+                )
+                .await;
                 false
             }
         }
@@ -868,7 +977,10 @@ impl Incubator {
             let mut sect = self.lock();
             let h = self.need(&sect, id)?;
             let s = sect.sp(&h);
-            let review = s.get("handOff").filter(|r| crate::js::truthy(Some(r))).cloned();
+            let review = s
+                .get("handOff")
+                .filter(|r| crate::js::truthy(Some(r)))
+                .cloned();
             let Some(review) = review.filter(|_| str_at(s, "status") == Some("approving")) else {
                 return Err(IncubatorError::new(
                     409,
@@ -1040,7 +1152,11 @@ impl Incubator {
             if let Some(go) = sect.let_go.remove(id) {
                 let _ = go.send(());
             }
-            (h.clone(), sect.note_chain.get(id).cloned(), sect.work_chain.get(id).cloned())
+            (
+                h.clone(),
+                sect.note_chain.get(id).cloned(),
+                sect.work_chain.get(id).cloned(),
+            )
         };
         if let Some(chain) = notes {
             chain.await;
@@ -1107,7 +1223,11 @@ impl Incubator {
                 .collect();
             for h in hs {
                 // a retro under way: its flow followed again, or the retro due again
-                let running = sect.at(&h).get("retro").cloned().filter(|r| str_at(r, "state") == Some("running"));
+                let running = sect
+                    .at(&h)
+                    .get("retro")
+                    .cloned()
+                    .filter(|r| str_at(r, "state") == Some("running"));
                 if let Some(r) = running {
                     match str_at(&r, "flowId").and_then(|f| flows.get(f)) {
                         Some(rf) => {
@@ -1120,7 +1240,8 @@ impl Incubator {
                             let tries = num_at(r, "tries").unwrap_or(0.0);
                             if tries >= RETRO_TRIES as f64 {
                                 set(r, "state", "failed");
-                                let said = format!("the retro was cut short {} times", field(r, "tries"));
+                                let said =
+                                    format!("the retro was cut short {} times", field(r, "tries"));
                                 set(r, "reason", said);
                                 set(r, "endedAt", num(now));
                             } else {
@@ -1204,7 +1325,9 @@ impl Incubator {
         let todo: Vec<Value> = list_at(self.lock().at(h), "inputs")
             .iter()
             .filter(|e| {
-                str_at(e, "kind") == Some("audio") && !truthy_at(e, "processed") && !truthy_at(e, "note")
+                str_at(e, "kind") == Some("audio")
+                    && !truthy_at(e, "processed")
+                    && !truthy_at(e, "note")
             })
             .cloned()
             .collect();
@@ -1253,9 +1376,18 @@ impl Incubator {
             // to the vault (the spec), so the note and inputs.md say "not
             // summarized yet", the line clarify's prompt tells it to fill in
             let label = format!("{} (transcript)", field(&e, "label"));
-            let mut t = entry_of("transcript", &label, "text/plain", str_at(&e, "via").unwrap_or(""), "", true);
+            let mut t = entry_of(
+                "transcript",
+                &label,
+                "text/plain",
+                str_at(&e, "via").unwrap_or(""),
+                "",
+                true,
+            );
             t.insert("from".into(), n.clone());
-            let t = self.add_entry(h, t, &format!("{base}.txt"), words.into_bytes()).await?;
+            let t = self
+                .add_entry(h, t, &format!("{base}.txt"), words.into_bytes())
+                .await?;
             // clarify reads the transcript, never the recording, so the recording's
             // line says where its words went rather than waiting on a summary
             let said = format!("a voice memo; its words are in [{}]", field(&t, "n"));
@@ -1284,7 +1416,8 @@ impl Incubator {
     pub(crate) async fn prepare(&self, h: &H) {
         // each step parks with its own name, so the reason says which one failed
         let failed = |label: &'static str, err: String| async move {
-            self.park(h, &format!("could not {label}: {err}"), true, None).await;
+            self.park(h, &format!("could not {label}: {err}"), true, None)
+                .await;
         };
         if let Err(err) = self.transcribe_all(h).await {
             return failed("transcribe", err).await;
@@ -1339,8 +1472,14 @@ impl Incubator {
         // on "repository not found": a retry clones the repo the page sits in
         let make = {
             let mut sect = self.lock();
-            let held = str_at(sect.at(h), "repo").filter(|r| !r.is_empty()).map(str::to_string);
-            let from = sect.clone_from.get(&*h.id).cloned().or_else(|| held.clone());
+            let held = str_at(sect.at(h), "repo")
+                .filter(|r| !r.is_empty())
+                .map(str::to_string);
+            let from = sect
+                .clone_from
+                .get(&*h.id)
+                .cloned()
+                .or_else(|| held.clone());
             let page = from.as_deref().and_then(repo_page);
             if let (Some((repo, _)), Some(_)) = (&page, &held) {
                 set(sect.sp(h), "repo", url_without_secret(repo));

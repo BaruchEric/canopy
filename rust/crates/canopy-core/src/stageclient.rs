@@ -1484,7 +1484,10 @@ pub(crate) mod tests {
                 claude: None,
                 probe: None,
             };
-            writer.write_all(encode_frame(&frame).as_bytes()).await.unwrap();
+            writer
+                .write_all(encode_frame(&frame).as_bytes())
+                .await
+                .unwrap();
             let _ = reader.read(&mut buf).await;
         });
         let client = StageClient::new(&sock);
@@ -1532,7 +1535,10 @@ pub(crate) mod tests {
                 claude: None,
                 probe: None,
             };
-            writer.write_all(encode_frame(&frame).as_bytes()).await.unwrap();
+            writer
+                .write_all(encode_frame(&frame).as_bytes())
+                .await
+                .unwrap();
             let _ = reader.read(&mut buf).await;
         });
         let client = StageClient::new(&sock);

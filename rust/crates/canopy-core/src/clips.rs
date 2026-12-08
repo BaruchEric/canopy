@@ -791,11 +791,7 @@ pub fn take_clip(clips: &[Value], id: &str, now: f64) -> Option<(Vec<Value>, Val
         .iter()
         .find(|c| c.get("id").and_then(Value::as_str) == Some(id))?;
     let mut next_obj = old.as_object()?.clone();
-    let count = next_obj
-        .get("count")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-        + 1.0;
+    let count = next_obj.get("count").and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
     next_obj.insert("at".into(), js_num(now));
     next_obj.insert("count".into(), js_num(count));
     let clip = Value::Object(next_obj);

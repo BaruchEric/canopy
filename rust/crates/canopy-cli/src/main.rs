@@ -51,6 +51,7 @@ mod issues;
 mod jsdate;
 mod kit;
 mod land;
+mod launch;
 mod library;
 mod libsync;
 mod loadouts;
@@ -74,13 +75,12 @@ mod spec;
 mod sweep;
 mod tenant;
 mod transcripts;
+mod ui;
 mod understand;
 mod webpush;
 mod work;
 mod workflow;
 mod workspaces;
-mod ui;
-mod launch;
 mod worktrees;
 
 use canopy_core::git::{StatusOptions, get_status};
@@ -857,7 +857,12 @@ fn unknown_command(cmd: &str, color: bool) -> String {
 /// refused rather than moved aside.
 fn reads_config(p: &Plan) -> bool {
     match p {
-        Plan::Tree { .. } | Plan::Sources { .. } | Plan::Open(_) | Plan::Workspace(_) | Plan::Ui(_) | Plan::Launch(_) => true,
+        Plan::Tree { .. }
+        | Plan::Sources { .. }
+        | Plan::Open(_)
+        | Plan::Workspace(_)
+        | Plan::Ui(_)
+        | Plan::Launch(_) => true,
         Plan::Suggest { .. } => true,
         Plan::Commit { ai, .. } => *ai,
         Plan::Spec { rest, .. } => rest.first().is_none_or(|s| s == "status"),
@@ -907,7 +912,10 @@ fn main() -> ExitCode {
     if matches!(planned, Plan::Ui(_)) {
         canopy_core::startenv::scrub();
     }
-    match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime.block_on(run(args, planned)),
         Err(e) => {
             eprintln!("canopy-rs: cannot start the async runtime: {e}");
@@ -923,7 +931,9 @@ async fn run(args: Vec<String>, planned: Plan) -> ExitCode {
             ExitCode::FAILURE
         }
         Plan::Ui(rest) => ui::command(rest).await.unwrap_or_else(|e| finish(Err(e))),
-        Plan::Launch(args) => finish_lines(launch::command(args, render::Paint { color: use_color() }).await),
+        Plan::Launch(args) => {
+            finish_lines(launch::command(args, render::Paint { color: use_color() }).await)
+        }
         Plan::Open(rest) => finish(workspaces::open(&canopy_core::desk::Here, rest).await),
         Plan::Workspace(rest) => finish_lines(
             workspaces::command(
@@ -1033,7 +1043,10 @@ mod tests {
         };
         assert_eq!(plan(&args(&["tree", "a", "b"])), tree("a", false));
         assert_eq!(plan(&args(&["status", "a", "--json"])), tree("a", true));
-        assert_eq!(plan(&args(&["a", "--backend", "http://x"])), tree("a", false));
+        assert_eq!(
+            plan(&args(&["a", "--backend", "http://x"])),
+            tree("a", false)
+        );
         assert_eq!(plan(&args(&["ui"])), Plan::Ui(vec![]));
         assert_eq!(plan(&args(&["ui", "--token", "t"])), Plan::Ui(vec![]));
         assert_eq!(plan(&args(&["version", "--json"])), Plan::Version);
@@ -1051,7 +1064,10 @@ mod tests {
             plan(&args(&["launch", "repo", "--run", "start here"])),
             Plan::Launch(native) if native.lines["run"] == "start here"
         ));
-        assert!(matches!(plan(&args(&["launch", "repo", "--run", "start here", "v1"])),Plan::Launch(_)));
+        assert!(matches!(
+            plan(&args(&["launch", "repo", "--run", "start here", "v1"])),
+            Plan::Launch(_)
+        ));
         for job in [&["--pr", "12"][..], &["--here"], &["--rm", "pr:3"]] {
             let mut command = vec!["launch", "repo", "--run", "start here"];
             command.extend_from_slice(job);
@@ -1615,7 +1631,10 @@ mod tests {
     #[test]
     fn an_unrouted_verb_says_so_then_the_help_as_index_ts_did() {
         let said = unknown_command("frob", false);
-        assert_eq!(said, format!("unknown command: frob\n\n{}", help::help(false)));
+        assert_eq!(
+            said,
+            format!("unknown command: frob\n\n{}", help::help(false))
+        );
         assert!(said.contains("\n\ncanopy"), "{said}");
     }
 

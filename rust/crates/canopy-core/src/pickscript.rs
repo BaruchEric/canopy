@@ -229,9 +229,7 @@ mod tests {
         assert!(PICK_SCRIPT.contains(&format!(
             r#"String(el.outerHTML || "").slice(0, {PICK_HTML_MAX})"#
         )));
-        assert!(PICK_SCRIPT.contains(&format!(
-            r#".trim().slice(0, {PICK_TEXT_MAX})"#
-        )));
+        assert!(PICK_SCRIPT.contains(&format!(r#".trim().slice(0, {PICK_TEXT_MAX})"#)));
         assert_eq!(PICK_TAG, format!(r#"<script src="{PICK_PATH}"></script>"#));
         assert!(!PICK_SCRIPT.contains("${"));
         assert!(PICK_SCRIPT.contains(r#"return "\\" + c;"#));

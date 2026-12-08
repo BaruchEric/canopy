@@ -55,7 +55,16 @@ pub(super) async fn run(cmd: &[&str]) -> ExecResult {
 pub(super) async fn commit_all(dir: &str, message: &str) {
     run(&["git", "-C", dir, "add", "."]).await;
     run(&[
-        "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message,
+        "git",
+        "-C",
+        dir,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        message,
     ])
     .await;
 }
@@ -72,20 +81,28 @@ pub(super) async fn home_with_ship(home: &str) {
 
 /// What a test's run says for a command: an answer of its own, or None to
 /// run the command here (after any change to its options).
-pub(super) type Answer = dyn Fn(Option<&str>, &[String], &mut ExecOptions) -> Option<ExecResult> + Send + Sync;
+pub(super) type Answer =
+    dyn Fn(Option<&str>, &[String], &mut ExecOptions) -> Option<ExecResult> + Send + Sync;
 
 /// A run that asks `answer` first and runs the rest here, never over ssh.
-pub(super) fn run_by(answer: impl Fn(Option<&str>, &[String], &mut ExecOptions) -> Option<ExecResult> + Send + Sync + 'static) -> Arc<HostRun> {
+pub(super) fn run_by(
+    answer: impl Fn(Option<&str>, &[String], &mut ExecOptions) -> Option<ExecResult>
+    + Send
+    + Sync
+    + 'static,
+) -> Arc<HostRun> {
     let answer: Arc<Answer> = Arc::new(answer);
-    let run: HostRun = Box::new(move |host: Option<String>, cmd: Vec<String>, mut opts: ExecOptions| {
-        let canned = answer(host.as_deref(), &cmd, &mut opts);
-        Box::pin(async move {
-            match canned {
-                Some(r) => r,
-                None => exec(&cmd, &opts).await,
-            }
-        }) as Pin<Box<dyn Future<Output = ExecResult> + Send>>
-    });
+    let run: HostRun = Box::new(
+        move |host: Option<String>, cmd: Vec<String>, mut opts: ExecOptions| {
+            let canned = answer(host.as_deref(), &cmd, &mut opts);
+            Box::pin(async move {
+                match canned {
+                    Some(r) => r,
+                    None => exec(&cmd, &opts).await,
+                }
+            }) as Pin<Box<dyn Future<Output = ExecResult> + Send>>
+        },
+    );
     Arc::new(run)
 }
 
@@ -176,34 +193,36 @@ pub(super) async fn hub_at(scratch: &str, kit_path: &str, over: Over) -> Kit {
     );
     let cfg_dir = config_dir.clone();
     let mut state = AppState::start(Setup {
-            root: root.clone(),
-            config_dir: config_dir.clone(),
-            about: about(&root),
-            config: Box::new(move || {
-                let text = std::fs::read_to_string(format!("{cfg_dir}/config.json"))
-                    .unwrap_or_else(|_| "{}".into());
-                Ok(canopy_core::store::normalize(
-                    serde_json::from_str(&text).unwrap_or(json!({})),
-                ))
-            }),
-            harnesses: Box::new(|| vec!["claude", "codex"]),
-            people: Arc::new(People::new(&config_dir)),
-            gates: Gates {
-                tmux: false,
-                chan: false,
-                voice: false,
-                evaluator: false,
-            },
-        })
-        .await
-        .unwrap();
+        root: root.clone(),
+        config_dir: config_dir.clone(),
+        about: about(&root),
+        config: Box::new(move || {
+            let text = std::fs::read_to_string(format!("{cfg_dir}/config.json"))
+                .unwrap_or_else(|_| "{}".into());
+            Ok(canopy_core::store::normalize(
+                serde_json::from_str(&text).unwrap_or(json!({})),
+            ))
+        }),
+        harnesses: Box::new(|| vec!["claude", "codex"]),
+        people: Arc::new(People::new(&config_dir)),
+        gates: Gates {
+            tmux: false,
+            chan: false,
+            voice: false,
+            evaluator: false,
+        },
+    })
+    .await
+    .unwrap();
     // with no store of the test's own, the hub reads none, as the
     // TypeScript's hub did with no secrets dep, never this machine's
     let mut deps = over.deps;
     if deps.secrets.is_none() {
-        deps.secrets = Some(Arc::new(|| -> futures_util::future::BoxFuture<'static, Value> {
-            Box::pin(async { Value::Null })
-        }));
+        deps.secrets = Some(Arc::new(
+            || -> futures_util::future::BoxFuture<'static, Value> {
+                Box::pin(async { Value::Null })
+            },
+        ));
     }
     state.kit = Arc::new(KitHub::with_deps(over.me.into(), root.clone(), deps));
     let s = Arc::new(state);
@@ -256,7 +275,12 @@ impl Kit {
     }
 
     /// One call to the kit's routes: its status and body text.
-    pub(super) async fn route(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, String) {
+    pub(super) async fn route(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, String) {
         let req = Request::builder()
             .method(method)
             .uri(path)
@@ -276,7 +300,12 @@ impl Kit {
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
-    pub(super) async fn route_json(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(super) async fn route_json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let (status, text) = self.route(method, path, body).await;
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
@@ -286,7 +315,13 @@ impl Kit {
     }
 
     /// A cell by its machine, agent, name and kind (None for a skill).
-    pub(super) fn cell(&self, machine: &str, agent: &str, name: &str, kind: Option<&str>) -> Option<Value> {
+    pub(super) fn cell(
+        &self,
+        machine: &str,
+        agent: &str,
+        name: &str,
+        kind: Option<&str>,
+    ) -> Option<Value> {
         self.cells().into_iter().find(|c| {
             c["machine"] == machine
                 && c["agent"] == agent
@@ -303,7 +338,12 @@ impl Kit {
             .unwrap_or_default()
     }
 
-    pub(super) async fn apply(&self, machine: &str, actions: Option<Value>, dry_run: bool) -> Result<Value, KitError> {
+    pub(super) async fn apply(
+        &self,
+        machine: &str,
+        actions: Option<Value>,
+        dry_run: bool,
+    ) -> Result<Value, KitError> {
         let actions = actions.map(|a| serde_json::from_value::<Vec<KitAction>>(a).unwrap());
         self.s
             .kit
@@ -316,6 +356,10 @@ impl Kit {
 /// The names in a list of objects, in its order.
 pub(super) fn names(list: &Value) -> Vec<String> {
     list.as_array()
-        .map(|a| a.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x["name"].as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }

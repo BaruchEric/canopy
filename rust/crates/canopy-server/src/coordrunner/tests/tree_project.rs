@@ -564,6 +564,7 @@ async fn a_propose_tree_card_uses_plan_for_its_first_run_and_ask_for_followups()
     super::loadouts::finish(&next_driver.ctx(), "Done.");
     let settled = task_when(&s, &coord, "t1", "follow-up to finish", |t| {
         t["state"] == "done" && t["run"] == next_id
-    }).await;
+    })
+    .await;
     assert_eq!(settled["outcome"], "done in tree feat/plan");
 }

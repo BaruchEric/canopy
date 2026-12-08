@@ -1356,11 +1356,7 @@ fn shell_waits(s: &AppState, term: &str) -> Option<String> {
         .map(|a| a.agent)
         .collect();
     let card = s.registry.list().into_iter().find(|c| {
-        c.where_
-            .canopy
-            .as_ref()
-            .and_then(|w| w.term.as_deref())
-            == Some(term)
+        c.where_.canopy.as_ref().and_then(|w| w.term.as_deref()) == Some(term)
             && is_live_agent(c.state)
             && (card_asks(&CardState {
                 state: c.state,
@@ -2041,10 +2037,7 @@ pub fn routes_with(t: Arc<Terms>) -> Router<Arc<AppState>> {
         .route("/api/terms/screen", get(screen).fallback(not_found))
         .route("/api/terms/watched", get(watched).fallback(not_found))
         .route("/api/terms/agent", get(agent).fallback(not_found))
-        .route(
-            "/api/terms/transcript",
-            get(transcript).fallback(not_found),
-        )
+        .route("/api/terms/transcript", get(transcript).fallback(not_found))
         .route("/api/terms/label", post(label).fallback(not_found))
         .route("/api/terms/place", post(place).fallback(not_found))
         .route("/api/terms/keys", post(keys).fallback(not_found))
@@ -2110,7 +2103,11 @@ mod tests {
                 agent_line: None,
             })
         };
-        let tmux = vec!["/opt/homebrew/bin/tmux".into(), "-S".into(), "/c/tmux.sock".into()];
+        let tmux = vec![
+            "/opt/homebrew/bin/tmux".into(),
+            "-S".into(),
+            "/c/tmux.sock".into(),
+        ];
         let on = terms(Some(tmux));
         assert_eq!(
             on.start_line(0),

@@ -147,7 +147,13 @@ fn nfkd_latin_fold(c: char) -> Option<&'static str> {
         0x1E7C..=0x1E7F => Some("v"),
         0x174..=0x175 | 0x1E80..=0x1E89 | 0x1E98 => Some("w"),
         0x1E8A..=0x1E8D => Some("x"),
-        0xDD | 0xFD | 0xFF | 0x176..=0x178 | 0x232..=0x233 | 0x1E8E..=0x1E8F | 0x1E99
+        0xDD
+        | 0xFD
+        | 0xFF
+        | 0x176..=0x178
+        | 0x232..=0x233
+        | 0x1E8E..=0x1E8F
+        | 0x1E99
         | 0x1EF2..=0x1EF9 => Some("y"),
         0x179..=0x17E | 0x1E90..=0x1E95 => Some("z"),
         _ => None,
@@ -220,9 +226,11 @@ fn deployment_json_url(stdout: &str) -> Option<Option<String>> {
         .and_then(Value::as_object)
         .and_then(|d| d.get("url"))
         .and_then(Value::as_str);
-    Some(url.and_then(|u| {
-        is_vercel_app_url(u).then(|| u.strip_suffix('/').unwrap_or(u).to_string())
-    }))
+    Some(
+        url.and_then(|u| {
+            is_vercel_app_url(u).then(|| u.strip_suffix('/').unwrap_or(u).to_string())
+        }),
+    )
 }
 
 /// `deploymentUrl`: the deployment url `vercel deploy` printed: off a terminal,
@@ -535,7 +543,10 @@ mod tests {
     #[test]
     fn repo_names_try_slug_then_2_to_9_always_lowercase_and_safe() {
         let cands = repo_candidates("coin-counter");
-        assert_eq!(&cands[..3], &["coin-counter", "coin-counter-2", "coin-counter-3"]);
+        assert_eq!(
+            &cands[..3],
+            &["coin-counter", "coin-counter-2", "coin-counter-3"]
+        );
         assert_eq!(cands.len(), 9);
         assert_eq!(repo_candidates("Ünsafe name!")[0], "unsafe-name");
         assert_eq!(repo_candidates("---")[0], "sprout");
@@ -551,7 +562,9 @@ mod tests {
     #[test]
     fn only_an_https_vercel_app_address_counts() {
         assert!(is_vercel_app_url("https://coin-counter.vercel.app"));
-        assert!(is_vercel_app_url("https://coin-counter-abc123-eric.vercel.app/"));
+        assert!(is_vercel_app_url(
+            "https://coin-counter-abc123-eric.vercel.app/"
+        ));
         assert!(!is_vercel_app_url("http://coin-counter.vercel.app"));
         assert!(!is_vercel_app_url("https://coins.example.com"));
         assert!(!is_vercel_app_url("https://evil.com/.vercel.app"));
@@ -587,7 +600,9 @@ mod tests {
         );
         // a url off vercel.app in the json is not taken
         assert_eq!(
-            deployment_url(&json!({ "deployment": { "url": "https://coins.example.com" } }).to_string()),
+            deployment_url(
+                &json!({ "deployment": { "url": "https://coins.example.com" } }).to_string()
+            ),
             None
         );
         assert_eq!(
@@ -620,7 +635,9 @@ mod tests {
         assert_eq!(smoke_refusal(200, "https://x.vercel.app"), None);
         assert_eq!(
             smoke_refusal(401, "https://x.vercel.app").as_deref(),
-            Some("https://x.vercel.app answers 401: Vercel's deployment protection may cover it; turn it off for production in the project's settings, then resume")
+            Some(
+                "https://x.vercel.app answers 401: Vercel's deployment protection may cover it; turn it off for production in the project's settings, then resume"
+            )
         );
         assert_eq!(
             smoke_refusal(500, "https://x.vercel.app").as_deref(),
@@ -705,7 +722,9 @@ mod tests {
     #[test]
     fn framework_of_next_over_vite_either_dep_list_none_when_unclear() {
         assert_eq!(
-            framework_of(Some(&json!({ "devDependencies": { "vite": "7" } }).to_string())),
+            framework_of(Some(
+                &json!({ "devDependencies": { "vite": "7" } }).to_string()
+            )),
             Some("vite")
         );
         assert_eq!(
@@ -716,7 +735,9 @@ mod tests {
             Some("nextjs")
         );
         assert_eq!(
-            framework_of(Some(&json!({ "dependencies": { "react": "19" } }).to_string())),
+            framework_of(Some(
+                &json!({ "dependencies": { "react": "19" } }).to_string()
+            )),
             None
         );
         assert_eq!(framework_of(Some("{")), None);

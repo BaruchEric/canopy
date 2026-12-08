@@ -15,7 +15,9 @@ use canopy_core::capacity::{Limited, limited_words};
 use canopy_core::cron::parse_date_time;
 use canopy_core::exec::{ExecOptions, ExecResult, GitTimeout, exec, git, git_with};
 use canopy_core::health::ProbeResult;
-use canopy_core::js::{field, list_at, num, num_at, number_string, sort_order, str_at, truthy, truthy_at};
+use canopy_core::js::{
+    field, list_at, num, num_at, number_string, sort_order, str_at, truthy, truthy_at,
+};
 use canopy_core::jsjson::{self, Unheld};
 use canopy_core::pathx::{join, js_trim, js_trim_start};
 use canopy_core::pr::{
@@ -731,11 +733,13 @@ impl PrHub {
 
     fn find(&self, id: &str) -> Option<Value> {
         let inner = lock(&self.inner);
-        inner
-            .watches
-            .get(id)
-            .cloned()
-            .or_else(|| inner.watches.values().find(|w| str_at(w, "runId") == Some(id)).cloned())
+        inner.watches.get(id).cloned().or_else(|| {
+            inner
+                .watches
+                .values()
+                .find(|w| str_at(w, "runId") == Some(id))
+                .cloned()
+        })
     }
 
     fn spawn_tick(&self) {
@@ -804,10 +808,7 @@ impl PrHub {
                 "its remote {remote} is not on GitHub"
             )));
         };
-        let auth = self
-            .deps
-            .gh(&["auth".into(), "status".into()], None)
-            .await;
+        let auth = self.deps.gh(&["auth".into(), "status".into()], None).await;
         if auth.code != 0 {
             return Err(PrError::conflict("gh is not logged in on this machine"));
         }
@@ -1024,7 +1025,12 @@ impl PrHub {
             }
             let _ = git(
                 &field(&w, "repoPath"),
-                &["push", &field(&w, "remote"), "--delete", &field(&w, "branch")],
+                &[
+                    "push",
+                    &field(&w, "remote"),
+                    "--delete",
+                    &field(&w, "branch"),
+                ],
             )
             .await;
         }
@@ -1170,7 +1176,11 @@ impl PrHub {
                         last_line(&r, "gh api graphql")
                     }
                 );
-                let next = with_key(&rest, "closeUnread", num(since.unwrap_or_else(|| self.now())));
+                let next = with_key(
+                    &rest,
+                    "closeUnread",
+                    num(since.unwrap_or_else(|| self.now())),
+                );
                 with_key(&next, "error", Value::String(why))
             }
             SweptAt::NotOurs => {
@@ -1206,9 +1216,7 @@ impl PrHub {
         if w.get("fixing").and_then(|f| str_at(f, "run")) == Some(run_id.as_str())
             && !is_run_active(run)
         {
-            lock(&self.inner)
-                .due
-                .insert(field(&w, "id"), self.now());
+            lock(&self.inner).due.insert(field(&w, "id"), self.now());
             self.spawn_tick();
         }
     }
@@ -1313,7 +1321,11 @@ impl PrHub {
             Err(err) => {
                 let why = format!("reading PR #{}: {err}", number_string(number));
                 let now = self.now();
-                let next = with_key(&with_key(&had, "error", Value::String(why.clone())), "polledAt", num(now));
+                let next = with_key(
+                    &with_key(&had, "error", Value::String(why.clone())),
+                    "polledAt",
+                    num(now),
+                );
                 self.save(next);
                 lock(&self.inner)
                     .due
@@ -1341,7 +1353,9 @@ impl PrHub {
             if fixing_active || run_active {
                 let now = self.now();
                 self.save(with_key(&w, "updatedAt", num(now)));
-                lock(&self.inner).due.insert(id.to_string(), now + POLL_BUSY);
+                lock(&self.inner)
+                    .due
+                    .insert(id.to_string(), now + POLL_BUSY);
                 self.publish();
                 return None;
             }
@@ -1507,12 +1521,17 @@ impl PrHub {
             return with_key(
                 &next,
                 "gaveUp",
-                json!("a fix run did not finish, so nothing was pushed; turn auto-fix on again to go on"),
+                json!(
+                    "a fix run did not finish, so nothing was pushed; turn auto-fix on again to go on"
+                ),
             );
         }
         let dir = field(&w, "dir");
         if !dirty_files(&dir).await.is_ok_and(|f| f.is_empty()) {
-            return failed(&done, "the fix left changes not committed; nothing was pushed");
+            return failed(
+                &done,
+                "the fix left changes not committed; nothing was pushed",
+            );
         }
         let head = rev_of(&dir, "HEAD").await;
         let pushed_sha = field(&w, "pushed");
@@ -1583,11 +1602,7 @@ impl PrHub {
         }
         let rest = without_key(&w, "error");
         let pushed_sha = field(&w, "pushed");
-        self.save(with_key(
-            &rest,
-            "rebasing",
-            json!({ "from": pushed_sha }),
-        ));
+        self.save(with_key(&rest, "rebasing", json!({ "from": pushed_sha })));
         self.publish();
         match rebase_onto(&dir, &onto, None).await {
             Rebase::Conflict(files) => {
@@ -1648,11 +1663,7 @@ impl PrHub {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let attempt = attempts
-            .get(key)
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-            + 1.0;
+        let attempt = attempts.get(key).and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
         attempts.insert(key.to_string(), num(attempt));
         let what = if let Some(name) = key.strip_prefix("check:") {
             format!("{name} failed")
@@ -1667,7 +1678,11 @@ impl PrHub {
             number_string(attempt),
             number_string(MAX_ATTEMPTS)
         );
-        match self.deps.start_fix(&rec, prompt, &label, Some(priority)).await {
+        match self
+            .deps
+            .start_fix(&rec, prompt, &label, Some(priority))
+            .await
+        {
             Ok(run) => {
                 let run_id = field(&run, "id");
                 let line_what = if let Some(name) = key.strip_prefix("check:") {
@@ -1691,7 +1706,11 @@ impl PrHub {
             }
             Err(err) => {
                 let out = with_key(&w, "attempts", Value::Object(attempts));
-                with_key(&out, "error", Value::String(format!("could not start a fix: {err}")))
+                with_key(
+                    &out,
+                    "error",
+                    Value::String(format!("could not start a fix: {err}")),
+                )
             }
         }
     }
@@ -1775,26 +1794,26 @@ impl PrHub {
             .iter()
             .find(|c| !exhausted(&w, &check_key(&field(c, "name"))))
         {
-            let log = if let Some(actions_run) = str_at(next, "actionsRun").filter(|s| !s.is_empty())
-            {
-                let r = self
-                    .deps
-                    .gh(
-                        &[
-                            "run".into(),
-                            "view".into(),
-                            actions_run.into(),
-                            "-R".into(),
-                            field(&w, "slug"),
-                            "--log-failed".into(),
-                        ],
-                        None,
-                    )
-                    .await;
-                if r.code == 0 { r.stdout } else { String::new() }
-            } else {
-                String::new()
-            };
+            let log =
+                if let Some(actions_run) = str_at(next, "actionsRun").filter(|s| !s.is_empty()) {
+                    let r = self
+                        .deps
+                        .gh(
+                            &[
+                                "run".into(),
+                                "view".into(),
+                                actions_run.into(),
+                                "-R".into(),
+                                field(&w, "slug"),
+                                "--log-failed".into(),
+                            ],
+                            None,
+                        )
+                        .await;
+                    if r.code == 0 { r.stdout } else { String::new() }
+                } else {
+                    String::new()
+                };
             let key = check_key(&field(next, "name"));
             let prompt = fix_prompt_for_check(&w, next, &log);
             return self.start_fix(w, &key, &prompt).await;
@@ -1826,9 +1845,7 @@ impl PrHub {
             }
         };
         comments.sort_by(|a, b| {
-            sort_order(
-                num_at(a, "id").unwrap_or(0.0) - num_at(b, "id").unwrap_or(0.0),
-            )
+            sort_order(num_at(a, "id").unwrap_or(0.0) - num_at(b, "id").unwrap_or(0.0))
         });
         let slug = field(&w, "slug");
         let mut cur = w;
@@ -1879,7 +1896,10 @@ impl PrHub {
             .gh(
                 &[
                     "api".into(),
-                    format!("repos/{}/pulls/{number}/comments?per_page=100", field(w, "slug")),
+                    format!(
+                        "repos/{}/pulls/{number}/comments?per_page=100",
+                        field(w, "slug")
+                    ),
                 ],
                 None,
             )
@@ -1931,9 +1951,7 @@ impl PrHub {
 
     async fn screen(&self, w: Value, s: &Value) -> Value {
         let head = field(s, "head");
-        let hold = |why: &str| {
-            with_key(&w, "approve", json!({ "head": head, "why": why }))
-        };
+        let hold = |why: &str| with_key(&w, "approve", json!({ "head": head, "why": why }));
         let Some(rec) = self.deps.record(&field(&w, "id")) else {
             return hold("its branch run's record is gone, so its files cannot be sorted");
         };
@@ -2067,7 +2085,11 @@ impl PrHub {
         let _ = git(&repo_path, &["push", &remote, "--delete", &branch]).await;
         let ahead = git(
             &repo_path,
-            &["rev-list", "--count", &format!("{pushed}..refs/heads/{branch}")],
+            &[
+                "rev-list",
+                "--count",
+                &format!("{pushed}..refs/heads/{branch}"),
+            ],
         )
         .await;
         let dirty = dirty_files(&dir).await.unwrap_or_default();

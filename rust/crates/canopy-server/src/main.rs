@@ -49,7 +49,10 @@ fn main() -> ExitCode {
     }
     // the secrets leave the env before any thread starts (`startenv.rs`)
     canopy_core::startenv::scrub();
-    match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime.block_on(start(options)),
         Err(e) => {
             eprintln!("canopy-server: cannot start the async runtime: {e}");

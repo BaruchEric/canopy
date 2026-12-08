@@ -260,15 +260,24 @@ fn validate_plan_refuses_9_tasks_empty_list_and_non_list() {
         plan(Value::Array(nine), 0),
         Err("at most 8 tasks per plan; this one has 9".into())
     );
-    assert_eq!(plan(json!([]), 0), Err("a plan needs at least one task".into()));
-    assert_eq!(plan(json!({"title": "x"}), 0), Err("tasks must be a list".into()));
+    assert_eq!(
+        plan(json!([]), 0),
+        Err("a plan needs at least one task".into())
+    );
+    assert_eq!(
+        plan(json!({"title": "x"}), 0),
+        Err("tasks must be a list".into())
+    );
 }
 
 #[test]
 fn validate_plan_refuses_a_plan_past_20_tasks() {
     assert!(plan(json!([task(json!({})), task(json!({}))]), MAX_TASKS - 2).is_ok());
     assert_eq!(
-        plan(json!([task(json!({})), task(json!({})), task(json!({}))]), 18),
+        plan(
+            json!([task(json!({})), task(json!({})), task(json!({}))]),
+            18
+        ),
         Err("a coordinator holds at most 20 tasks; it has 18 and this plan adds 3".into())
     );
 }
@@ -276,7 +285,10 @@ fn validate_plan_refuses_a_plan_past_20_tasks() {
 #[test]
 fn validate_plan_names_the_task_and_the_field_it_refuses() {
     assert_eq!(
-        plan(json!([task(json!({})), task(json!({"repo": "nowhere"}))]), 0),
+        plan(
+            json!([task(json!({})), task(json!({"repo": "nowhere"}))]),
+            0
+        ),
         Err("tasks[1].repo: no repo nowhere on this backend".into())
     );
     assert_eq!(
@@ -321,7 +333,15 @@ fn validate_plan_names_the_task_and_the_field_it_refuses() {
         plan(json!(["fix it"]), 0),
         Err("tasks[0] must be an object".into())
     );
-    assert!(plan(json!([task(json!({"title": "x".repeat(120), "note": "y".repeat(4000)}))]), 0).is_ok());
+    assert!(
+        plan(
+            json!([task(
+                json!({"title": "x".repeat(120), "note": "y".repeat(4000)})
+            )]),
+            0
+        )
+        .is_ok()
+    );
 }
 
 // ---------- nextToStart ----------
@@ -344,21 +364,39 @@ fn next_to_start_starts_queued_cards_in_order_up_to_3_working() {
     assert_eq!(
         ids_of(&next_to_start(
             &tasks,
-            &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &tasks, held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
         )),
         ["t1", "t2", "t3"]
     );
     assert_eq!(
         ids_of(&next_to_start(
             &tasks,
-            &mut NextToStartCtx { working: 2, repo_full: &mut never, cards: &tasks, held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 2,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
         )),
         ["t1"]
     );
     assert!(
         next_to_start(
             &tasks,
-            &mut NextToStartCtx { working: 3, repo_full: &mut never, cards: &tasks, held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 3,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
         )
         .is_empty()
     );
@@ -376,7 +414,13 @@ fn next_to_start_passes_over_cards_that_are_not_queued() {
     assert_eq!(
         ids_of(&next_to_start(
             &tasks,
-            &mut NextToStartCtx { working: 1, repo_full: &mut never, cards: &tasks, held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 1,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
         )),
         ["t4"]
     );
@@ -394,7 +438,13 @@ fn next_to_start_full_repo_waits_and_later_card_in_another_repo_goes_ahead() {
     assert_eq!(
         ids_of(&next_to_start(
             &tasks,
-            &mut NextToStartCtx { working: 1, repo_full: &mut web_full, cards: &tasks, held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 1,
+                repo_full: &mut web_full,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
         )),
         ["t2", "t4"]
     );
@@ -405,10 +455,19 @@ fn next_to_start_full_repo_waits_and_later_card_in_another_repo_goes_ahead() {
 #[test]
 fn child_outcome_nothing_while_going_or_branch_working() {
     let empty = ChildLanding::default();
-    assert_eq!(child_outcome(&child(json!({"status": "working"})), &empty), None);
-    assert_eq!(child_outcome(&child(json!({"status": "idle"})), &empty), None);
     assert_eq!(
-        child_outcome(&child(json!({"branch": branch(json!({"state": "working"}))})), &empty),
+        child_outcome(&child(json!({"status": "working"})), &empty),
+        None
+    );
+    assert_eq!(
+        child_outcome(&child(json!({"status": "idle"})), &empty),
+        None
+    );
+    assert_eq!(
+        child_outcome(
+            &child(json!({"branch": branch(json!({"state": "working"}))})),
+            &empty
+        ),
         None
     );
 }
@@ -420,19 +479,40 @@ fn child_outcome_ready_branch_and_queue_word_beats_it() {
     let l = land_entry(json!({"state": "landed"}));
     let es = vec![l.clone()];
     assert_eq!(
-        child_outcome(&c, &ChildLanding { entry: Some(&l), entries: Some(&es), ..Default::default() }),
+        child_outcome(
+            &c,
+            &ChildLanding {
+                entry: Some(&l),
+                entries: Some(&es),
+                ..Default::default()
+            }
+        ),
         done("landed")
     );
     let red = land_entry(json!({"state": "red", "gate": "test"}));
     let red_es = vec![red.clone()];
     assert_eq!(
-        child_outcome(&c, &ChildLanding { entry: Some(&red), entries: Some(&red_es), ..Default::default() }),
+        child_outcome(
+            &c,
+            &ChildLanding {
+                entry: Some(&red),
+                entries: Some(&red_es),
+                ..Default::default()
+            }
+        ),
         failed("sent back")
     );
     let q = land_entry(json!({}));
     let q_es = vec![q.clone()];
     assert_eq!(
-        child_outcome(&c, &ChildLanding { entry: Some(&q), entries: Some(&q_es), ..Default::default() }),
+        child_outcome(
+            &c,
+            &ChildLanding {
+                entry: Some(&q),
+                entries: Some(&q_es),
+                ..Default::default()
+            }
+        ),
         done("ready")
     );
 }
@@ -442,7 +522,10 @@ fn child_outcome_ready_branch_with_pr_open() {
     assert_eq!(
         child_outcome(
             &child(json!({})),
-            &ChildLanding { pr_url: Some("https://github.com/x/web/pull/7"), ..Default::default() }
+            &ChildLanding {
+                pr_url: Some("https://github.com/x/web/pull/7"),
+                ..Default::default()
+            }
         ),
         done("PR opened")
     );
@@ -452,27 +535,51 @@ fn child_outcome_ready_branch_with_pr_open() {
 fn child_outcome_failure_stop_uncommitted_and_empty() {
     let empty = ChildLanding::default();
     assert_eq!(
-        child_outcome(&child(json!({"status": "failed", "error": "boom", "branch": branch(json!({"state": "nothing"}))})), &empty),
+        child_outcome(
+            &child(
+                json!({"status": "failed", "error": "boom", "branch": branch(json!({"state": "nothing"}))})
+            ),
+            &empty
+        ),
         failed("failed")
     );
     assert_eq!(
-        child_outcome(&child(json!({"status": "stopped", "branch": branch(json!({"state": "uncommitted"}))})), &empty),
+        child_outcome(
+            &child(json!({"status": "stopped", "branch": branch(json!({"state": "uncommitted"}))})),
+            &empty
+        ),
         failed("stopped")
     );
     assert_eq!(
-        child_outcome(&child(json!({"branch": branch(json!({"state": "uncommitted"}))})), &empty),
+        child_outcome(
+            &child(json!({"branch": branch(json!({"state": "uncommitted"}))})),
+            &empty
+        ),
         failed("uncommitted")
     );
     assert_eq!(
-        child_outcome(&child(json!({"branch": branch(json!({"state": "nothing"}))})), &empty),
+        child_outcome(
+            &child(json!({"branch": branch(json!({"state": "nothing"}))})),
+            &empty
+        ),
         done("no change")
     );
     assert_eq!(
-        child_outcome(&child(json!({"proposalState": "turned down", "branch": branch(json!({"state": "nothing"}))})), &empty),
+        child_outcome(
+            &child(
+                json!({"proposalState": "turned down", "branch": branch(json!({"state": "nothing"}))})
+            ),
+            &empty
+        ),
         failed("plan turned down")
     );
     assert_eq!(
-        child_outcome(&child(json!({"proposalState": "sent back", "branch": branch(json!({"state": "nothing"}))})), &empty),
+        child_outcome(
+            &child(
+                json!({"proposalState": "sent back", "branch": branch(json!({"state": "nothing"}))})
+            ),
+            &empty
+        ),
         done("no change")
     );
 }
@@ -480,11 +587,24 @@ fn child_outcome_failure_stop_uncommitted_and_empty() {
 #[test]
 fn child_outcome_limited_child_waits_for_capacity() {
     let text = "You've hit your limit · resets 3pm";
-    let limited_nothing = child(json!({"status": "limited", "error": text, "limited": {"at": 3, "text": text}, "branch": branch(json!({"state": "nothing"}))}));
-    let limited_ready = child(json!({"status": "limited", "error": text, "limited": {"at": 3, "text": text}, "branch": branch(json!({"state": "ready"}))}));
-    assert_eq!(child_outcome(&limited_nothing, &ChildLanding::default()), failed("waiting for capacity"));
+    let limited_nothing = child(
+        json!({"status": "limited", "error": text, "limited": {"at": 3, "text": text}, "branch": branch(json!({"state": "nothing"}))}),
+    );
+    let limited_ready = child(
+        json!({"status": "limited", "error": text, "limited": {"at": 3, "text": text}, "branch": branch(json!({"state": "ready"}))}),
+    );
     assert_eq!(
-        child_outcome(&limited_ready, &ChildLanding { pr_url: Some("https://github.com/x/web/pull/7"), ..Default::default() }),
+        child_outcome(&limited_nothing, &ChildLanding::default()),
+        failed("waiting for capacity")
+    );
+    assert_eq!(
+        child_outcome(
+            &limited_ready,
+            &ChildLanding {
+                pr_url: Some("https://github.com/x/web/pull/7"),
+                ..Default::default()
+            }
+        ),
         failed("waiting for capacity")
     );
 }
@@ -496,7 +616,9 @@ fn cards_line_every_cards_state_and_outcome_word() {
     let mk = |id: &str, state: &str, outcome: Option<&str>| {
         let mut c = card(id, "web", state);
         if let Some(o) = outcome {
-            c.as_object_mut().unwrap().insert("outcome".into(), json!(o));
+            c.as_object_mut()
+                .unwrap()
+                .insert("outcome".into(), json!(o));
         }
         c
     };
@@ -519,7 +641,10 @@ fn cards_line_every_cards_state_and_outcome_word() {
         "cards now: t1 failed, t2 waiting for capacity"
     );
     assert_eq!(cards_line(&[]), "");
-    assert_eq!(with_cards("canopy: Eric held the goal", &[]), "canopy: Eric held the goal");
+    assert_eq!(
+        with_cards("canopy: Eric held the goal", &[]),
+        "canopy: Eric held the goal"
+    );
     assert_eq!(
         with_cards("canopy: Eric held the goal", &[mk("t1", "proposed", None)]),
         "canopy: Eric held the goal\ncards now: t1 proposed"
@@ -536,7 +661,16 @@ fn settle_note_landed_sent_back_failed_long_fits_limited_pr() {
     let l = land_entry(json!({"state": "landed"}));
     let es = vec![l.clone()];
     assert_eq!(
-        settle_note(&t, &child(json!({})), &ChildLanding { entry: Some(&l), entries: Some(&es), ..Default::default() }, None),
+        settle_note(
+            &t,
+            &child(json!({})),
+            &ChildLanding {
+                entry: Some(&l),
+                entries: Some(&es),
+                ..Default::default()
+            },
+            None
+        ),
         [
             "canopy: a task you started has settled",
             "task t2: fix the login (repo web)",
@@ -550,7 +684,16 @@ fn settle_note_landed_sent_back_failed_long_fits_limited_pr() {
     // sent-back child names queue's word
     let red = land_entry(json!({"state": "red", "gate": "test"}));
     let red_es = vec![red.clone()];
-    let note = settle_note(&t, &child(json!({})), &ChildLanding { entry: Some(&red), entries: Some(&red_es), ..Default::default() }, None);
+    let note = settle_note(
+        &t,
+        &child(json!({})),
+        &ChildLanding {
+            entry: Some(&red),
+            entries: Some(&red_es),
+            ..Default::default()
+        },
+        None,
+    );
     assert!(note.contains("outcome: sent back"));
     assert!(note.contains("branch: run/fix-login-ab12cd34, red: test"));
 
@@ -563,7 +706,10 @@ fn settle_note_landed_sent_back_failed_long_fits_limited_pr() {
     failed_child.as_object_mut().unwrap().shift_remove("result");
     let note = settle_note(&t, &failed_child, &ChildLanding::default(), None);
     assert!(note.contains("outcome: failed"));
-    let line = note.lines().find(|l| l.starts_with("result: ")).unwrap_or("");
+    let line = note
+        .lines()
+        .find(|l| l.starts_with("result: "))
+        .unwrap_or("");
     assert!(js_len(line) <= "result: ".len() + RESULT_CHARS);
     assert!(line.starts_with("result: setup failed: xxx"));
     assert!(line.contains(" … "));
@@ -571,21 +717,43 @@ fn settle_note_landed_sent_back_failed_long_fits_limited_pr() {
     assert!(note.contains("branch: run/fix-login-ab12cd34, no commits"));
 
     // long report keeps checks at end and cuts at words
-    let middle = std::iter::repeat_n("middle", 300).collect::<Vec<_>>().join(" ");
+    let middle = std::iter::repeat_n("middle", 300)
+        .collect::<Vec<_>>()
+        .join(" ");
     let text = format!("I added the file. {middle} I ran bun test and bun run build; both pass.");
-    let note = settle_note(&t, &child(json!({"result": {"text": text, "durationMs": 1, "turns": 1}})), &ChildLanding::default(), None);
-    let line = note.lines().find(|l| l.starts_with("result: ")).unwrap_or("");
+    let note = settle_note(
+        &t,
+        &child(json!({"result": {"text": text, "durationMs": 1, "turns": 1}})),
+        &ChildLanding::default(),
+        None,
+    );
+    let line = note
+        .lines()
+        .find(|l| l.starts_with("result: "))
+        .unwrap_or("");
     assert!(js_len(line) <= "result: ".len() + RESULT_CHARS);
     assert!(line.starts_with("result: I added the file. middle"));
     assert!(line.ends_with("I ran bun test and bun run build; both pass."));
     let (head, tail) = line["result: ".len()..].split_once(" … ").unwrap();
-    assert!(head.split(' ').all(|w| ["I", "added", "the", "file.", "middle"].contains(&w)));
+    assert!(
+        head.split(' ')
+            .all(|w| ["I", "added", "the", "file.", "middle"].contains(&w))
+    );
     let tail_words: Vec<&str> = tail.split(' ').collect();
-    assert!(tail_words[..tail_words.len() - 10].iter().all(|&w| w == "middle"));
+    assert!(
+        tail_words[..tail_words.len() - 10]
+            .iter()
+            .all(|&w| w == "middle")
+    );
 
     // result that fits is kept whole
     let exact = "x".repeat(RESULT_CHARS);
-    let note = settle_note(&t, &child(json!({"result": {"text": exact, "durationMs": 1, "turns": 1}})), &ChildLanding::default(), None);
+    let note = settle_note(
+        &t,
+        &child(json!({"result": {"text": exact, "durationMs": 1, "turns": 1}})),
+        &ChildLanding::default(),
+        None,
+    );
     assert!(note.contains(&format!("result: {exact}\n")));
 
     // limited child note says waits for capacity and keeps limit text
@@ -608,8 +776,13 @@ fn settle_note_landed_sent_back_failed_long_fits_limited_pr() {
     // PR is named by address, result keeps to one line
     let note = settle_note(
         &t,
-        &child(json!({"result": {"text": "Opened it.\n\nAll green.", "durationMs": 1, "turns": 1}})),
-        &ChildLanding { pr_url: Some("https://github.com/x/web/pull/7"), ..Default::default() },
+        &child(
+            json!({"result": {"text": "Opened it.\n\nAll green.", "durationMs": 1, "turns": 1}}),
+        ),
+        &ChildLanding {
+            pr_url: Some("https://github.com/x/web/pull/7"),
+            ..Default::default()
+        },
         None,
     );
     assert!(note.contains("result: Opened it. All green."));
@@ -630,55 +803,176 @@ fn child_settled_all_cases() {
 
     // end that needs no landing settles at once
     assert_eq!(
-        child_settled(&child(json!({"status": "failed", "branch": branch(json!({"state": "nothing"}))})), &ChildBranch::default(), false),
+        child_settled(
+            &child(json!({"status": "failed", "branch": branch(json!({"state": "nothing"}))})),
+            &ChildBranch::default(),
+            false
+        ),
         failed("failed")
     );
     assert_eq!(
-        child_settled(&child(json!({"branch": branch(json!({"state": "uncommitted"}))})), &ChildBranch::default(), false),
+        child_settled(
+            &child(json!({"branch": branch(json!({"state": "uncommitted"}))})),
+            &ChildBranch::default(),
+            false
+        ),
         failed("uncommitted")
     );
     assert_eq!(
-        child_settled(&child(json!({"branch": branch(json!({"state": "nothing"}))})), &ChildBranch::default(), false),
+        child_settled(
+            &child(json!({"branch": branch(json!({"state": "nothing"}))})),
+            &ChildBranch::default(),
+            false
+        ),
         done("no change")
     );
 
     // going child or branch still reading waits
-    assert_eq!(child_settled(&child(json!({"status": "working"})), &ChildBranch::default(), true), None);
-    assert_eq!(child_settled(&child(json!({"branch": branch(json!({"state": "working"}))})), &ChildBranch::default(), true), None);
+    assert_eq!(
+        child_settled(
+            &child(json!({"status": "working"})),
+            &ChildBranch::default(),
+            true
+        ),
+        None
+    );
+    assert_eq!(
+        child_settled(
+            &child(json!({"branch": branch(json!({"state": "working"}))})),
+            &ChildBranch::default(),
+            true
+        ),
+        None
+    );
 
     // ready branch waits for sort and queue
     let c = child(json!({}));
     assert_eq!(child_settled(&c, &ChildBranch::default(), false), None);
-    assert_eq!(child_settled(&c, &ChildBranch { verdict: Some("auto"), ..Default::default() }, false), None);
     assert_eq!(
-        child_settled(&c, &ChildBranch { verdict: Some("auto"), entry: Some(&q), entries: Some(&q_es), ..Default::default() }, false),
+        child_settled(
+            &c,
+            &ChildBranch {
+                verdict: Some("auto"),
+                ..Default::default()
+            },
+            false
+        ),
         None
     );
     assert_eq!(
-        child_settled(&c, &ChildBranch { verdict: Some("auto"), entry: Some(&q), entries: Some(&q_es), ..Default::default() }, true),
+        child_settled(
+            &c,
+            &ChildBranch {
+                verdict: Some("auto"),
+                entry: Some(&q),
+                entries: Some(&q_es),
+                ..Default::default()
+            },
+            false
+        ),
         None
     );
-    assert_eq!(child_settled(&c, &ChildBranch { open_pr: true, ..Default::default() }, false), None);
+    assert_eq!(
+        child_settled(
+            &c,
+            &ChildBranch {
+                verdict: Some("auto"),
+                entry: Some(&q),
+                entries: Some(&q_es),
+                ..Default::default()
+            },
+            true
+        ),
+        None
+    );
+    assert_eq!(
+        child_settled(
+            &c,
+            &ChildBranch {
+                open_pr: true,
+                ..Default::default()
+            },
+            false
+        ),
+        None
+    );
 
     // queue's last word, PR, or left to Eric settles
     assert_eq!(
-        child_settled(&c, &ChildBranch { entry: Some(&l), entries: Some(&l_es), ..Default::default() }, false),
+        child_settled(
+            &c,
+            &ChildBranch {
+                entry: Some(&l),
+                entries: Some(&l_es),
+                ..Default::default()
+            },
+            false
+        ),
         done("landed")
     );
     assert_eq!(
-        child_settled(&c, &ChildBranch { entry: Some(&conflict), entries: Some(&c_es), ..Default::default() }, false),
+        child_settled(
+            &c,
+            &ChildBranch {
+                entry: Some(&conflict),
+                entries: Some(&c_es),
+                ..Default::default()
+            },
+            false
+        ),
         failed("sent back")
     );
     assert_eq!(
-        child_settled(&c, &ChildBranch { pr_url: Some("https://github.com/x/web/pull/7"), open_pr: true, ..Default::default() }, false),
+        child_settled(
+            &c,
+            &ChildBranch {
+                pr_url: Some("https://github.com/x/web/pull/7"),
+                open_pr: true,
+                ..Default::default()
+            },
+            false
+        ),
         done("PR opened")
     );
-    assert_eq!(child_settled(&c, &ChildBranch { verdict: Some("approve"), ..Default::default() }, false), done("ready"));
-    assert_eq!(child_settled(&c, &ChildBranch { verdict: Some("land"), ..Default::default() }, false), done("ready"));
+    assert_eq!(
+        child_settled(
+            &c,
+            &ChildBranch {
+                verdict: Some("approve"),
+                ..Default::default()
+            },
+            false
+        ),
+        done("ready")
+    );
+    assert_eq!(
+        child_settled(
+            &c,
+            &ChildBranch {
+                verdict: Some("land"),
+                ..Default::default()
+            },
+            false
+        ),
+        done("ready")
+    );
 
     // overdue settles ready
-    assert_eq!(child_settled(&c, &ChildBranch::default(), true), done("ready"));
-    assert_eq!(child_settled(&c, &ChildBranch { verdict: Some("auto"), ..Default::default() }, true), done("ready"));
+    assert_eq!(
+        child_settled(&c, &ChildBranch::default(), true),
+        done("ready")
+    );
+    assert_eq!(
+        child_settled(
+            &c,
+            &ChildBranch {
+                verdict: Some("auto"),
+                ..Default::default()
+            },
+            true
+        ),
+        done("ready")
+    );
 }
 
 // ---------- startNote ----------
@@ -687,7 +981,10 @@ fn child_settled_all_cases() {
 fn start_note_says_why() {
     let t = json!({"id": "t3", "title": "tidy the docs", "repo": "api", "note": "n", "action": "ask", "state": "failed"});
     assert_eq!(
-        start_note(&t, "api has no main or master branch to cut a run's branch from"),
+        start_note(
+            &t,
+            "api has no main or master branch to cut a run's branch from"
+        ),
         [
             "canopy: a task you started could not start",
             "task t3: tidy the docs (repo api)",
@@ -705,7 +1002,15 @@ fn a_card_with_times() {
     let empty_lo = empty_loadouts();
     let files: Vec<String> = vec![];
     let ctx = base_ctx(&[], 1, &empty_lo, &files);
-    let got = validate_plan(&json!([one(json!({"times": 3})), one(json!({"times": 1})), one(json!({}))]), &ctx).unwrap();
+    let got = validate_plan(
+        &json!([
+            one(json!({"times": 3})),
+            one(json!({"times": 1})),
+            one(json!({}))
+        ]),
+        &ctx,
+    )
+    .unwrap();
     assert_eq!(got[0].get("times"), Some(&json!(3)));
     assert_eq!(got[1].get("times"), None);
     assert_eq!(got[2].get("times"), None);
@@ -729,21 +1034,43 @@ fn a_card_with_times() {
     assert_eq!(
         ids_of(&next_to_start(
             &[queued("t1", Some(3)), queued("t2", None)],
-            &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &[], held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &[],
+                held: false,
+                first: &[]
+            }
         )),
         ["t1"]
     );
     assert_eq!(
         ids_of(&next_to_start(
-            &[queued("t1", Some(2)), queued("t2", Some(2)), queued("t3", None)],
-            &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &[], held: false, first: &[] }
+            &[
+                queued("t1", Some(2)),
+                queued("t2", Some(2)),
+                queued("t3", None)
+            ],
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &[],
+                held: false,
+                first: &[]
+            }
         )),
         ["t1", "t3"]
     );
     assert_eq!(
         ids_of(&next_to_start(
             &[queued("t1", Some(3)), queued("t2", None)],
-            &mut NextToStartCtx { working: 1, repo_full: &mut never, cards: &[], held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 1,
+                repo_full: &mut never,
+                cards: &[],
+                held: false,
+                first: &[]
+            }
         )),
         ["t2"]
     );
@@ -756,7 +1083,13 @@ fn a_card_with_times() {
     assert_eq!(
         ids_of(&next_to_start(
             &[queued("t1", Some(2)), queued("t2", None)],
-            &mut NextToStartCtx { working: 0, repo_full: &mut repo_full, cards: &[], held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut repo_full,
+                cards: &[],
+                held: false,
+                first: &[]
+            }
         )),
         ["t2"]
     );
@@ -770,10 +1103,19 @@ fn group_card_settling_and_notes() {
     assert_eq!(group_settled(&json!({"state": "working"})), None);
     assert_eq!(group_settled(&json!({"state": "scoring"})), None);
     assert_eq!(group_settled(&json!({"state": "reviewing"})), None);
-    assert_eq!(group_settled(&json!({"state": "picked"})), done("winner picked"));
+    assert_eq!(
+        group_settled(&json!({"state": "picked"})),
+        done("winner picked")
+    );
     assert_eq!(group_settled(&json!({"state": "landed"})), done("landed"));
-    assert_eq!(group_settled(&json!({"state": "needs-you"})), failed("needs you"));
-    assert_eq!(group_settled(&json!({"state": "dropped"})), failed("dropped"));
+    assert_eq!(
+        group_settled(&json!({"state": "needs-you"})),
+        failed("needs you")
+    );
+    assert_eq!(
+        group_settled(&json!({"state": "dropped"})),
+        failed("dropped")
+    );
 
     let t = json!({"id": "t2", "title": "retry the import", "repo": "web", "note": "n", "action": "ask", "state": "running", "times": 3, "group": "g-a1b2c3d4"});
     let group = json!({
@@ -810,8 +1152,20 @@ fn a_cards_equip() {
     let mut kit = kit_loadouts();
     kit.loadouts.push(lo("agy", "antigravity"));
     kit.providers = Some(vec![
-        KitProvider { id: "gw".into(), note: String::new(), harness: "claude".into(), machines: None, settings: None },
-        KitProvider { id: "cp".into(), note: String::new(), harness: "codex".into(), machines: None, settings: None },
+        KitProvider {
+            id: "gw".into(),
+            note: String::new(),
+            harness: "claude".into(),
+            machines: None,
+            settings: None,
+        },
+        KitProvider {
+            id: "cp".into(),
+            note: String::new(),
+            harness: "codex".into(),
+            machines: None,
+            settings: None,
+        },
     ]);
     let files: Vec<String> = vec![];
     let mut coord_ctx = base_ctx(&[], 1, &kit, &files);
@@ -819,43 +1173,83 @@ fn a_cards_equip() {
     let person_ctx = base_ctx(&[], 1, &kit, &files);
 
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "model": "opus"}}))]), &coord_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "quick", "model": "opus"}}))]),
+            &coord_ctx
+        ),
         Err("tasks[0].equip: a coordinator names a loadout; its fields are Eric's".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick"}}))]), &coord_ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick"}})])
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "quick"}}))]),
+            &coord_ctx
+        ),
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick"}})
+        ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "model": "opus", "effort": "high", "skills": ["a"], "mcp": ["m"]}}))]), &person_ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick", "model": "opus", "effort": "high", "skills": ["a"], "mcp": ["m"]}})])
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "model": "opus", "effort": "high", "skills": ["a"], "mcp": ["m"]}})
+            )]),
+            &person_ctx
+        ),
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick", "model": "opus", "effort": "high", "skills": ["a"], "mcp": ["m"]}})
+        ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "nope"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "nope"}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.loadout: no loadout nope in kit.json".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"model": "opus"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"model": "opus"}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip: name a loadout before changing its fields".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "cx", "skills": ["a"]}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "cx", "skills": ["a"]}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip: a codex loadout takes no skills or servers".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "agy", "mcp": ["m"]}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "agy", "mcp": ["m"]}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip: an Antigravity loadout takes no skills or servers".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "model": "gpt-6-sol"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "model": "gpt-6-sol"}})
+            )]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.model: claude does not take gpt-6-sol".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "effort": "huge"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "effort": "huge"}})
+            )]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.effort: claude does not take huge".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "skills": "a"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "quick", "skills": "a"}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.skills must be a list of names".into())
     );
     assert_eq!(
@@ -864,31 +1258,66 @@ fn a_cards_equip() {
     );
     // FR-069: none and provider rules
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "none"}}))]), &person_ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "none"}})])
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "none"}}))]),
+            &person_ctx
+        ),
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "none"}})
+        ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "none", "model": "opus"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "none", "model": "opus"}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip: none takes no fields".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "provider": "default"}}))]), &person_ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick", "provider": "default"}})])
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "provider": "default"}})
+            )]),
+            &person_ctx
+        ),
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick", "provider": "default"}})
+        ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "provider": "gw"}}))]), &person_ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick", "provider": "gw"}})])
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "provider": "gw"}})
+            )]),
+            &person_ctx
+        ),
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "equip": {"loadout": "quick", "provider": "gw"}})
+        ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "provider": "cp"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "provider": "cp"}})
+            )]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.provider: cp is a codex provider; quick runs claude".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "provider": "missing"}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(
+                json!({"equip": {"loadout": "quick", "provider": "missing"}})
+            )]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.provider: no provider missing in kit.json".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"equip": {"loadout": "quick", "bogus": 1}}))]), &person_ctx),
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "quick", "bogus": 1}}))]),
+            &person_ctx
+        ),
         Err("tasks[0].equip.bogus: not a card field".into())
     );
 }
@@ -912,11 +1341,15 @@ fn a_cards_workflow() {
     ctx.workflows = &flows;
     assert_eq!(
         validate_plan(&json!([one(json!({"workflow": "review"}))]), &ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review"})])
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review"})
+        ])
     );
     assert_eq!(
         validate_plan(&json!([one(json!({"workflow": "ship"}))]), &ctx),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "ship", "workflowRepo": true})])
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "ship", "workflowRepo": true})
+        ])
     );
 
     let mut coord_both = base_ctx(&[], 1, &empty_lo, &files);
@@ -924,7 +1357,9 @@ fn a_cards_workflow() {
     coord_both.workflows = &both;
     assert_eq!(
         validate_plan(&json!([one(json!({"workflow": "review"}))]), &coord_both),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review"})])
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review"})
+        ])
     );
 
     let mut coord_flows = base_ctx(&[], 1, &empty_lo, &files);
@@ -939,11 +1374,18 @@ fn a_cards_workflow() {
     person_both.workflows = &both;
     assert_eq!(
         validate_plan(&json!([one(json!({"workflow": "review"}))]), &person_both),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review"})])
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review"})
+        ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"workflow": "review", "workflowRepo": true}))]), &person_both),
-        Ok(vec![json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review", "workflowRepo": true})])
+        validate_plan(
+            &json!([one(json!({"workflow": "review", "workflowRepo": true}))]),
+            &person_both
+        ),
+        Ok(vec![
+            json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "workflow": "review", "workflowRepo": true})
+        ])
     );
 
     assert_eq!(
@@ -951,7 +1393,10 @@ fn a_cards_workflow() {
         Err("tasks[0].workflow: no workflow nope for web".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"workflow": "review", "times": 2}))]), &ctx),
+        validate_plan(
+            &json!([one(json!({"workflow": "review", "times": 2}))]),
+            &ctx
+        ),
         Err("tasks[0]: a card with a workflow starts one run".into())
     );
 }
@@ -966,18 +1411,27 @@ fn a_cards_after() {
     let ctx = base_ctx(&two, 3, &empty_lo, &files);
 
     assert_eq!(
-        validate_plan(&json!([one(json!({})), one(json!({"after": ["t1", "t3"]}))]), &ctx),
+        validate_plan(
+            &json!([one(json!({})), one(json!({"after": ["t1", "t3"]}))]),
+            &ctx
+        ),
         Ok(vec![
             json!({"title": "t", "repo": "web", "note": "n", "action": "ask"}),
             json!({"title": "t", "repo": "web", "note": "n", "action": "ask", "after": ["t1", "t3"]}),
         ])
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({})), one(json!({"after": ["t9"]}))]), &ctx),
+        validate_plan(
+            &json!([one(json!({})), one(json!({"after": ["t9"]}))]),
+            &ctx
+        ),
         Err("tasks[1].after: no card t9".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({})), one(json!({"after": ["t4"]}))]), &ctx),
+        validate_plan(
+            &json!([one(json!({})), one(json!({"after": ["t4"]}))]),
+            &ctx
+        ),
         Err("tasks[1].after: a card cannot wait for itself".into())
     );
     assert_eq!(
@@ -989,14 +1443,30 @@ fn a_cards_after() {
         Err("tasks[0].after must be a list of card ids".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"after": ["t4"]})), one(json!({"after": ["t3"]}))]), &ctx),
+        validate_plan(
+            &json!([one(json!({"after": ["t4"]})), one(json!({"after": ["t3"]}))]),
+            &ctx
+        ),
         Err("tasks[0].after: t3 and t4 wait for each other".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"after": ["t4"]})), one(json!({"after": ["t5"]})), one(json!({"after": ["t3"]}))]), &ctx),
+        validate_plan(
+            &json!([
+                one(json!({"after": ["t4"]})),
+                one(json!({"after": ["t5"]})),
+                one(json!({"after": ["t3"]}))
+            ]),
+            &ctx
+        ),
         Err("tasks[0].after: t3, t4 and t5 wait for each other".into())
     );
-    assert!(validate_plan(&json!([one(json!({"after": ["t1"]})), one(json!({"after": ["t3"]}))]), &ctx).is_ok());
+    assert!(
+        validate_plan(
+            &json!([one(json!({"after": ["t1"]})), one(json!({"after": ["t3"]}))]),
+            &ctx
+        )
+        .is_ok()
+    );
 }
 
 // ---------- editCard ----------
@@ -1013,16 +1483,23 @@ fn edit_card_all_cases() {
     let ctx = base_ctx(&cards, 3, &kit, &files);
     assert_eq!(
         edit_card(&t, &obj(json!({"title": "new", "after": ["t2"]})), &ctx),
-        Ok(json!({"id": "t1", "title": "new", "repo": "web", "note": "n", "action": "ask", "state": "proposed", "times": 2, "after": ["t2"]}))
+        Ok(
+            json!({"id": "t1", "title": "new", "repo": "web", "note": "n", "action": "ask", "state": "proposed", "times": 2, "after": ["t2"]})
+        )
     );
 
     // null clears after and equip
-    let t = held("t1", json!({"state": "proposed", "after": ["t2"], "equip": {"loadout": "quick"}}));
+    let t = held(
+        "t1",
+        json!({"state": "proposed", "after": ["t2"], "equip": {"loadout": "quick"}}),
+    );
     let cards = mk_cards(&t);
     let ctx = base_ctx(&cards, 3, &kit, &files);
     assert_eq!(
         edit_card(&t, &obj(json!({"after": null, "equip": null})), &ctx),
-        Ok(json!({"id": "t1", "title": "t1", "repo": "web", "note": "n", "action": "ask", "state": "proposed"}))
+        Ok(
+            json!({"id": "t1", "title": "t1", "repo": "web", "note": "n", "action": "ask", "state": "proposed"})
+        )
     );
 
     // queued card changes equip and after
@@ -1030,8 +1507,15 @@ fn edit_card_all_cases() {
     let cards = mk_cards(&t);
     let ctx = base_ctx(&cards, 3, &kit, &files);
     assert_eq!(
-        edit_card(&t, &obj(json!({"equip": {"loadout": "quick", "model": "opus"}, "after": ["t2"]})), &ctx),
-        Ok(merge(t.clone(), json!({"equip": {"loadout": "quick", "model": "opus"}, "after": ["t2"]})))
+        edit_card(
+            &t,
+            &obj(json!({"equip": {"loadout": "quick", "model": "opus"}, "after": ["t2"]})),
+            &ctx
+        ),
+        Ok(merge(
+            t.clone(),
+            json!({"equip": {"loadout": "quick", "model": "opus"}, "after": ["t2"]})
+        ))
     );
     assert_eq!(
         edit_card(&t, &obj(json!({"note": "x"})), &ctx),
@@ -1039,7 +1523,10 @@ fn edit_card_all_cases() {
     );
 
     // coordinator changes only after on card carrying Eric's fields
-    let t = held("t1", json!({"state": "proposed", "equip": {"loadout": "quick", "model": "opus", "skills": ["a"]}, "workflow": "ship", "workflowRepo": true}));
+    let t = held(
+        "t1",
+        json!({"state": "proposed", "equip": {"loadout": "quick", "model": "opus", "skills": ["a"]}, "workflow": "ship", "workflowRepo": true}),
+    );
     let cards = mk_cards(&t);
     let mut cctx = base_ctx(&cards, 3, &kit, &files);
     cctx.by = PlanBy::Coordinator;
@@ -1048,7 +1535,11 @@ fn edit_card_all_cases() {
         Ok(merge(t.clone(), json!({"after": ["t2"]})))
     );
     assert_eq!(
-        edit_card(&t, &obj(json!({"equip": {"loadout": "quick", "model": "opus"}})), &cctx),
+        edit_card(
+            &t,
+            &obj(json!({"equip": {"loadout": "quick", "model": "opus"}})),
+            &cctx
+        ),
         Err("t1.equip: a coordinator names a loadout; its fields are Eric's".into())
     );
 
@@ -1058,7 +1549,9 @@ fn edit_card_all_cases() {
     let ctx = base_ctx(&cards, 3, &kit, &files);
     assert_eq!(
         edit_card(&t, &obj(json!({"after": []})), &ctx),
-        Ok(json!({"id": "t1", "title": "t1", "repo": "web", "note": "n", "action": "ask", "state": "queued", "equip": {"loadout": "gone"}}))
+        Ok(
+            json!({"id": "t1", "title": "t1", "repo": "web", "note": "n", "action": "ask", "state": "queued", "equip": {"loadout": "gone"}})
+        )
     );
     let away = held("t1", json!({"repo": "vanished"}));
     let cards = mk_cards(&away);
@@ -1083,16 +1576,35 @@ fn edit_card_all_cases() {
     let mut ctx_flows = base_ctx(&[], 1, &kit, &files);
     ctx_flows.workflows = &rev_flows;
     assert_eq!(
-        validate_plan(&json!([one(json!({"action": "propose", "equip": {"loadout": "cx"}}))]), &ctx_plain),
+        validate_plan(
+            &json!([one(
+                json!({"action": "propose", "equip": {"loadout": "cx"}})
+            )]),
+            &ctx_plain
+        ),
         Err("tasks[0].equip.loadout: cx runs codex; plan, then build needs Claude Code".into())
     );
     assert_eq!(
-        validate_plan(&json!([one(json!({"workflow": "review", "equip": {"loadout": "cx"}}))]), &ctx_flows),
+        validate_plan(
+            &json!([one(
+                json!({"workflow": "review", "equip": {"loadout": "cx"}})
+            )]),
+            &ctx_flows
+        ),
         Err("tasks[0].equip.loadout: cx runs codex; a card's flow needs Claude Code".into())
     );
-    assert!(validate_plan(&json!([one(json!({"equip": {"loadout": "cx"}}))]), &ctx_plain).is_ok());
+    assert!(
+        validate_plan(
+            &json!([one(json!({"equip": {"loadout": "cx"}}))]),
+            &ctx_plain
+        )
+        .is_ok()
+    );
 
-    let t = held("t1", json!({"state": "proposed", "equip": {"loadout": "cx"}}));
+    let t = held(
+        "t1",
+        json!({"state": "proposed", "equip": {"loadout": "cx"}}),
+    );
     let cards = mk_cards(&t);
     let ctx = base_ctx(&cards, 3, &kit, &files);
     assert_eq!(
@@ -1113,7 +1625,10 @@ fn edit_card_all_cases() {
         Err("t1.equip.loadout: cx runs codex; plan, then build needs Claude Code".into())
     );
     // loadout gone from kit.json is not read for its harness
-    let gone = held("t1", json!({"state": "proposed", "equip": {"loadout": "gone"}}));
+    let gone = held(
+        "t1",
+        json!({"state": "proposed", "equip": {"loadout": "gone"}}),
+    );
     let cards = mk_cards(&gone);
     let ctx = base_ctx(&cards, 3, &kit, &files);
     assert!(edit_card(&gone, &obj(json!({"action": "propose"})), &ctx).is_ok());
@@ -1138,7 +1653,10 @@ fn edit_card_all_cases() {
             vec![wf("review", false)]
         }
     };
-    let own = held("t1", json!({"state": "proposed", "workflow": "ship", "workflowRepo": true}));
+    let own = held(
+        "t1",
+        json!({"state": "proposed", "workflow": "ship", "workflowRepo": true}),
+    );
     let cards = mk_cards(&own);
     let mut ctx_rf = base_ctx(&cards, 3, &kit, &files);
     ctx_rf.workflows = &repo_flows;
@@ -1187,82 +1705,200 @@ fn edit_card_all_cases() {
 fn after_wait_all_cases() {
     let landed_card = held("t1", json!({"state": "done", "outcome": "landed"}));
     assert_eq!(after_wait(&held("t2", json!({})), &[]), None);
-    assert_eq!(after_wait(&held("t2", json!({"after": ["t1"]})), std::slice::from_ref(&landed_card)), None);
+    assert_eq!(
+        after_wait(
+            &held("t2", json!({"after": ["t1"]})),
+            std::slice::from_ref(&landed_card)
+        ),
+        None
+    );
     assert!(card_landed(&landed_card));
 
     assert_eq!(
-        after_wait(&held("t2", json!({"after": ["t1"]})), &[held("t1", json!({}))]),
-        Some(AfterWait { words: "waits for t1".into(), blocked: false, reopens: None, reopens_tree: None })
+        after_wait(
+            &held("t2", json!({"after": ["t1"]})),
+            &[held("t1", json!({}))]
+        ),
+        Some(AfterWait {
+            words: "waits for t1".into(),
+            blocked: false,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert_eq!(
         after_wait(
             &held("t4", json!({"after": ["t1", "t3"]})),
-            &[held("t1", json!({})), held("t3", json!({"state": "running"}))]
+            &[
+                held("t1", json!({})),
+                held("t3", json!({"state": "running"}))
+            ]
         ),
-        Some(AfterWait { words: "waits for t1 and t3".into(), blocked: false, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1 and t3".into(),
+            blocked: false,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     for outcome in ["ready", "PR opened", "winner picked"] {
         assert_eq!(
-            after_wait(&held("t2", json!({"after": ["t1"]})), &[held("t1", json!({"state": "done", "outcome": outcome}))]),
-            Some(AfterWait { words: "waits for t1".into(), blocked: false, reopens: None, reopens_tree: None })
+            after_wait(
+                &held("t2", json!({"after": ["t1"]})),
+                &[held("t1", json!({"state": "done", "outcome": outcome}))]
+            ),
+            Some(AfterWait {
+                words: "waits for t1".into(),
+                blocked: false,
+                reopens: None,
+                reopens_tree: None
+            })
         );
     }
 
     let t = held("t2", json!({"after": ["t1"]}));
     assert_eq!(
         after_wait(&t, &[held("t1", json!({"state": "failed"}))]),
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert_eq!(
         after_wait(&t, &[held("t1", json!({"state": "dropped"}))]),
-        Some(AfterWait { words: "waits for t1, which was dropped".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, which was dropped".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert_eq!(
         after_wait(&t, &[]),
-        Some(AfterWait { words: "waits for t1, which was removed".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, which was removed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert_eq!(
-        after_wait(&t, &[held("t1", json!({"state": "done", "outcome": "no change"}))]),
-        Some(AfterWait { words: "waits for t1, which ended with no change".into(), blocked: true, reopens: None, reopens_tree: None })
+        after_wait(
+            &t,
+            &[held("t1", json!({"state": "done", "outcome": "no change"}))]
+        ),
+        Some(AfterWait {
+            words: "waits for t1, which ended with no change".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert_eq!(
         after_wait(
             &held("t3", json!({"after": ["t1", "t2"]})),
-            &[held("t1", json!({"state": "running"})), held("t2", json!({"state": "done", "outcome": "no change"}))]
+            &[
+                held("t1", json!({"state": "running"})),
+                held("t2", json!({"state": "done", "outcome": "no change"}))
+            ]
         ),
-        Some(AfterWait { words: "waits for t2, which ended with no change".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t2, which ended with no change".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
 
     // reopens
     assert_eq!(
-        after_wait(&t, &[held("t1", json!({"state": "failed", "outcome": "sent back", "branch": "br-1"}))]),
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: Some("t1".into()), reopens_tree: None })
+        after_wait(
+            &t,
+            &[held(
+                "t1",
+                json!({"state": "failed", "outcome": "sent back", "branch": "br-1"})
+            )]
+        ),
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: Some("t1".into()),
+            reopens_tree: None
+        })
     );
     assert_eq!(
-        after_wait(&t, &[held("t1", json!({"state": "done", "outcome": "no change", "branch": "br-1"}))]),
-        Some(AfterWait { words: "waits for t1, which ended with no change".into(), blocked: true, reopens: Some("t1".into()), reopens_tree: None })
+        after_wait(
+            &t,
+            &[held(
+                "t1",
+                json!({"state": "done", "outcome": "no change", "branch": "br-1"})
+            )]
+        ),
+        Some(AfterWait {
+            words: "waits for t1, which ended with no change".into(),
+            blocked: true,
+            reopens: Some("t1".into()),
+            reopens_tree: None
+        })
     );
     assert_eq!(
-        after_wait(&t, &[held("t1", json!({"state": "failed", "outcome": "dropped", "branch": "br-1"}))]),
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        after_wait(
+            &t,
+            &[held(
+                "t1",
+                json!({"state": "failed", "outcome": "dropped", "branch": "br-1"})
+            )]
+        ),
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert_eq!(
-        after_wait(&t, &[held("t1", json!({"state": "failed", "outcome": "dropped", "group": "g-1"}))]),
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        after_wait(
+            &t,
+            &[held(
+                "t1",
+                json!({"state": "failed", "outcome": "dropped", "group": "g-1"})
+            )]
+        ),
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
 
     // group needs Eric does not block
-    let needs_eric = held("t1", json!({"state": "failed", "outcome": "needs you", "group": "g-1"}));
+    let needs_eric = held(
+        "t1",
+        json!({"state": "failed", "outcome": "needs you", "group": "g-1"}),
+    );
     assert_eq!(
         after_wait(&t, std::slice::from_ref(&needs_eric)),
-        Some(AfterWait { words: "waits for t1, whose group needs Eric".into(), blocked: false, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, whose group needs Eric".into(),
+            blocked: false,
+            reopens: None,
+            reopens_tree: None
+        })
     );
     assert!(group_needs_eric(&needs_eric));
     let no_group = held("t1", json!({"state": "failed", "outcome": "needs you"}));
     assert!(!group_needs_eric(&no_group));
     assert_eq!(
         after_wait(&t, &[no_group]),
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
 
     // later card that failed blocks even when earlier group needs Eric
@@ -1271,7 +1907,12 @@ fn after_wait_all_cases() {
             &held("t3", json!({"after": ["t1", "t2"]})),
             &[needs_eric, held("t2", json!({"state": "failed"}))]
         ),
-        Some(AfterWait { words: "waits for t2, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t2, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
 
     assert_eq!(MAY_LAND_LATER, ["ready", "PR opened", "winner picked"]);
@@ -1283,57 +1924,310 @@ fn after_wait_all_cases() {
 fn what_became_of_a_branch_left_to_eric() {
     let landed = land_entry(json!({"id": "b1", "branch": "run/b1", "state": "landed"}));
     let queued = land_entry(json!({"id": "b1", "branch": "run/b1", "state": "queued"}));
-    let red = land_entry(json!({"id": "b1", "branch": "run/b1", "state": "red", "reason": "a gate went red"}));
+    let red = land_entry(
+        json!({"id": "b1", "branch": "run/b1", "state": "red", "reason": "a gate went red"}),
+    );
 
-    assert_eq!(later_outcome(&ChildBranch { entry: Some(&landed), gone: true, ..Default::default() }), done("landed"));
-    assert_eq!(later_outcome(&ChildBranch { pr_merged: true, pr_url: Some("u"), gone: true, ..Default::default() }), done("landed"));
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            entry: Some(&landed),
+            gone: true,
+            ..Default::default()
+        }),
+        done("landed")
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            pr_merged: true,
+            pr_url: Some("u"),
+            gone: true,
+            ..Default::default()
+        }),
+        done("landed")
+    );
 
-    assert_eq!(later_outcome(&ChildBranch { gone: true, work_landed: true, ..Default::default() }), done("landed"));
-    assert_eq!(flow_gone_settled(&ChildBranch { gone: true, work_landed: true, ..Default::default() }, true), FlowGone::Settled(done("landed").unwrap()));
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            gone: true,
+            work_landed: true,
+            ..Default::default()
+        }),
+        done("landed")
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                gone: true,
+                work_landed: true,
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(done("landed").unwrap())
+    );
 
-    assert_eq!(later_outcome(&ChildBranch { gone: true, ..Default::default() }), failed("dropped"));
-    assert_eq!(later_outcome(&ChildBranch { pr_url: Some("u"), pr_closed: true, ..Default::default() }), failed("PR closed"));
-    assert_eq!(later_outcome(&ChildBranch { pr_url: Some("u"), pr_closed: true, entry: Some(&queued), ..Default::default() }), None);
-    assert_eq!(later_outcome(&ChildBranch { gone: true, pr_url: Some("u"), ..Default::default() }), None);
-    assert_eq!(later_outcome(&ChildBranch { gone: true, pr_url: Some("u"), pr_closed: true, ..Default::default() }), failed("PR closed"));
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            gone: true,
+            ..Default::default()
+        }),
+        failed("dropped")
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            pr_url: Some("u"),
+            pr_closed: true,
+            ..Default::default()
+        }),
+        failed("PR closed")
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            pr_url: Some("u"),
+            pr_closed: true,
+            entry: Some(&queued),
+            ..Default::default()
+        }),
+        None
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            gone: true,
+            pr_url: Some("u"),
+            ..Default::default()
+        }),
+        None
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            gone: true,
+            pr_url: Some("u"),
+            pr_closed: true,
+            ..Default::default()
+        }),
+        failed("PR closed")
+    );
 
     assert_eq!(later_outcome(&ChildBranch::default()), None);
-    assert_eq!(later_outcome(&ChildBranch { verdict: Some("approve"), ..Default::default() }), None);
-    assert_eq!(later_outcome(&ChildBranch { pr_url: Some("u"), ..Default::default() }), None);
-    assert_eq!(later_outcome(&ChildBranch { entry: Some(&red), ..Default::default() }), None);
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            verdict: Some("approve"),
+            ..Default::default()
+        }),
+        None
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            pr_url: Some("u"),
+            ..Default::default()
+        }),
+        None
+    );
+    assert_eq!(
+        later_outcome(&ChildBranch {
+            entry: Some(&red),
+            ..Default::default()
+        }),
+        None
+    );
 
     // flowGoneSettled
-    assert_eq!(flow_gone_settled(&ChildBranch { entry: Some(&landed), ..Default::default() }, true), FlowGone::Settled(done("landed").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { pr_merged: true, ..Default::default() }, true), FlowGone::Settled(done("landed").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { entry: Some(&red), ..Default::default() }, true), FlowGone::Settled(failed("sent back").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { pr_url: Some("u"), ..Default::default() }, true), FlowGone::Settled(done("PR opened").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { entry: Some(&queued), ..Default::default() }, true), FlowGone::Waits);
-    assert_eq!(flow_gone_settled(&ChildBranch { pr_url: Some("u"), pr_closed: true, ..Default::default() }, true), FlowGone::Unknown);
-    assert_eq!(flow_gone_settled(&ChildBranch { verdict: Some("approve"), ..Default::default() }, true), FlowGone::Unknown);
-    assert_eq!(flow_gone_settled(&ChildBranch::default(), true), FlowGone::Unknown);
-    assert_eq!(flow_gone_settled(&ChildBranch { gone: true, ..Default::default() }, true), FlowGone::Unknown);
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                entry: Some(&landed),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(done("landed").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                pr_merged: true,
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(done("landed").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                entry: Some(&red),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(failed("sent back").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                pr_url: Some("u"),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(done("PR opened").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                entry: Some(&queued),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Waits
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                pr_url: Some("u"),
+                pr_closed: true,
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Unknown
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                verdict: Some("approve"),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Unknown
+    );
+    assert_eq!(
+        flow_gone_settled(&ChildBranch::default(), true),
+        FlowGone::Unknown
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                gone: true,
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Unknown
+    );
 
     // flowGoneSettled with branchState
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("ready"), verdict: Some("approve"), ..Default::default() }, false), FlowGone::Settled(done("ready").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("ready"), verdict: Some("auto"), ..Default::default() }, false), FlowGone::Waits);
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("ready"), ..Default::default() }, false), FlowGone::Waits);
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("ready"), open_pr: true, ..Default::default() }, false), FlowGone::Waits);
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("ready"), ..Default::default() }, true), FlowGone::Settled(done("ready").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("working"), ..Default::default() }, true), FlowGone::Waits);
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("nothing"), ..Default::default() }, true), FlowGone::Settled(done("no change").unwrap()));
-    assert_eq!(flow_gone_settled(&ChildBranch { branch_state: Some("uncommitted"), ..Default::default() }, true), FlowGone::Settled(failed("uncommitted").unwrap()));
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("ready"),
+                verdict: Some("approve"),
+                ..Default::default()
+            },
+            false
+        ),
+        FlowGone::Settled(done("ready").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("ready"),
+                verdict: Some("auto"),
+                ..Default::default()
+            },
+            false
+        ),
+        FlowGone::Waits
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("ready"),
+                ..Default::default()
+            },
+            false
+        ),
+        FlowGone::Waits
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("ready"),
+                open_pr: true,
+                ..Default::default()
+            },
+            false
+        ),
+        FlowGone::Waits
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("ready"),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(done("ready").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("working"),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Waits
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("nothing"),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(done("no change").unwrap())
+    );
+    assert_eq!(
+        flow_gone_settled(
+            &ChildBranch {
+                branch_state: Some("uncommitted"),
+                ..Default::default()
+            },
+            true
+        ),
+        FlowGone::Settled(failed("uncommitted").unwrap())
+    );
 
     // notes
     let t = json!({"id": "t1", "title": "tidy the docs", "repo": "api", "note": "n", "action": "ask", "state": "done", "outcome": "ready", "workflow": "review"});
-    assert_eq!(late_fail_note(&t, "dropped"), "canopy: task t1 (tidy the docs) settled ready, then failed: dropped");
     assert_eq!(
-        late_fail_note(&merge(t.clone(), json!({"outcome": "PR opened"})), "PR closed"),
+        late_fail_note(&t, "dropped"),
+        "canopy: task t1 (tidy the docs) settled ready, then failed: dropped"
+    );
+    assert_eq!(
+        late_fail_note(
+            &merge(t.clone(), json!({"outcome": "PR opened"})),
+            "PR closed"
+        ),
         "canopy: task t1 (tidy the docs) settled PR opened, then failed: PR closed"
     );
     let running = merge(t.clone(), json!({"state": "running"}));
     let es = vec![landed.clone()];
     assert_eq!(
-        flow_gone_note(&running, "landed", &ChildLanding { entry: Some(&landed), entries: Some(&es), ..Default::default() }),
+        flow_gone_note(
+            &running,
+            "landed",
+            &ChildLanding {
+                entry: Some(&landed),
+                entries: Some(&es),
+                ..Default::default()
+            }
+        ),
         [
             "canopy: a task you started has settled",
             "task t1: tidy the docs (repo api)",
@@ -1344,8 +2238,15 @@ fn what_became_of_a_branch_left_to_eric() {
         .join("\n")
     );
     assert!(
-        flow_gone_note(&running, "PR opened", &ChildLanding { pr_url: Some("https://github.com/x/api/pull/3"), ..Default::default() })
-            .contains("\nPR: https://github.com/x/api/pull/3")
+        flow_gone_note(
+            &running,
+            "PR opened",
+            &ChildLanding {
+                pr_url: Some("https://github.com/x/api/pull/3"),
+                ..Default::default()
+            }
+        )
+        .contains("\nPR: https://github.com/x/api/pull/3")
     );
 }
 
@@ -1356,27 +2257,84 @@ fn next_to_start_with_held_after_and_first() {
     let mut never = |_: &str, _: usize| false;
     let tasks = vec![held("t1", json!({}))];
     assert!(
-        next_to_start(&tasks, &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &tasks, held: true, first: &[] }).is_empty()
+        next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: true,
+                first: &[]
+            }
+        )
+        .is_empty()
     );
 
-    let tasks = vec![held("t1", json!({"after": ["t3"]})), held("t2", json!({})), held("t3", json!({"state": "running"}))];
+    let tasks = vec![
+        held("t1", json!({"after": ["t3"]})),
+        held("t2", json!({})),
+        held("t3", json!({"state": "running"})),
+    ];
     assert_eq!(
-        ids_of(&next_to_start(&tasks, &mut NextToStartCtx { working: 1, repo_full: &mut never, cards: &tasks, held: false, first: &[] })),
+        ids_of(&next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 1,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
+        )),
         ["t2"]
     );
-    let done_tasks = vec![held("t1", json!({"after": ["t3"]})), held("t3", json!({"state": "done", "outcome": "landed"}))];
+    let done_tasks = vec![
+        held("t1", json!({"after": ["t3"]})),
+        held("t3", json!({"state": "done", "outcome": "landed"})),
+    ];
     assert_eq!(
-        ids_of(&next_to_start(&done_tasks, &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &done_tasks, held: false, first: &[] })),
+        ids_of(&next_to_start(
+            &done_tasks,
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &done_tasks,
+                held: false,
+                first: &[]
+            }
+        )),
         ["t1"]
     );
 
-    let tasks = vec![held("t1", json!({})), held("t2", json!({})), held("t3", json!({}))];
+    let tasks = vec![
+        held("t1", json!({})),
+        held("t2", json!({})),
+        held("t3", json!({})),
+    ];
     assert_eq!(
-        ids_of(&next_to_start(&tasks, &mut NextToStartCtx { working: 2, repo_full: &mut never, cards: &tasks, held: false, first: &strs(&["t3"]) })),
+        ids_of(&next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 2,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &strs(&["t3"])
+            }
+        )),
         ["t3"]
     );
     assert_eq!(
-        ids_of(&next_to_start(&tasks, &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &tasks, held: false, first: &strs(&["t3", "t2"]) })),
+        ids_of(&next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &strs(&["t3", "t2"])
+            }
+        )),
         ["t3", "t2", "t1"]
     );
 }
@@ -1385,9 +2343,25 @@ fn next_to_start_with_held_after_and_first() {
 
 #[test]
 fn a_merged_pr_lands_a_ready_branch() {
-    assert_eq!(child_outcome(&child(json!({})), &ChildLanding { pr_merged: true, ..Default::default() }), done("landed"));
     assert_eq!(
-        child_outcome(&child(json!({})), &ChildLanding { pr_url: Some("https://github.com/x/web/pull/7"), pr_merged: true, ..Default::default() }),
+        child_outcome(
+            &child(json!({})),
+            &ChildLanding {
+                pr_merged: true,
+                ..Default::default()
+            }
+        ),
+        done("landed")
+    );
+    assert_eq!(
+        child_outcome(
+            &child(json!({})),
+            &ChildLanding {
+                pr_url: Some("https://github.com/x/web/pull/7"),
+                pr_merged: true,
+                ..Default::default()
+            }
+        ),
         done("landed")
     );
 }
@@ -1411,32 +2385,121 @@ fn a_cards_flow_settling_and_notes() {
     };
 
     for status in ["working", "waiting", "gated"] {
-        assert_eq!(flow_settled(&flow(json!({"status": status})), &ChildBranch::default(), true), None);
+        assert_eq!(
+            flow_settled(
+                &flow(json!({"status": status})),
+                &ChildBranch::default(),
+                true
+            ),
+            None
+        );
     }
-    assert_eq!(flow_settled(&flow(json!({"status": "failed"})), &ChildBranch::default(), false), failed("failed"));
-    assert_eq!(flow_settled(&flow(json!({"status": "stopped"})), &ChildBranch::default(), false), failed("stopped"));
+    assert_eq!(
+        flow_settled(
+            &flow(json!({"status": "failed"})),
+            &ChildBranch::default(),
+            false
+        ),
+        failed("failed")
+    );
+    assert_eq!(
+        flow_settled(
+            &flow(json!({"status": "stopped"})),
+            &ChildBranch::default(),
+            false
+        ),
+        failed("stopped")
+    );
 
-    assert_eq!(flow_settled(&flow(json!({"branch": branch(json!({"state": "nothing"}))})), &ChildBranch::default(), false), done("no change"));
+    assert_eq!(
+        flow_settled(
+            &flow(json!({"branch": branch(json!({"state": "nothing"}))})),
+            &ChildBranch::default(),
+            false
+        ),
+        done("no change")
+    );
     let mut no_br = flow(json!({}));
     no_br.as_object_mut().unwrap().shift_remove("branch");
-    assert_eq!(flow_settled(&no_br, &ChildBranch::default(), false), done("no change"));
-    assert_eq!(flow_settled(&flow(json!({"branch": branch(json!({"state": "uncommitted"}))})), &ChildBranch::default(), false), failed("uncommitted"));
-    assert_eq!(flow_settled(&flow(json!({"branch": branch(json!({"state": "working"}))})), &ChildBranch::default(), true), None);
+    assert_eq!(
+        flow_settled(&no_br, &ChildBranch::default(), false),
+        done("no change")
+    );
+    assert_eq!(
+        flow_settled(
+            &flow(json!({"branch": branch(json!({"state": "uncommitted"}))})),
+            &ChildBranch::default(),
+            false
+        ),
+        failed("uncommitted")
+    );
+    assert_eq!(
+        flow_settled(
+            &flow(json!({"branch": branch(json!({"state": "working"}))})),
+            &ChildBranch::default(),
+            true
+        ),
+        None
+    );
 
     let q = land_entry(json!({}));
     let q_es = vec![q.clone()];
     let l = land_entry(json!({"state": "landed"}));
     let l_es = vec![l.clone()];
     let f = flow(json!({}));
-    assert_eq!(flow_settled(&f, &ChildBranch { verdict: Some("auto"), entry: Some(&q), entries: Some(&q_es), ..Default::default() }, true), None);
+    assert_eq!(
+        flow_settled(
+            &f,
+            &ChildBranch {
+                verdict: Some("auto"),
+                entry: Some(&q),
+                entries: Some(&q_es),
+                ..Default::default()
+            },
+            true
+        ),
+        None
+    );
     assert_eq!(flow_settled(&f, &ChildBranch::default(), false), None);
-    assert_eq!(flow_settled(&f, &ChildBranch { entry: Some(&l), entries: Some(&l_es), ..Default::default() }, false), done("landed"));
-    assert_eq!(flow_settled(&f, &ChildBranch { verdict: Some("approve"), ..Default::default() }, false), done("ready"));
-    assert_eq!(flow_settled(&f, &ChildBranch::default(), true), done("ready"));
+    assert_eq!(
+        flow_settled(
+            &f,
+            &ChildBranch {
+                entry: Some(&l),
+                entries: Some(&l_es),
+                ..Default::default()
+            },
+            false
+        ),
+        done("landed")
+    );
+    assert_eq!(
+        flow_settled(
+            &f,
+            &ChildBranch {
+                verdict: Some("approve"),
+                ..Default::default()
+            },
+            false
+        ),
+        done("ready")
+    );
+    assert_eq!(
+        flow_settled(&f, &ChildBranch::default(), true),
+        done("ready")
+    );
 
     let t = json!({"id": "t1", "title": "tidy", "repo": "web", "note": "n", "action": "ask", "state": "running"});
     assert_eq!(
-        flow_note(&t, &f, &ChildLanding { entry: Some(&l), entries: Some(&l_es), ..Default::default() }),
+        flow_note(
+            &t,
+            &f,
+            &ChildLanding {
+                entry: Some(&l),
+                entries: Some(&l_es),
+                ..Default::default()
+            }
+        ),
         [
             "canopy: a task you started has settled",
             "task t1: tidy (repo web)",
@@ -1451,7 +2514,14 @@ fn a_cards_flow_settling_and_notes() {
         "steps": [{"name": "look", "status": "passed"}, {"name": "check", "status": "failed", "reason": "tests red"}]
     }));
     assert_eq!(
-        flow_note(&t, &failed_f, &ChildLanding { pr_url: Some("https://github.com/x/web/pull/7"), ..Default::default() }),
+        flow_note(
+            &t,
+            &failed_f,
+            &ChildLanding {
+                pr_url: Some("https://github.com/x/web/pull/7"),
+                ..Default::default()
+            }
+        ),
         [
             "canopy: a task you started has settled",
             "task t1: tidy (repo web)",
@@ -1471,13 +2541,22 @@ fn a_cards_flow_settling_and_notes() {
 #[test]
 fn the_notes_a_card_sends() {
     let t = json!({"id": "t2", "title": "tidy the docs", "repo": "api", "note": "n", "action": "ask", "state": "queued"});
-    assert_eq!(hold_note(true), "canopy: Eric held the goal; no new card starts until he resumes it");
-    assert_eq!(hold_note(false), "canopy: Eric resumed the goal; queued cards start again");
+    assert_eq!(
+        hold_note(true),
+        "canopy: Eric held the goal; no new card starts until he resumes it"
+    );
+    assert_eq!(
+        hold_note(false),
+        "canopy: Eric resumed the goal; queued cards start again"
+    );
 
     let n = landed_note(&merge(t.clone(), json!({"id": "t1"})));
     assert!(n.starts_with("canopy: task t1 ("));
     assert!(n.ends_with(") landed; cards that wait for it can start"));
-    assert_eq!(n, "canopy: task t1 (tidy the docs) landed; cards that wait for it can start");
+    assert_eq!(
+        n,
+        "canopy: task t1 (tidy the docs) landed; cards that wait for it can start"
+    );
     assert_eq!(
         blocked_note(&t, "waits for t1, which failed", None, None),
         "canopy: task t2 (tidy the docs) waits for t1, which failed; it stays queued until Eric takes its after off or removes it"
@@ -1532,8 +2611,16 @@ fn what_the_coordinator_reads_of_workflows() {
             blurb: "does ship".into(),
             source: "bundled".into(),
             steps: vec![
-                CoordWorkflowStep { name: "build".into(), gate: "continue".into(), mode: "auto".into() },
-                CoordWorkflowStep { name: "look".into(), gate: "ask".into(), mode: "manual".into() },
+                CoordWorkflowStep {
+                    name: "build".into(),
+                    gate: "continue".into(),
+                    mode: "auto".into()
+                },
+                CoordWorkflowStep {
+                    name: "look".into(),
+                    gate: "ask".into(),
+                    mode: "manual".into()
+                },
             ]
         }
     );
@@ -1556,7 +2643,8 @@ fn standing_rules_and_brief() {
         goal_repo_line("playground/canopy-trigger-test"),
         "Eric started this goal at the repo playground/canopy-trigger-test. Plan its cards there unless the goal names other repos; do not ask which repo."
     );
-    let brief_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../lib/coordinator.md");
+    let brief_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../lib/coordinator.md");
     let text = std::fs::read_to_string(&brief_path).expect("lib/coordinator.md readable");
     assert!(!text.contains(r#""run": "<your run id>""#));
     assert!(text.contains(r#"leave "run" out"#));
@@ -1570,7 +2658,10 @@ fn a_goal_from_the_top() {
     assert!(is_goal_anchor("mini|~goal"));
     assert!(!is_goal_anchor("canopy"));
     let a = goal_anchor("/home/eric/dev");
-    assert_eq!((a.id.as_str(), a.name.as_str(), a.path.as_str()), ("~goal", "goal", "/home/eric/dev"));
+    assert_eq!(
+        (a.id.as_str(), a.name.as_str(), a.path.as_str()),
+        ("~goal", "goal", "/home/eric/dev")
+    );
 
     let empty: [&str; 0] = [];
     assert_eq!(
@@ -1578,19 +2669,38 @@ fn a_goal_from_the_top() {
         "Eric started this goal from canopy's top, at no repo. When the goal leaves the repo open, ask which."
     );
     assert_eq!(
-        goal_top_line(&["web/shop", "canopy"], Some("/c/goal-files/ab12cd34"), &["shot.png", "notes.md"]),
+        goal_top_line(
+            &["web/shop", "canopy"],
+            Some("/c/goal-files/ab12cd34"),
+            &["shot.png", "notes.md"]
+        ),
         "Eric started this goal from canopy's top, at no repo. He named these repos: web/shop, canopy. Plan there first. His files are in /c/goal-files/ab12cd34: shot.png, notes.md. Read each before you plan, and list the ones a card's worker needs in its \"files\". When the goal leaves the repo open, ask which."
     );
 
     assert_eq!(
         goal_file_names(&["../x.png", "a/b.png", "", "..", "b.png", "b.png"]),
-        ["x.png", "b.png", "file", "file (2)", "b (2).png", "b (3).png"]
+        [
+            "x.png",
+            "b.png",
+            "file",
+            "file (2)",
+            "b (2).png",
+            "b (3).png"
+        ]
     );
     assert_eq!(
-        goal_file_names(&["sh\u{0000}ot.png", "no\ntes\r.md", "\u{0007}\u{001b}\u{007f}.png", "tab\there.txt"]),
+        goal_file_names(&[
+            "sh\u{0000}ot.png",
+            "no\ntes\r.md",
+            "\u{0007}\u{001b}\u{007f}.png",
+            "tab\there.txt"
+        ]),
         ["shot.png", "notes.md", ".png", "tabhere.txt"]
     );
-    assert_eq!(goal_file_names(&["\u{0000}", "\u{0000}/\u{0000}"]), ["file", "file (2)"]);
+    assert_eq!(
+        goal_file_names(&["\u{0000}", "\u{0000}/\u{0000}"]),
+        ["file", "file (2)"]
+    );
     assert_eq!(
         goal_file_names(&["notes.md. . ", "plan.  ", "...", ". .", "a/.. "]),
         ["notes.md", "plan", "file", "file (2)", "file (3)"]
@@ -1619,8 +2729,14 @@ fn a_goal_from_the_top() {
     assert_eq!(kana[0], format!("{}.pdf", "あ".repeat(78)));
     assert!(kana[0].len() <= 240);
     assert_eq!(
-        goal_file_names(&[format!("{}.png", "a".repeat(300)), format!("{}.png", "a".repeat(301))]),
-        [format!("{}.png", "a".repeat(196)), format!("{} (2).png", "a".repeat(196))]
+        goal_file_names(&[
+            format!("{}.png", "a".repeat(300)),
+            format!("{}.png", "a".repeat(301))
+        ]),
+        [
+            format!("{}.png", "a".repeat(196)),
+            format!("{} (2).png", "a".repeat(196))
+        ]
     );
 
     assert_eq!(
@@ -1641,7 +2757,9 @@ fn a_cards_files() {
 
     assert_eq!(
         validate_plan(&json!([task(json!({"files": ["shot.png"]}))]), &ctx),
-        Ok(vec![json!({"title": "fix the login", "repo": "web", "note": "the login form drops the email", "action": "propose", "files": ["shot.png"]})])
+        Ok(vec![
+            json!({"title": "fix the login", "repo": "web", "note": "the login form drops the email", "action": "propose", "files": ["shot.png"]})
+        ])
     );
     assert_eq!(
         validate_plan(&json!([task(json!({"files": ["nope.png"]}))]), &ctx),
@@ -1663,14 +2781,20 @@ fn a_cards_files() {
     );
 
     assert_eq!(
-        validate_plan(&json!([task(json!({"files": ["shot.png"], "times": 2}))]), &ctx),
+        validate_plan(
+            &json!([task(json!({"files": ["shot.png"], "times": 2}))]),
+            &ctx
+        ),
         Err("tasks[0].files: a card with files runs once, without a workflow".into())
     );
     let ship_wf = |_: &str| vec![wf("ship", false)];
     let mut ctx_wf = base_ctx(&[], 1, &empty_lo, &one_file);
     ctx_wf.workflows = &ship_wf;
     assert_eq!(
-        validate_plan(&json!([task(json!({"files": ["shot.png"], "workflow": "ship"}))]), &ctx_wf),
+        validate_plan(
+            &json!([task(json!({"files": ["shot.png"], "workflow": "ship"}))]),
+            &ctx_wf
+        ),
         Err("tasks[0].files: a card with files runs once, without a workflow".into())
     );
 
@@ -1682,8 +2806,14 @@ fn a_cards_files() {
     assert_eq!(set, merge(c.clone(), json!({"files": ["b.png"]})));
     let cards_set = vec![set.clone()];
     let ctx_no = base_ctx(&cards_set, 1, &empty_lo, &no_files);
-    assert_eq!(edit_card(&set, &obj(json!({"title": "y"})), &ctx_no), Ok(merge(set.clone(), json!({"title": "y"}))));
-    assert_eq!(edit_card(&set, &obj(json!({"files": null})), &ctx2), Ok(c.clone()));
+    assert_eq!(
+        edit_card(&set, &obj(json!({"title": "y"})), &ctx_no),
+        Ok(merge(set.clone(), json!({"title": "y"})))
+    );
+    assert_eq!(
+        edit_card(&set, &obj(json!({"files": null})), &ctx2),
+        Ok(c.clone())
+    );
     assert_eq!(
         edit_card(&c, &obj(json!({"files": ["nope.png"]})), &ctx2),
         Err("t1.files: the goal has no file nope.png".into())
@@ -1699,59 +2829,127 @@ fn a_card_in_a_kept_tree() {
     let ctx = base_ctx(&[], 1, &empty_lo, &files);
 
     assert_eq!(
-        validate_plan(&json!([task(json!({"action": "ask", "tree": "feat/login"}))]), &ctx),
-        Ok(vec![json!({"title": "fix the login", "repo": "web", "note": "the login form drops the email", "action": "ask", "tree": "feat/login"})])
+        validate_plan(
+            &json!([task(json!({"action": "ask", "tree": "feat/login"}))]),
+            &ctx
+        ),
+        Ok(vec![
+            json!({"title": "fix the login", "repo": "web", "note": "the login form drops the email", "action": "ask", "tree": "feat/login"})
+        ])
     );
     assert_eq!(
         validate_plan(&json!([task(json!({"action": "ask", "tree": 5}))]), &ctx),
         Err("tasks[0].tree must be a branch name".into())
     );
     assert_eq!(
-        validate_plan(&json!([task(json!({"action": "ask", "tree": "has space"}))]), &ctx),
+        validate_plan(
+            &json!([task(json!({"action": "ask", "tree": "has space"}))]),
+            &ctx
+        ),
         Err("tasks[0].tree: has space is not a branch name git accepts".into())
     );
     assert_eq!(
-        validate_plan(&json!([task(json!({"action": "ask", "tree": "feat/x", "times": 2}))]), &ctx),
+        validate_plan(
+            &json!([task(json!({"action": "ask", "tree": "feat/x", "times": 2}))]),
+            &ctx
+        ),
         Err("tasks[0].tree: a card in a tree runs once, without a workflow".into())
     );
     let rev_wf = |_: &str| vec![wf("review", false)];
     let mut ctx_wf = base_ctx(&[], 1, &empty_lo, &files);
     ctx_wf.workflows = &rev_wf;
     assert_eq!(
-        validate_plan(&json!([task(json!({"action": "ask", "tree": "feat/x", "workflow": "review"}))]), &ctx_wf),
+        validate_plan(
+            &json!([task(
+                json!({"action": "ask", "tree": "feat/x", "workflow": "review"})
+            )]),
+            &ctx_wf
+        ),
         Err("tasks[0].tree: a card in a tree runs once, without a workflow".into())
     );
 
-    let known_tree = |r: &str| if r == "trees:web/feat-x" { Some(RepoLocation::Local) } else { known_default(r) };
+    let known_tree = |r: &str| {
+        if r == "trees:web/feat-x" {
+            Some(RepoLocation::Local)
+        } else {
+            known_default(r)
+        }
+    };
     let is_tree_card = |r: &str| r.starts_with("trees:");
     let mut ctx_t = base_ctx(&[], 1, &empty_lo, &files);
     ctx_t.known = &known_tree;
     ctx_t.tree_card = &is_tree_card;
     let words = r#"tasks[0].repo: trees:web/feat-x is a kept worktree; name its repo and put the branch in "tree""#;
-    assert_eq!(validate_plan(&json!([task(json!({"action": "ask", "repo": "trees:web/feat-x", "tree": "feat/y"}))]), &ctx_t), Err(words.into()));
-    assert_eq!(validate_plan(&json!([task(json!({"action": "ask", "repo": "trees:web/feat-x"}))]), &ctx_t), Err(words.into()));
+    assert_eq!(
+        validate_plan(
+            &json!([task(
+                json!({"action": "ask", "repo": "trees:web/feat-x", "tree": "feat/y"})
+            )]),
+            &ctx_t
+        ),
+        Err(words.into())
+    );
+    assert_eq!(
+        validate_plan(
+            &json!([task(json!({"action": "ask", "repo": "trees:web/feat-x"}))]),
+            &ctx_t
+        ),
+        Err(words.into())
+    );
 
     let plain = json!({"id": "t1", "title": "x", "repo": "web", "note": "n", "action": "ask", "state": "proposed"});
     let edit_words = r#"t1.repo: trees:web/feat-x is a kept worktree; name its repo and put the branch in "tree""#;
-    assert_eq!(edit_card(&plain, &obj(json!({"repo": "trees:web/feat-x"})), &ctx_t), Err(edit_words.into()));
-    assert_eq!(edit_card(&merge(plain.clone(), json!({"tree": "feat/x"})), &obj(json!({"repo": "trees:web/feat-x"})), &ctx_t), Err(edit_words.into()));
-    let old = merge(plain.clone(), json!({"id": "t2", "repo": "trees:web/feat-x", "state": "queued"}));
+    assert_eq!(
+        edit_card(&plain, &obj(json!({"repo": "trees:web/feat-x"})), &ctx_t),
+        Err(edit_words.into())
+    );
+    assert_eq!(
+        edit_card(
+            &merge(plain.clone(), json!({"tree": "feat/x"})),
+            &obj(json!({"repo": "trees:web/feat-x"})),
+            &ctx_t
+        ),
+        Err(edit_words.into())
+    );
+    let old = merge(
+        plain.clone(),
+        json!({"id": "t2", "repo": "trees:web/feat-x", "state": "queued"}),
+    );
     let cards_old = vec![plain.clone(), old.clone()];
     let mut ctx_old = base_ctx(&cards_old, 1, &empty_lo, &files);
     ctx_old.known = &known_tree;
     ctx_old.tree_card = &is_tree_card;
-    assert_eq!(edit_card(&old, &obj(json!({"after": ["t1"]})), &ctx_old), Ok(merge(old.clone(), json!({"after": ["t1"]}))));
+    assert_eq!(
+        edit_card(&old, &obj(json!({"after": ["t1"]})), &ctx_old),
+        Ok(merge(old.clone(), json!({"after": ["t1"]})))
+    );
 
     // edit never gives a card both a tree and a workflow or times, in either order
     let flow_c = json!({"id": "t1", "title": "x", "repo": "web", "note": "n", "action": "ask", "state": "proposed", "workflow": "review"});
     let in_tree = json!({"id": "t1", "title": "x", "repo": "web", "note": "n", "action": "ask", "state": "proposed", "tree": "feat/x"});
     let many_c = json!({"id": "t1", "title": "x", "repo": "web", "note": "n", "action": "ask", "state": "proposed", "times": 2});
     let err = Err("t1.tree: a card in a tree runs once, without a workflow".into());
-    assert_eq!(edit_card(&flow_c, &obj(json!({"tree": "feat/x"})), &ctx_wf), err);
-    assert_eq!(edit_card(&in_tree, &obj(json!({"workflow": "review"})), &ctx_wf), err);
-    assert_eq!(edit_card(&many_c, &obj(json!({"tree": "feat/x"})), &ctx_wf), err);
+    assert_eq!(
+        edit_card(&flow_c, &obj(json!({"tree": "feat/x"})), &ctx_wf),
+        err
+    );
+    assert_eq!(
+        edit_card(&in_tree, &obj(json!({"workflow": "review"})), &ctx_wf),
+        err
+    );
+    assert_eq!(
+        edit_card(&many_c, &obj(json!({"tree": "feat/x"})), &ctx_wf),
+        err
+    );
     assert_eq!(edit_card(&in_tree, &obj(json!({"times": 2})), &ctx_wf), err);
-    assert_eq!(edit_card(&flow_c, &obj(json!({"tree": "feat/x", "workflow": null})), &ctx_wf), Ok(in_tree.clone()));
+    assert_eq!(
+        edit_card(
+            &flow_c,
+            &obj(json!({"tree": "feat/x", "workflow": null})),
+            &ctx_wf
+        ),
+        Ok(in_tree.clone())
+    );
 
     // keeps, clears or refuses tree
     let kept = edit_card(&in_tree, &obj(json!({"note": "m"})), &ctx).unwrap();
@@ -1760,7 +2958,11 @@ fn a_card_in_a_kept_tree() {
     let cleared = edit_card(&in_tree, &obj(json!({"tree": null})), &ctx).unwrap();
     assert_eq!(cleared.get("tree"), None);
     assert_eq!(
-        edit_card(&merge(in_tree.clone(), json!({"state": "queued"})), &obj(json!({"tree": "feat/y"})), &ctx),
+        edit_card(
+            &merge(in_tree.clone(), json!({"state": "queued"})),
+            &obj(json!({"tree": "feat/y"})),
+            &ctx
+        ),
         Err("t1 is queued; only its loadout and after change".into())
     );
 }
@@ -1768,15 +2970,24 @@ fn a_card_in_a_kept_tree() {
 #[test]
 fn the_facts_line_names_the_tree() {
     assert_eq!(
-        card_carries(&held("t1", json!({"tree": "feat/x"}))).tree.as_deref(),
+        card_carries(&held("t1", json!({"tree": "feat/x"})))
+            .tree
+            .as_deref(),
         Some("in tree feat/x")
     );
     assert_eq!(
-        card_carries(&held("t1", json!({"equip": {"loadout": "none"}}))).loadout.map(|l| l.0).as_deref(),
+        card_carries(&held("t1", json!({"equip": {"loadout": "none"}})))
+            .loadout
+            .map(|l| l.0)
+            .as_deref(),
         Some("no loadout")
     );
     assert_eq!(
-        card_carries(&held("t1", json!({"equip": {"loadout": "quick", "provider": "gw"}}))).loadout,
+        card_carries(&held(
+            "t1",
+            json!({"equip": {"loadout": "quick", "provider": "gw"}})
+        ))
+        .loadout,
         Some(("quick, changed".into(), "loadout quick; provider gw".into()))
     );
 }
@@ -1785,7 +2996,12 @@ fn the_facts_line_names_the_tree() {
 
 #[test]
 fn tree_cards_start_wait_settle() {
-    let tc = |over: Value| merge(json!({"id": "t1", "title": "try it", "repo": "web", "note": "n", "action": "ask", "state": "queued", "tree": "feat/x"}), over);
+    let tc = |over: Value| {
+        merge(
+            json!({"id": "t1", "title": "try it", "repo": "web", "note": "n", "action": "ask", "state": "queued", "tree": "feat/x"}),
+            over,
+        )
+    };
     let in_place = |over: Value| {
         let mut r = child(over);
         r.as_object_mut().unwrap().shift_remove("branch");
@@ -1793,18 +3009,34 @@ fn tree_cards_start_wait_settle() {
     };
 
     assert_eq!(tree_step("feat/x", None, false), TreeStep::Add);
-    assert_eq!(tree_step("feat/x", Some(&json!({"state": "preparing"})), false), TreeStep::Wait("making tree feat/x".into()));
-    assert_eq!(tree_step("feat/x", Some(&json!({"state": "merging"})), false), TreeStep::Wait("waiting for tree feat/x to be free".into()));
     assert_eq!(
-        tree_step("feat/x", Some(&json!({"state": "failed", "why": "setup exited 3\nbroken\n"})), false),
+        tree_step("feat/x", Some(&json!({"state": "preparing"})), false),
+        TreeStep::Wait("making tree feat/x".into())
+    );
+    assert_eq!(
+        tree_step("feat/x", Some(&json!({"state": "merging"})), false),
+        TreeStep::Wait("waiting for tree feat/x to be free".into())
+    );
+    assert_eq!(
+        tree_step(
+            "feat/x",
+            Some(&json!({"state": "failed", "why": "setup exited 3\nbroken\n"})),
+            false
+        ),
         TreeStep::Fail("tree feat/x failed: setup exited 3; broken".into())
     );
     assert_eq!(
         tree_step("feat/x", Some(&json!({"state": "failed"})), false),
         TreeStep::Fail("tree feat/x failed: its setup failed".into())
     );
-    assert_eq!(tree_step("feat/x", Some(&json!({"state": "ready"})), true), TreeStep::Wait("waiting for tree feat/x to be free".into()));
-    assert_eq!(tree_step("feat/x", Some(&json!({"state": "ready"})), false), TreeStep::Start);
+    assert_eq!(
+        tree_step("feat/x", Some(&json!({"state": "ready"})), true),
+        TreeStep::Wait("waiting for tree feat/x to be free".into())
+    );
+    assert_eq!(
+        tree_step("feat/x", Some(&json!({"state": "ready"})), false),
+        TreeStep::Start
+    );
 
     assert_eq!(
         [
@@ -1822,7 +3054,13 @@ fn tree_cards_start_wait_settle() {
     assert_eq!(
         ids_of(&next_to_start(
             &[tc(json!({})), t2],
-            &mut NextToStartCtx { working: 0, repo_full: &mut always_full, cards: &[], held: false, first: &[] }
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut always_full,
+                cards: &[],
+                held: false,
+                first: &[]
+            }
         )),
         ["t1"]
     );
@@ -1834,7 +3072,13 @@ fn tree_cards_start_wait_settle() {
     assert_eq!(after_wait(&next, &[done_tc.clone(), next.clone()]), None);
     assert!(!card_landed(&done_tc));
 
-    let ran = after_wait(&next, &[tc(json!({"state": "failed", "outcome": "failed", "treeRepo": "trees:web/feat-x"})), next.clone()]);
+    let ran = after_wait(
+        &next,
+        &[
+            tc(json!({"state": "failed", "outcome": "failed", "treeRepo": "trees:web/feat-x"})),
+            next.clone(),
+        ],
+    );
     assert_eq!(
         ran,
         Some(AfterWait {
@@ -1844,32 +3088,72 @@ fn tree_cards_start_wait_settle() {
             reopens_tree: Some("feat/x".into())
         })
     );
-    let never = after_wait(&next, &[tc(json!({"state": "failed", "outcome": "tree feat/x failed: setup exited 3"})), next.clone()]);
+    let never = after_wait(
+        &next,
+        &[
+            tc(json!({"state": "failed", "outcome": "tree feat/x failed: setup exited 3"})),
+            next.clone(),
+        ],
+    );
     assert_eq!(
         never,
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
 
     let tidy = merge(next.clone(), json!({"title": "tidy the docs"}));
     let r = ran.unwrap();
     assert_eq!(
-        blocked_note(&tidy, &r.words, r.reopens.as_deref(), r.reopens_tree.as_deref()),
+        blocked_note(
+            &tidy,
+            &r.words,
+            r.reopens.as_deref(),
+            r.reopens_tree.as_deref()
+        ),
         "canopy: task t2 (tidy the docs) waits for t1, which failed; it stays queued until Eric takes its after off or removes it, or a follow-up in t1's tree feat/x reopens t1"
     );
     let nv = never.unwrap();
     assert_eq!(
-        blocked_note(&tidy, &nv.words, nv.reopens.as_deref(), nv.reopens_tree.as_deref()),
+        blocked_note(
+            &tidy,
+            &nv.words,
+            nv.reopens.as_deref(),
+            nv.reopens_tree.as_deref()
+        ),
         "canopy: task t2 (tidy the docs) waits for t1, which failed; it stays queued until Eric takes its after off or removes it"
     );
 
-    assert_eq!(tree_settled(&in_place(json!({})), "feat/x"), done("done in tree feat/x"));
-    assert_eq!(tree_settled(&in_place(json!({"status": "failed"})), "feat/x"), failed("failed"));
-    assert_eq!(tree_settled(&in_place(json!({"status": "stopped"})), "feat/x"), failed("stopped"));
-    assert_eq!(tree_settled(&in_place(json!({"proposalState": "turned down"})), "feat/x"), failed("plan turned down"));
-    assert_eq!(tree_settled(&in_place(json!({"status": "working"})), "feat/x"), None);
+    assert_eq!(
+        tree_settled(&in_place(json!({})), "feat/x"),
+        done("done in tree feat/x")
+    );
+    assert_eq!(
+        tree_settled(&in_place(json!({"status": "failed"})), "feat/x"),
+        failed("failed")
+    );
+    assert_eq!(
+        tree_settled(&in_place(json!({"status": "stopped"})), "feat/x"),
+        failed("stopped")
+    );
+    assert_eq!(
+        tree_settled(&in_place(json!({"proposalState": "turned down"})), "feat/x"),
+        failed("plan turned down")
+    );
+    assert_eq!(
+        tree_settled(&in_place(json!({"status": "working"})), "feat/x"),
+        None
+    );
 
     assert_eq!(
-        tree_note(&tc(json!({"state": "running", "run": "c1"})), &in_place(json!({})), "done in tree feat/x"),
+        tree_note(
+            &tc(json!({"state": "running", "run": "c1"})),
+            &in_place(json!({})),
+            "done in tree feat/x"
+        ),
         [
             "canopy: a task you started has settled",
             "task t1: try it (repo web)",
@@ -1885,24 +3169,51 @@ fn tree_cards_start_wait_settle() {
 
 #[test]
 fn a_project_card_plan_and_edit() {
-    let idea = |over: Value| merge(json!({"title": "a change counter", "note": "count the coins per machine", "action": "project"}), over);
+    let idea = |over: Value| {
+        merge(
+            json!({"title": "a change counter", "note": "count the coins per machine", "action": "project"}),
+            over,
+        )
+    };
     let stored = json!({"title": "a change counter", "repo": "~goal", "note": "count the coins per machine", "action": "project"});
-    let proj = |over: Value| merge(json!({"id": "t1", "title": "a change counter", "repo": "~goal", "note": "n", "action": "project", "state": "proposed"}), over);
+    let proj = |over: Value| {
+        merge(
+            json!({"id": "t1", "title": "a change counter", "repo": "~goal", "note": "n", "action": "project", "state": "proposed"}),
+            over,
+        )
+    };
     let no_stages = || Some("this backend has nowhere to run a stage".to_string());
     let empty_lo = empty_loadouts();
     let kit = kit_loadouts();
     let files = strs(&["notes.md", "logo.png", "data.json"]);
     let goal_ctx = base_ctx(&[], 1, &empty_lo, &files);
 
-    assert_eq!(validate_plan(&json!([idea(json!({}))]), &goal_ctx), Ok(vec![stored.clone()]));
-    assert_eq!(validate_plan(&json!([idea(json!({"repo": "~goal"}))]), &goal_ctx), Ok(vec![stored.clone()]));
-    assert_eq!(validate_plan(&json!([idea(json!({"repo": "web"}))]), &goal_ctx), Err("tasks[0].repo: a project card names no repo".into()));
-    assert_eq!(validate_plan(&json!([idea(json!({"repo": ""}))]), &goal_ctx), Err("tasks[0].repo: a project card names no repo".into()));
+    assert_eq!(
+        validate_plan(&json!([idea(json!({}))]), &goal_ctx),
+        Ok(vec![stored.clone()])
+    );
+    assert_eq!(
+        validate_plan(&json!([idea(json!({"repo": "~goal"}))]), &goal_ctx),
+        Ok(vec![stored.clone()])
+    );
+    assert_eq!(
+        validate_plan(&json!([idea(json!({"repo": "web"}))]), &goal_ctx),
+        Err("tasks[0].repo: a project card names no repo".into())
+    );
+    assert_eq!(
+        validate_plan(&json!([idea(json!({"repo": ""}))]), &goal_ctx),
+        Err("tasks[0].repo: a project card names no repo".into())
+    );
 
     let x_wf = |_: &str| vec![wf("x", false)];
     let mut rich_ctx = base_ctx(&[], 1, &kit, &files);
     rich_ctx.workflows = &x_wf;
-    for over in [json!({"times": 2}), json!({"workflow": "x"}), json!({"tree": "feat/x"}), json!({"equip": {"loadout": "quick"}})] {
+    for over in [
+        json!({"times": 2}),
+        json!({"workflow": "x"}),
+        json!({"tree": "feat/x"}),
+        json!({"equip": {"loadout": "quick"}}),
+    ] {
         assert_eq!(
             validate_plan(&json!([idea(over)]), &rich_ctx),
             Err("tasks[0]: a project card takes no times, workflow, tree or loadout".into())
@@ -1910,8 +3221,14 @@ fn a_project_card_plan_and_edit() {
     }
 
     assert_eq!(
-        validate_plan(&json!([idea(json!({"files": ["notes.md", "logo.png"]}))]), &goal_ctx),
-        Ok(vec![merge(stored.clone(), json!({"files": ["notes.md", "logo.png"]}))])
+        validate_plan(
+            &json!([idea(json!({"files": ["notes.md", "logo.png"]}))]),
+            &goal_ctx
+        ),
+        Ok(vec![merge(
+            stored.clone(),
+            json!({"files": ["notes.md", "logo.png"]})
+        )])
     );
     assert_eq!(
         validate_plan(&json!([idea(json!({"files": ["data.json"]}))]), &goal_ctx),
@@ -1923,7 +3240,10 @@ fn a_project_card_plan_and_edit() {
     );
 
     assert_eq!(
-        validate_plan(&json!([task(json!({})), idea(json!({"after": ["t1"]}))]), &goal_ctx),
+        validate_plan(
+            &json!([task(json!({})), idea(json!({"after": ["t1"]}))]),
+            &goal_ctx
+        ),
         Ok(vec![
             json!({"title": "fix the login", "repo": "web", "note": "the login form drops the email", "action": "propose"}),
             merge(stored.clone(), json!({"after": ["t1"]})),
@@ -1955,42 +3275,89 @@ fn a_project_card_plan_and_edit() {
     let mut seeds_ctx = base_ctx(&[], 1, &empty_lo, &files);
     seeds_ctx.known = &known_seeds;
     assert_eq!(
-        validate_plan(&json!([task(json!({"repo": "_incubator/shop"}))]), &seeds_ctx),
+        validate_plan(
+            &json!([task(json!({"repo": "_incubator/shop"}))]),
+            &seeds_ctx
+        ),
         Err("tasks[0].repo: _incubator/shop is an incubator seed; a card cannot work in it".into())
     );
     assert_eq!(
-        validate_plan(&json!([task(json!({"repo": "mini|_incubator/shop"}))]), &seeds_ctx),
-        Err("tasks[0].repo: mini|_incubator/shop is on another host; a task runs in a local repo".into())
+        validate_plan(
+            &json!([task(json!({"repo": "mini|_incubator/shop"}))]),
+            &seeds_ctx
+        ),
+        Err(
+            "tasks[0].repo: mini|_incubator/shop is on another host; a task runs in a local repo"
+                .into()
+        )
     );
     let plain = held("t1", json!({"state": "proposed"}));
     let cards = vec![plain.clone()];
     let mut seeds_edit = base_ctx(&cards, 1, &empty_lo, &files);
     seeds_edit.known = &known_seeds;
     assert_eq!(
-        edit_card(&plain, &obj(json!({"repo": "_incubator/shop"})), &seeds_edit),
+        edit_card(
+            &plain,
+            &obj(json!({"repo": "_incubator/shop"})),
+            &seeds_edit
+        ),
         Err("t1.repo: _incubator/shop is an incubator seed; a card cannot work in it".into())
     );
     let old = held("t2", json!({"repo": "_incubator/shop"}));
     let cards_old = vec![plain.clone(), old.clone()];
     let mut seeds_old = base_ctx(&cards_old, 1, &empty_lo, &files);
     seeds_old.known = &known_seeds;
-    assert_eq!(edit_card(&old, &obj(json!({"after": ["t1"]})), &seeds_old), Ok(merge(old.clone(), json!({"after": ["t1"]}))));
+    assert_eq!(
+        edit_card(&old, &obj(json!({"after": ["t1"]})), &seeds_old),
+        Ok(merge(old.clone(), json!({"after": ["t1"]})))
+    );
 
     // edit never changes action to or from project
     let words = Err("t1: a card's action cannot change to or from project".into());
-    assert_eq!(edit_card(&plain, &obj(json!({"action": "project"})), &base_ctx(&cards, 1, &empty_lo, &files)), words);
+    assert_eq!(
+        edit_card(
+            &plain,
+            &obj(json!({"action": "project"})),
+            &base_ctx(&cards, 1, &empty_lo, &files)
+        ),
+        words
+    );
     let p = proj(json!({}));
     let p_cards = vec![p.clone()];
-    assert_eq!(edit_card(&p, &obj(json!({"action": "ask"})), &base_ctx(&p_cards, 1, &empty_lo, &files)), words);
-    assert_eq!(edit_card(&p, &obj(json!({"action": "propose"})), &base_ctx(&p_cards, 1, &empty_lo, &files)), words);
+    assert_eq!(
+        edit_card(
+            &p,
+            &obj(json!({"action": "ask"})),
+            &base_ctx(&p_cards, 1, &empty_lo, &files)
+        ),
+        words
+    );
+    assert_eq!(
+        edit_card(
+            &p,
+            &obj(json!({"action": "propose"})),
+            &base_ctx(&p_cards, 1, &empty_lo, &files)
+        ),
+        words
+    );
 
     // editing a project card
     let p_ctx = base_ctx(&p_cards, 1, &kit, &files);
     assert_eq!(
-        edit_card(&p, &obj(json!({"title": "coins", "note": "a tally per machine"})), &p_ctx),
-        Ok(merge(p.clone(), json!({"title": "coins", "note": "a tally per machine"})))
+        edit_card(
+            &p,
+            &obj(json!({"title": "coins", "note": "a tally per machine"})),
+            &p_ctx
+        ),
+        Ok(merge(
+            p.clone(),
+            json!({"title": "coins", "note": "a tally per machine"})
+        ))
     );
-    assert_eq!(edit_card(&p, &obj(json!({"files": ["notes.md"]})), &p_ctx), Ok(merge(p.clone(), json!({"files": ["notes.md"]}))));
+    assert_eq!(
+        edit_card(&p, &obj(json!({"files": ["notes.md"]})), &p_ctx),
+        Ok(merge(p.clone(), json!({"files": ["notes.md"]})))
+    );
     assert_eq!(
         edit_card(&p, &obj(json!({"files": ["data.json"]})), &p_ctx),
         Err("t1.files: the incubator takes audio, images, pdf, text and markdown; data.json is none of them".into())
@@ -2007,7 +3374,11 @@ fn a_project_card_plan_and_edit() {
     let other = held("t2", json!({"state": "done"}));
     let q_cards = vec![q_proj.clone(), other];
     assert_eq!(
-        edit_card(&q_proj, &obj(json!({"after": ["t2"]})), &base_ctx(&q_cards, 1, &empty_lo, &files)),
+        edit_card(
+            &q_proj,
+            &obj(json!({"after": ["t2"]})),
+            &base_ctx(&q_cards, 1, &empty_lo, &files)
+        ),
         Ok(merge(q_proj.clone(), json!({"after": ["t2"]})))
     );
     let mut p_no_ctx = base_ctx(&p_cards, 1, &empty_lo, &files);
@@ -2027,12 +3398,17 @@ fn a_project_card_plan_and_edit() {
 #[test]
 fn a_project_card_steps_waits_start_and_notes() {
     let proj = |id: &str, state: &str, over: Value| {
-        merge(json!({"id": id, "title": "a tide chart app", "repo": "~goal", "note": "n", "action": "project", "state": state}), over)
+        merge(
+            json!({"id": id, "title": "a tide chart app", "repo": "~goal", "note": "n", "action": "project", "state": state}),
+            over,
+        )
     };
     let sp = |over: Value| merge(json!({"status": "building", "slug": "tides"}), over);
 
     for status in ["clarifying", "approving", "parked"] {
-        let step = project_step(&sp(json!({"status": status, "questions": [{"id": "q", "text": "which?"}], "parked": "no key"})));
+        let step = project_step(&sp(
+            json!({"status": status, "questions": [{"id": "q", "text": "which?"}], "parked": "no key"}),
+        ));
         match step {
             ProjectStep::Wait { wait, .. } => assert!(is_project_wait(Some(&wait))),
             other => panic!("expected Wait, got {other:?}"),
@@ -2044,36 +3420,82 @@ fn a_project_card_steps_waits_start_and_notes() {
     assert!(!is_project_wait(None));
 
     assert_eq!(
-        project_step(&sp(json!({"status": "clarifying", "questions": [{"id": "q", "text": "which?"}]}))),
-        ProjectStep::Wait { wait: "the project waits on your answers in the incubator".into(), needs_you: true }
+        project_step(&sp(
+            json!({"status": "clarifying", "questions": [{"id": "q", "text": "which?"}]})
+        )),
+        ProjectStep::Wait {
+            wait: "the project waits on your answers in the incubator".into(),
+            needs_you: true
+        }
     );
     assert_eq!(
         project_step(&sp(json!({"status": "clarifying"}))),
-        ProjectStep::Wait { wait: "in the incubator: clarifying".into(), needs_you: false }
+        ProjectStep::Wait {
+            wait: "in the incubator: clarifying".into(),
+            needs_you: false
+        }
     );
     assert_eq!(
         project_step(&sp(json!({"status": "clarifying", "questions": []}))),
-        ProjectStep::Wait { wait: "in the incubator: clarifying".into(), needs_you: false }
+        ProjectStep::Wait {
+            wait: "in the incubator: clarifying".into(),
+            needs_you: false
+        }
     );
     assert_eq!(
         project_step(&sp(json!({"status": "approving"}))),
-        ProjectStep::Wait { wait: "the project waits on your yes in the incubator".into(), needs_you: true }
+        ProjectStep::Wait {
+            wait: "the project waits on your yes in the incubator".into(),
+            needs_you: true
+        }
     );
     assert_eq!(
         project_step(&sp(json!({"status": "parked", "parked": "tests failed"}))),
-        ProjectStep::Wait { wait: "the project is parked: tests failed".into(), needs_you: true }
+        ProjectStep::Wait {
+            wait: "the project is parked: tests failed".into(),
+            needs_you: true
+        }
     );
     assert_eq!(
         project_step(&sp(json!({"status": "parked"}))),
-        ProjectStep::Wait { wait: "the project is parked: see the incubator".into(), needs_you: true }
+        ProjectStep::Wait {
+            wait: "the project is parked: see the incubator".into(),
+            needs_you: true
+        }
     );
-    assert_eq!(project_step(&sp(json!({"status": "live"}))), ProjectStep::Done("live as tides".into()));
-    assert_eq!(project_step(&sp(json!({"status": "live", "privateRepo": "eric/tides"}))), ProjectStep::Done("live as tides, eric/tides".into()));
-    assert_eq!(project_step(&sp(json!({"status": "handed-off", "privateRepo": "eric/tides"}))), ProjectStep::Done("handed off as tides, eric/tides".into()));
-    assert_eq!(project_step(&sp(json!({"status": "handed-off"}))), ProjectStep::Done("handed off as tides".into()));
-    assert_eq!(project_step(&sp(json!({"status": "rejected"}))), ProjectStep::Fail("the project was rejected".into()));
-    assert_eq!(project_step(&sp(json!({"status": "stopped"}))), ProjectStep::Fail("the project was stopped".into()));
-    assert_eq!(project_step(&sp(json!({"status": "building"}))), ProjectStep::Wait { wait: "in the incubator: building".into(), needs_you: false });
+    assert_eq!(
+        project_step(&sp(json!({"status": "live"}))),
+        ProjectStep::Done("live as tides".into())
+    );
+    assert_eq!(
+        project_step(&sp(json!({"status": "live", "privateRepo": "eric/tides"}))),
+        ProjectStep::Done("live as tides, eric/tides".into())
+    );
+    assert_eq!(
+        project_step(&sp(
+            json!({"status": "handed-off", "privateRepo": "eric/tides"})
+        )),
+        ProjectStep::Done("handed off as tides, eric/tides".into())
+    );
+    assert_eq!(
+        project_step(&sp(json!({"status": "handed-off"}))),
+        ProjectStep::Done("handed off as tides".into())
+    );
+    assert_eq!(
+        project_step(&sp(json!({"status": "rejected"}))),
+        ProjectStep::Fail("the project was rejected".into())
+    );
+    assert_eq!(
+        project_step(&sp(json!({"status": "stopped"}))),
+        ProjectStep::Fail("the project was stopped".into())
+    );
+    assert_eq!(
+        project_step(&sp(json!({"status": "building"}))),
+        ProjectStep::Wait {
+            wait: "in the incubator: building".into(),
+            needs_you: false
+        }
+    );
     assert_eq!(PROJECT_GONE, "the project was dismissed");
 
     // nextToStart takes no place and never reads repoFull for a project card
@@ -2088,7 +3510,16 @@ fn a_project_card_steps_waits_start_and_notes() {
         false
     };
     assert_eq!(
-        ids_of(&next_to_start(&tasks, &mut NextToStartCtx { working: 3, repo_full: &mut guard, cards: &tasks, held: false, first: &[] })),
+        ids_of(&next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 3,
+                repo_full: &mut guard,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
+        )),
         ["t4"]
     );
 
@@ -2102,40 +3533,122 @@ fn a_project_card_steps_waits_start_and_notes() {
         card("t6", "api", "queued"),
     ];
     assert_eq!(
-        ids_of(&next_to_start(&tasks, &mut NextToStartCtx { working: 3, repo_full: &mut never, cards: &tasks, held: false, first: &[] })),
+        ids_of(&next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 3,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: false,
+                first: &[]
+            }
+        )),
         ["t5"]
     );
-    assert!(next_to_start(&tasks, &mut NextToStartCtx { working: 3, repo_full: &mut never, cards: &tasks, held: true, first: &[] }).is_empty());
+    assert!(
+        next_to_start(
+            &tasks,
+            &mut NextToStartCtx {
+                working: 3,
+                repo_full: &mut never,
+                cards: &tasks,
+                held: true,
+                first: &[]
+            }
+        )
+        .is_empty()
+    );
 
-    let queued = vec![card("t1", "web", "queued"), card("t2", "api", "queued"), proj("t3", "queued", json!({}))];
-    assert!(next_to_start(&queued, &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &queued, held: true, first: &[] }).is_empty());
+    let queued = vec![
+        card("t1", "web", "queued"),
+        card("t2", "api", "queued"),
+        proj("t3", "queued", json!({})),
+    ];
+    assert!(
+        next_to_start(
+            &queued,
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &queued,
+                held: true,
+                first: &[]
+            }
+        )
+        .is_empty()
+    );
     assert_eq!(
-        ids_of(&next_to_start(&queued, &mut NextToStartCtx { working: 0, repo_full: &mut never, cards: &queued, held: false, first: &strs(&["t3"]) })),
+        ids_of(&next_to_start(
+            &queued,
+            &mut NextToStartCtx {
+                working: 0,
+                repo_full: &mut never,
+                cards: &queued,
+                held: false,
+                first: &strs(&["t3"])
+            }
+        )),
         ["t3", "t1", "t2"]
     );
     assert_eq!(
-        ids_of(&next_to_start(&queued, &mut NextToStartCtx { working: 2, repo_full: &mut never, cards: &queued, held: false, first: &strs(&["t3"]) })),
+        ids_of(&next_to_start(
+            &queued,
+            &mut NextToStartCtx {
+                working: 2,
+                repo_full: &mut never,
+                cards: &queued,
+                held: false,
+                first: &strs(&["t3"])
+            }
+        )),
         ["t3", "t1"]
     );
     assert_eq!(
-        ids_of(&next_to_start(&queued, &mut NextToStartCtx { working: 2, repo_full: &mut never, cards: &queued, held: false, first: &strs(&["t2"]) })),
+        ids_of(&next_to_start(
+            &queued,
+            &mut NextToStartCtx {
+                working: 2,
+                repo_full: &mut never,
+                cards: &queued,
+                held: false,
+                first: &strs(&["t2"])
+            }
+        )),
         ["t2", "t3"]
     );
 
     let tasks4 = vec![card("t1", "web", "queued"), proj("t2", "queued", json!({}))];
     assert_eq!(
-        ids_of(&next_to_start(&tasks4, &mut NextToStartCtx { working: 4, repo_full: &mut never, cards: &tasks4, held: false, first: &[] })),
+        ids_of(&next_to_start(
+            &tasks4,
+            &mut NextToStartCtx {
+                working: 4,
+                repo_full: &mut never,
+                cards: &tasks4,
+                held: false,
+                first: &[]
+            }
+        )),
         ["t2"]
     );
 
     // afterMet and afterWait
     assert!(after_met(&proj("t1", "done", json!({}))));
     assert!(!after_met(&proj("t1", "running", json!({}))));
-    let failed_p = proj("t1", "failed", json!({"outcome": "the project was rejected", "sprout": "sp_aaaaaaaaaaaa"}));
+    let failed_p = proj(
+        "t1",
+        "failed",
+        json!({"outcome": "the project was rejected", "sprout": "sp_aaaaaaaaaaaa"}),
+    );
     let after_c = merge(card("t2", "web", "queued"), json!({"after": ["t1"]}));
     assert_eq!(
         after_wait(&after_c, &[failed_p, after_c.clone()]),
-        Some(AfterWait { words: "waits for t1, which failed".into(), blocked: true, reopens: None, reopens_tree: None })
+        Some(AfterWait {
+            words: "waits for t1, which failed".into(),
+            blocked: true,
+            reopens: None,
+            reopens_tree: None
+        })
     );
 
     // isRunCard
@@ -2144,20 +3657,36 @@ fn a_project_card_steps_waits_start_and_notes() {
 
     // projectNote wait & terminal
     assert_eq!(
-        project_note(&proj("t3", "queued", json!({})), "the project waits on your answers in the incubator", ProjectNoteState::Waits),
+        project_note(
+            &proj("t3", "queued", json!({})),
+            "the project waits on your answers in the incubator",
+            ProjectNoteState::Waits
+        ),
         r#"canopy: task t3 (new project "a tide chart app") needs Eric: the project waits on Eric's answers in the incubator"#
     );
     assert_eq!(
-        project_note(&proj("t1", "queued", json!({})), "the project waits on your yes in the incubator", ProjectNoteState::Waits),
+        project_note(
+            &proj("t1", "queued", json!({})),
+            "the project waits on your yes in the incubator",
+            ProjectNoteState::Waits
+        ),
         r#"canopy: task t1 (new project "a tide chart app") needs Eric: the project waits on Eric's yes in the incubator"#
     );
     assert_eq!(
-        project_note(&proj("t1", "queued", json!({})), "the project is parked: add your Vercel token", ProjectNoteState::Waits),
+        project_note(
+            &proj("t1", "queued", json!({})),
+            "the project is parked: add your Vercel token",
+            ProjectNoteState::Waits
+        ),
         r#"canopy: task t1 (new project "a tide chart app") needs Eric: the project is parked: add your Vercel token"#
     );
 
     assert_eq!(
-        project_note(&proj("t1", "queued", json!({})), "live as tides", ProjectNoteState::Done),
+        project_note(
+            &proj("t1", "queued", json!({})),
+            "live as tides",
+            ProjectNoteState::Done
+        ),
         [
             "canopy: a task you started has settled",
             "task t1: a tide chart app (new project)",
@@ -2166,8 +3695,18 @@ fn a_project_card_steps_waits_start_and_notes() {
         ]
         .join("\n")
     );
-    assert!(project_note(&proj("t1", "queued", json!({})), "the project was rejected", ProjectNoteState::Failed).contains("outcome: failed"));
-    assert!(start_note(&proj("t1", "queued", json!({})), "no stages").contains("task t1: a tide chart app (new project)"));
+    assert!(
+        project_note(
+            &proj("t1", "queued", json!({})),
+            "the project was rejected",
+            ProjectNoteState::Failed
+        )
+        .contains("outcome: failed")
+    );
+    assert!(
+        start_note(&proj("t1", "queued", json!({})), "no stages")
+            .contains("task t1: a tide chart app (new project)")
+    );
 }
 
 #[test]

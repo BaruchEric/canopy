@@ -31,12 +31,7 @@ use std::{
     },
 };
 
-use crate::{
-    app::AppState,
-    broker::ChanError,
-    registry::follow::RegistryFollow,
-    routes::param,
-};
+use crate::{app::AppState, broker::ChanError, registry::follow::RegistryFollow, routes::param};
 
 pub const PUT_MAX: usize = 100 * 1024 * 1024;
 
@@ -109,7 +104,13 @@ impl ChanHub {
         tokio::spawn(async move {
             if let Ok(v) = s
                 .broker
-                .request_json(&cfg.bot, "POST", "/v1/messages", Some(body.to_string()), None)
+                .request_json(
+                    &cfg.bot,
+                    "POST",
+                    "/v1/messages",
+                    Some(body.to_string()),
+                    None,
+                )
                 .await
                 && cfg.bot == cfg.identity
                 && let Some(msg) = as_chan_message(&v)
@@ -219,11 +220,8 @@ pub(crate) fn start(state: &Arc<AppState>) {
                             && let Ok(run) = serde_json::from_value::<Run>(rv.clone())
                         {
                             let prev = {
-                                let mut ns = s
-                                    .tailchan
-                                    .notices
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
+                                let mut ns =
+                                    s.tailchan.notices.lock().unwrap_or_else(|e| e.into_inner());
                                 ns.runs.insert(run.id.clone(), run.status)
                             };
                             let repo_name = s
@@ -246,11 +244,8 @@ pub(crate) fn start(state: &Arc<AppState>) {
                             && let Some(status) = fv.get("status").and_then(Value::as_str)
                         {
                             let prev = {
-                                let mut ns = s
-                                    .tailchan
-                                    .notices
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
+                                let mut ns =
+                                    s.tailchan.notices.lock().unwrap_or_else(|e| e.into_inner());
                                 ns.flows.insert(id.to_string(), status.to_string())
                             };
                             let repo_id = fv.get("repoId").and_then(Value::as_str).unwrap_or("");
@@ -274,11 +269,8 @@ pub(crate) fn start(state: &Arc<AppState>) {
                             && let Some(status) = fv.get("status").and_then(Value::as_str)
                         {
                             let prev = {
-                                let mut ns = s
-                                    .tailchan
-                                    .notices
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
+                                let mut ns =
+                                    s.tailchan.notices.lock().unwrap_or_else(|e| e.into_inner());
                                 ns.fleets.insert(id.to_string(), status.to_string())
                             };
                             if let Some(n) = fleet_notice(fv, prev.as_deref()) {
@@ -291,11 +283,8 @@ pub(crate) fn start(state: &Arc<AppState>) {
                             && let Some(id) = sv.get("id").and_then(Value::as_str)
                         {
                             let prev = {
-                                let mut ns = s
-                                    .tailchan
-                                    .notices
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
+                                let mut ns =
+                                    s.tailchan.notices.lock().unwrap_or_else(|e| e.into_inner());
                                 ns.sprouts.insert(id.to_string(), sv.clone())
                             };
                             if let Some(n) = sprout_notice(sv, prev.as_ref()) {
@@ -432,7 +421,10 @@ async fn handle(
 
     if path == "/api/tailchan/send" && method == Method::POST {
         let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        let target = b.get("target").and_then(Value::as_str).and_then(chan_target);
+        let target = b
+            .get("target")
+            .and_then(Value::as_str)
+            .and_then(chan_target);
         let Some(target) = target else {
             return chan_json(
                 StatusCode::BAD_REQUEST,
@@ -684,6 +676,9 @@ mod tests {
         assert_eq!(served_type("image/png"), "image/png");
         assert_eq!(served_type("text/plain"), "text/plain");
         assert_eq!(served_type("text/html"), "application/octet-stream");
-        assert_eq!(served_type("application/javascript"), "application/octet-stream");
+        assert_eq!(
+            served_type("application/javascript"),
+            "application/octet-stream"
+        );
     }
 }

@@ -73,7 +73,11 @@ pub trait WarmDeps: Send + Sync {
     fn root(&self) -> String;
     fn repos(&self) -> BoxFuture<'static, Vec<Repo>>;
     fn want(&self, repo_path: String) -> BoxFuture<'static, usize>;
-    fn set_want(&self, repo_path: String, n: Option<u32>) -> BoxFuture<'static, Result<usize, String>>;
+    fn set_want(
+        &self,
+        repo_path: String,
+        n: Option<u32>,
+    ) -> BoxFuture<'static, Result<usize, String>>;
     fn gates(&self, repo_path: String) -> BoxFuture<'static, Result<Value, String>> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || read_gates(&repo_path).map_err(|e| e.message))
@@ -159,13 +163,19 @@ impl WarmDeps for ServerWarmDeps {
         })
     }
 
-    fn set_want(&self, repo_path: String, n: Option<u32>) -> BoxFuture<'static, Result<usize, String>> {
+    fn set_want(
+        &self,
+        repo_path: String,
+        n: Option<u32>,
+    ) -> BoxFuture<'static, Result<usize, String>> {
         let dir = self.config_dir.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || canopy_core::store::set_warm_at(&dir, &repo_path, n))
-                .await
-                .map_err(|e| e.to_string())?
-                .map(|v| v as usize)
+            tokio::task::spawn_blocking(move || {
+                canopy_core::store::set_warm_at(&dir, &repo_path, n)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|v| v as usize)
         })
     }
 
@@ -176,8 +186,7 @@ impl WarmDeps for ServerWarmDeps {
     }
 
     fn landing_busy(&self, repo_path: &str) -> bool {
-        self.state()
-            .is_some_and(|s| s.landing.busy_repo(repo_path))
+        self.state().is_some_and(|s| s.landing.busy_repo(repo_path))
     }
 
     fn remove_orphan(
@@ -569,9 +578,7 @@ impl WarmPool {
             }
             return Ok(Slot::Plain);
         };
-        if (!orphan && !entry.contains(&"detached"))
-            || !dot.as_ref().is_some_and(|m| m.is_file())
-        {
+        if (!orphan && !entry.contains(&"detached")) || !dot.as_ref().is_some_and(|m| m.is_file()) {
             return Ok(Slot::Blocked);
         }
         let common = git(
@@ -677,7 +684,8 @@ impl WarmPool {
         let tmp = format!("{file}.{}.{seq}.tmp", std::process::id());
         let data = format!(
             "{}\n",
-            serde_json::to_string(&self.record(path)).unwrap_or_else(|_| r#"{"trees":[],"fails":[]}"#.into())
+            serde_json::to_string(&self.record(path))
+                .unwrap_or_else(|_| r#"{"trees":[],"fails":[]}"#.into())
         );
         let rd = repo_dir.clone();
         let tmp_write = tmp.clone();
@@ -759,10 +767,9 @@ impl WarmPool {
                     self.check(owner)?;
                     let rp = repo.path.clone();
                     let root = self.root.clone();
-                    let disk =
-                        tokio::task::spawn_blocking(move || list_warm_tree_dirs(&rp, &root))
-                            .await
-                            .unwrap_or_default();
+                    let disk = tokio::task::spawn_blocking(move || list_warm_tree_dirs(&rp, &root))
+                        .await
+                        .unwrap_or_default();
                     self.check(owner)?;
                     let mut trees = Vec::new();
                     for tree in raw.trees {
@@ -962,8 +969,7 @@ impl WarmPool {
                     self.check(owner)?;
                     let want = self.deps.want(repo.path.clone()).await;
                     self.check(owner)?;
-                    let busy =
-                        self.deps.landing_busy(&repo.path) || mid_rebase(&repo.path).await;
+                    let busy = self.deps.landing_busy(&repo.path) || mid_rebase(&repo.path).await;
                     self.check(owner)?;
                     let record = self.record(&repo.path);
                     let mut stale_map: HashMap<String, Option<String>> = HashMap::new();
@@ -1009,7 +1015,9 @@ impl WarmPool {
                     }
                     lock(&self.inner).refilling =
                         Some((repo.path.clone(), next.dir.clone(), owner));
-                    let out = self.refill(&repo.path, &next.dir, next.n, &gates, owner).await;
+                    let out = self
+                        .refill(&repo.path, &next.dir, next.n, &gates, owner)
+                        .await;
                     {
                         let mut g = lock(&self.inner);
                         if g.refilling.as_ref().is_some_and(|(_, _, o)| *o == owner) {
@@ -1099,16 +1107,18 @@ impl WarmPool {
                 self.remove(path, dir, owner).await?;
                 return Ok(());
             }
-            if let Some(setup_cmd) = gates.get("setup").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                let answer = self.deps.setup(dir.to_string(), setup_cmd.to_string()).await;
+            if let Some(setup_cmd) = gates
+                .get("setup")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let answer = self
+                    .deps
+                    .setup(dir.to_string(), setup_cmd.to_string())
+                    .await;
                 self.check(owner)?;
                 if answer.exit != Some(0) {
-                    let tail = answer
-                        .output
-                        .trim()
-                        .lines()
-                        .last()
-                        .unwrap_or("");
+                    let tail = answer.output.trim().lines().last().unwrap_or("");
                     let code = answer
                         .exit
                         .map(|c| c.to_string())
@@ -1218,7 +1228,12 @@ impl WarmPool {
                 self.check(owner)?;
                 let ref_check = git(
                     path,
-                    &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+                    &[
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{branch}"),
+                    ],
                 )
                 .await;
                 self.check(owner)?;
@@ -1262,7 +1277,9 @@ impl WarmPool {
                         }
                         Ok(())
                     };
-                    if let Err(err) = take_warm(path, &tree.dir, dir, branch, base, Some(&guard)).await {
+                    if let Err(err) =
+                        take_warm(path, &tree.dir, dir, branch, base, Some(&guard)).await
+                    {
                         self.check(owner)?;
                         let d_after = dir.to_string();
                         let occupied = tokio::task::spawn_blocking(move || lstat_opt(&d_after))
@@ -1304,9 +1321,7 @@ impl WarmPool {
 
     /// Prune orphaned worktrees and stale warm trees (all local repos, or one).
     pub async fn prune(&self, repo_path: Option<&str>) -> Result<Vec<String>, String> {
-        self.prune_inner(repo_path)
-            .await
-            .map_err(|e| e.message())
+        self.prune_inner(repo_path).await.map_err(|e| e.message())
     }
 
     async fn prune_inner(&self, repo_path: Option<&str>) -> Result<Vec<String>, WarmErr> {
@@ -1368,8 +1383,10 @@ impl WarmPool {
                             current_branch(odir).await
                         };
                         self.check(owner)?;
-                        let expected_branch =
-                            orphan.get("branch").and_then(Value::as_str).map(str::to_owned);
+                        let expected_branch = orphan
+                            .get("branch")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         if branch != expected_branch {
                             continue;
                         }
@@ -1448,13 +1465,7 @@ impl WarmPool {
         let owner = self.owner();
         let refilling = lock(&self.inner).refilling.clone();
         let mut repos_out = Vec::new();
-        for repo in self
-            .deps
-            .repos()
-            .await
-            .into_iter()
-            .filter(is_local)
-        {
+        for repo in self.deps.repos().await.into_iter().filter(is_local) {
             let record = self.record(&repo.path);
             let want = self.deps.want(repo.path.clone()).await;
             let gates = self.deps.gates(repo.path.clone()).await?;
@@ -1468,9 +1479,18 @@ impl WarmPool {
                 let mut item = Map::new();
                 item.insert("dir".into(), json!(dir));
                 item.insert("id".into(), r.get("id").cloned().unwrap_or(Value::Null));
-                item.insert("runId".into(), r.get("runId").cloned().unwrap_or(Value::Null));
-                item.insert("branch".into(), r.get("branch").cloned().unwrap_or(Value::Null));
-                item.insert("state".into(), r.get("state").cloned().unwrap_or(Value::Null));
+                item.insert(
+                    "runId".into(),
+                    r.get("runId").cloned().unwrap_or(Value::Null),
+                );
+                item.insert(
+                    "branch".into(),
+                    r.get("branch").cloned().unwrap_or(Value::Null),
+                );
+                item.insert(
+                    "state".into(),
+                    r.get("state").cloned().unwrap_or(Value::Null),
+                );
                 if let Some(t) = task {
                     item.insert("task".into(), t);
                 }
@@ -1857,14 +1877,20 @@ mod tests {
 
         // take moves the warm tree onto a new run branch without needing setup again
         let tip = rev_of(&repo.path, "refs/heads/main").await.unwrap();
-        let dst = join(&join(root.to_str().unwrap(), &repo_key(&repo.path)), "run-1234");
+        let dst = join(
+            &join(root.to_str().unwrap(), &repo_key(&repo.path)),
+            "run-1234",
+        );
         let took = pool
             .take(&repo.path, &dst, "canopy/run-1234", &tip)
             .await
             .unwrap();
         assert_eq!(took, Take::Took { setup_again: false });
         assert!(Path::new(&dst).exists());
-        assert_eq!(current_branch(&dst).await.as_deref(), Some("canopy/run-1234"));
+        assert_eq!(
+            current_branch(&dst).await.as_deref(),
+            Some("canopy/run-1234")
+        );
         pool.idle().await;
         // after poke, warm-1 is refilled
         assert_eq!(

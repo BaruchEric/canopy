@@ -508,10 +508,21 @@ fn a_save_makes_the_folder_and_leaves_the_file_as_writefile_makes_it() {
 fn a_config_serde_cannot_hold_says_why_and_where_one_it_can_or_no_json_says_nothing() {
     let why = |raw: &str| config_unheld_in(raw).unwrap_or_default();
     // a lone surrogate: serde stops at the escape it cannot pair
-    assert_eq!(why(r#"{"a": "\ud800"}"#), "unexpected end of hex escape at line 1 column 14");
-    assert!(why(r#"{"port": 1e400}"#).starts_with("number out of range at line 1"), "{}", why(r#"{"port": 1e400}"#));
+    assert_eq!(
+        why(r#"{"a": "\ud800"}"#),
+        "unexpected end of hex escape at line 1 column 14"
+    );
+    assert!(
+        why(r#"{"port": 1e400}"#).starts_with("number out of range at line 1"),
+        "{}",
+        why(r#"{"port": 1e400}"#)
+    );
     let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
-    assert!(why(&deep).starts_with("recursion limit exceeded"), "{}", why(&deep));
+    assert!(
+        why(&deep).starts_with("recursion limit exceeded"),
+        "{}",
+        why(&deep)
+    );
     assert!(why("\"caf\u{1F332}\"").contains("U+FFFF"));
     // what serde holds, and what is no JSON at all (moved aside), are not refused
     assert_eq!(config_unheld_in(r#"{"port": 7850, "a": "🌲"}"#), None);

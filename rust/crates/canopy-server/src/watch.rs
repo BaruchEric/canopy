@@ -465,11 +465,9 @@ impl Watchers {
             let local: Vec<(&str, &str, &str)> = sources
                 .iter()
                 .filter_map(|s| match &s.source.place {
-                    SourcePlace::Local { path } => Some((
-                        s.source.id.as_str(),
-                        s.source.label.as_str(),
-                        path.as_str(),
-                    )),
+                    SourcePlace::Local { path } => {
+                        Some((s.source.id.as_str(), s.source.label.as_str(), path.as_str()))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -533,7 +531,10 @@ impl Watchers {
         };
         let (ignore, strategy) = {
             let inner = lock(&self.inner);
-            let strategy = inner.sources.get(&id).map_or(inner.strategy(), |s| s.strategy);
+            let strategy = inner
+                .sources
+                .get(&id)
+                .map_or(inner.strategy(), |s| s.strategy);
             (inner.ignore.clone(), strategy)
         };
         let (app, tx) = (live.app.clone(), live.tx.clone());
@@ -649,9 +650,10 @@ impl Watchers {
         };
         drop(old);
         let (at, tx) = (id.to_string(), live.tx.clone());
-        let made = tokio::task::spawn_blocking(move || open(&at, &path, epoch, strategy, &ignore, tx))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let made =
+            tokio::task::spawn_blocking(move || open(&at, &path, epoch, strategy, &ignore, tx))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
         let app = live.app.upgrade().ok_or("the server is gone")?;
         self.opened(&app, id, epoch, made);
         Ok(())
@@ -888,7 +890,8 @@ async fn on_event(s: &Arc<AppState>, source: &str, epoch: u64, event: Event) {
         && event.paths.iter().any(|p| p == Path::new(&root))
         && !Path::new(&root).is_dir()
     {
-        s.watchers.stopped(s, source, epoch, &format!("{root} is gone"));
+        s.watchers
+            .stopped(s, source, epoch, &format!("{root} is gone"));
         return;
     }
     route_paths(s, source, &root, &event.paths).await;
@@ -923,7 +926,11 @@ async fn follow(app: Weak<AppState>, mut rx: UnboundedReceiver<Msg>) {
                 epoch,
                 event: Err(e),
             } => s.watchers.stopped(&s, &source, epoch, &words(&e)),
-            Msg::Found { source, epoch, paths } => {
+            Msg::Found {
+                source,
+                epoch,
+                paths,
+            } => {
                 if let Some((root, _)) = s.watchers.current(&source, epoch) {
                     route_paths(&s, &source, &root, &paths).await;
                 }

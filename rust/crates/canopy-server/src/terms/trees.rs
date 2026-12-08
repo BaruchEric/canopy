@@ -18,7 +18,10 @@ use std::path::Path;
 
 /// A refusal of `kept_trees` as a shell route gives it.
 fn refusal((status, why): crate::work_reads::Unknown) -> (u16, String) {
-    (status.as_u16(), format!("a shell cannot land in a kept worktree: {why}"))
+    (
+        status.as_u16(),
+        format!("a shell cannot land in a kept worktree: {why}"),
+    )
 }
 
 /// `treeEnv`: the tree's name, and its port under both names when it has one.

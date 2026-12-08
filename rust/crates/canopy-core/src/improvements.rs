@@ -294,10 +294,7 @@ mod tests {
             0o600
         );
         assert_eq!(
-            files
-                .offer("scout-reads-npm")
-                .await
-                .map(|e| e.key),
+            files.offer("scout-reads-npm").await.map(|e| e.key),
             Some("scout-reads-npm".into())
         );
         assert!(files.decide("scout-reads-npm", false).await.unwrap());

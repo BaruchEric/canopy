@@ -40,7 +40,6 @@ mod caller_streams;
 mod capacity;
 mod clips;
 mod diagnosis;
-mod understand;
 mod files;
 mod floorplan;
 mod flows;
@@ -63,8 +62,6 @@ mod intake;
 mod jev;
 mod keeper;
 mod kit;
-#[cfg(test)]
-mod secret_leak_tests;
 mod landing;
 mod launcher;
 mod layouts;
@@ -73,6 +70,9 @@ mod libsync;
 mod linear;
 mod loadouts;
 mod notes;
+#[cfg(test)]
+mod secret_leak_tests;
+mod understand;
 use canopy_core::outfetch;
 mod peers;
 mod people;

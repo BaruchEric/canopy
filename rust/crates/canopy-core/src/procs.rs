@@ -314,7 +314,9 @@ mod tests {
     #[test]
     fn a_stat_lines_comm_state_ppid_cpu_and_start_whatever_the_comm_holds() {
         assert_eq!(
-            parse_stat("41 (claude) S 40 41 40 34816 41 4194304 0 0 0 0 0 0 0 0 20 0 12 0 360000 900000000 90000 18446744073709551615"),
+            parse_stat(
+                "41 (claude) S 40 41 40 34816 41 4194304 0 0 0 0 0 0 0 0 20 0 12 0 360000 900000000 90000 18446744073709551615"
+            ),
             Some(StatFields {
                 comm: "claude".into(),
                 state: "S".into(),

@@ -106,7 +106,15 @@ pub(super) fn stage(name: &str, steps: &[&str], gate: &str) -> Value {
         .map(|(i, n)| {
             let mut step = one.clone();
             set(&mut step, "name", *n);
-            set(&mut step, "gate", if i == steps.len() - 1 { gate } else { "continue" });
+            set(
+                &mut step,
+                "gate",
+                if i == steps.len() - 1 {
+                    gate
+                } else {
+                    "continue"
+                },
+            );
             step
         })
         .collect();
@@ -158,11 +166,15 @@ impl FakeStore {
         })
     }
     pub(super) fn input_text(&self, id: &str, name: &str) -> Option<String> {
-        self.input(id, name).map(|d| String::from_utf8_lossy(&d).into_owned())
+        self.input(id, name)
+            .map(|d| String::from_utf8_lossy(&d).into_owned())
     }
     pub(super) fn input_names(&self, id: &str) -> Vec<String> {
-        self.inputs
-            .with(|m| m.get(id).map(|fs| fs.iter().map(|f| f.0.clone()).collect()).unwrap_or_default())
+        self.inputs.with(|m| {
+            m.get(id)
+                .map(|fs| fs.iter().map(|f| f.0.clone()).collect())
+                .unwrap_or_default()
+        })
     }
     /// `inputs.set(id, new Map([[name, data]]))` and the like: one file put there
     pub(super) fn put_input(&self, id: &str, name: &str, data: &[u8]) {
@@ -208,7 +220,10 @@ impl IncubatorStore for FakeStore {
         after(Ok(()))
     }
     fn read_input(&self, id: &str, name: &str) -> BoxFut<Result<Vec<u8>, String>> {
-        after(self.input(id, name).ok_or_else(|| format!("no input {name}")))
+        after(
+            self.input(id, name)
+                .ok_or_else(|| format!("no input {name}")),
+        )
     }
     fn inputs_dir(&self, id: &str) -> String {
         format!("/config/incubator/{id}/inputs")
@@ -217,11 +232,14 @@ impl IncubatorStore for FakeStore {
         if let Some(err) = self.fail_index.get() {
             return after(Err(err));
         }
-        self.indexes.with(|m| m.insert(id.to_string(), text.to_string()));
+        self.indexes
+            .with(|m| m.insert(id.to_string(), text.to_string()));
         after(Ok(()))
     }
     fn read_run_answers(&self, id: &str) -> BoxFut<Result<Vec<Value>, String>> {
-        after(Ok(self.run_answers.with(|m| m.get(id).cloned().unwrap_or_default())))
+        after(Ok(self
+            .run_answers
+            .with(|m| m.get(id).cloned().unwrap_or_default())))
     }
     fn write_run_answers(&self, id: &str, records: Vec<Value>) -> BoxFut<Result<(), String>> {
         self.run_answers.with(|m| m.insert(id.to_string(), records));
@@ -277,7 +295,8 @@ impl Default for FakeSeeds {
 impl FakeSeeds {
     /// a seed's file as it is now, with no refusal: what a test looks at
     pub(super) fn file(&self, path: &str, rel: &str) -> Option<String> {
-        self.files.with(|m| m.get(path)?.get(rel)?.as_str().map(str::to_string))
+        self.files
+            .with(|m| m.get(path)?.get(rel)?.as_str().map(str::to_string))
     }
     /// `await w.seeds.write(path, rel, text)` as a test's own setup
     pub(super) fn put(&self, path: &str, rel: &str, text: &str) {
@@ -287,7 +306,8 @@ impl FakeSeeds {
         });
     }
     pub(super) fn messages(&self) -> Vec<String> {
-        self.commits.with(|c| c.iter().map(|x| x.1.clone()).collect())
+        self.commits
+            .with(|c| c.iter().map(|x| x.1.clone()).collect())
     }
 }
 
@@ -308,8 +328,12 @@ impl IncubatorSeeds for FakeSeeds {
             id: id.to_string(),
         };
         self.made.with(|m| m.push(made));
-        let seed: Map<String, Value> = files.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
-        self.files.with(|m| m.insert(path.to_string(), Value::Object(seed)));
+        let seed: Map<String, Value> = files
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        self.files
+            .with(|m| m.insert(path.to_string(), Value::Object(seed)));
         after(Ok(()))
     }
     fn read(&self, path: &str, rel: &str) -> BoxFut<Result<Option<String>, String>> {
@@ -342,7 +366,8 @@ impl IncubatorSeeds for FakeSeeds {
         if let Some(err) = self.fail_commit.get() {
             return after(Err(err));
         }
-        self.commits.with(|c| c.push((path.to_string(), message.to_string())));
+        self.commits
+            .with(|c| c.push((path.to_string(), message.to_string())));
         after(Ok(Some(self.head.get())))
     }
     fn head_of(&self, _path: &str) -> BoxFut<Result<String, String>> {
@@ -452,7 +477,8 @@ impl IncubatorFlows for FakeFlows {
         self.flow(id)
     }
     fn resume(&self, id: &str, choice: &str) -> Result<Value, String> {
-        self.resumed.with(|r| r.push((id.to_string(), choice.to_string())));
+        self.resumed
+            .with(|r| r.push((id.to_string(), choice.to_string())));
         if self.quiet_resume.get() {
             return self.patched(id, &json!({ "status": "working" }));
         }
@@ -551,7 +577,8 @@ impl Parts {
     pub(super) fn rescan(&self) {
         self.rescans.fetch_add(1, Ordering::SeqCst);
         let paths: Vec<String> = self.seeds.files.with(|m| m.keys().cloned().collect());
-        self.repos.with(|r| r.extend(paths.iter().map(|p| p.replacen("/root/", "", 1))));
+        self.repos
+            .with(|r| r.extend(paths.iter().map(|p| p.replacen("/root/", "", 1))));
     }
 }
 
@@ -570,8 +597,12 @@ impl StageShare for FakeShare {
         after(Ok(format!("{seeds}/.shared/workspace/{sprout_id}")))
     }
     fn record(&self, seeds: &str, sprout_id: &str, json: &str) -> BoxFut<Result<String, String>> {
-        self.0.records.with(|r| r.insert(sprout_id.to_string(), json.to_string()));
-        after(Ok(format!("{seeds}/.shared/record/{sprout_id}/record.json")))
+        self.0
+            .records
+            .with(|r| r.insert(sprout_id.to_string(), json.to_string()));
+        after(Ok(format!(
+            "{seeds}/.shared/record/{sprout_id}/record.json"
+        )))
     }
     fn forget(&self, _seeds: &str, sprout_id: &str) -> BoxFut<Result<(), String>> {
         self.0.forgot.with(|f| f.push(sprout_id.to_string()));
@@ -621,13 +652,20 @@ pub(super) fn world_with(extra: impl FnOnce(&mut IncubatorDeps, &Parts)) -> Worl
         gone: Arc::default(),
         logs: Arc::default(),
         rescans: Arc::default(),
-        workflows: Arc::new(Held::new(HashMap::from([("clarify".to_string(), clarify_wf())]))),
+        workflows: Arc::new(Held::new(HashMap::from([(
+            "clarify".to_string(),
+            clarify_wf(),
+        )]))),
         repos: Arc::default(),
         forgot: Arc::default(),
         records: Arc::default(),
     };
     let (wf, scan, known) = (parts.clone(), parts.clone(), parts.clone());
-    let (changes, gone, logs) = (parts.changes.clone(), parts.gone.clone(), parts.logs.clone());
+    let (changes, gone, logs) = (
+        parts.changes.clone(),
+        parts.gone.clone(),
+        parts.logs.clone(),
+    );
     let mut deps = IncubatorDeps {
         root: "/root".into(),
         share: Arc::new(FakeShare(parts.clone())),
@@ -674,7 +712,10 @@ pub(super) fn world_with(extra: impl FnOnce(&mut IncubatorDeps, &Parts)) -> Worl
     extra(&mut deps, &parts);
     let inc = Incubator::new(deps);
     let told = inc.clone();
-    parts.flows.listener.set(Some(Arc::new(move |f| told.on_flow(f))));
+    parts
+        .flows
+        .listener
+        .set(Some(Arc::new(move |f| told.on_flow(f))));
     World { inc, parts }
 }
 
@@ -730,7 +771,9 @@ pub(super) async fn end(w: &World, id: &str, files: &[(&str, &str)], patch: Valu
     for (rel, text) in files {
         w.seeds.put(&text_of(&s, "seedPath"), rel, text);
     }
-    let flow = last_flow(&s).map(|f| text_of(f.1, "flowId")).unwrap_or_default();
+    let flow = last_flow(&s)
+        .map(|f| text_of(f.1, "flowId"))
+        .unwrap_or_default();
     w.flows.mv(&flow, patch);
     w.inc.idle().await;
     w.now(id)
@@ -839,7 +882,12 @@ impl FakeShip {
     }
     /// as the real shipper: a name an earlier try asked for is taken up, any
     /// other is asked for and then made
-    fn named(&self, name: String, cut: Option<String>, claim: NameClaim) -> BoxFut<Result<String, String>> {
+    fn named(
+        &self,
+        name: String,
+        cut: Option<String>,
+        claim: NameClaim,
+    ) -> BoxFut<Result<String, String>> {
         if let Some(asked) = claim.asked.clone().filter(|a| self.is_made(a)) {
             return after(Ok(asked));
         }
@@ -863,7 +911,12 @@ impl IncubatorShip for FakeShip {
     fn ready(&self, _host: &str) -> Option<String> {
         self.ready_as.get()
     }
-    fn create_repo(&self, slug: String, _title: String, claim: NameClaim) -> BoxFut<Result<String, String>> {
+    fn create_repo(
+        &self,
+        slug: String,
+        _title: String,
+        claim: NameClaim,
+    ) -> BoxFut<Result<String, String>> {
         self.call(format!("create {slug}"));
         // a repo already there under the name and not canopy's sends the real shipper to the next name
         let name = if self.is_made(&format!("eric/{slug}")) {
@@ -873,12 +926,21 @@ impl IncubatorShip for FakeShip {
         };
         self.named(name, self.cut_repo.get(), claim)
     }
-    fn project(&self, slug: String, _seed_path: String, claim: NameClaim) -> BoxFut<Result<String, String>> {
+    fn project(
+        &self,
+        slug: String,
+        _seed_path: String,
+        claim: NameClaim,
+    ) -> BoxFut<Result<String, String>> {
         self.call(format!("project {slug}"));
         if let Some(err) = self.fail_project.get() {
             return after(Err(err));
         }
-        let name = if self.is_made(&slug) { format!("{slug}-2") } else { slug };
+        let name = if self.is_made(&slug) {
+            format!("{slug}-2")
+        } else {
+            slug
+        };
         self.named(name, self.cut_project.get(), claim)
     }
     fn bundle(&self, _seed_path: String) -> BoxFut<Result<Arc<dyn ShipLoad>, String>> {
@@ -909,7 +971,12 @@ impl IncubatorShip for FakeShip {
         self.call(format!("firebase app {project} {name}"));
         after(Ok("1:2:web:3".into()))
     }
-    fn firebase_env(&self, project: String, app: String, vercel_project: String) -> BoxFut<Result<(), String>> {
+    fn firebase_env(
+        &self,
+        project: String,
+        app: String,
+        vercel_project: String,
+    ) -> BoxFut<Result<(), String>> {
         self.call(format!("firebase env {project} {app} {vercel_project}"));
         after(Ok(()))
     }
@@ -967,7 +1034,8 @@ impl ShipLoad for FakeLoad {
         })
     }
     fn branch_review(&self, to: BranchPush) -> BoxFut<Result<Value, String>> {
-        self.ship.call(format!("review {} {} {}", to.want, to.slug, to.base));
+        self.ship
+            .call(format!("review {} {} {}", to.want, to.slug, to.base));
         if let Some(err) = self.ship.fail_branch.get() {
             return after(Err(err));
         }
@@ -991,7 +1059,8 @@ impl ShipLoad for FakeLoad {
             return after(Err("pushed a head that was not approved".into()));
         }
         self.ship.shipped_from.with(|s| s.push(self.file.clone()));
-        self.ship.call(format!("branch {} {} {}", to.remote, to.slug, to.base));
+        self.ship
+            .call(format!("branch {} {} {}", to.remote, to.slug, to.base));
         if let Some(err) = self.ship.fail_branch.get() {
             return after(Err(err));
         }
@@ -999,7 +1068,10 @@ impl ShipLoad for FakeLoad {
         if let Some(refused) = self.refusal(&to) {
             return after(Err(refused));
         }
-        after(Ok(format!("https://github.com/eric/clms/tree/new/{}", to.slug)))
+        after(Ok(format!(
+            "https://github.com/eric/clms/tree/new/{}",
+            to.slug
+        )))
     }
     fn done(&self) -> BoxFut<Result<(), String>> {
         self.ship.bundles.with(|b| b[self.at].done = true);
@@ -1075,7 +1147,8 @@ impl IncubatorSource for FakeSource {
             RebuildKind::Renovate => "renovate",
             RebuildKind::Extend => "extend",
         };
-        self.calls.with(|c| c.push(format!("rebuild {kind} {}", spec.from)));
+        self.calls
+            .with(|c| c.push(format!("rebuild {kind} {}", spec.from)));
         self.pendings.with(|p| p.push(spec.pending.clone()));
         if let Some(err) = self.fail_rebuild.get() {
             return after(Err(err));

@@ -26,11 +26,8 @@ pub const AGENT_STATES: [AgentState; 5] = [
 ];
 
 /// the states an agent is still running in (`LIVE_AGENT_STATES`)
-pub const LIVE_AGENT_STATES: [AgentState; 3] = [
-    AgentState::Working,
-    AgentState::Idle,
-    AgentState::Waiting,
-];
+pub const LIVE_AGENT_STATES: [AgentState; 3] =
+    [AgentState::Working, AgentState::Idle, AgentState::Waiting];
 
 /// `AgentState` in `src/core/types.ts`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -397,7 +394,10 @@ mod tests {
     #[test]
     fn a_session_at_its_prompt_is_idle_any_other_wait_is_on_you() {
         assert!(card_idle(&card_state(AgentState::Idle, None)));
-        assert!(card_idle(&card_state(AgentState::Waiting, Some("your turn"))));
+        assert!(card_idle(&card_state(
+            AgentState::Waiting,
+            Some("your turn")
+        )));
         assert!(!card_idle(&card_state(
             AgentState::Waiting,
             Some("permission")
@@ -418,7 +418,10 @@ mod tests {
     #[test]
     fn the_cards_state_read_finer_with_its_pulse_and_its_asks() {
         let turn = card_state(AgentState::Waiting, Some("your turn"));
-        assert_eq!(agent_status(&turn, &StatusFacts::default()), AgentStatus::Idle);
+        assert_eq!(
+            agent_status(&turn, &StatusFacts::default()),
+            AgentStatus::Idle
+        );
         let p_shell = AgentPulse {
             shells: 1,
             ..pulse()
@@ -483,7 +486,10 @@ mod tests {
             status_from_state(AgentState::Waiting, Some("your turn")),
             AgentStatus::Idle
         );
-        assert_eq!(status_from_state(AgentState::Waiting, None), AgentStatus::Waiting);
+        assert_eq!(
+            status_from_state(AgentState::Waiting, None),
+            AgentStatus::Waiting
+        );
         assert!(is_live_status(AgentStatus::Background));
         assert!(!is_live_status(AgentStatus::Ended));
     }
@@ -596,14 +602,13 @@ mod tests {
             state: AgentState::Idle,
             started_at: now - 3_600_000,
         };
-        let task = |id: &str, kind: BackgroundKind, at: Option<i64>, until: Option<i64>| {
-            BackgroundTask {
+        let task =
+            |id: &str, kind: BackgroundKind, at: Option<i64>, until: Option<i64>| BackgroundTask {
                 id: id.into(),
                 kind,
                 at,
                 until,
-            }
-        };
+            };
         let a = PulseActivity {
             background: vec![
                 task("s1", BackgroundKind::Shell, Some(now - 60_000), None),
@@ -661,7 +666,10 @@ mod tests {
             }),
             written_at: now,
         };
-        assert_eq!(pulse_of(&working, &with_tool(Some(now - 30_000)), now).tool, None);
+        assert_eq!(
+            pulse_of(&working, &with_tool(Some(now - 30_000)), now).tool,
+            None
+        );
         assert_eq!(
             pulse_of(&working, &with_tool(Some(now - TOOL_SHOWN)), now).tool,
             Some(PulseTool {
@@ -693,8 +701,14 @@ mod tests {
             }),
             written_at,
         };
-        assert_eq!(pulse_of(&working, &act(quiet + 1, None), now).stalled_since, None);
-        assert_eq!(pulse_of(&working, &act(quiet, None), now).stalled_since, Some(quiet));
+        assert_eq!(
+            pulse_of(&working, &act(quiet + 1, None), now).stalled_since,
+            None
+        );
+        assert_eq!(
+            pulse_of(&working, &act(quiet, None), now).stalled_since,
+            Some(quiet)
+        );
         // a call in progress is no quiet, until it has run far past a shell's timeout
         assert_eq!(
             pulse_of(&working, &act(quiet, Some(("Bash", quiet))), now).stalled_since,
@@ -749,7 +763,10 @@ mod tests {
         assert!(same_pulse(Some(&t1), &t1));
         assert!(!same_pulse(Some(&t1), &t2));
         assert!(!same_pulse(
-            Some(&AgentPulse { shells: 1, ..pulse() }),
+            Some(&AgentPulse {
+                shells: 1,
+                ..pulse()
+            }),
             &pulse()
         ));
         assert!(!same_pulse(

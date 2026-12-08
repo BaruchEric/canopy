@@ -54,9 +54,7 @@ pub fn remember_offer(p: &PermissionAsk, root: Option<&str>) -> Option<RuleOffer
         return None;
     }
     let paths = p.paths.as_deref().filter(|xs| !xs.is_empty())?;
-    if EDIT_TOOLS.contains(&p.tool.as_str())
-        && paths.iter().any(|x| guarded_path(x, root, None))
-    {
+    if EDIT_TOOLS.contains(&p.tool.as_str()) && paths.iter().any(|x| guarded_path(x, root, None)) {
         return None;
     }
     rule_offer(&p.tool, None)

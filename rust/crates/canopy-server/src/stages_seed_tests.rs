@@ -317,7 +317,9 @@ async fn holds_that_seed_alone_the_other_s_scout_to_build_commit_goes_through_at
         "{calls:?}"
     );
     assert!(
-        calls.iter().all(|(seed, args)| *seed == alpha || !writes(args)),
+        calls
+            .iter()
+            .all(|(seed, args)| *seed == alpha || !writes(args)),
         "{calls:?}"
     );
 

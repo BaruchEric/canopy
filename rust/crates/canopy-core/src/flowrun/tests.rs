@@ -844,7 +844,9 @@ async fn driver_exit_still_waits_for_owned_process_drain_and_seed_release_before
     client.hello(None).await;
 
     let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
-    let proc_exit_tx = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<Option<i32>>>));
+    let proc_exit_tx = Arc::new(Mutex::new(
+        None::<tokio::sync::oneshot::Sender<Option<i32>>>,
+    ));
 
     struct StageDriver {
         ctx: Mutex<Option<Arc<RunCtx>>>,
@@ -989,7 +991,12 @@ async fn driver_exit_still_waits_for_owned_process_drain_and_seed_release_before
         .unwrap()
         .to_string();
 
-    let ctx = drivers.lock().unwrap()[0].ctx.lock().unwrap().clone().unwrap();
+    let ctx = drivers.lock().unwrap()[0]
+        .ctx
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
     ctx.result(
         RunResult {
             text: "done".into(),
@@ -1026,7 +1033,10 @@ async fn driver_exit_still_waits_for_owned_process_drain_and_seed_release_before
     flush().await;
     feed.drain();
     assert!(!runner.live_in(&seed));
-    assert_eq!(*reads.lock().unwrap(), vec!["fingerprint", "fingerprint", "check"]);
+    assert_eq!(
+        *reads.lock().unwrap(),
+        vec!["fingerprint", "fingerprint", "check"]
+    );
     assert_eq!(flows.get(&id).unwrap()["status"], "done");
 
     let _ = stop.send(true);

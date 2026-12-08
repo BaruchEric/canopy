@@ -1,12 +1,12 @@
 //! Closing what sits idle (FR-018, `src/core/sweep.ts`). This is the pure
 //! settings, planner and comment logic; the server owns the actual closes.
 
-use crate::cron::{is_cron, parse_cron, CRON_MAX};
+use crate::cron::{CRON_MAX, is_cron, parse_cron};
+use crate::github::github_slug;
 use crate::js::{num, num_at, str_at, template, truthy, truthy_at};
 use crate::pathx::{js_len, js_trim};
-use crate::github::github_slug;
 use crate::shellname::is_shell_command;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 /// `SWEEP_KINDS` in `core/types.ts`, in the order the sheet lists them.
@@ -994,13 +994,22 @@ mod tests {
             sweep_comment(36.0 * HOUR as f64),
             "Closed by canopy's sweep after 1 day with no activity. Reopen it to pick it back up."
         );
-        assert_eq!(sweep_comment(5.0 * HOUR as f64), "Closed by canopy's sweep after 5 hours with no activity. Reopen it to pick it back up.");
+        assert_eq!(
+            sweep_comment(5.0 * HOUR as f64),
+            "Closed by canopy's sweep after 5 hours with no activity. Reopen it to pick it back up."
+        );
         assert_eq!(
             sweep_comment(HOUR as f64),
             "Closed by canopy's sweep after 1 hour with no activity. Reopen it to pick it back up."
         );
-        assert_eq!(sweep_comment(15.0 * 60_000.0), "Closed by canopy's sweep after 15 minutes with no activity. Reopen it to pick it back up.");
-        assert_eq!(sweep_comment(1_000.0), "Closed by canopy's sweep after 1 minute with no activity. Reopen it to pick it back up.");
+        assert_eq!(
+            sweep_comment(15.0 * 60_000.0),
+            "Closed by canopy's sweep after 15 minutes with no activity. Reopen it to pick it back up."
+        );
+        assert_eq!(
+            sweep_comment(1_000.0),
+            "Closed by canopy's sweep after 1 minute with no activity. Reopen it to pick it back up."
+        );
     }
 
     #[test]

@@ -429,11 +429,10 @@ impl LoadoutsHub {
                     .map(|()| {
                         written.insert(id.clone(), json!(hash));
                     }),
-                ProviderAction::Remove { id } => {
-                    rm_file(&join(&self.dir, &format!("{id}.json"))).map(|()| {
+                ProviderAction::Remove { id } => rm_file(&join(&self.dir, &format!("{id}.json")))
+                    .map(|()| {
                         written.shift_remove(id);
-                    })
-                }
+                    }),
                 ProviderAction::Forget { id } => {
                     written.shift_remove(id);
                     Ok(())
@@ -855,40 +854,42 @@ async fn resolve(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
         _ => None,
     };
     let routing = canopy_core::route::Routing::from_config(&raw);
-    let route = if action.as_deref() == Some("workflow") {
-        let scope = workflow
-            .as_deref()
-            .filter(|w| canopy_core::route::is_agent_scope_name(w))
-            .map(|w| canopy_core::route::AgentScope {
-                kind: "workflow".into(),
-                name: w.into(),
-            });
-        canopy_core::route::resolve_claude(
-            &routing,
-            &repo.path,
-            "job",
-            "a card's flow needs Claude Code",
-            scope.as_ref(),
-        )
-    } else {
-        let role = if action.as_deref() == Some("chat") {
-            "chat"
-        } else {
-            "job"
-        };
-        let scope =
-            action
+    let route =
+        if action.as_deref() == Some("workflow") {
+            let scope = workflow
                 .as_deref()
-                .filter(|a| !a.is_empty())
-                .map(|a| canopy_core::route::AgentScope {
+                .filter(|w| canopy_core::route::is_agent_scope_name(w))
+                .map(|w| canopy_core::route::AgentScope {
+                    kind: "workflow".into(),
+                    name: w.into(),
+                });
+            canopy_core::route::resolve_claude(
+                &routing,
+                &repo.path,
+                "job",
+                "a card's flow needs Claude Code",
+                scope.as_ref(),
+            )
+        } else {
+            let role = if action.as_deref() == Some("chat") {
+                "chat"
+            } else {
+                "job"
+            };
+            let scope = action.as_deref().filter(|a| !a.is_empty()).map(|a| {
+                canopy_core::route::AgentScope {
                     kind: "task".into(),
                     name: a.into(),
-                });
-        canopy_core::route::resolve_agent(&routing, &repo.path, role, None, scope.as_ref())
-    };
+                }
+            });
+            canopy_core::route::resolve_agent(&routing, &repo.path, role, None, scope.as_ref())
+        };
     let got =
         crate::runstart::inherited_loadout(&s, &raw, &repo, claude_only, Some(&route.from)).await;
-    bun_json(StatusCode::OK, serde_json::to_value(got).unwrap_or(Value::Null))
+    bun_json(
+        StatusCode::OK,
+        serde_json::to_value(got).unwrap_or(Value::Null),
+    )
 }
 
 /// index.ts's `json()` is `Response.json`, which names the charset
@@ -1109,7 +1110,8 @@ mod tests {
             .unwrap();
         assert_eq!(published, std::slice::from_ref(&snapshot));
         assert_eq!(snapshot["providers"][0]["adopted"], true);
-        let refused = hub.adopt_provider_snapshot_and_publish("handp", |l| published.push(l.clone()));
+        let refused =
+            hub.adopt_provider_snapshot_and_publish("handp", |l| published.push(l.clone()));
         assert_eq!(refused.unwrap_err().status, 409);
         let back = hub
             .restore_provider_snapshot_and_publish("handp", |l| published.push(l.clone()))
@@ -1154,8 +1156,16 @@ mod tests {
         let failed = hub.adopt_provider("handp").unwrap_err();
         assert_eq!(failed.status, 500);
         assert_eq!(failed.message, "injected provider record write failure");
-        assert!(std::fs::read_to_string(&file).unwrap().contains("http://kit"));
-        assert!(std::fs::read_to_string(&aside).unwrap().contains("http://hand"));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("http://kit")
+        );
+        assert!(
+            std::fs::read_to_string(&aside)
+                .unwrap()
+                .contains("http://hand")
+        );
         // the views stay as they were
         assert_eq!(hub.kept().last[0].state, ProviderState::Hand);
         // the aside is taken until someone moves it
@@ -1166,7 +1176,11 @@ mod tests {
         hub.adopt_provider("handp").unwrap();
         *hub.record_write_failure.lock().unwrap() = true;
         assert_eq!(hub.restore_provider("handp").unwrap_err().status, 500);
-        assert!(std::fs::read_to_string(&file).unwrap().contains("http://hand"));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("http://hand")
+        );
         assert!(!std::path::Path::new(&aside).exists());
         let (record, _) = hub.record_parts();
         assert_eq!(record.adopted, ["handp"]);
@@ -1226,7 +1240,13 @@ mod tests {
         let ids = [declared("dirlike"), declared("fine")];
         let views = hub.sync(&ids, None, &setup).unwrap();
         let tmp = |id: &str| {
-            let why = views.iter().find(|v| v.id == id).unwrap().why.clone().unwrap();
+            let why = views
+                .iter()
+                .find(|v| v.id == id)
+                .unwrap()
+                .why
+                .clone()
+                .unwrap();
             let cut = why.find(".tmp-").unwrap();
             why[cut..].split('\'').next().unwrap().to_string()
         };
@@ -1243,7 +1263,11 @@ mod tests {
             )
         );
         assert_eq!(views[1].state, ProviderState::Ok);
-        assert!(std::fs::read_to_string(join(dir, "fine.json")).unwrap().contains("\"M\": \"fine\""));
+        assert!(
+            std::fs::read_to_string(join(dir, "fine.json"))
+                .unwrap()
+                .contains("\"M\": \"fine\"")
+        );
         // no temp file is left behind
         let names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -1257,8 +1281,9 @@ mod tests {
         let failed = hub.sync(&[declared("fresh")], None, &setup).unwrap_err();
         let record = join(dir, RECORD);
         assert!(
-            failed.starts_with(&format!("EISDIR: illegal operation on a directory, rename '{record}.tmp-"))
-                && failed.ends_with(&format!("' -> '{record}'")),
+            failed.starts_with(&format!(
+                "EISDIR: illegal operation on a directory, rename '{record}.tmp-"
+            )) && failed.ends_with(&format!("' -> '{record}'")),
             "{failed}"
         );
     }
@@ -1289,10 +1314,16 @@ mod tests {
         let removed = rm_file(&kept);
         let written = write_private(&format!("{}/new.json", dir.display()), "x");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(removed.unwrap_err(), format!("EACCES: permission denied, rm '{kept}'"));
+        assert_eq!(
+            removed.unwrap_err(),
+            format!("EACCES: permission denied, rm '{kept}'")
+        );
         let written = written.unwrap_err();
         assert!(
-            written.starts_with(&format!("EACCES: permission denied, open '{}/new.json.tmp-", dir.display())),
+            written.starts_with(&format!(
+                "EACCES: permission denied, open '{}/new.json.tmp-",
+                dir.display()
+            )),
             "{written}"
         );
     }

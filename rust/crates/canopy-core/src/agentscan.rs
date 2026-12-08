@@ -193,7 +193,8 @@ pub fn parse_ps_long(text: &str) -> Vec<Proc> {
     out
 }
 
-static PS_COMM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(.*?)\s*$").unwrap());
+static PS_COMM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(.*?)\s*$").unwrap());
 
 /// `ps -ax -o pid=,comm=`: each process's comm by pid, spaces and all
 pub fn parse_ps_comm(text: &str) -> HashMap<u32, String> {
@@ -255,7 +256,8 @@ fn is_usage_probe(argv: &[String]) -> bool {
 /// Mac's `ps` drops the empty word, so there the next word is a flag; a tool
 /// list never starts with `--`.
 fn is_toolless(argv: &[String]) -> bool {
-    argv.iter().any(|w| matches!(w.as_str(), "-p" | "--print" | "--prompt"))
+    argv.iter()
+        .any(|w| matches!(w.as_str(), "-p" | "--print" | "--prompt"))
         && argv.iter().enumerate().any(|(i, w)| {
             w == "--tools="
                 || (w == "--tools"
@@ -403,11 +405,7 @@ pub fn tree_cpu(procs: &[Proc], pid: u32) -> Option<HashMap<u32, i64>> {
 /// used `BUSY_SHARE` of a core or more between them, idle otherwise, and
 /// idle on its first scan; none without a reading, which the broker takes
 /// as idle. Antigravity's live state stays unknown without transcript evidence.
-pub fn scan_states(
-    prev: &HashMap<u32, CpuSample>,
-    procs: &[AgentProc],
-    now: i64,
-) -> ScanStatesOut {
+pub fn scan_states(prev: &HashMap<u32, CpuSample>, procs: &[AgentProc], now: i64) -> ScanStatesOut {
     let mut states = HashMap::new();
     let mut next = HashMap::new();
     for p in procs {
@@ -455,7 +453,8 @@ fn repo_of_cwd<'a>(cwd: Option<&str>, repos: &'a [&Repo]) -> Option<&'a Repo> {
     let mut best: Option<(&Repo, usize)> = None;
     for r in repos {
         let p = r.path.trim_end_matches('/');
-        let matches = cwd == p || (cwd.starts_with(p) && cwd.as_bytes().get(p.len()) == Some(&b'/'));
+        let matches =
+            cwd == p || (cwd.starts_with(p) && cwd.as_bytes().get(p.len()) == Some(&b'/'));
         if matches && best.is_none_or(|(_, len)| p.len() > len) {
             best = Some((*r, p.len()));
         }
@@ -555,10 +554,7 @@ fn parse_lsof_cwd(text: &str) -> HashMap<u32, String> {
 
 /// every process a Mac's `ps` shows, with its start, CPU time and comm
 pub async fn mac_procs() -> Vec<Proc> {
-    let env = vec![
-        ("LC_ALL".into(), "C".into()),
-        ("LANG".into(), "C".into()),
-    ];
+    let env = vec![("LC_ALL".into(), "C".into()), ("LANG".into(), "C".into())];
     let opts = ExecOptions {
         timeout_ms: Some(5_000),
         env,
@@ -597,7 +593,11 @@ async fn mac_cwds(pids: &[u32]) -> HashMap<u32, String> {
         timeout_ms: Some(2_000),
         ..ExecOptions::default()
     };
-    let r = exec(&[bin.as_str(), "-a", "-d", "cwd", "-p", &joined, "-Fpn"], &opts).await;
+    let r = exec(
+        &[bin.as_str(), "-a", "-d", "cwd", "-p", &joined, "-Fpn"],
+        &opts,
+    )
+    .await;
     parse_lsof_cwd(whole(&r.stdout))
 }
 
@@ -612,17 +612,10 @@ async fn mac_under_test(pids: &[u32]) -> HashSet<u32> {
         .join(",");
     let opts = ExecOptions {
         timeout_ms: Some(2_000),
-        env: vec![
-            ("LC_ALL".into(), "C".into()),
-            ("LANG".into(), "C".into()),
-        ],
+        env: vec![("LC_ALL".into(), "C".into()), ("LANG".into(), "C".into())],
         ..ExecOptions::default()
     };
-    let r = exec(
-        &["ps", "-Eww", "-o", "pid=,command=", "-p", &joined],
-        &opts,
-    )
-    .await;
+    let r = exec(&["ps", "-Eww", "-o", "pid=,command=", "-p", &joined], &opts).await;
     ps_under_test(whole(&r.stdout))
 }
 
@@ -659,9 +652,10 @@ pub async fn scan_procs_on(platform: &str) -> Vec<AgentProc> {
         let mut out = Vec::new();
         for p in hits {
             let pid = p.proc.pid;
-            let (cwd, env) = tokio::task::spawn_blocking(move || (proc_cwd(pid), proc_environ(pid)))
-                .await
-                .unwrap_or((None, vec![]));
+            let (cwd, env) =
+                tokio::task::spawn_blocking(move || (proc_cwd(pid), proc_environ(pid)))
+                    .await
+                    .unwrap_or((None, vec![]));
             if !under_test(&env) {
                 out.push(make_agent(&table, &p, cwd.unwrap_or_default()));
             }
@@ -779,7 +773,10 @@ mod tests {
         assert_eq!(summary, [(41, "claude"), (50, "codex")]);
         assert_eq!(hits[0].proc.started_at, Some(1_790_000_000_000 + 3_600_000));
         assert_eq!(
-            classify("agy", &sv(&["agy", "-p", "/usage", "--output-format", "json"])),
+            classify(
+                "agy",
+                &sv(&["agy", "-p", "/usage", "--output-format", "json"])
+            ),
             None
         );
         assert_eq!(
@@ -791,23 +788,45 @@ mod tests {
     #[test]
     fn a_print_call_given_no_tools_the_run_namers_is_no_agent_one_with_tools_is() {
         let namer = [
-            "claude", "-p", "Name the task below", "--model", "haiku", "--tools", "",
-            "--strict-mcp-config", "--no-session-persistence",
+            "claude",
+            "-p",
+            "Name the task below",
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
         ];
         assert_eq!(classify("claude", &sv(&namer)), None);
         // a Mac's ps: the args split on spaces, the empty word gone
         let mac = "/Users/e/.local/bin/claude -p Name the task below --model haiku --tools  --strict-mcp-config --no-session-persistence";
         let words: Vec<&str> = mac.split_whitespace().collect();
         assert_eq!(classify("claude", &sv(&words)), None);
-        assert_eq!(classify("claude", &sv(&["claude", "--print", "hi", "--tools="])), None);
-        assert_eq!(classify("claude", &sv(&["claude", "-p", "hi", "--tools"])), None);
         assert_eq!(
-            classify("claude", &sv(&["claude", "-p", "fix the build", "--tools", "Bash,Edit"])),
+            classify("claude", &sv(&["claude", "--print", "hi", "--tools="])),
+            None
+        );
+        assert_eq!(
+            classify("claude", &sv(&["claude", "-p", "hi", "--tools"])),
+            None
+        );
+        assert_eq!(
+            classify(
+                "claude",
+                &sv(&["claude", "-p", "fix the build", "--tools", "Bash,Edit"])
+            ),
             Some("claude")
         );
-        assert_eq!(classify("claude", &sv(&["claude", "-p", "fix the build"])), Some("claude"));
+        assert_eq!(
+            classify("claude", &sv(&["claude", "-p", "fix the build"])),
+            Some("claude")
+        );
         // no tools, but a session someone sits at
-        assert_eq!(classify("claude", &sv(&["claude", "--tools", ""])), Some("claude"));
+        assert_eq!(
+            classify("claude", &sv(&["claude", "--tools", ""])),
+            Some("claude")
+        );
     }
 
     // a Mac's ps and lsof
@@ -913,7 +932,10 @@ mod tests {
     fn by_comm_by_version_file_by_an_interpreters_script_and_nothing_else() {
         assert_eq!(classify("claude", &sv(&["claude"])), Some("claude"));
         assert_eq!(
-            classify("/Users/e/.local/share/claude/versions/2.1.286", &sv(&["claude"])),
+            classify(
+                "/Users/e/.local/share/claude/versions/2.1.286",
+                &sv(&["claude"])
+            ),
             Some("claude")
         );
         assert_eq!(classify("2.1.286", &sv(&["2.1.286"])), Some("claude"));
@@ -937,10 +959,7 @@ mod tests {
         );
         assert_eq!(classify("which", &sv(&["which", "claude"])), None);
         assert_eq!(classify("vim", &sv(&["vim", "/tmp/codex"])), None);
-        assert_eq!(
-            classify("claude-history", &sv(&["claude-history"])),
-            None
-        );
+        assert_eq!(classify("claude-history", &sv(&["claude-history"])), None);
     }
 
     #[test]
@@ -1032,7 +1051,10 @@ mod tests {
                 ..Proc::default()
             },
         ];
-        let pids: Vec<u32> = pick_agents(&procs).into_iter().map(|p| p.proc.pid).collect();
+        let pids: Vec<u32> = pick_agents(&procs)
+            .into_iter()
+            .map(|p| p.proc.pid)
+            .collect();
         assert_eq!(pids, [12]);
     }
 
@@ -1055,7 +1077,13 @@ mod tests {
         assert_eq!(
             classify(
                 "node",
-                &sv(&["node", "/home/bun/.bun/bin/codex", "plugin", "list", "--json"])
+                &sv(&[
+                    "node",
+                    "/home/bun/.bun/bin/codex",
+                    "plugin",
+                    "list",
+                    "--json"
+                ])
             ),
             None
         );

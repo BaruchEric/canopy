@@ -219,10 +219,7 @@ impl PushHub {
     }
 
     fn app_state(&self) -> Option<Arc<AppState>> {
-        self.app
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .upgrade()
+        self.app.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
     }
 
     fn vapid_file(&self) -> String {
@@ -734,11 +731,7 @@ impl PushHub {
             out["why"] = Value::String(err.clone());
         }
         if let Some(c) = client.filter(|s| !s.is_empty()) {
-            let mine = inner
-                .subs
-                .iter()
-                .find(|s| s.client == c)
-                .map(entry_view);
+            let mine = inner.subs.iter().find(|s| s.client == c).map(entry_view);
             out["mine"] = json!(mine);
         }
         out
@@ -941,7 +934,10 @@ mod tests {
         );
         hub.start().await;
         assert!(hub.public_key().is_some());
-        assert_eq!(hub.probe(), ProbeResult::off_why("no browser has turned push on"));
+        assert_eq!(
+            hub.probe(),
+            ProbeResult::off_why("no browser has turned push on")
+        );
 
         // Non-page caller refused
         let sub_body = json!({
@@ -960,7 +956,10 @@ mod tests {
             StatusCode::FORBIDDEN
         );
 
-        let res = hub.subscribe(&sub_body, Some(CallerKind::Page)).await.unwrap();
+        let res = hub
+            .subscribe(&sub_body, Some(CallerKind::Page))
+            .await
+            .unwrap();
         assert_eq!(res["ok"], true);
         assert_eq!(hub.list()["entries"].as_array().unwrap().len(), 1);
         assert!(matches!(hub.probe(), ProbeResult::Ok { .. }));
@@ -969,7 +968,10 @@ mod tests {
         let mut alt = sub_body.clone();
         alt["subscription"]["endpoint"] = json!("https://push.example.net/send/2");
         assert_eq!(
-            hub.subscribe(&alt, Some(CallerKind::Page)).await.unwrap_err().0,
+            hub.subscribe(&alt, Some(CallerKind::Page))
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::CONFLICT
         );
 
@@ -982,6 +984,9 @@ mod tests {
         let t2 = hub.test_push().await;
         assert_eq!(t2["gone"], 1);
         assert_eq!(t2["entries"].as_array().unwrap().len(), 0);
-        assert_eq!(hub.probe(), ProbeResult::off_why("no browser has turned push on"));
+        assert_eq!(
+            hub.probe(),
+            ProbeResult::off_why("no browser has turned push on")
+        );
     }
 }

@@ -339,8 +339,8 @@ fn provider_settings(s: &AppState, agent: &Value) -> Result<Option<Value>, Start
         }
         Err(e) => return Err(cannot(e.to_string())),
     };
-    let got = serde_json::from_str::<Value>(&text)
-        .map_err(|e| cannot(format!("it is not JSON: {e}")))?;
+    let got =
+        serde_json::from_str::<Value>(&text).map_err(|e| cannot(format!("it is not JSON: {e}")))?;
     if !got.is_object() {
         return Err(cannot("it is not a JSON object".into()));
     }

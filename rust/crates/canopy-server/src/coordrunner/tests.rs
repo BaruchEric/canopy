@@ -374,7 +374,11 @@ async fn call(
     loop {
         // Starting several branch runs may run Git and workflow setup before
         // sending headers. Only an open event stream needs the short idle limit.
-        let seconds = if path == "/api/events" && !answer.is_empty() { 5 } else { 30 };
+        let seconds = if path == "/api/events" && !answer.is_empty() {
+            5
+        } else {
+            30
+        };
         let read = tokio::time::timeout(Duration::from_secs(seconds), s.read(&mut buf)).await;
         match read {
             Ok(Ok(n)) if n > 0 => answer.extend_from_slice(&buf[..n]),

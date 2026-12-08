@@ -649,7 +649,10 @@ pub fn request_refusal(req: &StageRequest) -> Option<String> {
             if !seed.starts_with('/') {
                 return Some("the seed must be an absolute path".into());
             }
-            if let Some((off, _)) = env.iter().find(|(k, _)| !SEED_GIT_ENV.contains(&k.as_str())) {
+            if let Some((off, _)) = env
+                .iter()
+                .find(|(k, _)| !SEED_GIT_ENV.contains(&k.as_str()))
+            {
                 return Some(format!(
                     "a git request carries only {}, not {off}",
                     SEED_GIT_ENV.join(", ")
@@ -704,13 +707,23 @@ pub fn proxy_env(raw: Option<&str>) -> Result<Env, String> {
     let caps = PROXY_RE.captures(v).ok_or_else(refused)?;
     let mut octets = [0u32; 4];
     for (i, slot) in octets.iter_mut().enumerate() {
-        let n: u32 = caps.get(i + 1).unwrap().as_str().parse().map_err(|_| refused())?;
+        let n: u32 = caps
+            .get(i + 1)
+            .unwrap()
+            .as_str()
+            .parse()
+            .map_err(|_| refused())?;
         if n > 255 {
             return Err(refused());
         }
         *slot = n;
     }
-    let port: u32 = caps.get(5).unwrap().as_str().parse().map_err(|_| refused())?;
+    let port: u32 = caps
+        .get(5)
+        .unwrap()
+        .as_str()
+        .parse()
+        .map_err(|_| refused())?;
     if !(1..=65535).contains(&port) {
         return Err(refused());
     }
@@ -724,7 +737,10 @@ pub fn proxy_env(raw: Option<&str>) -> Result<Env, String> {
         ("http_proxy".into(), url),
         ("NO_PROXY".into(), no.clone()),
         ("no_proxy".into(), no),
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()),
+        (
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
+            "1".into(),
+        ),
         ("DISABLE_AUTOUPDATER".into(), "1".into()),
     ])
 }
@@ -1006,12 +1022,15 @@ mod tests {
     #[test]
     fn hello_claude_login_is_one_of_four_states() {
         let hello = |claude: Value| {
-            parse_frame(&serde_json::json!({
-                "t": "hello",
-                "harnesses": ["claude"],
-                "fenced": true,
-                "claude": claude,
-            }).to_string())
+            parse_frame(
+                &serde_json::json!({
+                    "t": "hello",
+                    "harnesses": ["claude"],
+                    "fenced": true,
+                    "claude": claude,
+                })
+                .to_string(),
+            )
         };
         let frame = |claude: Option<StageLogin>| {
             Some(WireMessage::Frame(StageFrame::Hello {
@@ -1091,8 +1110,12 @@ mod tests {
             )
         );
         assert_eq!(
-            login_refusal_in(Some(&StageLogin::Expired { until: None }), STAGES_LOGIN, &utc)
-                .as_deref(),
+            login_refusal_in(
+                Some(&StageLogin::Expired { until: None }),
+                STAGES_LOGIN,
+                &utc
+            )
+            .as_deref(),
             Some(
                 "the stages' claude login expired: save a token from claude setup-token as ~/.config/canopy-stages/claude/oauth-token.txt on the host, or log in again in the stages container (docs/deploy.md, Stages, step 7)"
             )
@@ -1147,12 +1170,15 @@ mod tests {
     #[test]
     fn hello_login_probe_parsing() {
         let hello = |probe: Value| {
-            parse_frame(&serde_json::json!({
-                "t": "hello",
-                "harnesses": ["claude"],
-                "fenced": true,
-                "probe": probe,
-            }).to_string())
+            parse_frame(
+                &serde_json::json!({
+                    "t": "hello",
+                    "harnesses": ["claude"],
+                    "fenced": true,
+                    "probe": probe,
+                })
+                .to_string(),
+            )
         };
         let frame = |probe: Option<LoginProbe>| {
             Some(WireMessage::Frame(StageFrame::Hello {
@@ -1205,9 +1231,8 @@ mod tests {
             }))
         );
         let long = "x".repeat(5000);
-        if let Some(WireMessage::Frame(StageFrame::Hello {
-            probe: Some(p), ..
-        })) = hello(serde_json::json!({"said": "refused", "at": 5, "words": long}))
+        if let Some(WireMessage::Frame(StageFrame::Hello { probe: Some(p), .. })) =
+            hello(serde_json::json!({"said": "refused", "at": 5, "words": long}))
         {
             assert!(p.words.unwrap().len() <= 400);
         } else {
@@ -1444,7 +1469,11 @@ mod tests {
             "PATH",
             "LD_PRELOAD",
         ] {
-            assert!(pass_env_names(Some(bad)).unwrap_err().contains("CANOPY_STAGE_PASS_ENV"));
+            assert!(
+                pass_env_names(Some(bad))
+                    .unwrap_err()
+                    .contains("CANOPY_STAGE_PASS_ENV")
+            );
         }
     }
 
@@ -1482,7 +1511,11 @@ mod tests {
             "http://10.250.14.1:3128?x=1",
             "http://[::1]:3128",
         ] {
-            assert!(proxy_env(Some(bad)).unwrap_err().contains("CANOPY_STAGE_PROXY"));
+            assert!(
+                proxy_env(Some(bad))
+                    .unwrap_err()
+                    .contains("CANOPY_STAGE_PROXY")
+            );
         }
 
         let asked = env_of(&[
@@ -1530,10 +1563,7 @@ mod tests {
             Some(WireMessage::Request(q.clone()))
         );
         let a = StageFrame::Busy { busy: true };
-        assert_eq!(
-            parse_frame(&encode_frame(&a)),
-            Some(WireMessage::Frame(a))
-        );
+        assert_eq!(parse_frame(&encode_frame(&a)), Some(WireMessage::Frame(a)));
         assert_eq!(parse_frame(r#"{"t":"busy"}"#), None);
         assert_eq!(parse_frame(r#"{"t":"busy","busy":"yes"}"#), None);
         assert_eq!(request_refusal(&q), None);

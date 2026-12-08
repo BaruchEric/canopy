@@ -808,7 +808,10 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
                 .await;
         assert_eq!(
             unheld,
-            (StatusCode::BAD_REQUEST, json!({ "error": "malformed body" })),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "malformed body" })
+            ),
             "{}",
             String::from_utf8_lossy(body)
         );

@@ -600,15 +600,10 @@ pub fn source_problem(s: &str) -> Option<&'static str> {
 
 const CODEX_ACCOUNT: &str =
     "it comes with the ChatGPT account, and codex keeps no switch for it in config.toml";
-const CODEX_UPDATE: &str =
-    "codex updates a plugin through its marketplace: update the marketplace";
+const CODEX_UPDATE: &str = "codex updates a plugin through its marketplace: update the marketplace";
 
 /// Why a machine refuses an op, or `None` when it may run.
-pub fn refusal(
-    m: &PluginMachineSeen,
-    req: &PluginOpSpec,
-    committers: &[&str],
-) -> Option<String> {
+pub fn refusal(m: &PluginMachineSeen, req: &PluginOpSpec, committers: &[&str]) -> Option<String> {
     if let Some(away) = m.away.as_deref().filter(|s| !s.is_empty()) {
         return Some(format!("{} is away: {away}", m.machine));
     }
@@ -621,9 +616,7 @@ pub fn refusal(
     if a.path.as_deref().is_none_or(str::is_empty) {
         return Some(format!("{} is not installed on {}", req.agent, m.machine));
     }
-    if req.agent == PluginAgent::Codex
-        && matches!(req.op, PluginOp::Enable | PluginOp::Disable)
-    {
+    if req.agent == PluginAgent::Codex && matches!(req.op, PluginOp::Enable | PluginOp::Disable) {
         let p = req
             .id
             .as_deref()
@@ -642,9 +635,7 @@ pub fn refusal(
     if req.agent == PluginAgent::Codex && req.op == PluginOp::Update {
         return Some(CODEX_UPDATE.to_string());
     }
-    if m.shared
-        && !m.commits
-        && edits_settings(a, req.op, req.id.as_deref(), req.source.as_deref())
+    if m.shared && !m.commits && edits_settings(a, req.op, req.id.as_deref(), req.source.as_deref())
     {
         let where_ = if !committers.is_empty() {
             committers.join(" or ")
@@ -705,14 +696,71 @@ pub fn op_args(req: &PluginOpSpec) -> Result<Vec<String>, String> {
     let source = req.source.clone().unwrap_or_default();
     if req.agent == PluginAgent::Claude {
         let mut args = match req.op {
-            PluginOp::Install => vec!["plugin".into(), "install".into(), id, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::Update => vec!["plugin".into(), "update".into(), id, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::Uninstall => vec!["plugin".into(), "uninstall".into(), id, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::Enable => vec!["plugin".into(), "enable".into(), id, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::Disable => vec!["plugin".into(), "disable".into(), id, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::MarketAdd => vec!["plugin".into(), "marketplace".into(), "add".into(), source, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::MarketRemove => vec!["plugin".into(), "marketplace".into(), "remove".into(), name, "--scope".into(), "user".into(), "--json".into()],
-            PluginOp::MarketUpdate => vec!["plugin".into(), "marketplace".into(), "update".into(), name, "--json".into()],
+            PluginOp::Install => vec![
+                "plugin".into(),
+                "install".into(),
+                id,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::Update => vec![
+                "plugin".into(),
+                "update".into(),
+                id,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::Uninstall => vec![
+                "plugin".into(),
+                "uninstall".into(),
+                id,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::Enable => vec![
+                "plugin".into(),
+                "enable".into(),
+                id,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::Disable => vec![
+                "plugin".into(),
+                "disable".into(),
+                id,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::MarketAdd => vec![
+                "plugin".into(),
+                "marketplace".into(),
+                "add".into(),
+                source,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::MarketRemove => vec![
+                "plugin".into(),
+                "marketplace".into(),
+                "remove".into(),
+                name,
+                "--scope".into(),
+                "user".into(),
+                "--json".into(),
+            ],
+            PluginOp::MarketUpdate => vec![
+                "plugin".into(),
+                "marketplace".into(),
+                "update".into(),
+                name,
+                "--json".into(),
+            ],
         };
         if matches!(req.op, PluginOp::Install | PluginOp::Update) {
             args.extend(accept);
@@ -743,18 +791,15 @@ pub fn op_args(req: &PluginOpSpec) -> Result<Vec<String>, String> {
             name,
             "--json".into(),
         ]),
-        PluginOp::Enable | PluginOp::Disable => {
-            Err("codex turns a plugin on and off in config.toml, not through its CLI (opPlan)"
-                .into())
-        }
+        PluginOp::Enable | PluginOp::Disable => Err(
+            "codex turns a plugin on and off in config.toml, not through its CLI (opPlan)".into(),
+        ),
         PluginOp::Update => Err(CODEX_UPDATE.into()),
     }
 }
 
 pub fn op_plan(req: &PluginOpSpec) -> Result<OpPlan, String> {
-    if req.agent == PluginAgent::Codex
-        && matches!(req.op, PluginOp::Enable | PluginOp::Disable)
-    {
+    if req.agent == PluginAgent::Codex && matches!(req.op, PluginOp::Enable | PluginOp::Disable) {
         let Some(id) = req
             .id
             .as_deref()
@@ -868,8 +913,8 @@ pub fn catalog_of(agent: PluginAgent, v: &Value) -> Vec<PluginCatalogEntry> {
     if let Some(inst) = obj.get("installed").and_then(Value::as_array) {
         for p in inst {
             if let Some(pobj) = p.as_object()
-                && let Some(id) = non_empty_str(pobj.get("id"))
-                    .or_else(|| non_empty_str(pobj.get("pluginId")))
+                && let Some(id) =
+                    non_empty_str(pobj.get("id")).or_else(|| non_empty_str(pobj.get("pluginId")))
             {
                 installed.insert(id);
             }
@@ -1001,13 +1046,17 @@ pub fn settings_change(before: &str, after: &str) -> SettingsChange {
 
     let on = sorted(
         ap.iter()
-            .filter(|(id, v)| v.as_bool() == Some(true) && bp.get(*id).and_then(Value::as_bool) != Some(true))
+            .filter(|(id, v)| {
+                v.as_bool() == Some(true) && bp.get(*id).and_then(Value::as_bool) != Some(true)
+            })
             .map(|(id, _)| id.clone())
             .collect(),
     );
     let off = sorted(
         ap.iter()
-            .filter(|(id, v)| v.as_bool() == Some(false) && bp.get(*id).and_then(Value::as_bool) != Some(false))
+            .filter(|(id, v)| {
+                v.as_bool() == Some(false) && bp.get(*id).and_then(Value::as_bool) != Some(false)
+            })
             .map(|(id, _)| id.clone())
             .collect(),
     );
@@ -1037,9 +1086,7 @@ pub fn settings_change(before: &str, after: &str) -> SettingsChange {
     );
     let mut other_keys = HashSet::new();
     for k in a.keys().chain(b.keys()) {
-        if k != "enabledPlugins"
-            && k != "extraKnownMarketplaces"
-            && !same_json(a.get(k), b.get(k))
+        if k != "enabledPlugins" && k != "extraKnownMarketplaces" && !same_json(a.get(k), b.get(k))
         {
             other_keys.insert(k.clone());
         }
@@ -1321,7 +1368,10 @@ mod tests {
             parse_settings(&raw),
             ParsedSettings {
                 declared: BTreeMap::from([("a@m".into(), true), ("b@m".into(), false)]),
-                declared_markets: BTreeMap::from([("m".into(), "o/m".into()), ("d".into(), "/x".into())]),
+                declared_markets: BTreeMap::from([
+                    ("m".into(), "o/m".into()),
+                    ("d".into(), "/x".into())
+                ]),
             }
         );
         assert_eq!(parse_settings("{"), ParsedSettings::default());
@@ -1332,8 +1382,7 @@ mod tests {
         assert_eq!(json_of("warning: old node\n[1, 2]"), Some(json!([1, 2])));
         assert_eq!(json_of(""), None);
         assert_eq!(
-            last_json_object("Cloning...\n{\"outcome\":\"ok\"}\n")
-                .map(Value::Object),
+            last_json_object("Cloning...\n{\"outcome\":\"ok\"}\n").map(Value::Object),
             Some(json!({ "outcome": "ok" }))
         );
         assert_eq!(
@@ -1379,9 +1428,11 @@ mod tests {
             id: Some("a@m".into()),
             ..req(PluginAgent::Claude, PluginOp::Update)
         };
-        assert!(refusal(&m, &disable, &["mac"])
-            .unwrap()
-            .contains("Make it on mac"));
+        assert!(
+            refusal(&m, &disable, &["mac"])
+                .unwrap()
+                .contains("Make it on mac")
+        );
         assert_eq!(refusal(&m, &install, &["mac"]), None);
         assert_eq!(refusal(&m, &update, &["mac"]), None);
         assert_eq!(
@@ -1406,7 +1457,11 @@ mod tests {
             ),
             None
         );
-        assert!(refusal(&m, &disable, &[]).unwrap().contains("none is marked"));
+        assert!(
+            refusal(&m, &disable, &[])
+                .unwrap()
+                .contains("none is marked")
+        );
     }
 
     #[test]
@@ -1439,16 +1494,18 @@ mod tests {
             ),
             Some("claude is not installed on gpd".into())
         );
-        assert!(refusal(
-            &machine(),
-            &PluginOpSpec {
-                id: Some("a@m".into()),
-                ..req(PluginAgent::Codex, PluginOp::Install)
-            },
-            &[]
-        )
-        .unwrap()
-        .contains("does not read codex"));
+        assert!(
+            refusal(
+                &machine(),
+                &PluginOpSpec {
+                    id: Some("a@m".into()),
+                    ..req(PluginAgent::Codex, PluginOp::Install)
+                },
+                &[]
+            )
+            .unwrap()
+            .contains("does not read codex")
+        );
 
         let base_p = PluginSeen {
             id: String::new(),
@@ -1491,16 +1548,18 @@ mod tests {
             ),
             None
         );
-        assert!(refusal(
-            &cx,
-            &PluginOpSpec {
-                id: Some("g@r-remote".into()),
-                ..req(PluginAgent::Codex, PluginOp::Disable)
-            },
-            &[]
-        )
-        .unwrap()
-        .contains("ChatGPT account"));
+        assert!(
+            refusal(
+                &cx,
+                &PluginOpSpec {
+                    id: Some("g@r-remote".into()),
+                    ..req(PluginAgent::Codex, PluginOp::Disable)
+                },
+                &[]
+            )
+            .unwrap()
+            .contains("ChatGPT account")
+        );
         assert_eq!(
             refusal(
                 &cx,
@@ -1512,16 +1571,18 @@ mod tests {
             ),
             Some("b@m is not installed for codex on gpd".into())
         );
-        assert!(refusal(
-            &cx,
-            &PluginOpSpec {
-                id: Some("a@m".into()),
-                ..req(PluginAgent::Codex, PluginOp::Update)
-            },
-            &[]
-        )
-        .unwrap()
-        .contains("update the marketplace"));
+        assert!(
+            refusal(
+                &cx,
+                &PluginOpSpec {
+                    id: Some("a@m".into()),
+                    ..req(PluginAgent::Codex, PluginOp::Update)
+                },
+                &[]
+            )
+            .unwrap()
+            .contains("update the marketplace")
+        );
         assert_eq!(
             refusal(
                 &cx,
@@ -1869,7 +1930,11 @@ mod tests {
             vec!["changes model"]
         );
         assert_eq!(
-            settings_change("", &json!({ "enabledPlugins": { "a@m": true } }).to_string()).on,
+            settings_change(
+                "",
+                &json!({ "enabledPlugins": { "a@m": true } }).to_string()
+            )
+            .on,
             vec!["a@m"]
         );
 

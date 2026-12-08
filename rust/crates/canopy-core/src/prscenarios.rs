@@ -155,10 +155,17 @@ mod tests {
 
     #[test]
     fn a_green_pass_at_the_minimum_may_go() {
-        assert_eq!(scenario_hold(&run(vec![cmd("checkout", true, "")], 1.0, "h1"), 1.0), None);
+        assert_eq!(
+            scenario_hold(&run(vec![cmd("checkout", true, "")], 1.0, "h1"), 1.0),
+            None
+        );
         assert_eq!(
             scenario_hold(
-                &run(vec![cmd("a", true, ""), judge("refund", 0.9, true)], 0.95, "h1"),
+                &run(
+                    vec![cmd("a", true, ""), judge("refund", 0.9, true)],
+                    0.95,
+                    "h1"
+                ),
                 0.9,
             ),
             None
@@ -200,7 +207,10 @@ mod tests {
             "unjudged": "no gateway key",
         });
         assert_eq!(
-            scenario_hold(&run(vec![cmd("a", true, ""), unjudged.clone()], 0.5, "h1"), 1.0),
+            scenario_hold(
+                &run(vec![cmd("a", true, ""), unjudged.clone()], 0.5, "h1"),
+                1.0
+            ),
             Some("scenario refund needs a judge: no gateway key".into())
         );
         assert_eq!(
@@ -228,7 +238,11 @@ mod tests {
         );
         assert_eq!(
             scenario_hold(
-                &run(vec![cmd("a", true, ""), judge("tone", 0.9, true)], 0.95, "h1"),
+                &run(
+                    vec![cmd("a", true, ""), judge("tone", 0.9, true)],
+                    0.95,
+                    "h1"
+                ),
                 1.0,
             ),
             Some("satisfaction 0.95 < 1".into())
@@ -283,7 +297,8 @@ mod tests {
     }
 
     #[test]
-    fn a_files_hold_the_review_rules_set_stands_through_a_pass_on_this_head_or_the_one_the_pr_moved_to() {
+    fn a_files_hold_the_review_rules_set_stands_through_a_pass_on_this_head_or_the_one_the_pr_moved_to()
+     {
         let red = run(vec![cmd("checkout", false, "")], 0.0, "h1");
         let moved = json!({ "head": "h2", "why": "src/auth.ts" });
         assert_eq!(

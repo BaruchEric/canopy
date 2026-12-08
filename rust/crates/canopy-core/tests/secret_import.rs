@@ -61,7 +61,10 @@ fn five_import_formats_match_the_typescripts_rows() {
             .collect();
         let actual = Value::Array(rows);
         if actual != case["rows"] {
-            mismatches.push(format!("{format} {text:?}\nRust {actual}\nTS   {}", case["rows"]));
+            mismatches.push(format!(
+                "{format} {text:?}\nRust {actual}\nTS   {}",
+                case["rows"]
+            ));
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));

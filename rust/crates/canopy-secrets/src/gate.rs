@@ -359,10 +359,11 @@ impl Gate {
             let PendingState::Register(state) = challenge.state else {
                 return Ok(GateResult::failure("start the passkey prompt again"));
             };
-            let parsed = match serde_json::from_value::<RegistrationResponse>(browser_fields(response)) {
-                Ok(parsed) => parsed,
-                Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
-            };
+            let parsed =
+                match serde_json::from_value::<RegistrationResponse>(browser_fields(response)) {
+                    Ok(parsed) => parsed,
+                    Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
+                };
             let credential = match self.wa.finish_registration(&state, &parsed) {
                 Ok(credential) => credential,
                 Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
@@ -395,10 +396,11 @@ impl Gate {
         else {
             return Ok(GateResult::failure("that passkey is not registered here"));
         };
-        let parsed = match serde_json::from_value::<AuthenticationResponse>(browser_fields(response)) {
-            Ok(parsed) => parsed,
-            Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
-        };
+        let parsed =
+            match serde_json::from_value::<AuthenticationResponse>(browser_fields(response)) {
+                Ok(parsed) => parsed,
+                Err(_) => return Ok(GateResult::failure("the passkey did not verify")),
+            };
         let credential = match credential_from_passkey(&self.keys[key_index]) {
             Ok(credential) => credential,
             Err(_) => return Ok(GateResult::failure("the passkey did not verify")),

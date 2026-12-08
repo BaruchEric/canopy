@@ -154,10 +154,11 @@ async fn is_an_input_kept_whole_in_canopy_s_store_summed_up_in_answers_md_and_th
  {
     let Asked { w, id, .. } = researching().await;
     let q = q();
-    assert!(
-        w.inc
-            .run_answered("run_1", std::slice::from_ref(&q), &answer(&q, "Extend clms"))
-    );
+    assert!(w.inc.run_answered(
+        "run_1",
+        std::slice::from_ref(&q),
+        &answer(&q, "Extend clms")
+    ));
     w.inc.idle().await;
     let after = w.now(&id);
     let e = list_at(&after, "inputs")
@@ -337,8 +338,11 @@ async fn scout_s_commit_takes_answers_md_with_the_other_seed_files() {
         w, seed, flow_id, ..
     } = researching_in(world).await;
     let q = q();
-    w.inc
-        .run_answered("run_1", std::slice::from_ref(&q), &answer(&q, "Extend clms"));
+    w.inc.run_answered(
+        "run_1",
+        std::slice::from_ref(&q),
+        &answer(&q, "Extend clms"),
+    );
     w.inc.idle().await;
     w.seeds.put(&seed, ".canopy/pick.json", PICK);
     // from here on, as the TypeScript test wraps the commit here

@@ -132,8 +132,11 @@ impl Deferred {
 }
 
 type DryHook = Box<dyn Fn(&str) -> BoxFuture<'static, Result<Value, String>> + Send + Sync>;
-type ReviewerHook =
-    Box<dyn Fn(Value, String, CurrentFn) -> BoxFuture<'static, Result<Option<Value>, String>> + Send + Sync>;
+type ReviewerHook = Box<
+    dyn Fn(Value, String, CurrentFn) -> BoxFuture<'static, Result<Option<Value>, String>>
+        + Send
+        + Sync,
+>;
 type StopHook = Box<dyn Fn(&str) -> BoxFuture<'static, ()> + Send + Sync>;
 type DropHook = Box<dyn Fn(&str, &str) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 type EffectHook = Box<dyn Fn(&str) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
@@ -197,7 +200,9 @@ impl FakeDeps {
 
 impl GroupDeps for FakeDeps {
     fn publish(&self, landing: Value) {
-        self.ws().events.push(json!({ "type": "landing", "landing": landing.clone() }));
+        self.ws()
+            .events
+            .push(json!({ "type": "landing", "landing": landing.clone() }));
         let has_hook = self.publish_hook.lock().unwrap().is_some();
         if has_hook {
             // Take or call through a raw Arc? Let's hold lock? No, avoid holding lock during reentrant publish!
@@ -325,7 +330,13 @@ impl World {
         }
     }
 
-    async fn create(&self, ids: &[&str], auto_land: bool, pr: bool, reviewers: Option<u8>) -> String {
+    async fn create(
+        &self,
+        ids: &[&str],
+        auto_land: bool,
+        pr: bool,
+        reviewers: Option<u8>,
+    ) -> String {
         let group = self
             .hub
             .create(CreateGroup {
@@ -670,9 +681,15 @@ async fn scenario_mean_uses_first_minimum_even_when_every_individual_scenario_pa
     }));
     let id = w.create(&["a", "b"], false, false, None).await;
     assert_eq!(w.current(&id)["state"], json!("needs-you"));
-    assert_eq!(w.current(&id)["reason"], json!("no member passed the gates"));
+    assert_eq!(
+        w.current(&id)["reason"],
+        json!("no member passed the gates")
+    );
     assert!(w.deps.ws().reviewers.is_empty());
-    assert_eq!(w.post("pick", json!({ "group": id, "run": "b" })).await.0, 409);
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": "b" })).await.0,
+        409
+    );
 }
 
 #[tokio::test]
@@ -707,7 +724,9 @@ async fn pick_is_strict_pr_winner_opens_once_and_merged_snapshots_remove_losers_
     let w = World::new().await;
     let id = w.create(&["a", "b"], true, true, None).await;
     assert_eq!(
-        w.post("pick", json!({ "group": id, "run": "stranger" })).await.0,
+        w.post("pick", json!({ "group": id, "run": "stranger" }))
+            .await
+            .0,
         400
     );
     assert_eq!(
@@ -760,7 +779,9 @@ async fn drop_keeps_requested_members_for_24_hours_expiry_is_durable_and_does_no
     let w = World::new().await;
     let id = w.create(&["a", "b"], false, false, None).await;
     assert_eq!(
-        w.post("drop", json!({ "group": id, "keep": ["b"] })).await.0,
+        w.post("drop", json!({ "group": id, "keep": ["b"] }))
+            .await
+            .0,
         200
     );
     assert_eq!(w.deps.ws().dropped, vec!["a"]);
@@ -777,7 +798,8 @@ async fn drop_keeps_requested_members_for_24_hours_expiry_is_durable_and_does_no
 }
 
 #[tokio::test]
-async fn restart_incomplete_fanout_needs_help_while_complete_scoring_restart_reuses_completed_passes() {
+async fn restart_incomplete_fanout_needs_help_while_complete_scoring_restart_reuses_completed_passes()
+ {
     let w = World::new().await;
     let g = w
         .hub
@@ -907,8 +929,15 @@ async fn routes_validate_all_surfaced_bodies() {
         assert_eq!(w.post("drop", body).await.0, 400);
     }
     assert_eq!(w.post("review", json!({ "group": 1 })).await.0, 400);
-    assert_eq!(w.post("pick", json!({ "group": id, "run": 1 })).await.0, 400);
-    let (status, got) = w.hub.handle(&Method::GET, "/api/groups", b"").await.unwrap();
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": 1 })).await.0,
+        400
+    );
+    let (status, got) = w
+        .hub
+        .handle(&Method::GET, "/api/groups", b"")
+        .await
+        .unwrap();
     assert_eq!(status, 200);
     assert_eq!(got, Value::Array(w.hub.info()));
 }
@@ -1015,7 +1044,10 @@ async fn checkout_run_holds_review_and_duplicate_review_requests_start_one_revie
 async fn missing_reviewer_restarts_once_after_adoption() {
     let w = World::new().await;
     let id = w.create(&["a", "b"], false, false, None).await;
-    let original = w.current(&id)["review"]["run"].as_str().unwrap().to_string();
+    let original = w.current(&id)["review"]["run"]
+        .as_str()
+        .unwrap()
+        .to_string();
     w.hub.detach();
     w.deps.ws().runs.remove(&original);
     w.hub.adopt().await;
@@ -1129,8 +1161,9 @@ async fn landing_a_winner_cleans_losers_and_synchronous_publish_reentry_reaches_
 #[tokio::test]
 async fn dry_failure_needs_help_detached_refuses_mutations_damaged_disk_cannot_run() {
     let w = World::new().await;
-    *w.deps.dry_hook.lock().unwrap() =
-        Some(Box::new(|_| Box::pin(async { Err("dry unavailable".into()) })));
+    *w.deps.dry_hook.lock().unwrap() = Some(Box::new(|_| {
+        Box::pin(async { Err("dry unavailable".into()) })
+    }));
     let id = w.create(&["a", "b"], false, false, None).await;
     assert_eq!(w.current(&id)["state"], json!("needs-you"));
     assert_eq!(w.current(&id)["reason"], json!("dry unavailable"));
@@ -1294,10 +1327,16 @@ async fn eric_can_replace_undispatched_pick_and_cannot_replace_dispatched_winner
     let id = w.create(&["a", "b"], false, false, None).await;
     w.finish_review(&id, &comparison(&["run/a", "run/b"])).await;
     assert_eq!(w.current(&id)["winner"], json!("a"));
-    assert_eq!(w.post("pick", json!({ "group": id, "run": "b" })).await.0, 200);
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": "b" })).await.0,
+        200
+    );
     assert_eq!(w.current(&id)["winner"], json!("b"));
     assert_eq!(w.current(&id)["pickedBy"], json!("eric"));
-    assert_eq!(w.post("pick", json!({ "group": id, "run": "a" })).await.0, 200);
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": "a" })).await.0,
+        200
+    );
     assert_eq!(w.read_disk(&id)["winner"], json!("a"));
     assert_eq!(w.read_disk(&id)["pickedBy"], json!("eric"));
 
@@ -1309,11 +1348,17 @@ async fn eric_can_replace_undispatched_pick_and_cannot_replace_dispatched_winner
         .as_array_mut()
         .unwrap()
         .push(entry);
-    assert_eq!(w.post("pick", json!({ "group": id, "run": "b" })).await.0, 409);
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": "b" })).await.0,
+        409
+    );
 
     w.deps.ws().landing["entries"] = json!([]);
     w.deps.ws().landing["runs"][0]["pr"] = json!(12);
-    assert_eq!(w.post("pick", json!({ "group": id, "run": "b" })).await.0, 409);
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": "b" })).await.0,
+        409
+    );
 }
 
 #[tokio::test]
@@ -1375,7 +1420,10 @@ async fn restart_does_not_repeat_pr_or_land_after_effect_already_exists() {
     for kind in ["pr", "land"] {
         let w = World::new().await;
         let applied = Arc::new(Mutex::new(Vec::<String>::new()));
-        let make_effect = |applied: Arc<Mutex<Vec<String>>>, deps: Arc<FakeDeps>, hub: Arc<GroupHub>| -> EffectHook {
+        let make_effect = |applied: Arc<Mutex<Vec<String>>>,
+                           deps: Arc<FakeDeps>,
+                           hub: Arc<GroupHub>|
+         -> EffectHook {
             let is_pr = kind == "pr";
             Box::new(move |origin| {
                 let origin = origin.to_string();
@@ -1482,17 +1530,19 @@ async fn in_flight_dispatch_refuses_replacement_and_same_winner_preserves_erics_
     let mid = async {
         began.wait().await;
         // Different winner refused while dispatch is in flight
-        assert_eq!(w.post("pick", json!({ "group": id, "run": "a" })).await.0, 409);
+        assert_eq!(
+            w.post("pick", json!({ "group": id, "run": "a" })).await.0,
+            409
+        );
         assert_eq!(w.current(&id)["winner"], json!("b"));
         // Confirming same winner preserves Eric's pick without replaying
         {
             let id_c = id.clone();
             let confirmed = confirmed.clone();
             *w.deps.publish_hook.lock().unwrap() = Some(Box::new(move |landing| {
-                if list_at(&landing, "groups")
-                    .iter()
-                    .any(|g| str_at(g, "id") == Some(id_c.as_str()) && str_at(g, "pickedBy") == Some("eric"))
-                {
+                if list_at(&landing, "groups").iter().any(|g| {
+                    str_at(g, "id") == Some(id_c.as_str()) && str_at(g, "pickedBy") == Some("eric")
+                }) {
                     confirmed.release();
                 }
             }));
@@ -1517,14 +1567,20 @@ async fn get_sse_and_post_omit_private_journal_while_disk_retains_it() {
     let w = World::new().await;
     let picked = w.create(&["a"], false, true, None).await;
     let (s1, b1) = w.post("pick", json!({ "group": picked, "run": "a" })).await;
-    let (s2, b2) = w.post("drop", json!({ "group": picked, "keep": ["a"] })).await;
+    let (s2, b2) = w
+        .post("drop", json!({ "group": picked, "keep": ["a"] }))
+        .await;
     let reviewing = w.create(&["b", "c"], false, false, None).await;
     let (s3, b3) = w.post("review", json!({ "group": reviewing })).await;
     for (s, b) in [(s1, b1), (s2, b2), (s3, b3)] {
         assert_eq!(s, 200);
         assert!(b.get("_dispatch").is_none());
     }
-    let (gs, gbody) = w.hub.handle(&Method::GET, "/api/groups", b"").await.unwrap();
+    let (gs, gbody) = w
+        .hub
+        .handle(&Method::GET, "/api/groups", b"")
+        .await
+        .unwrap();
     assert_eq!(gs, 200);
     assert_eq!(gbody, Value::Array(w.hub.info()));
     for g in w.hub.info() {
@@ -1555,7 +1611,10 @@ async fn fresh_post_fix_winner_requeues_sent_back_branch_once_across_adoption() 
                 let mut ws = deps.ws();
                 ws.landed.push(origin.clone());
                 let entries = ws.landing["entries"].as_array_mut().unwrap();
-                if let Some(e) = entries.iter_mut().find(|e| str_at(e, "id") == Some(origin.as_str())) {
+                if let Some(e) = entries
+                    .iter_mut()
+                    .find(|e| str_at(e, "id") == Some(origin.as_str()))
+                {
                     e["state"] = json!("queued");
                 } else {
                     let mut e = rec_of(&origin, "queued");
@@ -1604,9 +1663,9 @@ async fn fresh_post_fix_winner_requeues_sent_back_branch_once_across_adoption() 
         let detached = detached.clone();
         *w.deps.publish_hook.lock().unwrap() = Some(Box::new(move |landing| {
             if !detached.load(Ordering::SeqCst)
-                && list_at(&landing, "groups")
-                    .iter()
-                    .any(|g| str_at(g, "id") == Some(id_c.as_str()) && str_at(g, "state") == Some("picked"))
+                && list_at(&landing, "groups").iter().any(|g| {
+                    str_at(g, "id") == Some(id_c.as_str()) && str_at(g, "state") == Some("picked")
+                })
             {
                 detached.store(true, Ordering::SeqCst);
                 hub.detach();
@@ -1952,11 +2011,23 @@ async fn bulk_landing_eligibility_is_owned_picked_non_pr_and_bound_to_member_and
     let id = w.create(&["a", "b"], false, false, None).await;
     let member = json!({ "group": id, "id": "a", "repoId": "repo" });
     assert!(!w.hub.can_bulk_land(&member));
-    assert_eq!(w.post("pick", json!({ "group": id, "run": "a" })).await.0, 200);
+    assert_eq!(
+        w.post("pick", json!({ "group": id, "run": "a" })).await.0,
+        200
+    );
     assert!(w.hub.can_bulk_land(&member));
-    assert!(!w.hub.can_bulk_land(&json!({ "group": id, "id": "b", "repoId": "repo" })));
-    assert!(!w.hub.can_bulk_land(&json!({ "group": id, "id": "a", "repoId": "other" })));
-    assert!(!w.hub.can_bulk_land(&json!({ "group": "missing", "id": "a", "repoId": "repo" })));
+    assert!(
+        !w.hub
+            .can_bulk_land(&json!({ "group": id, "id": "b", "repoId": "repo" }))
+    );
+    assert!(
+        !w.hub
+            .can_bulk_land(&json!({ "group": id, "id": "a", "repoId": "other" }))
+    );
+    assert!(
+        !w.hub
+            .can_bulk_land(&json!({ "group": "missing", "id": "a", "repoId": "repo" }))
+    );
     w.hub.detach();
     assert!(!w.hub.can_bulk_land(&member));
     w.hub.adopt().await;
@@ -1964,7 +2035,10 @@ async fn bulk_landing_eligibility_is_owned_picked_non_pr_and_bound_to_member_and
 
     let pr = World::new().await;
     let pr_id = pr.create(&["a"], false, true, None).await;
-    assert!(!pr.hub.can_bulk_land(&json!({ "group": pr_id, "id": "a", "repoId": "repo" })));
+    assert!(
+        !pr.hub
+            .can_bulk_land(&json!({ "group": pr_id, "id": "a", "repoId": "repo" }))
+    );
 }
 
 #[tokio::test]
@@ -1995,8 +2069,10 @@ async fn two_reviewers_run_in_turn_reversed_and_agreement_or_disagreement_works(
     // Disagreement + re-review + restart with first review done
     let w2 = World::new().await;
     let id2 = w2.create(&["a", "b"], false, false, Some(2)).await;
-    w2.finish_review(&id2, &comparison(&["run/a", "run/b"])).await;
-    w2.finish_second(&id2, &comparison(&["run/b", "run/a"])).await;
+    w2.finish_review(&id2, &comparison(&["run/a", "run/b"]))
+        .await;
+    w2.finish_second(&id2, &comparison(&["run/b", "run/a"]))
+        .await;
     assert_eq!(w2.current(&id2)["state"], json!("needs-you"));
     assert_eq!(
         w2.current(&id2)["reason"],
@@ -2010,7 +2086,8 @@ async fn two_reviewers_run_in_turn_reversed_and_agreement_or_disagreement_works(
     assert_eq!(w2.current(&id2)["review"]["run"], json!("review-2"));
     assert!(w2.current(&id2).get("secondReview").is_none());
     // Complete first, detach, delete second run, re-adopt -> only second restarts
-    w2.finish_review(&id2, &comparison(&["run/b", "run/a"])).await;
+    w2.finish_review(&id2, &comparison(&["run/b", "run/a"]))
+        .await;
     assert_eq!(w2.current(&id2)["secondReview"]["run"], json!("review-3"));
     w2.hub.detach();
     w2.deps.ws().runs.remove("review-3");
@@ -2018,7 +2095,8 @@ async fn two_reviewers_run_in_turn_reversed_and_agreement_or_disagreement_works(
     w2.hub.idle().await;
     assert_eq!(w2.current(&id2)["review"]["run"], json!("review-2"));
     assert_eq!(w2.current(&id2)["secondReview"]["run"], json!("review-4"));
-    w2.finish_second(&id2, &comparison(&["run/b", "run/a"])).await;
+    w2.finish_second(&id2, &comparison(&["run/b", "run/a"]))
+        .await;
     assert_eq!(w2.current(&id2)["state"], json!("picked"));
     assert_eq!(w2.current(&id2)["winner"], json!("b"));
 }
@@ -2597,8 +2675,11 @@ mod server_start {
                     }
                 });
                 std::fs::create_dir_all(join(&config, "flows")).unwrap();
-                std::fs::write(join(&config, &format!("flows/{id}.json")), saved.to_string())
-                    .unwrap();
+                std::fs::write(
+                    join(&config, &format!("flows/{id}.json")),
+                    saved.to_string(),
+                )
+                .unwrap();
             }
 
             if opts.cut_failure {
@@ -2623,8 +2704,12 @@ mod server_start {
 
             let book = Arc::new(CallerBook::open(Path::new(&config).join("callers.json")));
             let (token, limited_token) = if opts.enforce {
-                let op = book.mint(CallerKind::Ranger, MintOpts::label("test operator")).token;
-                let h = book.mint(CallerKind::Helper, MintOpts::label("test helper")).token;
+                let op = book
+                    .mint(CallerKind::Ranger, MintOpts::label("test operator"))
+                    .token;
+                let h = book
+                    .mint(CallerKind::Helper, MintOpts::label("test helper"))
+                    .token;
                 let _ = book.flush();
                 (Some(op), Some(h))
             } else {
@@ -2683,7 +2768,11 @@ mod server_start {
             {
                 let ds = driver_st.clone();
                 *state.runs.driver.lock().unwrap() = Some(Arc::new(move |harness| {
-                    let h = if harness == "codex" { "codex" } else { "claude" };
+                    let h = if harness == "codex" {
+                        "codex"
+                    } else {
+                        "claude"
+                    };
                     Arc::new(FakeStartDriver {
                         harness: h,
                         st: ds.clone(),
@@ -2717,7 +2806,8 @@ mod server_start {
 
         async fn post(&self, path: &str, body: Value) -> (u16, Value) {
             let s = body.to_string();
-            let (st, text) = http_call(&self.addr, "POST", path, Some(&s), self.token.as_deref()).await;
+            let (st, text) =
+                http_call(&self.addr, "POST", path, Some(&s), self.token.as_deref()).await;
             let v = serde_json::from_str(&text).unwrap_or(Value::String(text));
             (st, v)
         }
@@ -2815,7 +2905,10 @@ mod server_start {
             assert_eq!(group["expectedMembers"], json!(times));
             assert_eq!(list_at(&group, "members").len(), times);
             assert_eq!(*s.driver.cut_counts.lock().unwrap(), vec![times; times]);
-            assert_eq!(s.driver.groups_at_check.lock().unwrap()[0]["members"], json!([]));
+            assert_eq!(
+                s.driver.groups_at_check.lock().unwrap()[0]["members"],
+                json!([])
+            );
             let (_, runs) = s.get("/api/runs").await;
             let branch_runs: Vec<&Value> = runs
                 .as_array()
@@ -2948,7 +3041,10 @@ mod server_start {
                 })
                 .collect()
         };
-        assert_eq!(models_and_harnesses[0], ("codex".into(), "fast-model".into()));
+        assert_eq!(
+            models_and_harnesses[0],
+            ("codex".into(), "fast-model".into())
+        );
         assert_eq!(models_and_harnesses[2], ("claude".into(), "opus".into()));
         s.state.stop().await;
     }
@@ -3007,7 +3103,10 @@ mod server_start {
         assert_eq!(s2.start(json!({ "times": 1 })).await.0, 201);
         let before = git_ok(&s2.repo, &["branch", "--list", "run/*"]).await;
         assert_eq!(s2.start(json!({})).await.0, 400);
-        assert_eq!(git_ok(&s2.repo, &["branch", "--list", "run/*"]).await, before);
+        assert_eq!(
+            git_ok(&s2.repo, &["branch", "--list", "run/*"]).await,
+            before
+        );
         assert_eq!(list_at(&s2.get("/api/landing").await.1, "runs").len(), 1);
         assert!(s2.disk_groups().is_empty());
         s2.state.stop().await;
@@ -3060,7 +3159,10 @@ mod server_start {
             "loser cleanup",
         )
         .await;
-        assert_eq!(git_ok(&s.repo, &["log", "-1", "--format=%s"]).await, "work 0");
+        assert_eq!(
+            git_ok(&s.repo, &["log", "-1", "--format=%s"]).await,
+            "work 0"
+        );
         assert_eq!(git_ok(&s.repo, &["branch", "--list", "run/*"]).await, "");
         s.state.stop().await;
     }
@@ -3174,7 +3276,9 @@ mod server_start {
             "standalone ready",
         )
         .await;
-        let (st, before) = s.post("/api/landing/land-all", json!({ "repo": "app" })).await;
+        let (st, before) = s
+            .post("/api/landing/land-all", json!({ "repo": "app" }))
+            .await;
         assert_eq!(st, 200);
         assert_eq!(before["queued"], json!([standalone]));
         assert_eq!(list_at(&before, "skipped").len(), 2);
@@ -3187,7 +3291,9 @@ mod server_start {
                 .0,
             200
         );
-        let (st, picked) = s.post("/api/landing/land-all", json!({ "repo": "app" })).await;
+        let (st, picked) = s
+            .post("/api/landing/land-all", json!({ "repo": "app" }))
+            .await;
         assert_eq!(st, 200);
         assert_eq!(picked["queued"], json!([winner]));
         assert_eq!(list_at(&picked, "skipped").len(), 1);
@@ -3214,7 +3320,12 @@ mod server_start {
         assert_eq!(st, 403);
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["need"], json!("operate"));
-        assert_eq!(s.post("/api/groups/drop", json!({ "group": "none" })).await.0, 404);
+        assert_eq!(
+            s.post("/api/groups/drop", json!({ "group": "none" }))
+                .await
+                .0,
+            404
+        );
         s.state.stop().await;
 
         // Reviewer preflight invalidation on drop

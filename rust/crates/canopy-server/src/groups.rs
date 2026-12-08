@@ -453,12 +453,7 @@ impl GroupHub {
         rx
     }
 
-    async fn persist(
-        &self,
-        id: &str,
-        next: Option<Value>,
-        epoch: u64,
-    ) -> Result<(), String> {
+    async fn persist(&self, id: &str, next: Option<Value>, epoch: u64) -> Result<(), String> {
         let rx = self.enqueue_persist(id.to_string(), next, epoch);
         rx.await.unwrap_or(Ok(()))
     }
@@ -696,10 +691,7 @@ impl GroupHub {
                 st.adopting = None;
                 return;
             }
-            st.groups = restored
-                .into_iter()
-                .map(|g| (field(&g, "id"), g))
-                .collect();
+            st.groups = restored.into_iter().map(|g| (field(&g, "id"), g)).collect();
             st.revisions.clear();
             st.landing = None;
             st.member_runs.clear();
@@ -751,10 +743,7 @@ impl GroupHub {
                     }
                 }
             });
-            st.groups
-                .iter()
-                .map(|(_, g)| field(g, "repoId"))
-                .collect()
+            st.groups.iter().map(|(_, g)| field(g, "repoId")).collect()
         };
         self.publish();
         for repo_id in repo_ids {
@@ -936,11 +925,7 @@ impl GroupHub {
             st.known_prs = prs.iter().map(|pr| field(pr, "id")).collect();
             st.merged = prs
                 .iter()
-                .filter(|pr| {
-                    pr.get("state")
-                        .and_then(|s| str_at(s, "status"))
-                        == Some("merged")
-                })
+                .filter(|pr| pr.get("state").and_then(|s| str_at(s, "status")) == Some("merged"))
                 .map(|pr| field(pr, "id"))
                 .collect();
             st.groups.iter().map(|(_, g)| field(g, "repoId")).collect()
@@ -974,12 +959,7 @@ impl GroupHub {
         let _ = epoch;
     }
 
-    async fn run_repo_loop(
-        self: &Arc<Self>,
-        repo: String,
-        epoch: u64,
-        done: oneshot::Sender<()>,
-    ) {
+    async fn run_repo_loop(self: &Arc<Self>, repo: String, epoch: u64, done: oneshot::Sender<()>) {
         loop {
             let group_ids: Vec<String> = {
                 let mut st = self.lock();
@@ -1232,10 +1212,7 @@ impl GroupHub {
                     return Ok(());
                 };
                 let origin = field(&m, "origin");
-                let prior = cur
-                    .get("scores")
-                    .and_then(|s| s.get(&origin))
-                    .cloned();
+                let prior = cur.get("scores").and_then(|s| s.get(&origin)).cloned();
                 let Some(prior) = prior else { continue };
                 if str_at(&prior, "state") != Some("ready") || prior.get("gates").is_some() {
                     continue;
@@ -1503,7 +1480,11 @@ impl GroupHub {
             if !truthy_at(&parsed, "ok") {
                 let err = field(&parsed, "error");
                 let closing = field(&parsed, "closing");
-                let reason = if closing.is_empty() { err.clone() } else { closing };
+                let reason = if closing.is_empty() {
+                    err.clone()
+                } else {
+                    closing
+                };
                 let mut m = cur.as_object().cloned().unwrap_or_default();
                 m.insert("state".into(), json!("needs-you"));
                 m.insert(slot.into(), json!({ "run": rev_id, "error": err }));
@@ -1560,12 +1541,7 @@ impl GroupHub {
             let mut st = self.lock();
             for slot in SLOTS {
                 let key = start_key(group_id, slot);
-                if st
-                    .starting_review
-                    .get(&key)
-                    .and_then(|r| str_at(r, "id"))
-                    == Some(run_id)
-                {
+                if st.starting_review.get(&key).and_then(|r| str_at(r, "id")) == Some(run_id) {
                     st.starting_review.remove(&key);
                 }
             }
@@ -1634,8 +1610,7 @@ impl GroupHub {
             return true;
         }
         list_at(&facts, "entries").iter().any(|e| {
-            str_at(e, "id") == Some(origin)
-                && (in_queue(e) || str_at(e, "state") == Some("landed"))
+            str_at(e, "id") == Some(origin) && (in_queue(e) || str_at(e, "state") == Some("landed"))
         })
     }
 
@@ -1644,11 +1619,7 @@ impl GroupHub {
         if self.lock().dispatching.contains_key(&gid) {
             return true;
         }
-        if group
-            .get("_dispatch")
-            .and_then(|d| str_at(d, "status"))
-            == Some("done")
-        {
+        if group.get("_dispatch").and_then(|d| str_at(d, "status")) == Some("done") {
             return true;
         }
         if let Some(winner) = str_at(group, "winner") {
@@ -1678,7 +1649,9 @@ impl GroupHub {
             && prev_winner != Some(winner)
             && (picked_by != "eric" || self.unsafe_override(group))
         {
-            return Err(GroupError::conflict("the winner has already been dispatched"));
+            return Err(GroupError::conflict(
+                "the winner has already been dispatched",
+            ));
         }
         let id = field(group, "id");
         self.lock().revise(&id);
@@ -1743,12 +1716,7 @@ impl GroupHub {
         result
     }
 
-    async fn apply_dispatch(
-        &self,
-        gid: &str,
-        intent: &Value,
-        epoch: u64,
-    ) -> Result<(), String> {
+    async fn apply_dispatch(&self, gid: &str, intent: &Value, epoch: u64) -> Result<(), String> {
         let current = || -> Option<Value> {
             let latest = self.current(gid, epoch, "picked")?;
             (latest.get("_dispatch") == Some(intent)).then_some(latest)
@@ -1859,9 +1827,7 @@ impl GroupHub {
             }
             let current = { self.lock().group(&gid).cloned() };
             let Some(current) = current else { continue };
-            let cur_until = current
-                .get("keptUntil")
-                .and_then(|k| num_at(k, &origin));
+            let cur_until = current.get("keptUntil").and_then(|k| num_at(k, &origin));
             if cur_until != Some(until) {
                 continue;
             }
@@ -1921,7 +1887,11 @@ impl GroupHub {
             Ok(Some(v)) => v,
             Ok(None) | Err(Unheld) => return Err((400, json!({ "error": "invalid JSON body" }))),
         };
-        let Some(id) = body.get("group").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) = body
+            .get("group")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             return Err((400, json!({ "error": "group is required" })));
         };
         let Some(group) = self.lock().group(id).cloned() else {
@@ -1985,8 +1955,7 @@ impl GroupHub {
                     let keep_ids: Vec<String> = match body.get("keep") {
                         None => Vec::new(),
                         Some(v) => {
-                            let Some(arr) =
-                                v.as_array().filter(|a| a.iter().all(Value::is_string))
+                            let Some(arr) = v.as_array().filter(|a| a.iter().all(Value::is_string))
                             else {
                                 return Err(GroupError::new(
                                     "keep must be a list of member ids",

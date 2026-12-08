@@ -422,8 +422,16 @@ pub fn initials(name: &str) -> String {
         .collect();
     let first = words.first().copied().unwrap_or("");
     let two = if let Some(second) = words.get(1) {
-        let a = first.chars().next().map(|c| c.to_string()).unwrap_or_default();
-        let b = second.chars().next().map(|c| c.to_string()).unwrap_or_default();
+        let a = first
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+        let b = second
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
         format!("{a}{b}")
     } else {
         first.chars().take(2).collect()
@@ -822,10 +830,7 @@ pub fn set_refusal(
     {
         return Some("a colour is a hue from 0 to 359".into());
     }
-    change
-        .teams
-        .as_deref()
-        .and_then(|t| teams_refusal(file, t))
+    change.teams.as_deref().and_then(|t| teams_refusal(file, t))
 }
 
 /// `meRefusal()`: what anyone may change about themselves (name and colour).
@@ -1262,7 +1267,10 @@ pub fn set_me(
     color: Option<Option<f64>>,
 ) -> Result<(PeopleFile, Person), RosterError> {
     let Some(me) = file.person_of(Some(me_id)) else {
-        return Err(RosterError::new(401, "nobody this backend knows is calling"));
+        return Err(RosterError::new(
+            401,
+            "nobody this backend knows is calling",
+        ));
     };
     let cleaned_name = raw_name.map(clean_name);
     if let Some(why) = me_refusal(file, &me, cleaned_name.as_deref(), color) {
@@ -1353,16 +1361,17 @@ pub fn drop_invites(
     let live: Vec<Invite> = file.live_invites(now).into_iter().cloned().collect();
     let dropped = live.iter().filter(|i| i.person == target_id).count();
     let mut next = file.clone();
-    next.invites = live
-        .into_iter()
-        .filter(|i| i.person != target_id)
-        .collect();
+    next.invites = live.into_iter().filter(|i| i.person != target_id).collect();
     Ok((next, dropped))
 }
 
 /// Spend an invite code once: removes its hash (and any expired invites) and
 /// returns the updated file with `(person_id, person_name)`.
-pub fn redeem_invite(file: &PeopleFile, code: &str, now: i64) -> Option<(PeopleFile, String, String)> {
+pub fn redeem_invite(
+    file: &PeopleFile,
+    code: &str,
+    now: i64,
+) -> Option<(PeopleFile, String, String)> {
     let hash = invite_hash(code);
     let live = file.live_invites(now);
     let invite = live.iter().find(|i| i.hash == hash)?;
@@ -1467,8 +1476,8 @@ pub fn load_people_file(dir: &str) -> io::Result<PeopleFile> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(empty_people()),
         Err(e) => return Err(e),
     };
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(parse_people(&parsed))
 }
 
@@ -1486,10 +1495,7 @@ pub fn save_people_file(dir: &str, file: &PeopleFile) -> io::Result<()> {
     dir_builder.create(dir)?;
 
     let target = people_file_path(dir);
-    let suffix: String = random_bytes(4)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let suffix: String = random_bytes(4).iter().map(|b| format!("{b:02x}")).collect();
     let tmp = format!("{target}.tmp-{}-{suffix}", std::process::id());
     let text = format!(
         "{}\n",
@@ -1606,10 +1612,7 @@ mod tests {
             ["read", "plan", "operate", "shell"]
         );
         assert_eq!(rights_of("page", Role::Viewer), ["read"]);
-        assert_eq!(
-            rights_of("cli", Role::Member),
-            ["read", "plan", "operate"]
-        );
+        assert_eq!(rights_of("cli", Role::Member), ["read", "plan", "operate"]);
         // a member's shell token is the shell's, capped by the member
         assert_eq!(
             rights_of("shell", Role::Member),
@@ -2066,7 +2069,12 @@ mod tests {
     fn a_team_needs_a_name_of_its_own_and_absolute_folders() {
         let f = rules_roster();
         assert_eq!(
-            team_refusal(&f, "Family", &["/home/x".into(), "ssh://mini/srv".into()], None),
+            team_refusal(
+                &f,
+                "Family",
+                &["/home/x".into(), "ssh://mini/srv".into()],
+                None
+            ),
             None
         );
         assert_eq!(
@@ -2185,7 +2193,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_activity(&json!({ "at": 5, "person": "owner", "kind": "robot", "what": "pushed" })),
+            parse_activity(
+                &json!({ "at": 5, "person": "owner", "kind": "robot", "what": "pushed" })
+            ),
             None
         );
         assert_eq!(parse_activity(&json!("x")), None);
@@ -2241,14 +2251,17 @@ mod tests {
 
         // redeem the invite once, second attempt fails
         let (f2, pid, pname) = redeem_invite(&f, &inv.code, 150).unwrap();
-        assert_eq!((pid.as_str(), pname.as_str()), (added.person.id.as_str(), "Avery"));
+        assert_eq!(
+            (pid.as_str(), pname.as_str()),
+            (added.person.id.as_str(), "Avery")
+        );
         assert!(redeem_invite(&f2, &inv.code, 150).is_none());
         f = f2;
 
         // create invites up to MOST_INVITES, then 409
         for i in 0..MOST_INVITES {
-            let (f2, _) = create_invite(&f, &owner, &added.person.id, 200 + i as i64, HOUR_MS)
-                .unwrap();
+            let (f2, _) =
+                create_invite(&f, &owner, &added.person.id, 200 + i as i64, HOUR_MS).unwrap();
             f = f2;
         }
         let err = create_invite(&f, &owner, &added.person.id, 250, HOUR_MS).unwrap_err();

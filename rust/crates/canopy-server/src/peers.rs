@@ -269,7 +269,9 @@ impl PeerHub {
                 timeout_ms: Some(10_000),
                 ..Default::default()
             };
-            let _ = canopy_core::exec::exec(&[ctl.as_str(), "notify", "soft", text.as_str()], &opts).await;
+            let _ =
+                canopy_core::exec::exec(&[ctl.as_str(), "notify", "soft", text.as_str()], &opts)
+                    .await;
         });
     }
 
@@ -729,10 +731,16 @@ mod tests {
     fn a_divergence_is_new_once_and_again_after_it_settled() {
         let (main, feat) = (branch("main", 1), branch("feat", 2));
         let mut seen = HashMap::new();
-        assert_eq!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert_eq!(
+            new_divergences(&mut seen, "app", std::slice::from_ref(&main), false),
+            vec![main.clone()]
+        );
         assert!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false).is_empty());
         // main settled (a merge, a fast-forward), feat diverged
-        assert_eq!(new_divergences(&mut seen, "app", std::slice::from_ref(&feat), false), vec![feat.clone()]);
+        assert_eq!(
+            new_divergences(&mut seen, "app", std::slice::from_ref(&feat), false),
+            vec![feat.clone()]
+        );
         assert!(new_divergences(&mut seen, "app", &[], false).is_empty());
         assert_eq!(
             new_divergences(&mut seen, "app", &[main.clone(), feat.clone()], false),
@@ -744,7 +752,10 @@ mod tests {
     fn a_state_that_errored_keeps_what_was_seen() {
         let main = branch("main", 1);
         let mut seen = HashMap::new();
-        assert_eq!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert_eq!(
+            new_divergences(&mut seen, "app", std::slice::from_ref(&main), false),
+            vec![main.clone()]
+        );
         assert!(new_divergences(&mut seen, "app", &[], true).is_empty());
         assert!(new_divergences(&mut seen, "app", std::slice::from_ref(&main), false).is_empty());
     }
@@ -753,8 +764,14 @@ mod tests {
     fn one_repos_divergences_never_speak_for_anothers() {
         let main = branch("main", 1);
         let mut seen = HashMap::new();
-        assert_eq!(new_divergences(&mut seen, "a", std::slice::from_ref(&main), false), vec![main.clone()]);
-        assert_eq!(new_divergences(&mut seen, "a b", std::slice::from_ref(&main), false), vec![main.clone()]);
+        assert_eq!(
+            new_divergences(&mut seen, "a", std::slice::from_ref(&main), false),
+            vec![main.clone()]
+        );
+        assert_eq!(
+            new_divergences(&mut seen, "a b", std::slice::from_ref(&main), false),
+            vec![main.clone()]
+        );
         assert!(new_divergences(&mut seen, "a b", &[], false).is_empty());
         assert!(new_divergences(&mut seen, "a", std::slice::from_ref(&main), false).is_empty());
     }
@@ -773,7 +790,20 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         for args in [
             vec!["git", "-C", &app, "init", "-q", "-b", "main"],
-            vec!["git", "-C", &app, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"],
+            vec![
+                "git",
+                "-C",
+                &app,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
         ] {
             assert_eq!(exec(&args, &ExecOptions::default()).await.code, 0);
         }
@@ -795,7 +825,11 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let log = dir.path().join("ctl.log");
         let ctl = bin.join("ctl");
-        std::fs::write(&ctl, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
+        std::fs::write(
+            &ctl,
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hub = &state.peer_hub;
@@ -808,7 +842,10 @@ mod tests {
         let wait = async |what: &str, ok: &dyn Fn() -> bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !ok() {
-                assert!(std::time::Instant::now() < deadline, "gave up waiting for {what}");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "gave up waiting for {what}"
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
         };
@@ -823,7 +860,9 @@ mod tests {
         wait("the notice", &|| !lines().is_empty()).await;
         assert_eq!(
             lines(),
-            vec![format!("notify soft {id}: main diverged from mini (1 here, 2 there)")]
+            vec![format!(
+                "notify soft {id}: main diverged from mini (1 here, 2 there)"
+            )]
         );
         let frame: Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
         assert_eq!(frame["type"], "repo");
@@ -831,8 +870,25 @@ mod tests {
 
         // the same divergence on a later pass, then the same pair with a new
         // count: neither is told again
-        hub.apply_state(state, &id, PeerState { at: 2, ..diverged.clone() }).await;
-        hub.apply_state(state, &id, PeerState { diverged: vec![branch("main", 3)], at: 3, ..PeerState::default() }).await;
+        hub.apply_state(
+            state,
+            &id,
+            PeerState {
+                at: 2,
+                ..diverged.clone()
+            },
+        )
+        .await;
+        hub.apply_state(
+            state,
+            &id,
+            PeerState {
+                diverged: vec![branch("main", 3)],
+                at: 3,
+                ..PeerState::default()
+            },
+        )
+        .await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(lines().len(), 1);
 
@@ -863,7 +919,10 @@ mod tests {
                 .expect("a re-read before the deadline")
                 .unwrap();
             let frame: Value = serde_json::from_str(&text).unwrap();
-            let files = frame["repo"]["status"]["files"].as_array().cloned().unwrap_or_default();
+            let files = frame["repo"]["status"]["files"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             if frame["type"] == "repo" && files.iter().any(|f| f["path"] == "new.txt") {
                 break;
             }

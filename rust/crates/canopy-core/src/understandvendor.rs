@@ -24,8 +24,9 @@ pub const UNDERSTAND_LEFT_OUT: [&str; 4] = [
 /// Canopy's own files inside `lib/understand-anything`, untouched by merges.
 pub const UNDERSTAND_OWN: [&str; 2] = ["VENDOR.md", "bun.lock"];
 
-static VERSION_CONST_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(export const UNDERSTAND_VERSION = ")(\d+\.\d+\.\d+)(";)"#).unwrap());
+static VERSION_CONST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(export const UNDERSTAND_VERSION = ")(\d+\.\d+\.\d+)(";)"#).unwrap()
+});
 
 /// Where an upstream file lands in canopy's copy, relative to it, or `None`
 /// when canopy does not keep it.
@@ -36,9 +37,13 @@ pub fn local_path(upstream: &str) -> Option<String> {
     let prefix = format!("{UNDERSTAND_PLUGIN_DIR}/");
     let rel = upstream.strip_prefix(&prefix)?;
     if rel.is_empty()
-        || UNDERSTAND_LEFT_OUT
-            .iter()
-            .any(|p| if p.ends_with('/') { rel.starts_with(p) } else { rel == *p })
+        || UNDERSTAND_LEFT_OUT.iter().any(|p| {
+            if p.ends_with('/') {
+                rel.starts_with(p)
+            } else {
+                rel == *p
+            }
+        })
     {
         return None;
     }
@@ -93,7 +98,10 @@ mod tests {
         assert_eq!(local_path("LICENSE").as_deref(), Some("LICENSE"));
         assert_eq!(local_path("README.md"), None);
         assert_eq!(local_path("homepage/index.html"), None);
-        assert_eq!(local_path("understand-anything-plugin/hooks/hooks.json"), None);
+        assert_eq!(
+            local_path("understand-anything-plugin/hooks/hooks.json"),
+            None
+        );
         assert_eq!(
             local_path("understand-anything-plugin/packages/mcp/package.json"),
             None
@@ -120,8 +128,7 @@ mod tests {
         assert_eq!(upstream_path("LICENSE"), "LICENSE");
 
         assert_eq!(
-            write_version_const("export const UNDERSTAND_VERSION = \"2.9.8\";\n", "3.0.0")
-                .unwrap(),
+            write_version_const("export const UNDERSTAND_VERSION = \"2.9.8\";\n", "3.0.0").unwrap(),
             "export const UNDERSTAND_VERSION = \"3.0.0\";\n"
         );
         assert!(

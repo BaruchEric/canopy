@@ -26,7 +26,11 @@ fn bun() -> String {
         .stdin(Stdio::null())
         .output()
         .expect("bun is on PATH");
-    assert!(out.status.success(), "bun: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "bun: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -75,7 +79,12 @@ fn shim(bun: &str, bundle: &str, words: &[&str], env: &[(&str, &str)], input: &s
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -113,7 +122,11 @@ fn the_shells_bundle_answers_initialize_and_refuses_commands_other_than_mcp() {
 
     let refused = shim(&bun, &file, &["status"], &env, "");
     assert_eq!(refused.status.code(), Some(1));
-    assert!(text(&refused.stderr).contains("only canopy mcp runs here"), "{}", text(&refused.stderr));
+    assert!(
+        text(&refused.stderr).contains("only canopy mcp runs here"),
+        "{}",
+        text(&refused.stderr)
+    );
 
     // with no canopy-rs beside it, or under ../rust/target/release, mcp says so
     let alone = shim(&bun, &file, &["mcp"], &env, "");
@@ -129,7 +142,12 @@ fn the_shells_bundle_answers_initialize_and_refuses_commands_other_than_mcp() {
     std::os::unix::fs::symlink(BIN, &rs).unwrap();
     let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n";
     let answered = shim(&bun, &file, &["mcp"], &env, init);
-    assert_eq!(answered.status.code(), Some(0), "{}", text(&answered.stderr));
+    assert_eq!(
+        answered.status.code(),
+        Some(0),
+        "{}",
+        text(&answered.stderr)
+    );
     assert_eq!(text(&answered.stderr), "");
     let reply: serde_json::Value = serde_json::from_str(text(&answered.stdout).trim()).unwrap();
     assert_eq!(reply["id"], 1);
@@ -140,7 +158,13 @@ fn the_shells_bundle_answers_initialize_and_refuses_commands_other_than_mcp() {
     std::fs::remove_file(&rs).unwrap();
     std::fs::write(&rs, "#!/bin/sh\necho \"rs: $*\"\ncat\nexit 3\n").unwrap();
     std::fs::set_permissions(&rs, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let handed = shim(&bun, &file, &["mcp", "--backend", "http://b"], &env, "hello\n");
+    let handed = shim(
+        &bun,
+        &file,
+        &["mcp", "--backend", "http://b"],
+        &env,
+        "hello\n",
+    );
     assert_eq!(text(&handed.stdout), "rs: mcp --backend http://b\nhello\n");
     assert_eq!(handed.status.code(), Some(3));
     let again = shim(&bun, &file, &["status"], &env, "");

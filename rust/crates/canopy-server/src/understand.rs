@@ -115,8 +115,10 @@ impl UnderstandHub {
     }
 
     pub fn plugin_dir(&self) -> PathBuf {
-        self.copies_dir()
-            .join(format!("plugin-{UNDERSTAND_VERSION}-{}", self.current_key()))
+        self.copies_dir().join(format!(
+            "plugin-{UNDERSTAND_VERSION}-{}",
+            self.current_key()
+        ))
     }
 
     pub fn skill_dir(&self) -> PathBuf {
@@ -323,14 +325,17 @@ impl UnderstandHub {
             Some(raw) => parse_graph(Some(&raw)),
             None => unknown_graph("knowledge-graph.json is not valid JSON"),
         };
-        self.summaries.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            path.to_path_buf(),
-            CachedGraph {
-                mtime_ns,
-                size,
-                graph: graph.clone(),
-            },
-        );
+        self.summaries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                path.to_path_buf(),
+                CachedGraph {
+                    mtime_ns,
+                    size,
+                    graph: graph.clone(),
+                },
+            );
         graph
     }
 
@@ -479,7 +484,9 @@ impl UnderstandHub {
         };
         Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the graph's viewer did not answer{detail} (its log is {rel} in canopy's config dir)"),
+            format!(
+                "the graph's viewer did not answer{detail} (its log is {rel} in canopy's config dir)"
+            ),
         ))
     }
 
@@ -1300,7 +1307,9 @@ mod tests {
         std::fs::create_dir_all(repo.join(".understand-anything")).unwrap();
         std::fs::write(repo.join(".understand-anything/knowledge-graph.json"), "{}").unwrap();
         git(&repo, &["add", ".understand-anything"]).await;
-        keep_out_of_git(&repo, ".understand-anything").await.unwrap();
+        keep_out_of_git(&repo, ".understand-anything")
+            .await
+            .unwrap();
         assert!(!repo.join(".understand-anything/.gitignore").exists());
         git(&repo, &["rm", "-rq", "--cached", ".understand-anything"]).await;
         std::fs::remove_dir_all(repo.join(".understand-anything")).unwrap();
@@ -1329,7 +1338,13 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        assert!(hub.open(&repo_str).await.unwrap_err().1.contains("not ready"));
+        assert!(
+            hub.open(&repo_str)
+                .await
+                .unwrap_err()
+                .1
+                .contains("not ready")
+        );
 
         fake_copy(&hub);
         assert_eq!(hub.plugin_info(), json!({ "state": "ready" }));

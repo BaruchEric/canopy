@@ -86,7 +86,11 @@ fn around(text: &str, hit: &str) -> String {
 /// every form a value could take on its way out: itself, its sha256 and its base64
 fn expect_none(text: &str, values: &[&str]) {
     for v in values {
-        for (form, s) in [("value", v.to_string()), ("sha256", sha(v)), ("base64", b64(v))] {
+        for (form, s) in [
+            ("value", v.to_string()),
+            ("sha256", sha(v)),
+            ("base64", b64(v)),
+        ] {
             assert!(
                 !text.contains(&s),
                 "the {form} of {v} left the service: …{}…",
@@ -126,9 +130,9 @@ fn find<'a>(list: &'a Value, field: &str, want: &str) -> &'a Value {
 }
 
 fn has_frame(events: &[String], kind: &str) -> bool {
-    events.iter().any(|e| {
-        serde_json::from_str::<Value>(e).is_ok_and(|v| v["type"] == kind)
-    })
+    events
+        .iter()
+        .any(|e| serde_json::from_str::<Value>(e).is_ok_and(|v| v["type"] == kind))
 }
 
 /// the host's answer as the restart key's script gives it: names and states only
@@ -263,12 +267,7 @@ impl Rig {
         .unwrap();
         let argv_log = p.join("argv.log");
         let fake = canopy_core::kitfake::fake_claude(&p);
-        state.secret_writer = Some(Relay::new(
-            socket,
-            GATE.into(),
-            "mini",
-            Some(lossy(&home)),
-        ));
+        state.secret_writer = Some(Relay::new(socket, GATE.into(), "mini", Some(lossy(&home))));
         // commands run here and the store is the relay's, as in production
         state.kit = Arc::new(KitHub::with_deps(
             "mini".into(),
@@ -316,7 +315,13 @@ impl Rig {
     /// a passkey login through the relay's gate routes; the session is the cookie it sets
     async fn login(&mut self) {
         let begin = self
-            .send("POST", "/api/secrets/gate/begin", Some(json!({"kind":"login"})), GATE, true)
+            .send(
+                "POST",
+                "/api/secrets/gate/begin",
+                Some(json!({"kind":"login"})),
+                GATE,
+                true,
+            )
             .await;
         assert_eq!(begin.status, StatusCode::OK, "{}", begin.text);
         let begun: Value = serde_json::from_str(&begin.text).unwrap();
@@ -371,7 +376,12 @@ impl Rig {
         let headers: Vec<(String, String)> = res
             .headers()
             .iter()
-            .map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
             .collect();
         let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -422,7 +432,13 @@ impl Rig {
 
     async fn act(&mut self, a: Value) -> String {
         let r = self
-            .send("POST", "/api/secrets/act", Some(json!({"act":a.clone()})), GATE, true)
+            .send(
+                "POST",
+                "/api/secrets/act",
+                Some(json!({"act":a.clone()})),
+                GATE,
+                true,
+            )
             .await;
         assert_eq!(r.status, StatusCode::OK, "{a}: {}", r.text);
         r.text
@@ -450,12 +466,18 @@ impl Rig {
         let h = self.home.clone();
         let claude_dir = h.join(".claude");
         git(&h, &["init", "-q", "-b", "main", &lossy(&claude_dir)]);
-        write(&claude_dir.join(".gitignore"), "mcp-env/\n.canopy-kit-mcp.json\n");
+        write(
+            &claude_dir.join(".gitignore"),
+            "mcp-env/\n.canopy-kit-mcp.json\n",
+        );
         std::fs::create_dir_all(claude_dir.join("skills")).unwrap();
         std::fs::create_dir_all(claude_dir.join("bin")).unwrap();
         let wrapper = claude_dir.join("bin/canopy-mcp-env");
         std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scripts/canopy-mcp-env"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../scripts/canopy-mcp-env"
+            ),
             &wrapper,
         )
         .unwrap();
@@ -708,7 +730,11 @@ async fn no_value_reaches_a_kit_route_a_kit_event_an_apply_result_claudes_argv_o
     let KitRig { h, claude_dir } = r.kit_rig().await;
     r.kit_send("GET", "/api/kit", None).await;
     let preview = r
-        .kit_send("GET", "/api/kit/preview?machine=mini&agent=claude&name=github", None)
+        .kit_send(
+            "GET",
+            "/api/kit/preview?machine=mini&agent=claude&name=github",
+            None,
+        )
         .await;
     assert_eq!(preview.status, StatusCode::OK, "{}", preview.text);
     let adopted = r
@@ -749,7 +775,19 @@ async fn no_value_reaches_a_kit_route_a_kit_event_an_apply_result_claudes_argv_o
         std::fs::metadata(&owned_file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert!(git(&h, &["-C", &lossy(&claude_dir), "check-ignore", "-q", ".canopy-kit-mcp.json"]).success());
+    assert!(
+        git(
+            &h,
+            &[
+                "-C",
+                &lossy(&claude_dir),
+                "check-ignore",
+                "-q",
+                ".canopy-kit-mcp.json"
+            ]
+        )
+        .success()
+    );
 
     // the kit-managed entries hold only the wrapper: no secret-named key, no value
     let parsed_json: Value = serde_json::from_str(&claude_json).unwrap();
@@ -788,7 +826,11 @@ async fn a_foreign_entrys_literal_is_masked_before_adopt_and_put_back_is_the_one
     let KitRig { h, claude_dir } = r.kit_rig().await;
     // before adoption: the preview, KitInfo and the kit event mask the hand-made literal
     let preview = r
-        .kit_send("GET", "/api/kit/preview?machine=mini&agent=claude&name=github", None)
+        .kit_send(
+            "GET",
+            "/api/kit/preview?machine=mini&agent=claude&name=github",
+            None,
+        )
         .await;
     assert_eq!(preview.status, StatusCode::OK, "{}", preview.text);
     let body: Value = serde_json::from_str(&preview.text).unwrap();

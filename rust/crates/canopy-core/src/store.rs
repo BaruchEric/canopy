@@ -174,9 +174,9 @@ pub fn config_unheld_in(raw: &str) -> Option<String> {
                 .err()
                 .map_or_else(|| "serde_json cannot hold it".into(), |e| e.to_string()),
         ),
-        Ok(Some(Value::String(s))) if s.chars().any(|c| c.len_utf16() > 1) => Some(
-            "it is one JSON string, not an object, with a character past U+FFFF in it".into(),
-        ),
+        Ok(Some(Value::String(s))) if s.chars().any(|c| c.len_utf16() > 1) => {
+            Some("it is one JSON string, not an object, with a character past U+FFFF in it".into())
+        }
         _ => None,
     }
 }
@@ -654,7 +654,10 @@ pub fn set_repo_agent_at(dir: &str, path: &str, agent: &Value) -> Result<Value, 
 pub fn set_repo_all_at(dir: &str, path: &str, all: Option<Value>) -> Result<Value, String> {
     with_config_at(dir, |cfg| {
         let mut rest = crate::route::normalize_repo_agent(
-            cfg["agents"].as_object().and_then(|m| m.get(path)).unwrap_or(&Value::Null),
+            cfg["agents"]
+                .as_object()
+                .and_then(|m| m.get(path))
+                .unwrap_or(&Value::Null),
         );
         match all {
             Some(a) => {

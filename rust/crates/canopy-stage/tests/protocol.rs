@@ -501,15 +501,16 @@ async fn claude_token_reaches_claude_only_and_never_leaks_in_hello_or_sh() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    opts.programs.insert(
-        "claude".into(),
-        fake_claude.to_string_lossy().into_owned(),
-    );
+    opts.programs
+        .insert("claude".into(), fake_claude.to_string_lossy().into_owned());
     let fixture = Fixture::start(opts, temp, root, seed).await;
 
     let hello = request(&fixture, StageRequest::Hello, &[]).await;
     let hello_json = encode_frame(&hello[0]);
-    assert!(!hello_json.contains(TOKEN), "token leaked in hello: {hello_json}");
+    assert!(
+        !hello_json.contains(TOKEN),
+        "token leaked in hello: {hello_json}"
+    );
 
     let sh_frames = request(
         &fixture,
@@ -655,7 +656,11 @@ async fn pass_env_and_proxy_validation_and_env_filtering() {
     let stripped = request(
         &fixture,
         StageRequest::Spawn {
-            argv: vec!["sh".into(), "-c".into(), "printf 'S=%s' \"$UNLISTED_SECRET\"".into()],
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf 'S=%s' \"$UNLISTED_SECRET\"".into(),
+            ],
             cwd: fixture.seed.to_string_lossy().into_owned(),
             env: vec![("UNLISTED_SECRET".into(), "nope".into())],
         },
@@ -777,7 +782,13 @@ async fn fence_unchecked_error_in_flight_wait_and_reprobe_drop() {
     };
     let hello = request(&fixture, StageRequest::Hello, &[]).await;
     assert!(
-        matches!(hello.as_slice(), [StageFrame::Hello { fenced: Fenced::Unchecked, .. }]),
+        matches!(
+            hello.as_slice(),
+            [StageFrame::Hello {
+                fenced: Fenced::Unchecked,
+                ..
+            }]
+        ),
         "{hello:?}"
     );
     let refused = request(
@@ -856,7 +867,10 @@ async fn fence_unchecked_error_in_flight_wait_and_reprobe_drop() {
     .await;
     match refused.as_slice() {
         [StageFrame::Refused { reason, .. }] => {
-            assert!(reason.contains("dns failed"), "unexpected refusal: {reason}");
+            assert!(
+                reason.contains("dns failed"),
+                "unexpected refusal: {reason}"
+            );
         }
         other => panic!("expected refused after fence drop, got {other:?}"),
     }
@@ -905,7 +919,10 @@ async fn settings_gate_and_codex_trust_refuse_disallowed_config() {
     let cfg = codex_dir.join("config.toml");
     fs::write(
         &cfg,
-        format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", seed.display()),
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+            seed.display()
+        ),
     )
     .unwrap();
     let fixture = Fixture::start(opts, temp, root, seed).await;
@@ -970,7 +987,12 @@ async fn git_in_seed_blocks_hooks_and_disallowed_env_and_respects_fence() {
         &fixture,
         StageRequest::Git {
             seed: fixture.seed.to_string_lossy().into_owned(),
-            args: vec!["commit".into(), "--allow-empty".into(), "-m".into(), "ok".into()],
+            args: vec![
+                "commit".into(),
+                "--allow-empty".into(),
+                "-m".into(),
+                "ok".into(),
+            ],
             env: vec![
                 ("GIT_AUTHOR_NAME".into(), "a".into()),
                 ("GIT_AUTHOR_EMAIL".into(), "a@b.c".into()),

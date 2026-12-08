@@ -567,7 +567,10 @@ pub fn pick_refusal(role: &str, pick: &Value) -> Option<String> {
     if pick.get("profile").and_then(Value::as_str).is_some() {
         return None;
     }
-    let harness = pick.get("harness").and_then(Value::as_str).unwrap_or("claude");
+    let harness = pick
+        .get("harness")
+        .and_then(Value::as_str)
+        .unwrap_or("claude");
     if role_takes(role, harness) {
         None
     } else {

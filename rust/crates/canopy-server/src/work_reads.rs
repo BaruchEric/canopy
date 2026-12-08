@@ -87,10 +87,9 @@ fn answer(a: Answer, method: Method, uri: Uri) -> Response {
 
 /// File work off the async workers; a task that panicked is a 500.
 async fn blocking<F: FnOnce() -> Answer + Send + 'static>(f: F) -> Answer {
-    tokio::task::spawn_blocking(f).await.unwrap_or(Err((
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "the read failed",
-    )))
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or(Err((StatusCode::INTERNAL_SERVER_ERROR, "the read failed")))
 }
 
 use crate::routes::has_json;
@@ -789,7 +788,9 @@ mod tests {
             (status, body["error"].clone()),
             (
                 503,
-                json!("GET /api/trees cannot answer: another canopy holds the flows lock and keeps the records")
+                json!(
+                    "GET /api/trees cannot answer: another canopy holds the flows lock and keeps the records"
+                )
             )
         );
     }

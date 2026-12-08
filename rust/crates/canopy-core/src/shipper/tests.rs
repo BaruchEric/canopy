@@ -269,9 +269,9 @@ fn gh_fakes(there: Vec<(&str, bool, bool)>) -> Fakes {
             {
                 let name = c.cmd.get(3).map(String::as_str).unwrap_or("");
                 return match map.get(name) {
-                    Some((is_private, is_empty)) => ok_res(
-                        &json!({ "isPrivate": is_private, "isEmpty": is_empty }).to_string(),
-                    ),
+                    Some((is_private, is_empty)) => {
+                        ok_res(&json!({ "isPrivate": is_private, "isEmpty": is_empty }).to_string())
+                    }
                     None => no_res(
                         "GraphQL: Could not resolve to a Repository with the name 'x'. (repository)",
                     ),
@@ -430,8 +430,7 @@ async fn project_picks_first_free_name_and_sends_no_framework_without_pkg() {
     let f = fakes(
         |_| ok_res(""),
         |req| {
-            let status = if req.method == "POST" || req.url.ends_with("/v9/projects/coin-counter")
-            {
+            let status = if req.method == "POST" || req.url.ends_with("/v9/projects/coin-counter") {
                 200
             } else {
                 404
@@ -459,7 +458,11 @@ async fn project_picks_first_free_name_and_sends_no_framework_without_pkg() {
             "POST https://api.vercel.com/v11/projects",
         ]
     );
-    assert!(fetched.iter().all(|x| x.auth.as_deref() == Some("Bearer tok_secret")));
+    assert!(
+        fetched
+            .iter()
+            .all(|x| x.auth.as_deref() == Some("Bearer tok_secret"))
+    );
     assert_eq!(
         fetched.last().and_then(|x| x.body.as_deref()),
         Some(r#"{"name":"coin-counter-2"}"#)
@@ -536,10 +539,7 @@ async fn project_detects_vite_and_nextjs_frameworks() {
 }
 
 fn vercel_fakes(there: Vec<(&str, usize)>, deploys_status: u16) -> Fakes {
-    let map: HashMap<String, usize> = there
-        .into_iter()
-        .map(|(k, n)| (k.to_string(), n))
-        .collect();
+    let map: HashMap<String, usize> = there.into_iter().map(|(k, n)| (k.to_string(), n)).collect();
     fakes(
         |_| ok_res(""),
         move |req| {
@@ -722,7 +722,11 @@ async fn bare_repo(name: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(format!("{name}.git"));
     let path_s = path.to_string_lossy().into_owned();
-    let r = real_exec(&sv(&["git", "init", "-q", "--bare", &path_s]), &ExecOptions::default()).await;
+    let r = real_exec(
+        &sv(&["git", "init", "-q", "--bare", &path_s]),
+        &ExecOptions::default(),
+    )
+    .await;
     assert_eq!(r.code, 0, "git init bare failed: {}", r.stderr);
     (dir, path_s)
 }
@@ -979,7 +983,13 @@ async fn sorted_refs(bare: &str) -> Vec<String> {
 #[tokio::test]
 async fn push_branch_tip_reaches_new_slug_and_nothing_else_moves() {
     let w = handoff_world().await;
-    let head = commit_file(&w.seed, "src/dark.ts", "export const dark = true;\n", "dark mode").await;
+    let head = commit_file(
+        &w.seed,
+        "src/dark.ts",
+        "export const dark = true;\n",
+        "dark mode",
+    )
+    .await;
     run_git(&w.seed, &["tag", "v9"]).await;
     let url = Shipper::new(default_cfg(), w.deps)
         .push_branch(
@@ -1212,7 +1222,11 @@ async fn push_branch_refuses_any_merge_even_without_notes() {
     run_git(&w.seed, &["checkout", "-q", "-b", "side", &w.base]).await;
     commit_file(&w.seed, "src/b.ts", "b\n", "side work").await;
     run_git(&w.seed, &["checkout", "-q", "new/s"]).await;
-    run_git(&w.seed, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]).await;
+    run_git(
+        &w.seed,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    )
+    .await;
     let before = sorted_refs(&w.target).await;
     let tip = run_git(&w.seed, &["rev-parse", "HEAD"]).await;
     let err = Shipper::new(default_cfg(), w.deps)
@@ -1235,7 +1249,13 @@ async fn push_branch_refuses_any_merge_even_without_notes() {
 #[tokio::test]
 async fn push_branch_refuses_notes_orphan_or_wrong_branch() {
     let w = handoff_world().await;
-    commit_file(&w.seed, ".canopy/intent.md", "be useful", "notes by mistake").await;
+    commit_file(
+        &w.seed,
+        ".canopy/intent.md",
+        "be useful",
+        "notes by mistake",
+    )
+    .await;
     let tip = commit_file(&w.seed, ".canopy/intent.md", "gone again", "and back").await;
     let err = Shipper::new(default_cfg(), w.deps)
         .push_branch(
@@ -1292,8 +1312,15 @@ async fn push_branch_refuses_notes_orphan_or_wrong_branch() {
         .unwrap_err();
     assert!(err3.contains("is not the tip of new/s"));
 
-    for (target, base) in [(&w.target, &w.base), (&w2.target, &w2.base), (&w3.target, &w3.base)] {
-        assert_eq!(sorted_refs(target).await, vec![format!("refs/heads/main {base}")]);
+    for (target, base) in [
+        (&w.target, &w.base),
+        (&w2.target, &w2.base),
+        (&w3.target, &w3.base),
+    ] {
+        assert_eq!(
+            sorted_refs(target).await,
+            vec![format!("refs/heads/main {base}")]
+        );
     }
 }
 
@@ -1355,7 +1382,12 @@ async fn hostile_seed_config_is_refused_before_clone_naming_key() {
     set_seed_roots(std::slice::from_ref(&seeds_s));
     let f = fakes(
         |_| ok_res(""),
-        |_| resp(200, &json!({ "id": "prj_1", "accountId": "team_1" }).to_string()),
+        |_| {
+            resp(
+                200,
+                &json!({ "id": "prj_1", "accountId": "team_1" }).to_string(),
+            )
+        },
         false,
     );
     let s = Shipper::new(default_cfg(), f.deps.clone());
@@ -1395,9 +1427,8 @@ async fn push_waits_for_busy_seed_to_go_quiet_before_bundling() {
     let f = fakes(|_| ok_res(""), |_| resp(200, "{}"), false);
     let s = Shipper::new(default_cfg(), f.deps.clone());
     let dir_c = dir_s.clone();
-    let handle = tokio::spawn(async move {
-        s.push(ShipSource::SeedPath(&dir_c), "eric/coin").await
-    });
+    let handle =
+        tokio::spawn(async move { s.push(ShipSource::SeedPath(&dir_c), "eric/coin").await });
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     let clones_while_busy = f
         .calls
@@ -1444,7 +1475,11 @@ fn page_resp(url: &str) -> HttpResponse {
     }
 }
 
-fn api_resp<F>(aliases: Vec<String>, app: F, deployment_status: u16) -> impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static
+fn api_resp<F>(
+    aliases: Vec<String>,
+    app: F,
+    deployment_status: u16,
+) -> impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static
 where
     F: Fn(&str) -> HttpResponse + Send + Sync + 'static,
 {
@@ -1496,9 +1531,24 @@ async fn deploy_links_deploys_checks_aliases_and_smokes_prod_url() {
     );
     for c in &v {
         assert!(!c.cmd.join(" ").contains("tok_secret"));
-        assert!(c.opts.env.iter().any(|(k, v)| k == "VERCEL_TOKEN" && v == "tok_secret"));
-        assert!(c.opts.env.iter().any(|(k, v)| k == "VERCEL_ORG_ID" && v == "team_456"));
-        assert!(c.opts.env.iter().any(|(k, v)| k == "VERCEL_PROJECT_ID" && v == "prj_123"));
+        assert!(
+            c.opts
+                .env
+                .iter()
+                .any(|(k, v)| k == "VERCEL_TOKEN" && v == "tok_secret")
+        );
+        assert!(
+            c.opts
+                .env
+                .iter()
+                .any(|(k, v)| k == "VERCEL_ORG_ID" && v == "team_456")
+        );
+        assert!(
+            c.opts
+                .env
+                .iter()
+                .any(|(k, v)| k == "VERCEL_PROJECT_ID" && v == "prj_123")
+        );
         assert_ne!(c.opts.cwd.as_deref(), Some(dir_s.as_str()));
         assert!(!Path::new(c.opts.cwd.as_deref().unwrap()).exists());
     }
@@ -1549,13 +1599,19 @@ async fn deploy_falls_back_to_hash_url_when_no_aliases() {
     let f = fakes(deployed_ans, api_resp(vec![], page_resp, 200), true);
     let dir = default_seed().await;
     let url = Shipper::new(default_cfg(), f.deps.clone())
-        .deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "coin-counter")
+        .deploy(
+            ShipSource::SeedPath(dir.path().to_str().unwrap()),
+            "coin-counter",
+        )
         .await
         .unwrap();
     assert_eq!(url, "https://coin-counter-abc-eric.vercel.app");
     let fetched = f.fetched.lock().unwrap();
     assert_eq!(
-        fetched[2..].iter().map(|x| x.url.as_str()).collect::<Vec<_>>(),
+        fetched[2..]
+            .iter()
+            .map(|x| x.url.as_str())
+            .collect::<Vec<_>>(),
         vec![
             "https://coin-counter-abc-eric.vercel.app",
             "https://coin-counter-abc-eric.vercel.app/.canopy/intent.md",
@@ -1605,7 +1661,10 @@ async fn deploy_patches_sso_protection_to_preview_before_first_exec() {
         );
         let dir = default_seed().await;
         Shipper::new(default_cfg(), f.deps.clone())
-            .deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "coin-counter")
+            .deploy(
+                ShipSource::SeedPath(dir.path().to_str().unwrap()),
+                "coin-counter",
+            )
             .await
             .unwrap();
         let fetched = f.fetched.lock().unwrap();
@@ -1616,10 +1675,15 @@ async fn deploy_patches_sso_protection_to_preview_before_first_exec() {
             .collect();
         assert_eq!(
             patches,
-            vec![r#"https://api.vercel.com/v9/projects/prj_123 {"ssoProtection":{"deploymentType":"preview"}}"#]
+            vec![
+                r#"https://api.vercel.com/v9/projects/prj_123 {"ssoProtection":{"deploymentType":"preview"}}"#
+            ]
         );
         assert_eq!(
-            fetched.iter().find(|x| x.method == "PATCH").and_then(|x| x.auth.as_deref()),
+            fetched
+                .iter()
+                .find(|x| x.method == "PATCH")
+                .and_then(|x| x.auth.as_deref()),
             Some("Bearer tok_secret")
         );
         assert!(patched_before_exec.load(Ordering::Relaxed));
@@ -1628,7 +1692,11 @@ async fn deploy_patches_sso_protection_to_preview_before_first_exec() {
 
 #[tokio::test]
 async fn deploy_sends_no_patch_for_null_absent_or_already_preview_sso() {
-    for sso in [Some(Value::Null), None, Some(json!({ "deploymentType": "preview" }))] {
+    for sso in [
+        Some(Value::Null),
+        None,
+        Some(json!({ "deploymentType": "preview" })),
+    ] {
         let f = fakes(
             deployed_ans,
             move |req| {
@@ -1650,7 +1718,10 @@ async fn deploy_sends_no_patch_for_null_absent_or_already_preview_sso() {
         );
         let dir = default_seed().await;
         Shipper::new(default_cfg(), f.deps.clone())
-            .deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "coin-counter")
+            .deploy(
+                ShipSource::SeedPath(dir.path().to_str().unwrap()),
+                "coin-counter",
+            )
             .await
             .unwrap();
         assert!(
@@ -1683,7 +1754,10 @@ async fn deploy_patch_403_throws_before_clone_without_token() {
     );
     let dir = default_seed().await;
     let err = Shipper::new(default_cfg(), f.deps.clone())
-        .deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "coin-counter")
+        .deploy(
+            ShipSource::SeedPath(dir.path().to_str().unwrap()),
+            "coin-counter",
+        )
         .await
         .unwrap_err();
     assert!(err.contains("403"));
@@ -1725,7 +1799,10 @@ async fn deploy_strips_dot_vercel_and_pins_canopy_in_vercelignore() {
     ])
     .await;
     Shipper::new(default_cfg(), f.deps.clone())
-        .deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "coin-counter")
+        .deploy(
+            ShipSource::SeedPath(dir.path().to_str().unwrap()),
+            "coin-counter",
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1824,7 +1901,9 @@ async fn deploy_parks_on_strange_alias_or_deployment_api_error() {
         .deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "p")
         .await
         .unwrap_err();
-    assert!(err.contains("the deploy is also at coins.eric.example, which is not a vercel.app address"));
+    assert!(
+        err.contains("the deploy is also at coins.eric.example, which is not a vercel.app address")
+    );
 
     let g = fakes(deployed_ans, api_resp(prod_aliases(), page_resp, 500), true);
     let dir2 = default_seed().await;
@@ -2027,8 +2106,11 @@ async fn deploy_failed_never_echoes_token_and_ready_reads_token_and_cli() {
     assert!(!err.contains("tok_secret"));
 
     assert_eq!(
-        Shipper::new(default_cfg(), fakes(|_| ok_res(""), |_| resp(200, "{}"), false).deps)
-            .ready("vercel"),
+        Shipper::new(
+            default_cfg(),
+            fakes(|_| ok_res(""), |_| resp(200, "{}"), false).deps
+        )
+        .ready("vercel"),
         None
     );
     assert_eq!(
@@ -2112,7 +2194,12 @@ where
                         .unwrap_or("");
                     let cwd = opts.cwd.as_deref().unwrap_or("");
                     let mut cwd_files = HashMap::new();
-                    for f in [".firebaserc", ".env.local", "firestore.rules", "firebase.json"] {
+                    for f in [
+                        ".firebaserc",
+                        ".env.local",
+                        "firestore.rules",
+                        "firebase.json",
+                    ] {
                         cwd_files.insert(f.to_string(), Path::new(cwd).join(f).exists());
                     }
                     let home_there = Path::new(home).exists();
@@ -2164,7 +2251,10 @@ where
 
 #[tokio::test]
 async fn firebase_process_token_in_env_alone_with_scratch_home_removed_after() {
-    let w = fb_world(|_| fb_success(json!({ "projectId": "coin-a1b2c3" })), |_| resp(200, "{}"));
+    let w = fb_world(
+        |_| fb_success(json!({ "projectId": "coin-a1b2c3" })),
+        |_| resp(200, "{}"),
+    );
     Shipper::new(fb_cfg(), w.deps)
         .firebase_project("coin-a1b2c3")
         .await
@@ -2236,14 +2326,20 @@ async fn firebase_process_token_in_env_alone_with_scratch_home_removed_after() {
 #[tokio::test]
 async fn firebase_failure_masks_token() {
     let w = fb_world(
-        |_| fb_failure(&format!("Request failed with token {FB_TOKEN}: quota exceeded")),
+        |_| {
+            fb_failure(&format!(
+                "Request failed with token {FB_TOKEN}: quota exceeded"
+            ))
+        },
         |_| resp(200, "{}"),
     );
     let err = Shipper::new(fb_cfg(), w.deps)
         .firebase_database("p")
         .await
         .unwrap_err();
-    assert!(err.contains("firebase firestore:databases:create: Request failed with token ***: quota exceeded"));
+    assert!(err.contains(
+        "firebase firestore:databases:create: Request failed with token ***: quota exceeded"
+    ));
     assert!(!err.contains(FB_TOKEN));
 }
 
@@ -2494,7 +2590,10 @@ async fn firebase_deploy_deploys_rules_from_clean_clone_without_firebaserc_or_en
     .await;
     let w = fb_world(|_| fb_success(json!({})), |_| resp(200, "{}"));
     Shipper::new(fb_cfg(), w.deps)
-        .firebase_deploy(ShipSource::SeedPath(dir.path().to_str().unwrap()), "p-a1b2c3")
+        .firebase_deploy(
+            ShipSource::SeedPath(dir.path().to_str().unwrap()),
+            "p-a1b2c3",
+        )
         .await
         .unwrap();
     let calls = w.calls.lock().unwrap();

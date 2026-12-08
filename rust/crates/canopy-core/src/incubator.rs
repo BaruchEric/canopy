@@ -256,8 +256,12 @@ pub trait ShipLoad: Send + Sync {
 pub trait IncubatorShip: Send + Sync {
     /// why this backend cannot deploy to `host`, or None
     fn ready(&self, host: &str) -> Option<String>;
-    fn create_repo(&self, slug: String, title: String, claim: NameClaim)
-    -> BoxFut<Result<String, String>>;
+    fn create_repo(
+        &self,
+        slug: String,
+        title: String,
+        claim: NameClaim,
+    ) -> BoxFut<Result<String, String>>;
     fn project(
         &self,
         slug: String,
@@ -569,13 +573,17 @@ pub(crate) struct Sect<'a> {
 impl Deref for Sect<'_> {
     type Target = State;
     fn deref(&self) -> &State {
-        self.g.as_ref().expect("a section holds the state until it ends")
+        self.g
+            .as_ref()
+            .expect("a section holds the state until it ends")
     }
 }
 
 impl DerefMut for Sect<'_> {
     fn deref_mut(&mut self) -> &mut State {
-        self.g.as_mut().expect("a section holds the state until it ends")
+        self.g
+            .as_mut()
+            .expect("a section holds the state until it ends")
     }
 }
 
@@ -672,7 +680,11 @@ impl Incubator {
 
     /// why queued sprouts wait for their next stage, or None when none does
     pub fn waiting(&self) -> Option<String> {
-        self.0.held.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.0
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(crate) fn set_held(&self, held: Option<String>) -> bool {
@@ -821,7 +833,11 @@ impl Incubator {
 
     /// `need()`: the sprout by id, or the 404
     pub(crate) fn need(&self, st: &State, id: &str) -> Result<H, IncubatorError> {
-        let h = if is_sprout_id(id) { st.handle(id) } else { None };
+        let h = if is_sprout_id(id) {
+            st.handle(id)
+        } else {
+            None
+        };
         h.ok_or_else(|| IncubatorError::new(404, "no such project"))
     }
 
@@ -903,7 +919,9 @@ impl Incubator {
         }
         // only the current stage, and only until its outcome is on record: a
         // restart that broadcasts an old, finished flow again changes nothing
-        let Some((at, entry)) = last_flow(s) else { return };
+        let Some((at, entry)) = last_flow(s) else {
+            return;
+        };
         if str_at(entry, "flowId") != Some(id.as_str()) || truthy_at(entry, "outcome") {
             return;
         }

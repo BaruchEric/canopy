@@ -628,9 +628,12 @@ mod tests {
         );
         let edit = format!("Edit(//home/eric/dev/shop/.archify/{FOLDER}/**)");
         assert!(tools.contains(&edit));
-        assert!(tools.contains(
-            &"Bash(node /app/lib/archify/skills/archify/bin/archify.mjs browser-check:*)".to_string()
-        ));
+        assert!(
+            tools.contains(
+                &"Bash(node /app/lib/archify/skills/archify/bin/archify.mjs browser-check:*)"
+                    .to_string()
+            )
+        );
         assert!(tools.contains(&"Read".to_string()));
         assert!(tools.contains(&"Bash(git rev-parse:*)".to_string()));
         assert!(!tools.iter().any(|tool| tool.starts_with("Write(")));

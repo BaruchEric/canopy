@@ -527,7 +527,10 @@ impl LandingHub {
 
     /// Why the hub stopped answering, the first reason it met.
     pub fn unsure_why(&self) -> Option<String> {
-        self.unsure.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.unsure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(crate) fn mark_unsure(&self, why: &str) {

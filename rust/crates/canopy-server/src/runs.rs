@@ -76,12 +76,12 @@
 //! live collisions hear the fresh status.
 //! The SSE channel holds 1,024 frames for a slow page, where it held 64.
 
+use crate::routes::BunJson;
 use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use crate::routes::BunJson;
 use canopy_auth::rights::CallerKind;
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
 use canopy_core::redact::redact_line;
@@ -740,7 +740,6 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
         Err(_) => refuse(500, "the prune failed"),
     }
 }
-
 
 /// What a start needs settled before the runner: the routed agent, its
 /// harness here, the device and the person.

@@ -479,12 +479,7 @@ pub fn cut_people(info: &PeopleInfo, view: &dyn ScopeView) -> PeopleInfo {
                 ..p.person.clone()
             },
             devices: p.devices.clone(),
-            at: p
-                .at
-                .iter()
-                .filter(|id| view.repo(id))
-                .cloned()
-                .collect(),
+            at: p.at.iter().filter(|id| view.repo(id)).cloned().collect(),
             invited: if p.person.id == view.person() {
                 p.invited
             } else {
@@ -525,7 +520,10 @@ fn cut_people_value(v: &Value, view: &dyn ScopeView) -> Option<Map<String, Value
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter(|t| t.as_str().is_some_and(|s| view.teams().iter().any(|vt| vt == s)))
+                .filter(|t| {
+                    t.as_str()
+                        .is_some_and(|s| view.teams().iter().any(|vt| vt == s))
+                })
                 .cloned()
                 .collect();
             let pid = po.get("id").and_then(Value::as_str).unwrap_or("");
@@ -607,10 +605,7 @@ fn devices_of(list: &Value, view: &dyn ScopeView) -> Vec<Value> {
             let Some(o) = d.as_object() else {
                 return false;
             };
-            let who = o
-                .get("person")
-                .and_then(Value::as_str)
-                .unwrap_or(OWNER_ID);
+            let who = o.get("person").and_then(Value::as_str).unwrap_or(OWNER_ID);
             who == view.person()
         })
         .cloned()
@@ -936,10 +931,7 @@ mod tests {
         let teams = vec![rio(), lab(), bare()];
         assert_eq!(scope_of(&teams, Role::Member, &[]), None);
         assert_eq!(scope_of(&teams, Role::Viewer, &[bare().id]), None);
-        assert_eq!(
-            scope_of(&teams, Role::Member, &["t-nosuchte".into()]),
-            None
-        );
+        assert_eq!(scope_of(&teams, Role::Member, &["t-nosuchte".into()]), None);
     }
 
     #[test]
@@ -1094,7 +1086,11 @@ mod tests {
             None
         );
         assert_eq!(
-            scope_body_refusal("POST", "/api/repos/flow", &json!({ "action": "coordinate" })),
+            scope_body_refusal(
+                "POST",
+                "/api/repos/flow",
+                &json!({ "action": "coordinate" })
+            ),
             None
         );
         assert_eq!(
@@ -1154,7 +1150,9 @@ mod tests {
                 SourceState {
                     source: Source {
                         id: "launch".into(),
-                        place: SourcePlace::Local { path: "/srv".into() },
+                        place: SourcePlace::Local {
+                            path: "/srv".into(),
+                        },
                         label: "srv".into(),
                         launch: true,
                     },
@@ -1470,34 +1468,57 @@ mod tests {
         assert!(scope_event(&json!({ "type": "repo", "repo": repos[0] }), &view).is_some());
         assert!(scope_event(&json!({ "type": "repo", "repo": repos[2] }), &view).is_none());
         assert!(
-            scope_event(&json!({ "type": "run", "run": { "id": "r", "repoId": "site" } }), &view)
-                .is_some()
+            scope_event(
+                &json!({ "type": "run", "run": { "id": "r", "repoId": "site" } }),
+                &view
+            )
+            .is_some()
         );
         assert!(
-            scope_event(&json!({ "type": "run", "run": { "id": "r", "repoId": "tool" } }), &view)
-                .is_none()
+            scope_event(
+                &json!({ "type": "run", "run": { "id": "r", "repoId": "tool" } }),
+                &view
+            )
+            .is_none()
         );
         assert!(
-            scope_event(&json!({ "type": "flow", "flow": { "id": "f", "repoId": "tool" } }), &view)
-                .is_none()
+            scope_event(
+                &json!({ "type": "flow", "flow": { "id": "f", "repoId": "tool" } }),
+                &view
+            )
+            .is_none()
         );
         assert!(
-            scope_event(&json!({ "type": "tasks", "repoId": "tool", "tasks": [] }), &view).is_none()
+            scope_event(
+                &json!({ "type": "tasks", "repoId": "tool", "tasks": [] }),
+                &view
+            )
+            .is_none()
         );
         assert!(
-            scope_event(&json!({ "type": "tasks", "repoId": "app", "tasks": [] }), &view).is_some()
+            scope_event(
+                &json!({ "type": "tasks", "repoId": "app", "tasks": [] }),
+                &view
+            )
+            .is_some()
         );
         assert_eq!(
             scope_event(&json!({ "type": "run-gone", "id": "r" }), &view),
             Some(json!({ "type": "run-gone", "id": "r" }))
         );
         assert!(
-            scope_event(&json!({ "type": "job", "job": { "id": "j", "repoId": "tool" } }), &view)
-                .is_none()
+            scope_event(
+                &json!({ "type": "job", "job": { "id": "j", "repoId": "tool" } }),
+                &view
+            )
+            .is_none()
         );
         assert!(
-            scope_event(&json!({ "type": "job", "job": { "id": "j", "repoId": "app" } }), &view)
-                .is_some()
+            scope_event(
+                &json!({ "type": "job", "job": { "id": "j", "repoId": "app" } }),
+                &view
+            )
+            .is_some()
         );
         assert!(
             scope_event(
@@ -1538,7 +1559,9 @@ mod tests {
                 &json!({ "type": "trees", "trees": { "root": "/t", "ports": "", "repos": [{ "repoId": "tool" }, { "repoId": "app" }] } }),
                 &view
             ),
-            Some(json!({ "type": "trees", "trees": { "root": "/t", "ports": "", "repos": [{ "repoId": "app" }] } }))
+            Some(
+                json!({ "type": "trees", "trees": { "root": "/t", "ports": "", "repos": [{ "repoId": "app" }] } })
+            )
         );
         assert_eq!(
             scope_event(

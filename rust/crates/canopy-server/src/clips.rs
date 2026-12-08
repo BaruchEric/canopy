@@ -66,13 +66,7 @@ pub fn attachment(name: &str) -> String {
         .collect();
     let ascii: String = flat
         .chars()
-        .map(|c| {
-            if (' '..='~').contains(&c) {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if (' '..='~').contains(&c) { c } else { '_' })
         .collect();
     format!(
         "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
@@ -284,7 +278,8 @@ impl ClipsHub {
                 format!("source must be one of {}", CLIP_SOURCES.join(", ")),
             ));
         };
-        let check_slice = canopy_core::js::slice_units(text, 0, Some(CLIP_CHARS + CLIP_SECRET_PAST));
+        let check_slice =
+            canopy_core::js::slice_units(text, 0, Some(CLIP_CHARS + CLIP_SECRET_PAST));
         if looks_secret(&check_slice) {
             return Err(ClipRefusal::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -336,15 +331,21 @@ impl ClipsHub {
                 ),
             ));
         }
-        let Some(source) =
-            source_of(&source_raw.map(|s| Value::String(s.into())).unwrap_or(Value::Null))
-        else {
+        let Some(source) = source_of(
+            &source_raw
+                .map(|s| Value::String(s.into()))
+                .unwrap_or(Value::Null),
+        ) else {
             return Err(ClipRefusal::new(
                 StatusCode::BAD_REQUEST,
                 format!("source must be one of {}", CLIP_SOURCES.join(", ")),
             ));
         };
-        let name = file_name(&name_raw.map(|s| Value::String(s.into())).unwrap_or(Value::Null));
+        let name = file_name(
+            &name_raw
+                .map(|s| Value::String(s.into()))
+                .unwrap_or(Value::Null),
+        );
         let head = text_head(&bytes);
         if looks_secret_file(&name) || head.as_deref().is_some_and(looks_secret) {
             return Err(ClipRefusal::new(
@@ -414,7 +415,8 @@ impl ClipsHub {
                 if !into.is_empty()
                     && into != id
                     && let Ok(there) = self.blob_path(into)
-                    && (Path::new(&there).exists() || tokio::fs::rename(&path, &there).await.is_err())
+                    && (Path::new(&there).exists()
+                        || tokio::fs::rename(&path, &there).await.is_err())
                 {
                     let _ = tokio::fs::remove_file(&path).await;
                 }
@@ -439,10 +441,16 @@ impl ClipsHub {
         let path = self.blob_path(want)?;
         let all = self.list().await?;
         let Some(clip) = all.into_iter().find(|c| c["id"].as_str() == Some(want)) else {
-            return Err(ClipRefusal::new(StatusCode::NOT_FOUND, "no file by that id"));
+            return Err(ClipRefusal::new(
+                StatusCode::NOT_FOUND,
+                "no file by that id",
+            ));
         };
         let Some(file) = clip.get("file").and_then(Value::as_object) else {
-            return Err(ClipRefusal::new(StatusCode::NOT_FOUND, "no file by that id"));
+            return Err(ClipRefusal::new(
+                StatusCode::NOT_FOUND,
+                "no file by that id",
+            ));
         };
         let bytes = tokio::fs::read(&path).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -498,7 +506,11 @@ impl ClipsHub {
         out.ok_or_else(|| ClipRefusal::new(StatusCode::NOT_FOUND, "no clip by that id"))
     }
 
-    pub async fn pin(&self, id_raw: Option<&str>, pinned: Option<bool>) -> Result<Value, ClipRefusal> {
+    pub async fn pin(
+        &self,
+        id_raw: Option<&str>,
+        pinned: Option<bool>,
+    ) -> Result<Value, ClipRefusal> {
         let want = id_raw.unwrap_or("");
         if !is_clip_id(want) {
             return Err(ClipRefusal::new(
@@ -567,7 +579,10 @@ impl ClipsHub {
             })
             .await?;
         if out.is_none() {
-            return Err(ClipRefusal::new(StatusCode::NOT_FOUND, "no clip by that id"));
+            return Err(ClipRefusal::new(
+                StatusCode::NOT_FOUND,
+                "no clip by that id",
+            ));
         }
         Ok(())
     }
@@ -671,12 +686,7 @@ async fn handle_file(
     clips_json(StatusCode::NOT_FOUND, json!({ "error": "not found" }))
 }
 
-async fn handle(
-    State(s): State<Arc<AppState>>,
-    method: Method,
-    uri: Uri,
-    body: Bytes,
-) -> Response {
+async fn handle(State(s): State<Arc<AppState>>, method: Method, uri: Uri, body: Bytes) -> Response {
     let path = uri.path();
     let body_json: Value = serde_json::from_slice(&body)
         .ok()
@@ -807,7 +817,10 @@ mod tests {
         assert_eq!(f1["file"]["name"], "shot.png");
         let resp = hub.file_response(Some(&fid)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "image/png");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/png"
+        );
         assert_eq!(
             resp.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
             "sandbox; default-src 'none'"

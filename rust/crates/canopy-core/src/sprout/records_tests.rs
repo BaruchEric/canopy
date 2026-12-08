@@ -459,7 +459,9 @@ fn a_retro_the_parks_and_a_flow_s_digest_round_trip_a_broken_one_is_refused() {
     assert_eq!(bad(json!({"parks": [{"at": "x"}]})), None);
     assert_eq!(bad(json!({"parkedAt": "x"})), None);
     assert_eq!(
-        bad(json!({"flows": [{"workflow": "clarify", "flowId": "a", "digest": {"status": "done"}}]})),
+        bad(
+            json!({"flows": [{"workflow": "clarify", "flowId": "a", "digest": {"status": "done"}}]})
+        ),
         None
     );
 }

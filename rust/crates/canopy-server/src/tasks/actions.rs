@@ -276,7 +276,10 @@ impl TaskHub {
                 self.retry_at.remove(&id);
                 self.deaths.remove(&id);
                 if let Err(error) = self.launch_one(repo, definition, &defs, false, None).await {
-                    eprintln!("tasks: could not start {task} with panel: {}", error.message);
+                    eprintln!(
+                        "tasks: could not start {task} with panel: {}",
+                        error.message
+                    );
                 }
             }
             return Ok(self.tasks_of(repo, false, own).await);
@@ -517,10 +520,10 @@ impl TaskHub {
         }
         let is_up = |id: &str| {
             self.panes.get(id).is_some_and(|p| !p.dead)
-                || self
-                    .state
-                    .get(id)
-                    .is_some_and(|r| r.get("stack").is_some_and(|v| !v.is_null()) && r.get("want").and_then(Value::as_str) == Some("running"))
+                || self.state.get(id).is_some_and(|r| {
+                    r.get("stack").is_some_and(|v| !v.is_null())
+                        && r.get("want").and_then(Value::as_str) == Some("running")
+                })
         };
         let id = ids.iter().find(|id| is_up(id)).or_else(|| ids.first())?;
         let rec = self.state.get(id)?;

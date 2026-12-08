@@ -1,11 +1,11 @@
 //! The router and its state, apart from `main` so tests can serve it.
 
+use crate::routes::BunJson;
 use axum::extract::{ConnectInfo, State};
 use axum::http::Uri;
 use axum::response::sse::{Event, Sse};
 use axum::routing::get;
 use axum::{Extension, Router};
-use crate::routes::BunJson;
 use canopy_core::scan::{DEFAULT_IGNORE, ScanOptions};
 use canopy_core::scope::ScopeView;
 use canopy_core::store::{CanopyConfig, load_config};
@@ -56,7 +56,9 @@ pub struct Setup {
 pub struct AppState {
     pub(crate) voice: crate::voice::Voice,
     pub costs: canopy_core::costledger::RunCosts,
-    cost_repos: Arc<std::sync::RwLock<std::collections::HashMap<String, canopy_core::costledger::CostRepo>>>,
+    cost_repos: Arc<
+        std::sync::RwLock<std::collections::HashMap<String, canopy_core::costledger::CostRepo>>,
+    >,
     pub(crate) understand: Arc<crate::understand::UnderstandHub>,
     pub(crate) push: Arc<crate::push::PushHub>,
     pub(crate) asks: crate::asks::AskHub,
@@ -843,10 +845,7 @@ impl AppState {
         }
         result.repos = self.peer_hub.link(result.repos).await;
         {
-            let mut lookup = self
-                .cost_repos
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut lookup = self.cost_repos.write().unwrap_or_else(|e| e.into_inner());
             lookup.clear();
             for r in &result.repos {
                 lookup.insert(
@@ -1080,9 +1079,10 @@ async fn events(
     // server's `streamScope` does after a revoke.
     // the gate puts its mode on every request it lets through; a stream
     // without it is read as enforced, so it never hears a pair's code
-    let mode = caller
-        .as_ref()
-        .map_or(canopy_auth::CallersMode::Enforce, |Extension(GateCaller(_, m))| *m);
+    let mode = caller.as_ref().map_or(
+        canopy_auth::CallersMode::Enforce,
+        |Extension(GateCaller(_, m))| *m,
+    );
     let stream_caller = caller
         .and_then(|Extension(GateCaller(c, _))| c)
         .map(|c| c.id);
@@ -1752,7 +1752,10 @@ mod tests {
         // the group hub stops (500); the landing queue is left alone (503)
         for (path, status) in [("/api/groups", "500"), ("/api/landing", "503")] {
             let got = get(&s.addr, path, 4096).await;
-            assert!(got.starts_with(&format!("HTTP/1.1 {status}")), "{path}: {got}");
+            assert!(
+                got.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {got}"
+            );
         }
         let pruned = send(&s.addr, "POST", "/api/runs/prune", "{}").await;
         assert!(
@@ -2039,7 +2042,10 @@ mod tests {
             // A filtered list is cut and sent again through `Response.json`
             // (scope.ts's `scopeCut`), so a scoped caller gets that content
             // type even from a feature module that answers plain.
-            let trees = call(reqwest::Method::GET, "/api/trees").send().await.unwrap();
+            let trees = call(reqwest::Method::GET, "/api/trees")
+                .send()
+                .await
+                .unwrap();
             assert_eq!(trees.status(), 200, "/api/trees for {user}");
             assert_eq!(
                 trees.headers()["content-type"],
@@ -2224,7 +2230,10 @@ mod tests {
             ("/api/tasks", 503),
         ] {
             let res = get(&s.addr, path, 1 << 16).await;
-            assert!(res.starts_with(&format!("HTTP/1.1 {status}")), "{path}: {res}");
+            assert!(
+                res.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {res}"
+            );
             assert_eq!(content_type(&res).as_deref(), Some(PLAIN), "{path}");
         }
         // the gate's refusals: a foreign page's read and its preflight
@@ -2241,7 +2250,11 @@ mod tests {
                 res.starts_with("HTTP/1.1 403") && res.contains("Foreign origin"),
                 "{res}"
             );
-            assert_eq!(content_type(&res).as_deref(), Some(BUN_JSON_TYPE), "{method}");
+            assert_eq!(
+                content_type(&res).as_deref(),
+                Some(BUN_JSON_TYPE),
+                "{method}"
+            );
         }
         // and a call with no token where tokens are enforced
         let enforced = serve(CallersMode::Enforce, &[]).await;
@@ -2287,7 +2300,11 @@ mod tests {
         for (method, path) in index_404 {
             let res = req(&s.addr, method, path, &["Content-Length: 0"], 1 << 14).await;
             assert!(res.starts_with("HTTP/1.1 404"), "{method} {path}: {res}");
-            assert_eq!(body(&res), json!({ "error": "not found" }), "{method} {path}");
+            assert_eq!(
+                body(&res),
+                json!({ "error": "not found" }),
+                "{method} {path}"
+            );
             assert_eq!(
                 content_type(&res).as_deref(),
                 Some(BUN_JSON_TYPE),
@@ -2315,7 +2332,11 @@ mod tests {
         for (method, path) in plain_404 {
             let res = req(&s.addr, method, path, &["Content-Length: 0"], 1 << 14).await;
             assert!(res.starts_with("HTTP/1.1 404"), "{method} {path}: {res}");
-            assert_eq!(body(&res), json!({ "error": "not found" }), "{method} {path}");
+            assert_eq!(
+                body(&res),
+                json!({ "error": "not found" }),
+                "{method} {path}"
+            );
             assert_eq!(
                 content_type(&res).as_deref(),
                 Some(PLAIN),

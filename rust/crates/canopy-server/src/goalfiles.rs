@@ -35,7 +35,11 @@ fn is_run_id(s: &str) -> bool {
 }
 
 fn plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains('\0') && basename(name) == name
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('\0')
+        && basename(name) == name
 }
 
 fn size_words(n: u64) -> String {
@@ -440,10 +444,7 @@ impl GoalActive {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            action: v
-                .get("action")
-                .and_then(Value::as_str)
-                .map(String::from),
+            action: v.get("action").and_then(Value::as_str).map(String::from),
             add_dirs: v
                 .get("addDirs")
                 .and_then(Value::as_array)
@@ -553,7 +554,10 @@ mod tests {
 
     #[test]
     fn sits_under_the_seeds_goal_files_by_the_runs_id() {
-        assert_eq!(goal_files_dir("/seeds", "ab12cd34"), "/seeds/goal-files/ab12cd34");
+        assert_eq!(
+            goal_files_dir("/seeds", "ab12cd34"),
+            "/seeds/goal-files/ab12cd34"
+        );
     }
 
     #[tokio::test]
@@ -566,7 +570,10 @@ mod tests {
         write_goal_files(&dir, &[gf("shot.png", "png"), gf("notes.md", "# notes")])
             .await
             .unwrap();
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         assert_eq!(
             std::fs::metadata(join(&dir, "shot.png"))
                 .unwrap()
@@ -575,7 +582,10 @@ mod tests {
                 & 0o777,
             0o600
         );
-        assert_eq!(std::fs::read_to_string(join(&dir, "notes.md")).unwrap(), "# notes");
+        assert_eq!(
+            std::fs::read_to_string(join(&dir, "notes.md")).unwrap(),
+            "# notes"
+        );
         assert_eq!(goal_file_list(&dir).await, ["notes.md", "shot.png"]);
 
         // the list holds plain files alone
@@ -618,7 +628,11 @@ mod tests {
         let seeds = scratch.path().join("taken");
         let dir = goal_files_dir(seeds.to_str().unwrap(), "ab12cd34");
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(write_goal_files(&dir, &[gf("shot.png", "x")]).await.is_err());
+        assert!(
+            write_goal_files(&dir, &[gf("shot.png", "x")])
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 
@@ -628,28 +642,49 @@ mod tests {
         let seeds = scratch.path().join("read");
         let seeds_str = seeds.to_str().unwrap();
         let dir = goal_files_dir(seeds_str, "ab12cd34");
-        write_goal_files(&dir, &[gf("idea.md", "# idea"), gf("big.md", &"x".repeat(11))])
-            .await
-            .unwrap();
+        write_goal_files(
+            &dir,
+            &[gf("idea.md", "# idea"), gf("big.md", &"x".repeat(11))],
+        )
+        .await
+        .unwrap();
         let secret = scratch.path().join("secret.md");
         std::fs::write(&secret, "not the goal's").unwrap();
         std::os::unix::fs::symlink(&secret, join(&dir, "link.md")).unwrap();
         std::fs::create_dir(join(&dir, "sub.md")).unwrap();
 
-        let got = read_goal_file(seeds_str, "ab12cd34", "idea.md", 10, GoalReadMore::default())
-            .await
-            .unwrap();
+        let got = read_goal_file(
+            seeds_str,
+            "ab12cd34",
+            "idea.md",
+            10,
+            GoalReadMore::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(String::from_utf8(got).unwrap(), "# idea");
         assert_eq!(
-            read_goal_file(seeds_str, "ab12cd34", "gone.md", 10, GoalReadMore::default())
-                .await
-                .unwrap_err(),
+            read_goal_file(
+                seeds_str,
+                "ab12cd34",
+                "gone.md",
+                10,
+                GoalReadMore::default()
+            )
+            .await
+            .unwrap_err(),
             "gone.md is no longer in the goal's files folder"
         );
         assert_eq!(
-            read_goal_file(seeds_str, "ab12cd34", "link.md", 10, GoalReadMore::default())
-                .await
-                .unwrap_err(),
+            read_goal_file(
+                seeds_str,
+                "ab12cd34",
+                "link.md",
+                10,
+                GoalReadMore::default()
+            )
+            .await
+            .unwrap_err(),
             "link.md is a link; canopy reads no goal file through one"
         );
         assert_eq!(
@@ -665,9 +700,15 @@ mod tests {
             "big.md is over 10 bytes"
         );
         assert_eq!(
-            read_goal_file(seeds_str, "ab12cd34", "../secret.md", 10, GoalReadMore::default())
-                .await
-                .unwrap_err(),
+            read_goal_file(
+                seeds_str,
+                "ab12cd34",
+                "../secret.md",
+                10,
+                GoalReadMore::default()
+            )
+            .await
+            .unwrap_err(),
             "not a plain file name: ../secret.md"
         );
     }
@@ -684,15 +725,27 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, goal_files_dir(seeds_str, "ab12cd34")).unwrap();
 
         assert_eq!(
-            read_goal_file(seeds_str, "ab12cd34", "idea.md", 100, GoalReadMore::default())
-                .await
-                .unwrap_err(),
+            read_goal_file(
+                seeds_str,
+                "ab12cd34",
+                "idea.md",
+                100,
+                GoalReadMore::default()
+            )
+            .await
+            .unwrap_err(),
             "the goal's files folder is a link; canopy reads no goal file through one"
         );
         assert_eq!(
-            read_goal_file(seeds_str, "00000000", "idea.md", 100, GoalReadMore::default())
-                .await
-                .unwrap_err(),
+            read_goal_file(
+                seeds_str,
+                "00000000",
+                "idea.md",
+                100,
+                GoalReadMore::default()
+            )
+            .await
+            .unwrap_err(),
             "the goal's files folder is gone"
         );
     }
@@ -702,8 +755,14 @@ mod tests {
     async fn setup_swappable(scratch: &Path, at: &str) -> (String, String, String) {
         let seeds = scratch.join(at).to_str().unwrap().to_string();
         let dir = goal_files_dir(&seeds, "ab12cd34");
-        write_goal_files(&dir, &[gf("idea.md", "# idea")]).await.unwrap();
-        let elsewhere = scratch.join(format!("{at}-elsewhere")).to_str().unwrap().to_string();
+        write_goal_files(&dir, &[gf("idea.md", "# idea")])
+            .await
+            .unwrap();
+        let elsewhere = scratch
+            .join(format!("{at}-elsewhere"))
+            .to_str()
+            .unwrap()
+            .to_string();
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(join(&elsewhere, "idea.md"), "not the goal's").unwrap();
         (seeds, dir, elsewhere)
@@ -816,7 +875,9 @@ mod tests {
         let seeds = scratch.path().join("grows");
         let seeds_str = seeds.to_str().unwrap();
         let dir = goal_files_dir(seeds_str, "ab12cd34");
-        write_goal_files(&dir, &[gf("idea.md", "# idea")]).await.unwrap();
+        write_goal_files(&dir, &[gf("idea.md", "# idea")])
+            .await
+            .unwrap();
         let p = join(&dir, "idea.md");
         let err = read_goal_file(
             seeds_str,
@@ -852,7 +913,9 @@ mod tests {
         let seeds = scratch.path().join("raw");
         let seeds_str = seeds.to_str().unwrap();
         let dir = goal_files_dir(seeds_str, "ab12cd34");
-        write_goal_files(&dir, &[gf("idea.md", "# idea")]).await.unwrap();
+        write_goal_files(&dir, &[gf("idea.md", "# idea")])
+            .await
+            .unwrap();
         let raw_msg = format!("EIO: i/o error, read '{}'", join(&dir, "idea.md"));
         let err = read_goal_file(
             seeds_str,
@@ -881,9 +944,18 @@ mod tests {
         let seeds = scratch.path().join("eacces");
         let seeds_str = seeds.to_str().unwrap();
         let dir = goal_files_dir(seeds_str, "ab12cd34");
-        write_goal_files(&dir, &[gf("idea.md", "# idea")]).await.unwrap();
+        write_goal_files(&dir, &[gf("idea.md", "# idea")])
+            .await
+            .unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let res = read_goal_file(seeds_str, "ab12cd34", "idea.md", 100, GoalReadMore::default()).await;
+        let res = read_goal_file(
+            seeds_str,
+            "ab12cd34",
+            "idea.md",
+            100,
+            GoalReadMore::default(),
+        )
+        .await;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(res.unwrap_err(), "idea.md could not be read");
     }
@@ -952,7 +1024,9 @@ mod tests {
 
     async fn seeded_folder(seeds: &str, id: &str, now: i64, age: i64) -> String {
         let dir = goal_files_dir(seeds, id);
-        write_goal_files(&dir, &[gf("shot.png", "x")]).await.unwrap();
+        write_goal_files(&dir, &[gf("shot.png", "x")])
+            .await
+            .unwrap();
         set_mtime_ms(&join(&dir, "shot.png"), now - age);
         dir
     }
@@ -1031,7 +1105,10 @@ mod tests {
         let seeds = scratch.path().join("edge");
         let seeds_str = seeds.to_str().unwrap();
         let dir = seeded_folder(seeds_str, "0000000a", now, GOAL_FILES_KEEP).await;
-        assert_eq!(prune_goal_files(seeds_str, &HashSet::new(), now).await, Vec::<String>::new());
+        assert_eq!(
+            prune_goal_files(seeds_str, &HashSet::new(), now).await,
+            Vec::<String>::new()
+        );
         assert!(Path::new(&dir).exists());
     }
 
@@ -1100,11 +1177,16 @@ mod tests {
         let seeds = scratch.path().join("kept-by-a-card");
         let seeds_str = seeds.to_str().unwrap();
         let dir = goal_files_dir(seeds_str, "0000000a");
-        write_goal_files(&dir, &[gf("shot.png", "png")]).await.unwrap();
+        write_goal_files(&dir, &[gf("shot.png", "png")])
+            .await
+            .unwrap();
         let now = canopy_core::types::now_ms();
         set_mtime_ms(&join(&dir, "shot.png"), now - 9 * DAY);
         let live = live_goal_ids(seeds_str, &[run("r0000001", Some("ask"), &[&dir])]);
-        assert_eq!(prune_goal_files(seeds_str, &live, now).await, Vec::<String>::new());
+        assert_eq!(
+            prune_goal_files(seeds_str, &live, now).await,
+            Vec::<String>::new()
+        );
         assert!(Path::new(&dir).exists());
         assert_eq!(
             prune_goal_files(seeds_str, &live_goal_ids(seeds_str, &[]), now).await,
@@ -1119,17 +1201,29 @@ mod tests {
         let seeds_str = seeds.to_str().unwrap();
         let dir = goal_files_dir(seeds_str, "0000000a");
         let other = goal_files_dir(seeds_str, "0000000b");
-        write_goal_files(&dir, &[gf("shot.png", "png")]).await.unwrap();
-        write_goal_files(&other, &[gf("shot.png", "png")]).await.unwrap();
+        write_goal_files(&dir, &[gf("shot.png", "png")])
+            .await
+            .unwrap();
+        write_goal_files(&other, &[gf("shot.png", "png")])
+            .await
+            .unwrap();
         assert!(drop_goal_files(seeds_str, "0000000a").await);
-        assert_eq!([Path::new(&dir).exists(), Path::new(&other).exists()], [false, true]);
+        assert_eq!(
+            [Path::new(&dir).exists(), Path::new(&other).exists()],
+            [false, true]
+        );
         assert!(!drop_goal_files(seeds_str, "0000000a").await);
 
         // guards
         let guard = scratch.path().join("drop-guard");
         let guard_str = guard.to_str().unwrap();
-        let target = goal_files_dir(scratch.path().join("drop-elsewhere").to_str().unwrap(), "00000001");
-        write_goal_files(&target, &[gf("keep.md", "x")]).await.unwrap();
+        let target = goal_files_dir(
+            scratch.path().join("drop-elsewhere").to_str().unwrap(),
+            "00000001",
+        );
+        write_goal_files(&target, &[gf("keep.md", "x")])
+            .await
+            .unwrap();
         std::fs::create_dir_all(guard.join("goal-files")).unwrap();
         std::os::unix::fs::symlink(&target, join(guard_str, "goal-files/00000002")).unwrap();
         std::fs::write(join(guard_str, "goal-files/00000003"), "x").unwrap();

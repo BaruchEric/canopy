@@ -483,7 +483,10 @@ async fn the_list_is_answered_unless_a_poll_found_this_server_lists_no_issues() 
         crate::triggers::Probe::Fail(crate::triggers::CANNOT_LIST.into()),
     );
     assert_eq!(
-        health_refusal(&s.state).await.map(|(_, why)| why).as_deref(),
+        health_refusal(&s.state)
+            .await
+            .map(|(_, why)| why)
+            .as_deref(),
         Some("the trigger rules' issue polls cannot list issues on this server")
     );
     let (status, body) = call(&s.addr, "GET", "/api/health", "").await;
@@ -537,7 +540,13 @@ async fn broker_and_library_sync_make_the_list_unknown_while_ranger_has_a_native
     assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     // kept shells are the shells' own pass now (`terms/keeping.rs`)
     let s = serve_with(json!({ "keepShells": true }), tmux, |_| {}).await;
-    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why).as_deref(), None);
+    assert_eq!(
+        health_refusal(&s.state)
+            .await
+            .map(|(_, why)| why)
+            .as_deref(),
+        None
+    );
     // librarySync is kept natively now (`libsync.rs`), so turning it on is known
     let s = serve_with(json!({ "librarySync": "on" }), off(), |_| {}).await;
     assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);

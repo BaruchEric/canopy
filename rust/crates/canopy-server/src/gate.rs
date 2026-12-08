@@ -183,7 +183,8 @@ pub fn sees_pairs(
 ) -> bool {
     use canopy_auth::{Right, allows, role_allows};
     let admin = caller.is_some_and(|c| {
-        allows(c.kind, Right::Admin) && role_of(people, c).is_some_and(|r| role_allows(r, Right::Admin))
+        allows(c.kind, Right::Admin)
+            && role_of(people, c).is_some_and(|r| role_allows(r, Right::Admin))
     });
     let open = mode != canopy_auth::CallersMode::Enforce;
     (open && !scoped) || admin

@@ -25,8 +25,7 @@ pub const TOKEN_USAGE: &str =
     "usage: bun run stage-token [mini | desoto | here] [stages | coord | all]";
 
 static JS_WS_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("[{JS_S}]+")).unwrap());
-static ANY_TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"sk-ant-[A-Za-z0-9_-]+").unwrap());
+static ANY_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"sk-ant-[A-Za-z0-9_-]+").unwrap());
 
 fn is_key_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
@@ -610,7 +609,10 @@ mod tests {
         assert_eq!(run_sh(&folder_check(&site), home.path(), "").0, 0);
         let (code, err) = run_sh(&save_command(&site), home.path(), &format!("{token}\n"));
         assert_eq!((code, err.as_str()), (0, ""));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{token}\n"));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{token}\n")
+        );
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600

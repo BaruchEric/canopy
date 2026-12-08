@@ -46,7 +46,12 @@ fn bun() -> String {
 fn git(dir: &Path, home: &Path, words: &[&str]) {
     let out = Command::new("git")
         .current_dir(dir)
-        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .args(words)
         .env("HOME", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -358,15 +363,17 @@ fn two_backends_behind_one_page_under_enforce() {
             origins: Some(&a.base),
         },
     );
-    let (Some(code_a), Some(code_b)) = (a.first_code.as_deref(), b.first_code.as_deref())
-    else {
+    let (Some(code_a), Some(code_b)) = (a.first_code.as_deref(), b.first_code.as_deref()) else {
         panic!("an enforcing server is ready only once it prints its first code");
     };
     // the browser's storage, where the page keeps its tokens between the
     // cases, and the origin every call and socket carries
     let storage = s.join("page-storage.json");
     let storage = storage.to_str().unwrap();
-    let page = [("MULTI_STORAGE", storage), ("MULTI_ORIGIN", a.base.as_str())];
+    let page = [
+        ("MULTI_STORAGE", storage),
+        ("MULTI_ORIGIN", a.base.as_str()),
+    ];
     let signin = [
         page[0],
         page[1],

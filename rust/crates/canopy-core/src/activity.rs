@@ -16,8 +16,7 @@
 use crate::js::{number_string, round, slice_units};
 use crate::pathx::{JS_DOT, JS_S, dirname, join, js_len, js_squash_ws, js_trim, locale_cmp};
 use crate::sessions::{
-    CODEX_DAYS, codex_day_dirs, claude_home, codex_home, is_session_id,
-    project_folder,
+    CODEX_DAYS, claude_home, codex_day_dirs, codex_home, is_session_id, project_folder,
 };
 use crate::types::now_ms;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -66,7 +65,13 @@ const CODEX_AGENT_ENDED: &[&str] = &[
     "killed",
     "stopped",
 ];
-const CODEX_EXEC_TOOLS: &[&str] = &["exec", "exec_command", "write_stdin", "shell", "unified_exec"];
+const CODEX_EXEC_TOOLS: &[&str] = &[
+    "exec",
+    "exec_command",
+    "write_stdin",
+    "shell",
+    "unified_exec",
+];
 const STOPS: &[&str] = &["TaskStop", "KillShell", "KillBash"];
 
 static PATCH_FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -269,8 +274,7 @@ pub fn new_tally(harness: &str) -> Tally {
 }
 
 fn str_val(v: Option<&Value>) -> Option<&str> {
-    v.and_then(Value::as_str)
-        .filter(|s| !js_trim(s).is_empty())
+    v.and_then(Value::as_str).filter(|s| !js_trim(s).is_empty())
 }
 
 fn num_f64(v: Option<&Value>) -> Option<f64> {
@@ -1073,7 +1077,11 @@ fn feed_codex(t: &mut Tally, rec: &Map<String, Value>) {
                 .get("call_id")
                 .and_then(Value::as_str)
                 .and_then(|id| take_call_name(t, id));
-            if tool.is_none() || tool.as_deref().is_some_and(|n| CODEX_EXEC_TOOLS.contains(&n)) {
+            if tool.is_none()
+                || tool
+                    .as_deref()
+                    .is_some_and(|n| CODEX_EXEC_TOOLS.contains(&n))
+            {
                 codex_execs(t, &all_text(p.get("output")), at);
             }
         }
@@ -1157,7 +1165,11 @@ pub fn activity_of(
             count,
         })
         .collect();
-    tools.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| locale_cmp(&a.name, &b.name)));
+    tools.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| locale_cmp(&a.name, &b.name))
+    });
     tools.truncate(TOOLS_SHOWN);
     let events_start = t.events.len().saturating_sub(ACTIVITY_EVENTS);
     AgentActivity {
@@ -1203,9 +1215,7 @@ pub struct AgentHomes {
 }
 
 async fn is_file(path: &str) -> bool {
-    tokio::fs::metadata(path)
-        .await
-        .is_ok_and(|m| m.is_file())
+    tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file())
 }
 
 /// Where a session's transcript is on this machine (`findTranscript`).
@@ -1220,10 +1230,7 @@ pub async fn find_transcript(
         return None;
     }
     if harness == "claude" {
-        let base = homes
-            .claude
-            .clone()
-            .unwrap_or_else(claude_home);
+        let base = homes.claude.clone().unwrap_or_else(claude_home);
         let projects = join(&base, "projects");
         let name = format!("{session}.jsonl");
         if !cwd.is_empty() {
@@ -1271,11 +1278,7 @@ async fn subagents_of(file: &str, session: &str) -> usize {
     };
     let mut count = 0;
     while let Ok(Some(entry)) = entries.next_entry().await {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .ends_with(".jsonl")
-        {
+        if entry.file_name().to_string_lossy().ends_with(".jsonl") {
             count += 1;
         }
     }
@@ -1390,10 +1393,7 @@ async fn read_once(
     if h.is_none() || meta.is_none() {
         let file = find_transcript(harness, session, cwd, homes, now).await;
         meta = match &file {
-            Some(f) => tokio::fs::metadata(f)
-                .await
-                .ok()
-                .filter(|m| m.is_file()),
+            Some(f) => tokio::fs::metadata(f).await.ok().filter(|m| m.is_file()),
             None => None,
         };
         let (Some(file), Some(_)) = (file, &meta) else {
@@ -1439,7 +1439,13 @@ async fn read_once(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| round(d.as_secs_f64() * 1000.0) as i64)
         .unwrap_or(0);
-    Some(activity_of(&tally_snapshot, session, size, written_at, subagents))
+    Some(activity_of(
+        &tally_snapshot,
+        session,
+        size,
+        written_at,
+        subagents,
+    ))
 }
 
 /// A session's activity on this machine, or None when its transcript is not
@@ -1515,13 +1521,7 @@ mod tests {
         o.to_string()
     }
 
-    fn assistant(
-        sec: i64,
-        id: &str,
-        content: Value,
-        usage: Option<Value>,
-        model: &str,
-    ) -> String {
+    fn assistant(sec: i64, id: &str, content: Value, usage: Option<Value>, model: &str) -> String {
         let mut msg = json!({
             "id": id,
             "role": "assistant",
@@ -1572,7 +1572,9 @@ mod tests {
             user(1, json!("<command-name>/clear</command-name>"), json!({})),
             user(
                 2,
-                json!("Caveat: the messages below were generated by the user while running local commands."),
+                json!(
+                    "Caveat: the messages below were generated by the user while running local commands."
+                ),
                 json!({}),
             ),
             user(
@@ -1659,10 +1661,22 @@ mod tests {
         assert_eq!(
             a.tools,
             vec![
-                ToolCount { name: "Bash".into(), count: 2 },
-                ToolCount { name: "Edit".into(), count: 2 },
-                ToolCount { name: "Read".into(), count: 1 },
-                ToolCount { name: "Write".into(), count: 1 },
+                ToolCount {
+                    name: "Bash".into(),
+                    count: 2
+                },
+                ToolCount {
+                    name: "Edit".into(),
+                    count: 2
+                },
+                ToolCount {
+                    name: "Read".into(),
+                    count: 1
+                },
+                ToolCount {
+                    name: "Write".into(),
+                    count: 1
+                },
             ]
         );
         assert_eq!(a.files, ["/r/a.ts", "/r/b.ts"]);
@@ -1687,21 +1701,27 @@ mod tests {
                 0,
                 "m1",
                 json!([{ "type": "thinking", "thinking": "…" }]),
-                Some(json!({ "input_tokens": 5, "output_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20 })),
+                Some(
+                    json!({ "input_tokens": 5, "output_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20 }),
+                ),
                 "claude-opus-5-5",
             ),
             assistant(
                 1,
                 "m1",
                 json!([{ "type": "text", "text": "Looking." }]),
-                Some(json!({ "input_tokens": 5, "output_tokens": 30, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20 })),
+                Some(
+                    json!({ "input_tokens": 5, "output_tokens": 30, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20 }),
+                ),
                 "claude-opus-5-5",
             ),
             assistant(
                 2,
                 "m2",
                 json!([{ "type": "text", "text": "Done." }]),
-                Some(json!({ "input_tokens": 1, "output_tokens": 7, "cache_read_input_tokens": 400, "cache_creation_input_tokens": 0 })),
+                Some(
+                    json!({ "input_tokens": 1, "output_tokens": 7, "cache_read_input_tokens": 400, "cache_creation_input_tokens": 0 }),
+                ),
                 "claude-opus-5-5",
             ),
             assistant(
@@ -1914,7 +1934,10 @@ mod tests {
             user(4, json!(notice("bash3", "running")), json!({})),
         ]);
         assert_eq!(
-            a.background.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            a.background
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
             ["bash3"]
         );
     }
@@ -1927,7 +1950,12 @@ mod tests {
                 json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: bash9. Output is being written to: /tmp/x" }]),
                 json!({}),
             ),
-            tool_result(2, "t2", json!({ "taskId": "mon2", "persistent": true }), "ok"),
+            tool_result(
+                2,
+                "t2",
+                json!({ "taskId": "mon2", "persistent": true }),
+                "ok",
+            ),
         ]);
         assert_eq!(
             a.background,
@@ -1975,7 +2003,10 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            a.background.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            a.background
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
             ["bash6"]
         );
     }
@@ -2327,7 +2358,10 @@ mod tests {
                 1,
                 json!({ "type": "function_call", "name": "spawn_agent", "namespace": "collaboration", "arguments": "{}", "call_id": "c1" }),
             ),
-            ev(2, json!({ "type": "turn_aborted", "reason": "interrupted" })),
+            ev(
+                2,
+                json!({ "type": "turn_aborted", "reason": "interrupted" }),
+            ),
         ];
         assert_eq!(codex(&aborted).tool, None);
         let mut after_lines = aborted;
@@ -2378,11 +2412,17 @@ mod tests {
         );
         assert_eq!(tool_text("LS", &json!({ "path": "src" })), "src");
         assert_eq!(
-            tool_text("WebFetch", &json!({ "url": "https://x.dev", "prompt": "read" })),
+            tool_text(
+                "WebFetch",
+                &json!({ "url": "https://x.dev", "prompt": "read" })
+            ),
             "https://x.dev"
         );
         assert_eq!(
-            tool_text("Task", &json!({ "description": "Explore auth", "prompt": "…" })),
+            tool_text(
+                "Task",
+                &json!({ "description": "Explore auth", "prompt": "…" })
+            ),
             "Explore auth"
         );
         assert_eq!(tool_text("Odd", &json!({ "n": 1 })), "Odd");
@@ -2414,7 +2454,9 @@ mod tests {
             codex: Some(codex_home.to_string_lossy().into_owned()),
         };
 
-        let mine = claude_home.join("projects").join(project_folder("/dev/app"));
+        let mine = claude_home
+            .join("projects")
+            .join(project_folder("/dev/app"));
         let other = claude_home.join("projects").join("-a-shortened-name-1a2b");
         std::fs::create_dir_all(&mine).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -2423,11 +2465,20 @@ mod tests {
 
         assert_eq!(
             find_transcript("claude", S1, "/dev/app", &homes, ms(0)).await,
-            Some(mine.join(format!("{S1}.jsonl")).to_string_lossy().into_owned())
+            Some(
+                mine.join(format!("{S1}.jsonl"))
+                    .to_string_lossy()
+                    .into_owned()
+            )
         );
         assert_eq!(
             find_transcript("claude", S2, "/dev/app", &homes, ms(0)).await,
-            Some(other.join(format!("{S2}.jsonl")).to_string_lossy().into_owned())
+            Some(
+                other
+                    .join(format!("{S2}.jsonl"))
+                    .to_string_lossy()
+                    .into_owned()
+            )
         );
         assert_eq!(
             find_transcript("claude", S3, "/dev/app", &homes, ms(0)).await,
@@ -2465,7 +2516,9 @@ mod tests {
             claude: Some(claude_home.to_string_lossy().into_owned()),
             codex: None,
         };
-        let dir = claude_home.join("projects").join(project_folder("/dev/agy"));
+        let dir = claude_home
+            .join("projects")
+            .join(project_folder("/dev/agy"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(format!("{S3}.jsonl")),
@@ -2481,7 +2534,10 @@ mod tests {
             None
         );
         let mut tally = new_tally("antigravity");
-        feed_line(&mut tally, &user(1, json!("do not parse this either"), json!({})));
+        feed_line(
+            &mut tally,
+            &user(1, json!("do not parse this either"), json!({})),
+        );
         assert_eq!(activity_of(&tally, S3, 0, 0, 0).prompts, 0);
     }
 
@@ -2493,7 +2549,9 @@ mod tests {
             claude: Some(claude_home.to_string_lossy().into_owned()),
             codex: None,
         };
-        let dir = claude_home.join("projects").join(project_folder("/dev/inc"));
+        let dir = claude_home
+            .join("projects")
+            .join(project_folder("/dev/inc"));
         let file = dir.join(format!("{S4}.jsonl"));
         std::fs::create_dir_all(dir.join(S4).join("subagents")).unwrap();
         std::fs::write(dir.join(S4).join("subagents/agent-a1.jsonl"), "").unwrap();
@@ -2529,7 +2587,9 @@ mod tests {
                 format!("{}\n{}\n", &cut[20..], user(9, json!("three"), json!({}))).as_bytes(),
             )
             .unwrap();
-        let a = read_activity("claude", S4, "/dev/inc", &homes).await.unwrap();
+        let a = read_activity("claude", S4, "/dev/inc", &homes)
+            .await
+            .unwrap();
         assert_eq!(a.prompts, 3);
         assert_eq!(a.last_prompt.as_deref(), Some("three"));
         assert_eq!(a.subagents, 1);
@@ -2549,12 +2609,22 @@ mod tests {
 
         // rewritten shorter file restarts tally
         std::fs::write(&file, format!("{}\n", user(20, json!("fresh"), json!({})))).unwrap();
-        let b = read_activity("claude", S4, "/dev/inc", &homes).await.unwrap();
+        let b = read_activity("claude", S4, "/dev/inc", &homes)
+            .await
+            .unwrap();
         assert_eq!((b.prompts, b.first_prompt.as_deref()), (1, Some("fresh")));
 
         std::fs::remove_file(&file).unwrap();
-        assert!(read_activity("claude", S4, "/dev/inc", &homes).await.is_none());
-        assert!(read_activity("claude", "nope", "/dev/inc", &homes).await.is_none());
+        assert!(
+            read_activity("claude", S4, "/dev/inc", &homes)
+                .await
+                .is_none()
+        );
+        assert!(
+            read_activity("claude", "nope", "/dev/inc", &homes)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -2566,7 +2636,9 @@ mod tests {
             claude: Some(claude_home.to_string_lossy().into_owned()),
             codex: None,
         };
-        let dir = claude_home.join("projects").join(project_folder("/dev/big"));
+        let dir = claude_home
+            .join("projects")
+            .join(project_folder("/dev/big"));
         let file = dir.join(format!("{s5}.jsonl"));
         std::fs::create_dir_all(&dir).unwrap();
         let huge = user(
@@ -2582,7 +2654,9 @@ mod tests {
             "claude-opus-5-5",
         );
         std::fs::write(&file, format!("{first}\n{huge}\n")).unwrap();
-        let a = read_activity("claude", s5, "/dev/big", &homes).await.unwrap();
+        let a = read_activity("claude", s5, "/dev/big", &homes)
+            .await
+            .unwrap();
         assert_eq!(a.tool, None);
     }
 }

@@ -209,9 +209,7 @@ pub fn sdk_config_of(result: &Value) -> Option<&Map<String, Value>> {
     if let Some(inner) = obj.get("sdkConfig").and_then(Value::as_object) {
         return Some(inner);
     }
-    obj.get("projectId")
-        .and_then(Value::as_str)
-        .map(|_| obj)
+    obj.get("projectId").and_then(Value::as_str).map(|_| obj)
 }
 
 #[cfg(test)]
@@ -251,7 +249,10 @@ mod tests {
             firebase_config_refusal(Some("{nope")).as_deref(),
             Some("firebase.json is not JSON")
         );
-        assert_eq!(why(&json!([])).as_deref(), Some("firebase.json must be an object"));
+        assert_eq!(
+            why(&json!([])).as_deref(),
+            Some("firebase.json must be an object")
+        );
         assert_eq!(
             why(&json!({ "emulators": {} })).as_deref(),
             Some("firebase.json needs firestore, an object naming its rules file")
@@ -361,9 +362,8 @@ mod tests {
             firebase_project_id("coin-counter", "a1b2c3").unwrap(),
             "coin-counter-a1b2c3"
         );
-        let long =
-            firebase_project_id("a-very-long-slug-for-a-laundromat-coin-counter", "a1b2c3")
-                .unwrap();
+        let long = firebase_project_id("a-very-long-slug-for-a-laundromat-coin-counter", "a1b2c3")
+            .unwrap();
         assert!(long.len() <= 30);
         let re = Regex::new(r"^[a-z][a-z0-9-]*[a-z0-9]$").unwrap();
         assert!(re.is_match(&long));
@@ -412,7 +412,9 @@ mod tests {
     #[test]
     fn json_answers_result_on_success_one_line_of_error_otherwise() {
         assert_eq!(
-            firebase_result(&json!({ "status": "success", "result": { "projectId": "p" } }).to_string()),
+            firebase_result(
+                &json!({ "status": "success", "result": { "projectId": "p" } }).to_string()
+            ),
             Ok(json!({ "projectId": "p" }))
         );
         assert_eq!(
@@ -432,10 +434,7 @@ mod tests {
             json!({ "projectId": "p" }).as_object().cloned()
         );
         let direct = json!({ "projectId": "p", "appId": "a" });
-        assert_eq!(
-            sdk_config_of(&direct).cloned(),
-            direct.as_object().cloned()
-        );
+        assert_eq!(sdk_config_of(&direct).cloned(), direct.as_object().cloned());
         assert_eq!(sdk_config_of(&json!("x")), None);
     }
 }

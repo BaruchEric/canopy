@@ -3025,7 +3025,14 @@ async fn stage_exec_and_coord_exec_wire_runner_and_hold_quiet() {
         ..Default::default()
     });
     let err = s_coord
-        .start(repo("a"), "coordinate", spec("ask"), "plan", agent(), |_| {})
+        .start(
+            repo("a"),
+            "coordinate",
+            spec("ask"),
+            "plan",
+            agent(),
+            |_| {},
+        )
         .unwrap_err();
     assert_eq!(err, RunError::StageAway("coord runner down".into()));
 

@@ -84,8 +84,8 @@ pub use crate::offer::remember_offer;
 /// `root`: one the page offers for it and that covers it, as a run's
 /// remember is checked. The `Err` says why not.
 pub fn session_remember(rule: &str, p: &PermissionAsk, root: &str) -> Result<(), String> {
-    let offered = remember_offer(p, Some(root))
-        .is_some_and(|offer| offer.rules.iter().any(|r| r == rule));
+    let offered =
+        remember_offer(p, Some(root)).is_some_and(|offer| offer.rules.iter().any(|r| r == rule));
     if !offered {
         return Err(format!("canopy does not offer {rule} for this request"));
     }
@@ -153,7 +153,10 @@ mod tests {
             repo_holding(&["/a", "/a/b", "/c"], "/a/b/x").as_deref(),
             Some("/a/b")
         );
-        assert_eq!(repo_holding(&["/a", "/a/b"], "/a/bc").as_deref(), Some("/a"));
+        assert_eq!(
+            repo_holding(&["/a", "/a/b"], "/a/bc").as_deref(),
+            Some("/a")
+        );
         assert_eq!(repo_holding(&["/a"], "/a").as_deref(), Some("/a"));
         assert_eq!(repo_holding(&["/a"], "/z"), None);
         assert_eq!(repo_holding(&["/a"], "a/b"), None);
@@ -273,11 +276,7 @@ mod tests {
             .await
             .unwrap();
         assert!(second.keyed);
-        let pairs: Vec<(String, bool)> = kept
-            .list()
-            .into_iter()
-            .map(|r| (r.id, r.keyed))
-            .collect();
+        let pairs: Vec<(String, bool)> = kept.list().into_iter().map(|r| (r.id, r.keyed)).collect();
         assert_eq!(pairs, vec![(first.id, true)]);
         // and kept so on disk
         assert!(RememberedRules::new(&file).list()[0].keyed);
@@ -330,7 +329,8 @@ mod tests {
         let s = Scratch::new();
         let rules = vec![rule("Edit", &s.proj)];
         let roots = [s.proj.as_str()];
-        let edit = |file: String| map(json!({ "file_path": file, "old_string": "a", "new_string": "b" }));
+        let edit =
+            |file: String| map(json!({ "file_path": file, "old_string": "a", "new_string": "b" }));
         assert_eq!(
             session_rule(
                 &rules,
@@ -377,13 +377,21 @@ mod tests {
     #[test]
     fn only_a_rule_canopy_offers_for_the_call_and_that_covers_it() {
         let s = Scratch::new();
-        let p = session_ask("Bash", &map(json!({ "command": "git status --short" })), &s.proj);
+        let p = session_ask(
+            "Bash",
+            &map(json!({ "command": "git status --short" })),
+            &s.proj,
+        );
         assert_eq!(session_remember("Bash(git status:*)", &p, &s.proj), Ok(()));
         assert_eq!(
             session_remember("Bash(git:*)", &p, &s.proj),
             Err("canopy does not offer Bash(git:*) for this request".into())
         );
-        let out = session_ask("Bash", &map(json!({ "command": "cat /etc/hosts" })), &s.proj);
+        let out = session_ask(
+            "Bash",
+            &map(json!({ "command": "cat /etc/hosts" })),
+            &s.proj,
+        );
         assert!(session_remember("Bash(cat:*)", &out, &s.proj).is_err());
     }
 }

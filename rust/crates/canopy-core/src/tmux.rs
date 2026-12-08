@@ -887,7 +887,11 @@ pub async fn new_session(
     size: TermSize,
     command: &[String],
 ) -> Result<(), String> {
-    let r = exec(&new_session_args(base, meta, size, command), &opts_ms(15_000)).await;
+    let r = exec(
+        &new_session_args(base, meta, size, command),
+        &opts_ms(15_000),
+    )
+    .await;
     if r.code != 0 && !is_duplicate(&r.stderr) {
         let msg = js_trim(&r.stderr);
         return Err(if msg.is_empty() {
@@ -1028,7 +1032,15 @@ pub fn delete_buffer_args(base: &[String], name: &str) -> Vec<String> {
 pub fn paste_args(base: &[String], id: &str, name: &str) -> Vec<String> {
     with(
         base,
-        &["paste-buffer", "-p", "-d", "-b", name, "-t", &session_name(id)],
+        &[
+            "paste-buffer",
+            "-p",
+            "-d",
+            "-b",
+            name,
+            "-t",
+            &session_name(id),
+        ],
     )
 }
 
@@ -1082,9 +1094,8 @@ fn choice_on_screen(screen: &str) -> bool {
         Regex::new(r#"^[\s│┃|]*[❯›>](?:\s+(?:Try ".*"|Ask Codex to do anything))?[\s│┃|]*$"#)
             .unwrap()
     });
-    static OPTION_OR_CONFIRM: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^[\s│┃|]*[❯›>]\s*\d+\.\s|\bEnter to confirm\b").unwrap()
-    });
+    static OPTION_OR_CONFIRM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\s│┃|]*[❯›>]\s*\d+\.\s|\bEnter to confirm\b").unwrap());
 
     let clean = ESCAPES.replace_all(screen, "");
     let non_empty: Vec<&str> = clean
@@ -1732,7 +1743,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            respawn_args(&b, ID, &sh(&["sh", "-lc", "echo 'a b'"]), Some("/r/app"), &[]),
+            respawn_args(
+                &b,
+                ID,
+                &sh(&["sh", "-lc", "echo 'a b'"]),
+                Some("/r/app"),
+                &[]
+            ),
             [
                 "tmux",
                 "-S",
@@ -1748,7 +1765,16 @@ mod tests {
         );
         assert_eq!(
             respawn_args(&b, ID, &sh(&["ssh", "h"]), None, &[]),
-            ["tmux", "-S", "/s", "respawn-pane", "-k", "-t", &name, "'ssh' 'h'"]
+            [
+                "tmux",
+                "-S",
+                "/s",
+                "respawn-pane",
+                "-k",
+                "-t",
+                &name,
+                "'ssh' 'h'"
+            ]
         );
         assert_eq!(
             interrupt_args(&b, ID),
@@ -1825,7 +1851,12 @@ mod tests {
             line: "bun install".into(),
             if_any: None,
         };
-        let tc = task_command("ssh://mini/r/app", "bun run build", Some("ui"), Some(&setup));
+        let tc = task_command(
+            "ssh://mini/r/app",
+            "bun run build",
+            Some("ui"),
+            Some(&setup),
+        );
         assert_eq!(
             tc.command[4],
             format!(
@@ -2124,7 +2155,16 @@ mod tests {
     fn once_the_words_are_typed_the_box_line_reads_as_an_empty_box() {
         let sent = ["❯ 1. read the config", "", "⏺ Done."];
         let box_screen = |l: &str| {
-            [sent[0], sent[1], sent[2], "────", l, "────", "  ? for shortcuts"].join("\n")
+            [
+                sent[0],
+                sent[1],
+                sent[2],
+                "────",
+                l,
+                "────",
+                "  ? for shortcuts",
+            ]
+            .join("\n")
         };
         assert!(choice_on_screen(&box_screen("❯ 1. run the tests")));
         assert!(!choice_on_screen(&typed_as_empty(

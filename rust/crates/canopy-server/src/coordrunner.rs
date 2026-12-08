@@ -936,7 +936,10 @@ async fn new_goal(
         ));
     }
     if uploads.iter().any(|(n, _)| n.is_empty()) {
-        return Err(Refusal::new(400, "a goal's file was sent with an empty file name"));
+        return Err(Refusal::new(
+            400,
+            "a goal's file was sent with an empty file name",
+        ));
     }
     let labels: Vec<&str> = uploads.iter().map(|(n, _)| n.as_str()).collect();
     let names = goal_file_names(&labels);
@@ -985,7 +988,6 @@ pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -
     }
     None
 }
-
 
 /// What a card's start came to, short of a child: the words it waits with,
 /// or the words it fails with.

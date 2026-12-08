@@ -41,7 +41,8 @@ use tokio::{
 };
 
 const NO_HELPER: &str = "no canopy helper is attached for this browser; run `canopy helper` on your machine and pick it in settings";
-pub(crate) const NO_DESKTOP: &str = "this canopy backend has no desktop; openers run on your own machine";
+pub(crate) const NO_DESKTOP: &str =
+    "this canopy backend has no desktop; openers run on your own machine";
 
 struct Request {
     ask: Ask,
@@ -424,11 +425,12 @@ async fn open(
             .filter(|a| is_opener_id(a))
             .ok_or_else(|| bad("unknown app"))?;
         let target = destination()?;
-        let raw = crate::routes::config(&s)
-            .await
-            .map_err(|(status, crate::routes::BunJson(v))| {
-                Failure(status, canopy_core::js::field(&v, "error"))
-            })?;
+        let raw =
+            crate::routes::config(&s)
+                .await
+                .map_err(|(status, crate::routes::BunJson(v))| {
+                    Failure(status, canopy_core::js::field(&v, "error"))
+                })?;
         let routing = Routing::from_config(&raw);
         let agent_for = |p: &str| resolve_agent(&routing, p, "shell", None, None).settings;
         if let Some(repo) = repo {
@@ -625,7 +627,10 @@ async fn emulator(
     }
     .await;
     match opened {
-        Ok((url, Some(note))) => bun_json(StatusCode::OK, json!({ "ok": true, "url": url, "note": note })),
+        Ok((url, Some(note))) => bun_json(
+            StatusCode::OK,
+            json!({ "ok": true, "url": url, "note": note }),
+        ),
         Ok((url, None)) => bun_json(StatusCode::OK, json!({ "ok": true, "url": url })),
         Err(e) => e.into_response(),
     }

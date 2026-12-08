@@ -2,9 +2,9 @@
 mod download;
 mod install;
 mod jobs;
-mod unpack;
 mod processes;
 mod service;
+mod unpack;
 pub use jobs::{JobControl, LauncherJobs};
 pub use service::Launcher;
 mod state;

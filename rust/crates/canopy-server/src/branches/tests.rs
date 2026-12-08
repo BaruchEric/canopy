@@ -827,7 +827,11 @@ async fn run_export_names_pr_state_and_prune_holds_open_pr_runs_alone() {
         index_lines.push_str(&row.to_string());
         index_lines.push('\n');
     }
-    std::fs::write(canopy_core::pathx::join(&runs_dir, "index.jsonl"), index_lines).unwrap();
+    std::fs::write(
+        canopy_core::pathx::join(&runs_dir, "index.jsonl"),
+        index_lines,
+    )
+    .unwrap();
 
     // Export names the PR and its state.
     let mut stream = tokio::net::TcpStream::connect(&s.addr).await.unwrap();

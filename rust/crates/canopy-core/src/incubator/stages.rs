@@ -164,10 +164,16 @@ impl Incubator {
             .cloned()
             .collect();
         let created = |h: &H| num_at(st.at(h), "createdAt").unwrap_or(0.0);
-        queued.sort_by(|a, b| created(a).partial_cmp(&created(b)).unwrap_or(std::cmp::Ordering::Equal));
+        queued.sort_by(|a, b| {
+            created(a)
+                .partial_cmp(&created(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         // apart from the slots: a sprout bound for a stage is held for the
         // runner whether or not a slot is free for it
-        let stage_bound = queued.iter().any(|h| !is_own_step(&next_workflow(st.at(h))));
+        let stage_bound = queued
+            .iter()
+            .any(|h| !is_own_step(&next_workflow(st.at(h))));
         let held = why.clone().filter(|_| stage_bound);
         for h in &queued {
             if free <= 0 {
@@ -213,7 +219,8 @@ impl Incubator {
         }
         for h in sect.listed() {
             let vault = sect.at(&h).get("vault");
-            let owed = vault.is_some_and(|v| truthy_at(v, "noteOwed") || !list_at(v, "owed").is_empty());
+            let owed =
+                vault.is_some_and(|v| truthy_at(v, "noteOwed") || !list_at(v, "owed").is_empty());
             if owed {
                 self.note(&mut sect, &h, None);
             }
@@ -247,9 +254,13 @@ impl Incubator {
                 continue;
             }
             st.stage_waiting.retain(|x| x.0 != id);
-            let step = said(f.as_ref().and_then(cur_step), "name").unwrap_or("current").to_string();
+            let step = said(f.as_ref().and_then(cur_step), "name")
+                .unwrap_or("current")
+                .to_string();
             let minutes = crate::js::number_string(crate::js::round(STAGE_WAIT_MAX / 60_000.0));
-            let reason = format!("{workflow}'s {step} step has waited {minutes} minutes on a permission or a question no one answered. Answer it and the stage goes on, or stop the project");
+            let reason = format!(
+                "{workflow}'s {step} step has waited {minutes} minutes on a permission or a question no one answered. Answer it and the stage goes on, or stop the project"
+            );
             let c = self.park_a(st, &h, &reason, None);
             let me = self.clone();
             self.track(async move { me.after(c, false).await });
@@ -294,7 +305,10 @@ impl Incubator {
         }
         for h in st.listed() {
             let r = st.at(&h).get("retro");
-            let Some(fid) = said(r, "flowId").filter(|f| !f.is_empty()).map(str::to_string) else {
+            let Some(fid) = said(r, "flowId")
+                .filter(|f| !f.is_empty())
+                .map(str::to_string)
+            else {
                 continue;
             };
             let since = (retro_state(st.at(&h)) == Some("running"))
@@ -329,11 +343,22 @@ impl Incubator {
             .into_iter()
             .filter(|h| {
                 let s = st.at(h);
-                retro_state(s) == Some("due") && !st.busy.contains_key(&*h.id) && !self.flow_alive(s)
+                retro_state(s) == Some("due")
+                    && !st.busy.contains_key(&*h.id)
+                    && !self.flow_alive(s)
             })
             .collect();
-        let since = |h: &H| st.at(h).get("retro").and_then(|r| num_at(r, "at")).unwrap_or(0.0);
-        due.sort_by(|a, b| since(a).partial_cmp(&since(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let since = |h: &H| {
+            st.at(h)
+                .get("retro")
+                .and_then(|r| num_at(r, "at"))
+                .unwrap_or(0.0)
+        };
+        due.sort_by(|a, b| {
+            since(a)
+                .partial_cmp(&since(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         for h in due.into_iter().take(room) {
             // claimed here, before anything awaits
             let r = sub(st.sp(&h), "retro");
@@ -347,7 +372,8 @@ impl Incubator {
 
     async fn start_retro(&self, h: &H, which: u64) {
         if let Err(err) = self.start_retro_steps(h, which).await {
-            self.retro_failed(h, &format!("the retro did not start: {err}")).await;
+            self.retro_failed(h, &format!("the retro did not start: {err}"))
+                .await;
         }
     }
 
@@ -361,7 +387,8 @@ impl Incubator {
             return Ok(());
         };
         let Some(wf) = (self.deps().workflow)("retro".into()).await? else {
-            self.retro_failed(h, "the retro workflow is not installed").await;
+            self.retro_failed(h, "the retro workflow is not installed")
+                .await;
             return Ok(());
         };
         let known = match &self.deps().advice {
@@ -375,7 +402,9 @@ impl Incubator {
             let mut now: HashMap<String, Value> = HashMap::new();
             for f in list_at(s, "flows") {
                 let id = text(f, "flowId");
-                let live = (!truthy_at(f, "digest")).then(|| self.deps().flows.get(&id)).flatten();
+                let live = (!truthy_at(f, "digest"))
+                    .then(|| self.deps().flows.get(&id))
+                    .flatten();
                 if let Some(live) = live {
                     now.insert(id, flow_digest(&live));
                 }
@@ -464,7 +493,10 @@ impl Incubator {
                 // or after a run that ended in an error, it ends
                 self.stop_flow(&mut sect, &flow);
                 let why = if parked_for == Some("failed") {
-                    format!("the retro failed: {}", said(step, "reason").unwrap_or("the run failed"))
+                    format!(
+                        "the retro failed: {}",
+                        said(step, "reason").unwrap_or("the run failed")
+                    )
                 } else {
                     format!(
                         "the retro stopped at {}: {}",
@@ -485,7 +517,8 @@ impl Incubator {
             return self.after(c, true).await;
         }
         if let Err(err) = self.retro_done(&h, which).await {
-            self.retro_failed(&h, &format!("could not take the retro in: {err}")).await;
+            self.retro_failed(&h, &format!("could not take the retro in: {err}"))
+                .await;
         }
     }
 
@@ -494,7 +527,8 @@ impl Incubator {
         let seed = text(&s, "seedPath");
         let seeds = &self.deps().seeds;
         let Some(words) = seeds.read(&seed, ".canopy/advice.json").await? else {
-            self.retro_failed(h, "the retro wrote no .canopy/advice.json").await;
+            self.retro_failed(h, "the retro wrote no .canopy/advice.json")
+                .await;
             return Ok(());
         };
         let advice = match parse_advice(&words) {
@@ -517,7 +551,9 @@ impl Incubator {
             None
         };
         let title = text(&self.snap(h), "title");
-        let head = self.commit_files(h, RETRO_FILES, &format!("retro: {title}")).await?;
+        let head = self
+            .commit_files(h, RETRO_FILES, &format!("retro: {title}"))
+            .await?;
         let title = {
             let mut sect = self.lock();
             let s = sect.sp(h);
@@ -579,7 +615,8 @@ impl Incubator {
     /// way parks it, which gives the slot back
     async fn start_stage(&self, h: &H, name: &str) {
         if let Err(err) = self.launch(h, name).await {
-            self.park(h, &format!("{name} did not start: {err}"), true, None).await;
+            self.park(h, &format!("{name} did not start: {err}"), true, None)
+                .await;
         }
     }
 
@@ -601,20 +638,30 @@ impl Incubator {
         let from = self.deps().store.inputs_dir(&h.id);
         let inputs = share.inputs(&seeds_dir, &h.id, &from).await?;
         let ws = if name == "scout" {
-            Some(share.workspace(&seeds_dir, &self.deps().root, &h.id).await?)
+            Some(
+                share
+                    .workspace(&seeds_dir, &self.deps().root, &h.id)
+                    .await?,
+            )
         } else {
             None
         };
         if name == "clarify" {
             // the last pass's questions never pass this one's check
-            self.deps().seeds.remove(&seed, ".canopy/questions.json").await?;
+            self.deps()
+                .seeds
+                .remove(&seed, ".canopy/questions.json")
+                .await?;
             wf = with_inputs_read(&wf, &inputs);
         }
         if let Some(ws) = &ws {
             wf = with_workspace_read(&wf, ws);
         }
         let s = self.snap(h);
-        let build = s.get("pick").filter(|p| is_build_workflow(name) && truthy(Some(p))).cloned();
+        let build = s
+            .get("pick")
+            .filter(|p| is_build_workflow(name) && truthy(Some(p)))
+            .cloned();
         if let Some(build) = &build {
             if let Some(refused) = work_refusal(s.get("work"), build) {
                 self.park(h, &refused, true, None).await;
@@ -647,7 +694,11 @@ impl Incubator {
                 ws.as_deref().map(workspace_line).unwrap_or_default(),
                 build.as_ref().map(host_line).unwrap_or_default(),
             ];
-            let said: Vec<&str> = parts.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+            let said: Vec<&str> = parts
+                .iter()
+                .map(String::as_str)
+                .filter(|p| !p.is_empty())
+                .collect();
             said.join(" ")
         };
         let flow = self.deps().flows.start(repo, wf, note).await?;
@@ -761,7 +812,11 @@ impl Incubator {
                 return Ok(None);
             }
             let s = sect.sp(h);
-            set(s, "work", serde_json::to_value(&work).unwrap_or(Value::Null));
+            set(
+                s,
+                "work",
+                serde_json::to_value(&work).unwrap_or(Value::Null),
+            );
             del(s, "rework");
             self.changed_a(&mut sect, h, None)
         };
@@ -823,7 +878,8 @@ impl Incubator {
                 } else {
                     // the flow lives on, waiting on the human: the sprout keeps its slot,
                     // so nothing is pumped. A check out of retries keeps its output's end.
-                    let after = step.map_or(String::new(), |st| format!(" after {}", field(st, "name")));
+                    let after =
+                        step.map_or(String::new(), |st| format!(" after {}", field(st, "name")));
                     let why = said(step, "reason").unwrap_or("a gate");
                     let reason = format!("{workflow} waits{after}: {why}");
                     match self.park_a(&mut sect, &h, &reason, check_detail(step)) {
@@ -914,7 +970,11 @@ impl Incubator {
         let (index, title) = {
             let mut sect = self.lock();
             let s = sect.sp(h);
-            if let Some(heading) = brief.as_deref().and_then(brief_title).filter(|t| !t.is_empty()) {
+            if let Some(heading) = brief
+                .as_deref()
+                .and_then(brief_title)
+                .filter(|t| !t.is_empty())
+            {
                 set(s, "title", heading);
             }
             let index = inputs_index(list_at(s, "inputs"))
@@ -923,7 +983,10 @@ impl Incubator {
         };
         self.deps().store.write_index(&h.id, &index).await?;
         seeds.write(&seed, ".canopy/inputs.md", &index).await?;
-        if let Err(err) = self.commit_files(h, SEED_FILES, &format!("clarify: {title}")).await {
+        if let Err(err) = self
+            .commit_files(h, SEED_FILES, &format!("clarify: {title}"))
+            .await
+        {
             // a link planted in the seed is refused here: the stage failed, nothing goes on
             let why = format!("could not commit clarify's files: {err}");
             self.park(h, &why, true, None).await;
@@ -959,7 +1022,8 @@ impl Incubator {
         let s = self.snap(h);
         let seed = text(&s, "seedPath");
         let Some(raw) = self.deps().seeds.read(&seed, ".canopy/pick.json").await? else {
-            self.park(h, "scout ended without a .canopy/pick.json", true, None).await;
+            self.park(h, "scout ended without a .canopy/pick.json", true, None)
+                .await;
             return Ok(());
         };
         let pick = match parse_pick(&raw) {
@@ -972,7 +1036,10 @@ impl Incubator {
         };
         let rels: Vec<&str> = SEED_FILES.iter().chain(SCOUT_FILES).copied().collect();
         let title = text(&self.snap(h), "title");
-        if let Err(err) = self.commit_files(h, &rels, &format!("scout: {title}")).await {
+        if let Err(err) = self
+            .commit_files(h, &rels, &format!("scout: {title}"))
+            .await
+        {
             let why = format!("could not commit scout's files: {err}");
             self.park(h, &why, true, None).await;
             return Ok(());
@@ -1009,7 +1076,9 @@ impl Incubator {
         let s = self.snap(h);
         let rels: Vec<&str> = SEED_FILES.iter().chain(BUILD_FILES).copied().collect();
         let head = async {
-            let committed = self.commit_files(h, &rels, &format!("build: {}", text(&s, "title"))).await?;
+            let committed = self
+                .commit_files(h, &rels, &format!("build: {}", text(&s, "title")))
+                .await?;
             let s = self.snap(h);
             if s.get("work").and_then(|w| str_at(w, "kind")) == Some("extend") {
                 let head = self.deps().seeds.head_of(&text(&s, "seedPath")).await?;
@@ -1060,10 +1129,14 @@ impl Incubator {
     async fn ship(&self, h: &H) {
         let s = self.snap(h);
         let Some(pick) = s.get("pick").filter(|p| truthy(Some(p))) else {
-            return self.park(h, "nothing was picked to deploy", true, None).await;
+            return self
+                .park(h, "nothing was picked to deploy", true, None)
+                .await;
         };
         let Some(ship) = self.deps().ship.clone() else {
-            return self.park(h, "this backend has no deploy set up", true, None).await;
+            return self
+                .park(h, "this backend has no deploy set up", true, None)
+                .await;
         };
         let host = text(pick, "host");
         if let Some(why) = ship.ready(&host) {
@@ -1074,7 +1147,12 @@ impl Incubator {
         }
     }
 
-    async fn ship_steps(&self, h: &H, ship: &dyn super::IncubatorShip, host: &str) -> Result<(), String> {
+    async fn ship_steps(
+        &self,
+        h: &H,
+        ship: &dyn super::IncubatorShip,
+        host: &str,
+    ) -> Result<(), String> {
         let s = self.snap(h);
         if !truthy_at(&s, "privateRepo") {
             let made = ship.create_repo(text(&s, "slug"), text(&s, "title"), self.claim(h, "repo"));
@@ -1090,7 +1168,11 @@ impl Incubator {
         }
         let s = self.snap(h);
         if !truthy_at(&s, "vercelProject") {
-            let made = ship.project(text(&s, "slug"), text(&s, "seedPath"), self.claim(h, "project"));
+            let made = ship.project(
+                text(&s, "slug"),
+                text(&s, "seedPath"),
+                self.claim(h, "project"),
+            );
             let project = made.await?;
             let c = {
                 let mut sect = self.lock();
@@ -1170,7 +1252,11 @@ impl Incubator {
     /// a server that stops next would leave the thing made and nothing
     /// saying so, and the next try would make a second one.
     fn claim(&self, h: &H, what: &'static str) -> NameClaim {
-        let asked = self.snap(h).get("shipAsked").and_then(|a| str_at(a, what)).map(str::to_string);
+        let asked = self
+            .snap(h)
+            .get("shipAsked")
+            .and_then(|a| str_at(a, what))
+            .map(str::to_string);
         let (me, hh) = (self.clone(), h.clone());
         NameClaim {
             asked,
@@ -1184,8 +1270,11 @@ impl Incubator {
                         }
                         let now = me.now();
                         let s = sect.sp(&hh);
-                        let mut asked: Map<String, Value> =
-                            s.get("shipAsked").and_then(Value::as_object).cloned().unwrap_or_default();
+                        let mut asked: Map<String, Value> = s
+                            .get("shipAsked")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
                         asked.insert(what.to_string(), name.into());
                         set(s, "shipAsked", asked);
                         set(s, "updatedAt", num(now));
@@ -1210,7 +1299,11 @@ impl Incubator {
     ) -> Result<bool, String> {
         let s = self.snap(h);
         if !truthy_at(&s, "firebase") {
-            let hex: String = crate::js::random_uuid().replace('-', "").chars().take(6).collect();
+            let hex: String = crate::js::random_uuid()
+                .replace('-', "")
+                .chars()
+                .take(6)
+                .collect();
             let project = firebase_project_id(&text(&s, "slug"), &hex)?;
             let c = {
                 let mut sect = self.lock();
@@ -1220,7 +1313,9 @@ impl Incubator {
             self.changed_b(c).await;
         }
         let fb = |k: &str| self.snap(h).get("firebase").and_then(|f| f.get(k)).cloned();
-        let project = fb("project").and_then(|p| p.as_str().map(str::to_string)).unwrap_or_default();
+        let project = fb("project")
+            .and_then(|p| p.as_str().map(str::to_string))
+            .unwrap_or_default();
         let done = |k: &'static str, v: Value| async move {
             let c = {
                 let mut sect = self.lock();
@@ -1241,12 +1336,17 @@ impl Incubator {
             done("database", true.into()).await;
         }
         if !truthy(fb("app").as_ref()) {
-            let app = ship.firebase_app(project.clone(), text(&self.snap(h), "slug")).await?;
+            let app = ship
+                .firebase_app(project.clone(), text(&self.snap(h), "slug"))
+                .await?;
             done("app", app.into()).await;
         }
         if !truthy(fb("env").as_ref()) {
-            let app = fb("app").and_then(|a| a.as_str().map(str::to_string)).unwrap_or_default();
-            ship.firebase_env(project, app, vercel_project.to_string()).await?;
+            let app = fb("app")
+                .and_then(|a| a.as_str().map(str::to_string))
+                .unwrap_or_default();
+            ship.firebase_env(project, app, vercel_project.to_string())
+                .await?;
             done("env", true.into()).await;
         }
         Ok(!sprout_ended(&self.snap(h)))
@@ -1255,20 +1355,37 @@ impl Incubator {
     /// canopy's push of an extend's branch
     async fn hand_off(&self, h: &H) {
         let s = self.snap(h);
-        let work = s.get("work").filter(|w| str_at(w, "kind") == Some("extend")).cloned();
+        let work = s
+            .get("work")
+            .filter(|w| str_at(w, "kind") == Some("extend"))
+            .cloned();
         let Some(work) = work else {
-            return self.park(h, "there is no extend branch to hand off", true, None).await;
+            return self
+                .park(h, "there is no extend branch to hand off", true, None)
+                .await;
         };
         let Some(ship) = self.deps().ship.clone() else {
-            return self.park(h, "this backend has no deploy set up", true, None).await;
+            return self
+                .park(h, "this backend has no deploy set up", true, None)
+                .await;
         };
         let want = extend_branch(&text(&s, "slug"));
         if str_at(&work, "branch") != Some(want.as_str()) {
-            let why = format!("the seed's branch is {}, not {want}", field(&work, "branch"));
+            let why = format!(
+                "the seed's branch is {}, not {want}",
+                field(&work, "branch")
+            );
             return self.park(h, &why, true, None).await;
         }
         let Some(source) = self.deps().source.clone() else {
-            return self.park(h, "this backend cannot resolve an extend target", true, None).await;
+            return self
+                .park(
+                    h,
+                    "this backend cannot resolve an extend target",
+                    true,
+                    None,
+                )
+                .await;
         };
         if let Err(err) = self.hand_off_steps(h, &*ship, &*source, &work).await {
             self.park(h, &format!("hand-off: {err}"), true, None).await;

@@ -45,7 +45,12 @@ impl Relay {
         Some(Self::new(socket.into(), origin(), backend, None))
     }
 
-    pub(crate) fn new(socket: PathBuf, origin: String, backend: &str, home: Option<String>) -> Self {
+    pub(crate) fn new(
+        socket: PathBuf,
+        origin: String,
+        backend: &str,
+        home: Option<String>,
+    ) -> Self {
         Self {
             socket,
             origin,

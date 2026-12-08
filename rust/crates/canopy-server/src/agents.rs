@@ -67,7 +67,11 @@ async fn post_profile(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
             "a profile is named by lowercase letters, digits, - and _, up to 32",
         );
     };
-    let Some(name) = b.get("name").and_then(Value::as_str).filter(|n| is_profile_name(n)) else {
+    let Some(name) = b
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| is_profile_name(n))
+    else {
         return err(
             StatusCode::BAD_REQUEST,
             "a profile is named by lowercase letters, digits, - and _, up to 32",
@@ -99,7 +103,11 @@ async fn post_role(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
     let Some(b) = parsed.as_ref().and_then(Value::as_object) else {
         return err(StatusCode::BAD_REQUEST, "unknown role");
     };
-    let Some(role) = b.get("role").and_then(Value::as_str).filter(|r| is_agent_role(r)) else {
+    let Some(role) = b
+        .get("role")
+        .and_then(Value::as_str)
+        .filter(|r| is_agent_role(r))
+    else {
         return err(StatusCode::BAD_REQUEST, "unknown role");
     };
     let raw_pick = b.get("pick");
@@ -291,7 +299,10 @@ async fn post_repo_agent(
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/agents/profile", post(post_profile).fallback(not_found))
+        .route(
+            "/api/agents/profile",
+            post(post_profile).fallback(not_found),
+        )
         .route("/api/agents/role", post(post_role).fallback(not_found))
         .route("/api/agents/scope", post(post_scope).fallback(not_found))
         .route("/api/agents/resolve", get(get_resolve).fallback(not_found))

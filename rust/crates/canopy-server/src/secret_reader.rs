@@ -592,7 +592,11 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let env_path = dir.path().join(".env");
-        std::fs::write(&env_path, "ALPHA_KEY=secret-alpha\nBETA_TOKEN=secret-beta\n").unwrap();
+        std::fs::write(
+            &env_path,
+            "ALPHA_KEY=secret-alpha\nBETA_TOKEN=secret-beta\n",
+        )
+        .unwrap();
         let missing_path = dir.path().join("missing.env");
         let (mini_id, mini_pub) = new_identity();
         let reader = SecretReader::with_keeper(dir.path().to_str().unwrap(), None);

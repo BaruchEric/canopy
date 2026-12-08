@@ -228,11 +228,7 @@ impl Gh {
                 .next()
                 .map(|(_, v)| v.into_owned())
                 .unwrap_or_else(|| raw.to_string());
-            let perm = self
-                .perms
-                .get(&login)
-                .map(String::as_str)
-                .unwrap_or("read");
+            let perm = self.perms.get(&login).map(String::as_str).unwrap_or("read");
             return ok(&json!({ "permission": perm }).to_string());
         }
         if a == "api" && b.contains("/comments") {
@@ -331,9 +327,11 @@ impl PrDeps for FakeDeps {
 
     fn record(&self, id: &str) -> Option<Value> {
         let recs = self.w.records.lock().unwrap();
-        recs.get(id)
-            .cloned()
-            .or_else(|| recs.values().find(|r| str_at(r, "runId") == Some(id)).cloned())
+        recs.get(id).cloned().or_else(|| {
+            recs.values()
+                .find(|r| str_at(r, "runId") == Some(id))
+                .cloned()
+        })
     }
 
     fn queue_hold(&self, _id: &str) -> Option<String> {
@@ -496,7 +494,11 @@ impl World {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_str().unwrap().to_string();
         let path = join(&root, "repo");
-        exec(&["git", "init", "-q", "-b", "main", &path], &ExecOptions::default()).await;
+        exec(
+            &["git", "init", "-q", "-b", "main", &path],
+            &ExecOptions::default(),
+        )
+        .await;
         sh(&path, &["config", "user.email", "t@t"]).await;
         sh(&path, &["config", "user.name", "t"]).await;
         commit(&path, "a.txt", "one\n").await;
@@ -504,7 +506,11 @@ impl World {
             commit(&path, ".canopy/prs.json", def).await;
         }
         let bare = join(&root, "bare.git");
-        exec(&["git", "init", "-q", "--bare", &bare], &ExecOptions::default()).await;
+        exec(
+            &["git", "init", "-q", "--bare", &bare],
+            &ExecOptions::default(),
+        )
+        .await;
         sh(&path, &["remote", "add", "origin", &bare]).await;
         sh(&path, &["push", "-q", "origin", "main"]).await;
         let id = "b1".to_string();
@@ -649,7 +655,11 @@ impl World {
     }
 
     async fn remote_branch(&self) -> String {
-        sh(&self.bare, &["rev-parse", &format!("refs/heads/{}", self.branch())]).await
+        sh(
+            &self.bare,
+            &["rev-parse", &format!("refs/heads/{}", self.branch())],
+        )
+        .await
     }
 
     async fn remote_has(&self) -> bool {
@@ -696,7 +706,10 @@ async fn open_pushes_branch_opens_pr_records_it_and_marks_run() {
         let create = gh
             .calls
             .iter()
-            .find(|c| c.first().map(String::as_str) == Some("pr") && c.get(1).map(String::as_str) == Some("create"))
+            .find(|c| {
+                c.first().map(String::as_str) == Some("pr")
+                    && c.get(1).map(String::as_str) == Some("create")
+            })
             .unwrap();
         assert_eq!(
             &create[..10],
@@ -742,7 +755,10 @@ async fn open_draft_when_asked() {
 #[tokio::test]
 async fn auto_merge_starts_on_from_main_head_never_worktree() {
     let on = World::new(Some(r#"{"autoMerge": true}"#), None).await;
-    assert_eq!(on.hub.open(on.id(), false).await.unwrap()["autoMerge"], json!(true));
+    assert_eq!(
+        on.hub.open(on.id(), false).await.unwrap()["autoMerge"],
+        json!(true)
+    );
     let off = World::new(None, None).await;
     commit(&off.dir, ".canopy/prs.json", r#"{"autoMerge": true}"#).await;
     assert_eq!(
@@ -754,10 +770,10 @@ async fn auto_merge_starts_on_from_main_head_never_worktree() {
 #[tokio::test]
 async fn open_refuses_non_ready_active_queued_dirty_or_existing_pr() {
     let w = World::new(None, None).await;
-    w.s.records
-        .lock()
-        .unwrap()
-        .insert(w.id().into(), with_key(&w.rec, "state", json!("uncommitted")));
+    w.s.records.lock().unwrap().insert(
+        w.id().into(),
+        with_key(&w.rec, "state", json!("uncommitted")),
+    );
     assert!(
         w.hub
             .open(w.id(), false)
@@ -766,7 +782,10 @@ async fn open_refuses_non_ready_active_queued_dirty_or_existing_pr() {
             .message
             .contains("only a ready run opens a PR")
     );
-    w.s.records.lock().unwrap().insert(w.id().into(), w.rec.clone());
+    w.s.records
+        .lock()
+        .unwrap()
+        .insert(w.id().into(), w.rec.clone());
     w.s.active.lock().unwrap().insert(w.id().into());
     assert!(
         w.hub
@@ -854,7 +873,12 @@ async fn work_ledger_links_notes_fixes_and_closes_on_merge() {
             .iter()
             .find(|c| c.get(1).map(String::as_str) == Some("create"))
             .unwrap();
-        assert!(create.last().unwrap().ends_with("\n\nCanopy-Work: w-test2345"));
+        assert!(
+            create
+                .last()
+                .unwrap()
+                .ends_with("\n\nCanopy-Work: w-test2345")
+        );
     }
     assert_eq!(
         *w.s.links.lock().unwrap(),
@@ -936,7 +960,8 @@ async fn reads_pr_keeps_state_and_reads_again_after_restart() {
 async fn freshly_pushed_head_is_read_at_busy_pace() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     let due = w.due(&w.hub, w.id()).unwrap();
     assert!(due - (now_ms() as f64) <= 30_000.0);
@@ -1224,14 +1249,13 @@ async fn review_comment_gets_three_fixes_then_gives_up() {
     w.end_fix("fix1", None, false).await;
     w.end_fix("fix2", None, false).await;
     w.end_fix("fix3", None, false).await;
-    let tails: Vec<String> = w
-        .s
-        .fixes
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|f| f.label[f.label.len() - 5..].to_string())
-        .collect();
+    let tails: Vec<String> =
+        w.s.fixes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| f.label[f.label.len() - 5..].to_string())
+            .collect();
     assert_eq!(tails, vec!["(1/3)", "(2/3)", "(3/3)"]);
     let pr = w.poll_now().await;
     assert_eq!(w.s.fixes.lock().unwrap().len(), 3);
@@ -1395,7 +1419,8 @@ async fn successful_manual_conflict_recovery_clears_needs_you() {
 async fn rebase_interrupted_by_restart_recovers_on_next_read() {
     let (w, _, pushed) = behind(true).await;
     let cur = w.hub.info()[0].clone();
-    w.hub.save(with_key(&cur, "rebasing", json!({ "from": pushed })));
+    w.hub
+        .save(with_key(&cur, "rebasing", json!({ "from": pushed })));
     w.hub.idle().await;
     let h = w.restart().await;
     assert!(h.info()[0].get("rebasing").is_none());
@@ -1774,7 +1799,15 @@ async fn merged_by_hand_while_fix_runs_waits_then_keeps_unpushed_work() {
     assert_eq!(pr["state"]["status"], json!("merged"));
     assert!(Path::new(&w.dir).exists());
     assert_eq!(
-        sh(&w.path, &["rev-parse", "--verify", &format!("refs/heads/{}", w.branch())]).await,
+        sh(
+            &w.path,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{}", w.branch())
+            ]
+        )
+        .await,
         rev_of(&w.dir, "HEAD").await.unwrap()
     );
     assert!(field(&pr, "error").contains("kept"));
@@ -1859,7 +1892,9 @@ async fn red_scenario_holds_head_starts_no_fix_and_does_not_rerun() {
     }
     assert_eq!(
         needs_you_from_pr(&pr).as_deref(),
-        Some("its holdout scenarios hold it (scenario checkout failed); merge it on GitHub yourself")
+        Some(
+            "its holdout scenarios hold it (scenario checkout failed); merge it on GitHub yourself"
+        )
     );
     w.poll_now().await;
     assert_eq!(w.s.scen.calls.lock().unwrap().len(), 1);
@@ -1943,7 +1978,11 @@ async fn judge_scenario_with_no_judge_holds_and_hides_story() {
         pr["approve"],
         json!({ "head": head, "why": "scenario refund needs a judge: no gateway key", "by": "scenarios" })
     );
-    assert!(!json!(&*w.s.events.lock().unwrap()).to_string().contains("WHY-THE-REFUND-WENT"));
+    assert!(
+        !json!(&*w.s.events.lock().unwrap())
+            .to_string()
+            .contains("WHY-THE-REFUND-WENT")
+    );
     let disk = std::fs::read_to_string(join(&w.rec_dir, "b1.json")).unwrap();
     assert!(!disk.contains("WHY-THE-REFUND-WENT"));
 }
@@ -2037,7 +2076,8 @@ const DAY: f64 = 24.0 * 3_600_000.0;
 async fn sweep_close_comments_keeps_branch_and_marks_watch() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     let t = now_ms() as f64;
     *w.s.clock.lock().unwrap() = Some(t);
@@ -2110,7 +2150,8 @@ async fn sweep_close_refuses_while_fix_runs_and_surfaces_gh_last_line() {
 async fn swept_watch_reopened_on_github_resumes_normal_polling() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     w.hub.sweep_close(w.id(), SWEEP_COMMENT).await.unwrap();
     w.s.gh.lock().unwrap().state = "OPEN".into();
@@ -2127,7 +2168,8 @@ async fn swept_watch_reopened_on_github_resumes_normal_polling() {
 async fn swept_watch_past_30_days_is_dropped() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     let t = now_ms() as f64;
     *w.s.clock.lock().unwrap() = Some(t);
@@ -2151,7 +2193,8 @@ async fn swept_watch_past_30_days_is_dropped() {
 async fn swept_watch_past_30_days_reading_open_stays() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     let t = now_ms() as f64;
     *w.s.clock.lock().unwrap() = Some(t);
@@ -2166,7 +2209,8 @@ async fn swept_watch_past_30_days_reading_open_stays() {
 async fn pr_closed_with_sweep_comment_on_another_backend_is_marked_swept() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     {
         let mut gh = w.s.gh.lock().unwrap();
@@ -2203,20 +2247,27 @@ async fn sweep_comment_from_other_author_or_old_comment_or_hand_close_frees_run(
     for (closed_at, comments) in [
         (
             "2026-10-03T12:00:04Z",
-            vec![json!({ "body": SWEPT_21, "createdAt": "2026-10-03T12:00:02Z", "author": { "login": "mallory" } })],
+            vec![
+                json!({ "body": SWEPT_21, "createdAt": "2026-10-03T12:00:02Z", "author": { "login": "mallory" } }),
+            ],
         ),
         (
             "2026-10-12T09:00:00Z",
-            vec![json!({ "body": SWEPT_21, "createdAt": "2026-10-03T12:00:02Z", "author": { "login": "eric" } })],
+            vec![
+                json!({ "body": SWEPT_21, "createdAt": "2026-10-03T12:00:02Z", "author": { "login": "eric" } }),
+            ],
         ),
         (
             "2026-10-02T12:00:01Z",
-            vec![json!({ "body": "not doing this after all", "createdAt": "2026-10-02T12:00:00Z", "author": { "login": "eric" } })],
+            vec![
+                json!({ "body": "not doing this after all", "createdAt": "2026-10-02T12:00:00Z", "author": { "login": "eric" } }),
+            ],
         ),
     ] {
         let w = World::new(None, None).await;
         w.hub.open(w.id(), false).await.unwrap();
-        let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+        let head = rev_of(&w.dir, "HEAD").await;
+        w.s.gh.lock().unwrap().head = head;
         w.poll_now().await;
         {
             let mut gh = w.s.gh.lock().unwrap();
@@ -2235,7 +2286,8 @@ async fn sweep_comment_from_other_author_or_old_comment_or_hand_close_frees_run(
 async fn closed_pr_with_unreadable_comments_keeps_pr_and_retries_next_day() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     {
         let mut gh = w.s.gh.lock().unwrap();
@@ -2263,7 +2315,8 @@ async fn closed_pr_with_unreadable_comments_keeps_pr_and_retries_next_day() {
 async fn swept_watch_is_kept_past_keep_done_prune() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     w.hub.sweep_close(w.id(), SWEEP_COMMENT).await.unwrap();
     let base = w.hub.info()[0].clone();
@@ -2319,7 +2372,10 @@ async fn watch_for_close_authored_read_state_busy_and_sweep_refusals() {
     w.s.active.lock().unwrap().clear();
 
     // closeAuthored
-    w.hub.close_authored("o/r", 7.0, SWEEP_COMMENT).await.unwrap();
+    w.hub
+        .close_authored("o/r", 7.0, SWEEP_COMMENT)
+        .await
+        .unwrap();
     assert!(w.hub.info()[0].get("swept").is_some());
     w.hub
         .close_authored("eric/other", 3.0, SWEEP_COMMENT)
@@ -2366,7 +2422,8 @@ async fn watch_for_close_authored_read_state_busy_and_sweep_refusals() {
             "autoMergeRequest".into(),
             json!({ "enabledAt": "2026-10-01T12:00:00Z" }),
         );
-        gh.now.insert("mergeQueueEntry".into(), json!({ "id": "q1" }));
+        gh.now
+            .insert("mergeQueueEntry".into(), json!({ "id": "q1" }));
     }
     let state2 = w.hub.read_state("o/r", 7.0).await.unwrap();
     assert_eq!(state2["draft"], json!(true));
@@ -2397,7 +2454,8 @@ async fn watch_for_close_authored_read_state_busy_and_sweep_refusals() {
 async fn close_without_time_and_30_day_dead_watch_drops() {
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     w.s.gh.lock().unwrap().state = "CLOSED".into();
     w.s.gh.lock().unwrap().closed_at = None;
@@ -2412,7 +2470,8 @@ async fn close_without_time_and_30_day_dead_watch_drops() {
     for how in ["swept", "unread"] {
         let w = World::new(None, None).await;
         w.hub.open(w.id(), false).await.unwrap();
-        let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+        let head = rev_of(&w.dir, "HEAD").await;
+        w.s.gh.lock().unwrap().head = head;
         w.poll_now().await;
         let t = now_ms() as f64;
         *w.s.clock.lock().unwrap() = Some(t);
@@ -2443,7 +2502,8 @@ async fn close_without_time_and_30_day_dead_watch_drops() {
     // Closed by no one known for 30 days, state reading but comments never
     let w = World::new(None, None).await;
     w.hub.open(w.id(), false).await.unwrap();
-    let head = rev_of(&w.dir, "HEAD").await; w.s.gh.lock().unwrap().head = head;
+    let head = rev_of(&w.dir, "HEAD").await;
+    w.s.gh.lock().unwrap().head = head;
     w.poll_now().await;
     {
         let mut gh = w.s.gh.lock().unwrap();

@@ -67,16 +67,9 @@ fn dir_of(seen: &KitSeen, agent: &str) -> String {
 }
 
 fn store_of(seen: &KitSeen) -> String {
-    let first = seen
-        .targets
-        .first()
-        .map(|t| t.dir.as_str())
-        .unwrap_or("");
+    let first = seen.targets.first().map(|t| t.dir.as_str()).unwrap_or("");
     let trimmed = first.trim_end_matches('/');
-    trimmed
-        .strip_suffix("/skills")
-        .unwrap_or(first)
-        .to_string()
+    trimmed.strip_suffix("/skills").unwrap_or(first).to_string()
 }
 
 pub fn apply_args(seen: &KitSeen, actions: &[KitAction]) -> Vec<String> {
@@ -116,12 +109,7 @@ pub fn apply_args(seen: &KitSeen, actions: &[KitAction]) -> Vec<String> {
                     .and_then(|t| t.placed.get(name))
                     .cloned()
                     .unwrap_or_else(|| "-".into());
-                args.extend([
-                    "putback".into(),
-                    dir_of(seen, agent),
-                    name.clone(),
-                    placed,
-                ]);
+                args.extend(["putback".into(), dir_of(seen, agent), name.clone(), placed]);
             }
             KitAction::Link { agent, name, link } => {
                 args.extend([
@@ -174,12 +162,9 @@ pub fn next_placed(seen: &KitSeen, done: &[KitAction]) -> BTreeMap<String, KitPl
         let Some(t) = seen.targets.iter().find(|t| t.agent == *agent) else {
             continue;
         };
-        let entry = working.entry(agent.clone()).or_insert_with(|| {
-            (
-                t.placed.clone(),
-                t.adopted_from.clone().unwrap_or_default(),
-            )
-        });
+        let entry = working
+            .entry(agent.clone())
+            .or_insert_with(|| (t.placed.clone(), t.adopted_from.clone().unwrap_or_default()));
         match a {
             KitAction::Remove { name, .. } => {
                 entry.0.remove(name);
@@ -417,8 +402,24 @@ mod tests {
         ];
         let args = apply_args(&seen, &actions);
         assert_eq!(args[0], "/h/.claude");
-        assert_eq!(&args[1..5], &["link", "/h/.codex/skills", "fresh", "../.claude/skills/fresh"]);
-        assert_eq!(&args[5..9], &["putback", "/h/.codex/skills", "old", "../.claude/skills/old"]);
+        assert_eq!(
+            &args[1..5],
+            &[
+                "link",
+                "/h/.codex/skills",
+                "fresh",
+                "../.claude/skills/fresh"
+            ]
+        );
+        assert_eq!(
+            &args[5..9],
+            &[
+                "putback",
+                "/h/.codex/skills",
+                "old",
+                "../.claude/skills/old"
+            ]
+        );
 
         let placed = next_placed(&seen, &actions);
         let codex = &placed["codex"];

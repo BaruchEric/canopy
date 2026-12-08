@@ -147,7 +147,8 @@ pub struct PendingRework {
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-pub type SwappingHook = Arc<dyn Fn(PendingRework) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+pub type SwappingHook =
+    Arc<dyn Fn(PendingRework) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 pub struct RebuildSpec {
     pub kind: RebuildKind,
@@ -699,7 +700,11 @@ impl SeedSource {
         }
 
         let base = self
-            .git_in_work(work, "rev-parse", &["rev-parse", "--verify", "HEAD^{commit}"])
+            .git_in_work(
+                work,
+                "rev-parse",
+                &["rev-parse", "--verify", "HEAD^{commit}"],
+            )
             .await?;
         let branch = extend_branch(&spec.slug);
         if spec.kind == RebuildKind::Extend {
@@ -751,8 +756,12 @@ impl SeedSource {
         let file = join(scratch, "seed.bundle");
         let head = self.bundle(&spec.seed_path, &file).await?;
         let refspec = format!("{head}:refs/heads/incubator/notes");
-        self.git_in_work(work, "fetch", &["fetch", "-q", "--no-tags", "--", &file, &refspec])
-            .await?;
+        self.git_in_work(
+            work,
+            "fetch",
+            &["fetch", "-q", "--no-tags", "--", &file, &refspec],
+        )
+        .await?;
 
         let seed_path_owned = spec.seed_path.clone();
         let work_owned = work.to_string();
@@ -802,7 +811,11 @@ impl SeedSource {
         // on the record before the swap, so a restart in it can tell what is in place
         if let Some(ref swapping) = spec.swapping {
             let new_head = self
-                .git_in_work(work, "rev-parse", &["rev-parse", "--verify", "HEAD^{commit}"])
+                .git_in_work(
+                    work,
+                    "rev-parse",
+                    &["rev-parse", "--verify", "HEAD^{commit}"],
+                )
                 .await?;
             swapping(PendingRework {
                 work: result.clone(),
@@ -857,7 +870,12 @@ mod tests {
 
     fn sh(cwd: &str, args: &[&str]) -> String {
         let out = Command::new("git")
-            .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
             .args(args)
             .current_dir(cwd)
             .env("GIT_AUTHOR_NAME", "t")
@@ -1078,8 +1096,17 @@ mod tests {
             owner: "eric".into(),
             name: "clms".into(),
         };
-        assert_eq!(make_src(vec![]).extend_target("web-apps/clms").await.unwrap(), want);
-        assert_eq!(make_src(vec![]).extend_target(" clms ").await.unwrap(), want);
+        assert_eq!(
+            make_src(vec![])
+                .extend_target("web-apps/clms")
+                .await
+                .unwrap(),
+            want
+        );
+        assert_eq!(
+            make_src(vec![]).extend_target(" clms ").await.unwrap(),
+            want
+        );
 
         // refusals
         let s = make_src(vec![]);
@@ -1101,7 +1128,10 @@ mod tests {
         }
 
         // pushable org repo refused unless configured in owners
-        let err = make_src(vec![]).extend_target("work/app").await.unwrap_err();
+        let err = make_src(vec![])
+            .extend_target("work/app")
+            .await
+            .unwrap_err();
         assert!(
             err.contains("github.com/acme/app belongs to acme, not the gh login Eric"),
             "{err}"
@@ -1236,7 +1266,11 @@ mod tests {
             }
         }
 
-        fn deps(&self, exec_override: Option<ExecFn>, clone_override: Option<String>) -> SeedSourceDeps {
+        fn deps(
+            &self,
+            exec_override: Option<ExecFn>,
+            clone_override: Option<String>,
+        ) -> SeedSourceDeps {
             let remote = clone_override.unwrap_or_else(|| self.remote.clone());
             let committed = self.committed.clone();
             SeedSourceDeps {
@@ -1307,7 +1341,10 @@ mod tests {
                 at: 42,
             }
         );
-        assert_eq!(sh(&w.seed_path, &["symbolic-ref", "--short", "HEAD"]), "new/s");
+        assert_eq!(
+            sh(&w.seed_path, &["symbolic-ref", "--short", "HEAD"]),
+            "new/s"
+        );
         assert_eq!(sh(&w.seed_path, &["rev-parse", "HEAD"]), w.remote_head);
         assert_eq!(sh(&w.seed_path, &["remote"]), "");
         let mut refs: Vec<String> = sh(&w.seed_path, &["for-each-ref", "--format=%(refname)"])
@@ -1316,7 +1353,10 @@ mod tests {
             .collect();
         refs.sort();
         assert_eq!(refs, vec!["refs/heads/incubator/notes", "refs/heads/new/s"]);
-        assert_eq!(sh(&w.seed_path, &["rev-parse", "incubator/notes"]), w.old_head);
+        assert_eq!(
+            sh(&w.seed_path, &["rev-parse", "incubator/notes"]),
+            w.old_head
+        );
         assert_eq!(
             read_seed(Path::new(&w.seed_path), ".canopy/intent.md").unwrap(),
             Some("be useful".into())
@@ -1386,7 +1426,10 @@ mod tests {
             canopy_files,
             vec![".canopy/brief.md", ".canopy/intent.md", ".canopy/pick.json"]
         );
-        assert_eq!(sh(&w.seed_path, &["rev-parse", "incubator/notes"]), w.old_head);
+        assert_eq!(
+            sh(&w.seed_path, &["rev-parse", "incubator/notes"]),
+            w.old_head
+        );
         assert_eq!(sh(&w.seed_path, &["status", "--porcelain"]), "");
         assert!(w.making().is_empty());
     }
@@ -1442,7 +1485,10 @@ mod tests {
         assert_eq!(again, first);
         assert!(clones.lock().unwrap().is_empty());
         assert_eq!(sh(&w.seed_path, &["rev-parse", "HEAD"]), head);
-        assert_eq!(sh(&w.seed_path, &["rev-parse", "incubator/notes"]), w.old_head);
+        assert_eq!(
+            sh(&w.seed_path, &["rev-parse", "incubator/notes"]),
+            w.old_head
+        );
         assert!(w.making().is_empty());
     }
 
@@ -1494,8 +1540,14 @@ mod tests {
             .unwrap();
         assert_eq!(again, first);
         assert!(clones.lock().unwrap().is_empty());
-        assert_eq!(sh(&w.seed_path, &["symbolic-ref", "--short", "HEAD"]), "new/s");
-        assert_eq!(sh(&w.seed_path, &["rev-parse", "incubator/notes"]), w.old_head);
+        assert_eq!(
+            sh(&w.seed_path, &["symbolic-ref", "--short", "HEAD"]),
+            "new/s"
+        );
+        assert_eq!(
+            sh(&w.seed_path, &["rev-parse", "incubator/notes"]),
+            w.old_head
+        );
         assert!(w.making().is_empty());
     }
 
@@ -1528,7 +1580,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(clones.lock().unwrap().len(), 1);
-        assert_eq!(sh(&w.seed_path, &["rev-parse", "incubator/notes"]), w.old_head);
+        assert_eq!(
+            sh(&w.seed_path, &["rev-parse", "incubator/notes"]),
+            w.old_head
+        );
         assert_eq!(
             read_seed(Path::new(&w.seed_path), ".canopy/intent.md").unwrap(),
             Some("be useful".into())
@@ -1568,11 +1623,10 @@ mod tests {
                 "first",
             ]
         );
-        let mut tracked: Vec<String> =
-            sh(&w.seed_path, &["ls-files", "--", ":(icase).canopy"])
-                .split('\n')
-                .map(str::to_string)
-                .collect();
+        let mut tracked: Vec<String> = sh(&w.seed_path, &["ls-files", "--", ":(icase).canopy"])
+            .split('\n')
+            .map(str::to_string)
+            .collect();
         tracked.sort();
         assert_eq!(
             tracked,
@@ -1586,7 +1640,10 @@ mod tests {
             read_seed(Path::new(&w.seed_path), ".canopy/accept.md").unwrap(),
             None
         );
-        assert_eq!(sh(&w.seed_path, &["status", "--porcelain", "--ignored"]), "");
+        assert_eq!(
+            sh(&w.seed_path, &["status", "--porcelain", "--ignored"]),
+            ""
+        );
     }
 
     #[tokio::test]

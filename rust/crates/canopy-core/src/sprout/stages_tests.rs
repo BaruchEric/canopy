@@ -322,7 +322,7 @@ fn a_picked_label_is_told_apart_from_the_user_s_own_words_a_label_with_a_comma_i
 
 #[test]
 fn the_seed_s_file_and_the_summary_hold_the_questions_and_picked_labels_never_the_user_s_own_words()
- {
+{
     let rec = rec();
     let seed = seed_answers_text(std::slice::from_ref(&rec));
     assert!(seed.starts_with("# Answers\n"));
@@ -607,10 +607,7 @@ const BUN_SLUGS: &[(&str, &str)] = &[
     ("¼ cup x² ½ ª º", "1-4-cup-x2-1-2"),
     ("Øre þarn ðeg", "re-arn-eg"),
     // Latin Extended-A
-    (
-        "İstanbul ĲSSEL ŀala ŉ ſtop",
-        "istanbul-ijssel-l-ala-n-stop",
-    ),
+    ("İstanbul ĲSSEL ŀala ŉ ſtop", "istanbul-ijssel-l-ala-n-stop"),
     ("Łódź żółć Šárka Đorđe", "odz-zo-c-sarka-e"),
     ("Ősz ŵyl Ħħ ıd", "osz-wyl-d"),
     // Vietnamese

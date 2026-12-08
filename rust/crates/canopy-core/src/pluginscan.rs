@@ -216,17 +216,16 @@ pub fn parse_plugin_scan(
                 .copied()
                 .filter(|s| s.starts_with('/'))
                 .map(str::to_string);
-            let error = path.is_none().then(|| format!("{agent} is not installed here"));
+            let error = path
+                .is_none()
+                .then(|| format!("{agent} is not installed here"));
             by.insert(agent, empty_agent(agent, path, error));
         } else if kind == "S"
             && let Some(agent) = agent
             && let Some(a) = by.get_mut(&agent)
         {
             let what = f.get(2).copied().unwrap_or("");
-            let code = f
-                .get(3)
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(-1);
+            let code = f.get(3).and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
             let body = unb64(f.get(4).copied().unwrap_or(""));
             if what == "settings" {
                 let parsed = parse_settings(&body);
@@ -316,7 +315,10 @@ pub async fn see_plugins(
         return PluginMachineSeen {
             machine: machine.to_string(),
             at,
-            away: Some(format!("the plugin scan failed: {}", reason(&r.stderr, r.code))),
+            away: Some(format!(
+                "the plugin scan failed: {}",
+                reason(&r.stderr, r.code)
+            )),
             shared: false,
             settings_dirty: false,
             unpushed: None,

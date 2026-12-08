@@ -34,7 +34,8 @@ impl CardTrees {
     }
 
     pub fn mark_adopted(&self) {
-        self.adopted.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.adopted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Start the kept-tree base follower once the server owns the flows lock.
@@ -901,14 +902,13 @@ async fn mutate(s: &Arc<AppState>, path: &str, body: &Value) -> Result<(u16, Val
                     &base_bg,
                     opts,
                     move |tree_dir| async move {
-                        let gates_val =
-                            tokio::task::spawn_blocking(move || {
-                                canopy_core::gates::read_gates(&repo_for_gates)
-                            })
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .unwrap_or_else(|| json!({}));
+                        let gates_val = tokio::task::spawn_blocking(move || {
+                            canopy_core::gates::read_gates(&repo_for_gates)
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or_else(|| json!({}));
                         let gates = gates_val
                             .get("gates")
                             .and_then(Value::as_array)

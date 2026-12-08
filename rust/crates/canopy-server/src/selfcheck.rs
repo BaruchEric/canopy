@@ -177,8 +177,7 @@ pub async fn health_refusal(s: &AppState) -> Option<(StatusCode, String)> {
             "the config could not be read".into(),
         ));
     };
-    if s
-        .health
+    if s.health
         .get()
         .is_some_and(|h| crate::triggerwork::cannot_list_report(&h.hub))
     {

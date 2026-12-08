@@ -111,9 +111,8 @@ fn save_paste_sync(dir: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    let fs_error = |e: io::Error, op: &str, path: &str| {
-        io::Error::new(e.kind(), bun_message(&e, op, path))
-    };
+    let fs_error =
+        |e: io::Error, op: &str, path: &str| io::Error::new(e.kind(), bun_message(&e, op, path));
     builder.create(dir).map_err(|e| fs_error(e, "mkdir", dir))?;
 
     let now = now_ms();
@@ -141,9 +140,12 @@ fn save_paste_sync(dir: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
             // directories. Every expired file gets its removal attempt.
             cleanup_error.get_or_insert_with(|| {
                 if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
-                    io::Error::new(io::ErrorKind::IsADirectory, format!(
-                        "Path is a directory: rm returned EISDIR (is a directory) {target}"
-                    ))
+                    io::Error::new(
+                        io::ErrorKind::IsADirectory,
+                        format!(
+                            "Path is a directory: rm returned EISDIR (is a directory) {target}"
+                        ),
+                    )
                 } else {
                     fs_error(e, "rm", &target)
                 }
@@ -163,7 +165,8 @@ fn save_paste_sync(dir: &str, name: &str, bytes: &[u8]) -> io::Result<String> {
         opts.mode(0o600);
     }
     let mut file = opts.open(&path).map_err(|e| fs_error(e, "open", &path))?;
-    file.write_all(bytes).map_err(|e| fs_error(e, "write", &path))?;
+    file.write_all(bytes)
+        .map_err(|e| fs_error(e, "write", &path))?;
     Ok(path)
 }
 
@@ -177,8 +180,14 @@ mod tests {
 
     #[test]
     fn paste_name_uses_shell_time_and_extension() {
-        assert_eq!(paste_name(ID, "image/png", 42).as_deref(), Some("01234567-42.png"));
-        assert_eq!(paste_name(ID, "image/jpeg", 42).as_deref(), Some("01234567-42.jpg"));
+        assert_eq!(
+            paste_name(ID, "image/png", 42).as_deref(),
+            Some("01234567-42.png")
+        );
+        assert_eq!(
+            paste_name(ID, "image/jpeg", 42).as_deref(),
+            Some("01234567-42.jpg")
+        );
         assert_eq!(
             paste_name(ID, "IMAGE/WEBP; charset=binary", 42).as_deref(),
             Some("01234567-42.webp")
@@ -198,10 +207,7 @@ mod tests {
             paste_text("/config/pastes/01234567-42.png"),
             "/config/pastes/01234567-42.png"
         );
-        assert_eq!(
-            paste_text("/Users/a b/it's.png"),
-            "/Users/a\\ b/it\\'s.png"
-        );
+        assert_eq!(paste_text("/Users/a b/it's.png"), "/Users/a\\ b/it\\'s.png");
     }
 
     #[test]
@@ -235,7 +241,9 @@ mod tests {
         fs::write(dir.join("keep"), b"contents").unwrap();
         let expired = SystemTime::now() - Duration::from_secs(8 * 86400);
         File::open(&dir).unwrap().set_modified(expired).unwrap();
-        let error = save_paste_in(config, "new.png", b"image").await.unwrap_err();
+        let error = save_paste_in(config, "new.png", b"image")
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
         assert_eq!(fs::read(dir.join("keep")).unwrap(), b"contents");
         assert!(!scratch.path().join("pastes/new.png").exists());

@@ -63,7 +63,8 @@ mod tests {
 
     #[test]
     fn plugin_manifest_version_moves_and_package_version_validates() {
-        let json = "{\n  \"name\": \"archify\",\n  \"version\": \"3.2.0\",\n  \"license\": \"MIT\"\n}\n";
+        let json =
+            "{\n  \"name\": \"archify\",\n  \"version\": \"3.2.0\",\n  \"license\": \"MIT\"\n}\n";
         assert_eq!(
             write_plugin_version(json, "3.3.0").unwrap(),
             "{\n  \"name\": \"archify\",\n  \"version\": \"3.3.0\",\n  \"license\": \"MIT\"\n}\n"

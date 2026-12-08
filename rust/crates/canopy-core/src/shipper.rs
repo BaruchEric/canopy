@@ -87,8 +87,7 @@ pub type FetchFn =
     Arc<dyn Fn(HttpRequest) -> BoxFuture<Result<HttpResponse, String>> + Send + Sync>;
 pub type WhichFn = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
 pub type RemoteFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
-pub type BundleFn =
-    Arc<dyn Fn(String, String) -> BoxFuture<Result<Bundle, String>> + Send + Sync>;
+pub type BundleFn = Arc<dyn Fn(String, String) -> BoxFuture<Result<Bundle, String>> + Send + Sync>;
 pub type ClaimAskFn = Arc<dyn Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync>;
 
 /// How a ship step that makes something under a name keeps a second try from
@@ -342,7 +341,9 @@ async fn mkdtemp(prefix: &str) -> Result<String, String> {
                 Err(e) => return Err(format!("mkdtemp {prefix}: {e}")),
             }
         }
-        Err(format!("mkdtemp {prefix}: could not create scratch directory"))
+        Err(format!(
+            "mkdtemp {prefix}: could not create scratch directory"
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -470,7 +471,10 @@ impl Shipper {
     async fn undeployed(&self, id: &str) -> Result<bool, String> {
         let res = self
             .api(
-                &format!("/v6/deployments?projectId={}&limit=1", encode_uri_component(id)),
+                &format!(
+                    "/v6/deployments?projectId={}&limit=1",
+                    encode_uri_component(id)
+                ),
                 "GET",
                 None,
             )
@@ -554,10 +558,7 @@ impl Shipper {
         timeout_ms: u64,
     ) -> Result<Value, String> {
         let Some(token) = self.cfg.firebase_token.as_deref() else {
-            return Err(format!(
-                "add FIREBASE_TOKEN to {}'s .env",
-                self.cfg.backend
-            ));
+            return Err(format!("add FIREBASE_TOKEN to {}'s .env", self.cfg.backend));
         };
         let path = self.firebase_path();
         let Some(bin) = (self.deps.which)("firebase", Some(&path)) else {
@@ -1037,7 +1038,11 @@ impl Shipper {
             && names.iter().any(|n| n == asked)
         {
             let res = self
-                .api(&format!("/v9/projects/{}", encode_uri_component(asked)), "GET", None)
+                .api(
+                    &format!("/v9/projects/{}", encode_uri_component(asked)),
+                    "GET",
+                    None,
+                )
                 .await?;
             if res.ok() {
                 let id = res
@@ -1058,7 +1063,11 @@ impl Shipper {
         }
         for name in names {
             let res = self
-                .api(&format!("/v9/projects/{}", encode_uri_component(&name)), "GET", None)
+                .api(
+                    &format!("/v9/projects/{}", encode_uri_component(&name)),
+                    "GET",
+                    None,
+                )
                 .await?;
             if res.ok() {
                 continue;
@@ -1145,7 +1154,12 @@ impl Shipper {
                         },
                     )
                 };
-                let cloned = git(&["clone", "--bare", "--quiet", "--", &b.file, &bare], &tmp, 300_000).await;
+                let cloned = git(
+                    &["clone", "--bare", "--quiet", "--", &b.file, &bare],
+                    &tmp,
+                    300_000,
+                )
+                .await;
                 if cloned.code != 0 {
                     return Err(format!(
                         "git clone of the seed's bundle: {}",
@@ -1415,12 +1429,16 @@ impl Shipper {
                 {
                     let before = {
                         let spec = format!("{}:{path}", to.base);
-                        let r = self.git_in(&["cat-file", "blob", &spec], &bare, 30_000).await;
+                        let r = self
+                            .git_in(&["cat-file", "blob", &spec], &bare, 30_000)
+                            .await;
                         (r.code == 0).then_some(r.stdout)
                     };
                     let after = {
                         let spec = format!("{head}:{path}");
-                        let r = self.git_in(&["cat-file", "blob", &spec], &bare, 30_000).await;
+                        let r = self
+                            .git_in(&["cat-file", "blob", &spec], &bare, 30_000)
+                            .await;
                         (r.code == 0).then_some(r.stdout)
                     };
                     if let Some(scripts) = scripts_flag(before.as_deref(), after.as_deref()) {
@@ -1525,7 +1543,9 @@ impl Shipper {
         };
         let res = async {
             let tmp = mkdtemp("canopy-deploy-").await?;
-            let inner = self.deploy_from(&b.file, &b.head, &tmp, project, &token).await;
+            let inner = self
+                .deploy_from(&b.file, &b.head, &tmp, project, &token)
+                .await;
             remove_dir_quiet(tmp).await;
             inner
         }
@@ -1572,7 +1592,9 @@ impl Shipper {
                 "the Vercel API did not say which project and team {project} is, so canopy will not deploy it blind"
             ));
         }
-        if let Some(sso) = meta_obj.and_then(|o| o.get("ssoProtection")).and_then(Value::as_object)
+        if let Some(sso) = meta_obj
+            .and_then(|o| o.get("ssoProtection"))
+            .and_then(Value::as_object)
             && sso.get("deploymentType").and_then(Value::as_str) != Some("preview")
         {
             let set = self
@@ -1700,14 +1722,12 @@ impl Shipper {
         let aliases: Vec<String> = res
             .json()
             .and_then(|v| {
-                v.get("alias")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect()
-                    })
+                v.get("alias").and_then(Value::as_array).map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
             })
             .unwrap_or_default();
         let strange = strange_aliases(&aliases);

@@ -298,9 +298,15 @@ mod tests {
         .collect();
         let cases: &[(&str, Option<&str>)] = &[
             ("git push --force", Some("Bash(git push --force:*)")),
-            ("git push --force origin main", Some("Bash(git push --force:*)")),
+            (
+                "git push --force origin main",
+                Some("Bash(git push --force:*)"),
+            ),
             ("git push --forced", None),
-            ("echo hi && git push --force", Some("Bash(git push --force:*)")),
+            (
+                "echo hi && git push --force",
+                Some("Bash(git push --force:*)"),
+            ),
             ("cd x; rm -rf /tmp/y", Some("Bash(rm -rf *)")),
             ("rm -rf", None),
             (

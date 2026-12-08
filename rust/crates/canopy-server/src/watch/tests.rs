@@ -119,7 +119,11 @@ async fn watching(s: &Served, ids: &[&str]) {
 }
 
 /// the next frame `ok` takes, within `wait`
-async fn frame_within(rx: &mut Receiver<String>, wait: Duration, ok: impl Fn(&Value) -> bool) -> Option<Value> {
+async fn frame_within(
+    rx: &mut Receiver<String>,
+    wait: Duration,
+    ok: impl Fn(&Value) -> bool,
+) -> Option<Value> {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -181,11 +185,26 @@ async fn git_objects_and_ignored_folders_read_nothing(per_folder: bool) {
     let root = s.root();
     if per_folder {
         let watched = s.state.watchers.watched("launch");
-        let has = |rel: &str| watched.iter().any(|p| *p == Path::new(&format!("{root}/{rel}")));
-        for rel in ["app", "app/.git", "app/.git/refs", "app/.git/refs/heads", "web/.git"] {
+        let has = |rel: &str| {
+            watched
+                .iter()
+                .any(|p| *p == Path::new(&format!("{root}/{rel}")))
+        };
+        for rel in [
+            "app",
+            "app/.git",
+            "app/.git/refs",
+            "app/.git/refs/heads",
+            "web/.git",
+        ] {
             assert!(has(rel), "{rel} watched: {watched:?}");
         }
-        for rel in ["app/node_modules", "app/node_modules/pkg", "app/.git/objects", "app/.git/hooks"] {
+        for rel in [
+            "app/node_modules",
+            "app/node_modules/pkg",
+            "app/.git/objects",
+            "app/.git/hooks",
+        ] {
             assert!(!has(rel), "{rel} not watched: {watched:?}");
         }
     }
@@ -212,8 +231,14 @@ async fn git_objects_and_ignored_folders_read_nothing(per_folder: bool) {
     assert!(late.is_none(), "a frame for app: {late:?}");
     if per_folder {
         let watched = s.state.watchers.watched("launch");
-        assert!(!watched.iter().any(|p| p.ends_with("node_modules/fresh")), "{watched:?}");
-        assert!(!watched.iter().any(|p| p.ends_with(".git/objects/ab")), "{watched:?}");
+        assert!(
+            !watched.iter().any(|p| p.ends_with("node_modules/fresh")),
+            "{watched:?}"
+        );
+        assert!(
+            !watched.iter().any(|p| p.ends_with(".git/objects/ab")),
+            "{watched:?}"
+        );
     }
     s.state.stop().await;
 }
@@ -280,7 +305,13 @@ async fn a_source_through_a_symlink_reads_its_repos(per_folder: bool) {
     let lib = format!("{}/link/lib", s.base);
     git(&["init", "-q", "-b", "main", &lib]).await;
     until("the repo under the linked source", async || {
-        s.state.result.read().await.repos.iter().any(|r| r.id == "linked:lib")
+        s.state
+            .result
+            .read()
+            .await
+            .repos
+            .iter()
+            .any(|r| r.id == "linked:lib")
     })
     .await;
     let mut rx = s.state.events.subscribe();
@@ -303,7 +334,8 @@ async fn a_source_given_through_a_symlink_reads_its_repos_watched_a_folder_at_a_
 }
 
 #[tokio::test]
-async fn a_watcher_that_cannot_start_reads_down_its_heal_starts_it_and_a_removed_source_lets_it_go() {
+async fn a_watcher_that_cannot_start_reads_down_its_heal_starts_it_and_a_removed_source_lets_it_go()
+{
     let s = serve_with(json!({}), false, |base| {
         let cfg = json!({ "sources": [
             { "id": "away", "label": "Away", "kind": "local", "path": format!("{base}/away") }
@@ -316,7 +348,9 @@ async fn a_watcher_that_cannot_start_reads_down_its_heal_starts_it_and_a_removed
     until("the check to read the failed start", async || {
         hub.get(check).is_some_and(|c| {
             c.state != HealthState::Ok
-                && c.why.as_deref().is_some_and(|w| w.starts_with("it could not start: "))
+                && c.why
+                    .as_deref()
+                    .is_some_and(|w| w.starts_with("it could not start: "))
         })
     })
     .await;
@@ -336,7 +370,13 @@ async fn a_watcher_that_cannot_start_reads_down_its_heal_starts_it_and_a_removed
     // and it watches: a repo made there reaches the board
     git(&["init", "-q", "-b", "main", &format!("{away}/lib")]).await;
     until("the repo under the healed source", async || {
-        s.state.result.read().await.repos.iter().any(|r| r.id == "away:lib")
+        s.state
+            .result
+            .read()
+            .await
+            .repos
+            .iter()
+            .any(|r| r.id == "away:lib")
     })
     .await;
     // the source removed: its watcher and its check go with the scan
@@ -367,7 +407,9 @@ async fn a_source_folder_removed_stops_its_watcher_in_its_own_words() {
     until("the check to read the stop", async || {
         hub.get("canopy:watch:away").is_some_and(|c| {
             c.state != HealthState::Ok
-                && c.why.as_deref().is_some_and(|w| w.starts_with("it stopped: "))
+                && c.why
+                    .as_deref()
+                    .is_some_and(|w| w.starts_with("it stopped: "))
         })
     })
     .await;
@@ -414,11 +456,23 @@ fn a_path_routes_to_the_deepest_repo_that_holds_it() {
     assert_eq!(route("ab/x", &ignore, &repos), refresh(".", false));
     assert_eq!(route("", &ignore, &repos), refresh(".", false));
     assert_eq!(route("a/.git/HEAD", &ignore, &repos), refresh("a", false));
-    assert_eq!(route("a/.git/refs/heads/main", &ignore, &repos), refresh("a", false));
-    assert_eq!(route("a/.canopy/health.json", &ignore, &repos), refresh("a", true));
+    assert_eq!(
+        route("a/.git/refs/heads/main", &ignore, &repos),
+        refresh("a", false)
+    );
+    assert_eq!(
+        route("a/.canopy/health.json", &ignore, &repos),
+        refresh("a", true)
+    );
     assert_eq!(route("a/.canopy", &ignore, &repos), refresh("a", true));
-    assert_eq!(route(".canopy/health.json", &ignore, &repos), refresh(".", true));
-    assert_eq!(route("a/.canopy/other.json", &ignore, &repos), refresh("a", false));
+    assert_eq!(
+        route(".canopy/health.json", &ignore, &repos),
+        refresh(".", true)
+    );
+    assert_eq!(
+        route("a/.canopy/other.json", &ignore, &repos),
+        refresh("a", false)
+    );
     for quiet in [
         "a/.git/objects/ab/cd",
         "a/.git/logs/HEAD",
@@ -433,9 +487,18 @@ fn a_path_routes_to_the_deepest_repo_that_holds_it() {
     // with no repo at the source's folder
     let repos = &repos[1..];
     assert_eq!(route("loose.txt", &ignore, repos), Route::Nothing);
-    assert_eq!(route("n/.git/HEAD", &ignore, repos), Route::NewGit("n".into()));
-    assert_eq!(route("x/y/.git/refs/heads", &ignore, repos), Route::NewGit("x/y".into()));
-    assert_eq!(route(".git/HEAD", &ignore, repos), Route::NewGit(String::new()));
+    assert_eq!(
+        route("n/.git/HEAD", &ignore, repos),
+        Route::NewGit("n".into())
+    );
+    assert_eq!(
+        route("x/y/.git/refs/heads", &ignore, repos),
+        Route::NewGit("x/y".into())
+    );
+    assert_eq!(
+        route(".git/HEAD", &ignore, repos),
+        Route::NewGit(String::new())
+    );
     assert_eq!(route("n/.git/objects/1", &ignore, repos), Route::Nothing);
 }
 
@@ -445,7 +508,10 @@ fn a_folder_is_walked_unless_ignored_or_a_part_of_git_no_card_follows() {
     assert_eq!(place_of("", &ignore), Some(Place::Tree));
     assert_eq!(place_of("a/src", &ignore), Some(Place::Tree));
     assert_eq!(place_of("a/.git", &ignore), Some(Place::Git));
-    assert_eq!(place_of("a/.git/refs/heads/feat", &ignore), Some(Place::Refs));
+    assert_eq!(
+        place_of("a/.git/refs/heads/feat", &ignore),
+        Some(Place::Refs)
+    );
     assert_eq!(place_of("a/.git/worktrees/x", &ignore), Some(Place::Refs));
     assert_eq!(place_of("a/.git/objects", &ignore), None);
     assert_eq!(place_of("a/node_modules/x", &ignore), None);
@@ -468,7 +534,12 @@ fn a_folder_is_walked_unless_ignored_or_a_part_of_git_no_card_follows() {
     folders(root, Place::Tree, &ignore, &mut dirs, Some(&mut seen));
     let mut rels: Vec<String> = dirs
         .iter()
-        .map(|d| d.strip_prefix(root).unwrap_or(d).to_string_lossy().into_owned())
+        .map(|d| {
+            d.strip_prefix(root)
+                .unwrap_or(d)
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     rels.sort();
     assert_eq!(

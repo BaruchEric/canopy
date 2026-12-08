@@ -14,8 +14,9 @@ pub const STEER_MAX: usize = 8_000;
 const CHOICE_TAIL: usize = 25;
 
 /// What a terminal's escape sequences are, so a screen reads as its words.
-static ESCAPES: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)").unwrap());
+static ESCAPES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)").unwrap()
+});
 
 /// An agent's input box with nothing typed in it: the prompt alone, or the
 /// placeholder it shows (Claude Code's `Try "…"`, Codex's "Ask Codex to do
@@ -24,8 +25,9 @@ static INPUT_PROMPT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^[\s\u{feff}│┃|]*[❯›>](?:[\s\u{feff}]+(?:Try "[^\r\n]*"|Ask Codex to do anything))?[\s\u{feff}│┃|]*$"#).unwrap()
 });
 
-static CHOICE_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\s\u{feff}│┃|]*[❯›>][\s\u{feff}]*[0-9]+\.[\s\u{feff}]").unwrap());
+static CHOICE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\s\u{feff}│┃|]*[❯›>][\s\u{feff}]*[0-9]+\.[\s\u{feff}]").unwrap()
+});
 
 static ENTER_CONFIRM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bEnter to confirm\b").unwrap());
@@ -33,8 +35,9 @@ static ENTER_CONFIRM: LazyLock<Regex> =
 static AGENT_CENTER_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*Agent command center\b").unwrap());
 
-static AGENT_CENTER_KEYS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\s\u{feff}]*\?[\s\u{feff}]+help[\s\u{feff}]+esc back\b").unwrap());
+static AGENT_CENTER_KEYS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\s\u{feff}]*\?[\s\u{feff}]+help[\s\u{feff}]+esc back\b").unwrap()
+});
 
 /// Whether a terminal agent's screen shows a choice waiting on a person: a
 /// numbered pick with the cursor on one of its options (Claude Code's
@@ -169,7 +172,12 @@ mod tests {
         let rule = "─".repeat(40);
 
         let mut bare = sent.clone();
-        bare.extend([rule.clone(), "❯ ".into(), rule.clone(), "  ? for shortcuts".into()]);
+        bare.extend([
+            rule.clone(),
+            "❯ ".into(),
+            rule.clone(),
+            "  ? for shortcuts".into(),
+        ]);
         assert!(!choice_on_screen(&bare.join("\n")));
 
         let mut ascii: Vec<String> = sent.iter().map(|l| l.replace('❯', ">")).collect();
@@ -177,7 +185,11 @@ mod tests {
         assert!(!choice_on_screen(&ascii.join("\n")));
 
         let mut boxed = sent.clone();
-        boxed.extend(["╭────────────╮".into(), "│ >          │".into(), "╰────────────╯".into()]);
+        boxed.extend([
+            "╭────────────╮".into(),
+            "│ >          │".into(),
+            "╰────────────╯".into(),
+        ]);
         assert!(!choice_on_screen(&boxed.join("\n")));
 
         let mut placeholder = sent.clone();
@@ -235,7 +247,13 @@ mod tests {
         assert!(codex_agent_list_on_screen(&list.join("\n")));
         assert!(codex_agent_list_on_screen(&list[3..].join("\n")));
         assert!(codex_agent_list_on_screen(
-            &[list[0], "  Task shortcuts", "  Navigate  Tasks  View", "  esc back"].join("\n")
+            &[
+                list[0],
+                "  Task shortcuts",
+                "  Navigate  Tasks  View",
+                "  esc back"
+            ]
+            .join("\n")
         ));
     }
 

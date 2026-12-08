@@ -790,5 +790,8 @@ fn remembered_rule_serializes_whole_at_as_integer() {
         raw.contains("\"at\":1791083499327"),
         "expected integer timestamp in JSON, got {raw}"
     );
-    assert!(!raw.contains("1791083499327.0"), "unexpected float in {raw}");
+    assert!(
+        !raw.contains("1791083499327.0"),
+        "unexpected float in {raw}"
+    );
 }

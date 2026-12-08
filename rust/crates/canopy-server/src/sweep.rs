@@ -353,11 +353,7 @@ impl SweepHub {
         let Some((kind, id)) = key.split_once(':') else {
             return json!({"key":key,"result":"gone"});
         };
-        let run = || {
-            list_at(facts, "runs")
-                .iter()
-                .find(|r| field(r, "id") == id)
-        };
+        let run = || list_at(facts, "runs").iter().find(|r| field(r, "id") == id);
         let there = match kind {
             "shell" => {
                 if facts.get("shells").is_none_or(Value::is_null) {
@@ -662,8 +658,7 @@ impl SweepHub {
             && let Some(ask) = self.read_ask().await
         {
             kept.extend(ask.into_iter().filter(|item| {
-                (facts.get("shells").is_none_or(Value::is_null)
-                    && field(item, "kind") == "shell")
+                (facts.get("shells").is_none_or(Value::is_null) && field(item, "kind") == "shell")
                     || (truthy_at(&facts, "prsDown") && field(item, "kind") == "pr")
             }));
         }
@@ -989,7 +984,10 @@ pub(crate) async fn patch_settings(State(state): State<Arc<AppState>>, body: Byt
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     use crate::routes::plain_not_found;
     Router::new()
-        .route("/api/sweep", get(info).post(close).fallback(plain_not_found))
+        .route(
+            "/api/sweep",
+            get(info).post(close).fallback(plain_not_found),
+        )
         .route(
             "/api/sweep/ask",
             post(answer).delete(dismiss).fallback(plain_not_found),

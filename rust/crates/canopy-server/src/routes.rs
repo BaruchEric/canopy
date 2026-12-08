@@ -188,7 +188,11 @@ pub(crate) async fn not_found() -> Response {
 /// Feature-module 404 (`application/json`, without `;charset=utf-8`), matching
 /// `branchtrees.ts`, `ranger.ts`, `sweep.ts`, and `work.ts`.
 pub(crate) async fn plain_not_found() -> Response {
-    (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "not found" }))).into_response()
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({ "error": "not found" })),
+    )
+        .into_response()
 }
 
 /// `clientKey`: an IPv4-mapped IPv6 address as the IPv4 it carries.

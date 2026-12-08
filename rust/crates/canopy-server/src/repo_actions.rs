@@ -12,9 +12,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use canopy_core::gitwrite::{self, GitError};
-use canopy_core::history::{
-    history_search, history_session, history_sessions, open_history_note,
-};
+use canopy_core::history::{history_search, history_session, history_sessions, open_history_note};
 use canopy_core::route::{Routing, resolve_agent};
 use canopy_core::scan::{is_seed_path, refresh_repo};
 use canopy_core::spec::{SpecHalf, load_spec, repo_spec_state, spec_dir, sync_repo};
@@ -191,7 +189,10 @@ async fn post_stage(
         return err(StatusCode::INTERNAL_SERVER_ERROR, e.message());
     }
     match refresh_and_broadcast(&s, &repo.id).await {
-        Ok(fresh) => bun_json(StatusCode::OK, serde_json::to_value(fresh).unwrap_or(Value::Null)),
+        Ok(fresh) => bun_json(
+            StatusCode::OK,
+            serde_json::to_value(fresh).unwrap_or(Value::Null),
+        ),
         Err((status, msg)) => err(status, msg),
     }
 }
@@ -488,17 +489,17 @@ async fn post_refresh(
         Err(r) => return *r,
     };
     match refresh_and_broadcast(&s, &repo.id).await {
-        Ok(fresh) => bun_json(StatusCode::OK, serde_json::to_value(fresh).unwrap_or(Value::Null)),
+        Ok(fresh) => bun_json(
+            StatusCode::OK,
+            serde_json::to_value(fresh).unwrap_or(Value::Null),
+        ),
         Err((status, msg)) => err(status, msg),
     }
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(
-            "/api/repos/sessions",
-            get(get_sessions).fallback(not_found),
-        )
+        .route("/api/repos/sessions", get(get_sessions).fallback(not_found))
         .route("/api/repos/session", get(get_session).fallback(not_found))
         .route("/api/repos/search", get(get_search).fallback(not_found))
         .route("/api/repos/note", post(post_note).fallback(not_found))
@@ -511,14 +512,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/repos/unlock", post(post_unlock).fallback(not_found))
         .route("/api/repos/pull", post(post_pull).fallback(not_found))
         .route("/api/repos/spec", post(post_spec).fallback(not_found))
-        .route(
-            "/api/repos/suggest",
-            post(post_suggest).fallback(not_found),
-        )
-        .route(
-            "/api/repos/refresh",
-            post(post_refresh).fallback(not_found),
-        )
+        .route("/api/repos/suggest", post(post_suggest).fallback(not_found))
+        .route("/api/repos/refresh", post(post_refresh).fallback(not_found))
 }
 
 #[cfg(test)]
@@ -615,7 +610,10 @@ mod tests {
                 let resp = r.send().await.unwrap();
                 let st = resp.status().as_u16();
                 let text = resp.text().await.unwrap();
-                (st, serde_json::from_str::<Value>(&text).unwrap_or(Value::Null))
+                (
+                    st,
+                    serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+                )
             }
         };
 
