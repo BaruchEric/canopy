@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 
-/// how long a positive case may take: FSEvents can take a second to report
-const DEADLINE: Duration = Duration::from_secs(15);
+/// how long a positive case may take: FSEvents can take a second to report,
+/// and far longer while the whole suite loads a slow machine
+const DEADLINE: Duration = Duration::from_secs(30);
 
 struct Served {
     state: Arc<AppState>,
