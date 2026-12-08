@@ -18,8 +18,8 @@
 //!   too, and for a file sent with an empty file name.
 //! - `POST /api/coordinator/{plan, tasks, start, hold, followup}` go to the
 //!   hub. A card whose work needs what will not read answers 500 on plan,
-//!   tasks and start, naming it (`card_part`, the one seam): a gates file
-//!   that is not JSON, and a group record where the group hub is unsure.
+//!   tasks and start, naming it (`card_part`, the one seam): a group record
+//!   where the group hub is unsure.
 //!   `start_child` asks again, and a card whose file stopped reading since
 //!   fails with the same words. A verdict or judge gate in a card's flow asks the gateway
 //!   (`jev.rs`) as any flow's does.
@@ -975,13 +975,8 @@ async fn new_goal(
 /* ---------- a card's start ---------- */
 
 /// The one seam between a card and what its run's start needs that will
-/// not read: a gates file that is not JSON, or a group record.
-pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -> Option<String> {
-    if let Some(repo) = repo
-        && let Some(what) = crate::branches::branch_refusal(raw, repo, "")
-    {
-        return Some(what.into());
-    }
+/// not read: a group record, for a card that starts a group.
+pub fn card_part(s: &AppState, card: &Value) -> Option<String> {
     let times = card.get("times").and_then(Value::as_f64).unwrap_or(1.0);
     if times > 1.0 && s.groups.unsure() {
         return Some("a group record will not read".into());
@@ -1562,7 +1557,7 @@ async fn coord_child(
     }
     let raw = (s.config)().map(|c| c.raw)?;
     // asked again: the machine may have changed since the card was taken
-    if let Some(part) = card_part(s, &raw, Some(&repo), task) {
+    if let Some(part) = card_part(s, task) {
         return Err(CardStop::Fail(part));
     }
     let times = task
@@ -2452,9 +2447,7 @@ impl CoordDeps for ServerCoord {
 
     fn unreadable(&self, card: &Value) -> Option<String> {
         let s = self.state()?;
-        let raw = (s.config)().ok()?.raw;
-        let repo = str_at(card, "repo").and_then(|id| self.repo(id));
-        card_part(&s, &raw, repo.as_ref(), card)
+        card_part(&s, card)
     }
 
     fn work_note(&self, id: &str, text: &str) {

@@ -26,8 +26,7 @@
 //!   driver hearing canopy's version from package.json in its handshake. A
 //!   priority other than interactive asks the capacity hub's governor. It
 //!   answers 500 where the start needs a file that will not read: a kit.json
-//!   (`runstart.rs`), and on a branch a gates file that is not JSON
-//!   (`branch_refusal`). A group (`times`
+//!   (`runstart.rs`). A group (`times`
 //!   over 1) starts through `branches.rs`. A start takes the loadout it
 //!   names, or the one kit.json's defaults hand it (`runstart.rs`,
 //!   `loadouts.rs`). A start that asks for canopy's tools, or whose route's

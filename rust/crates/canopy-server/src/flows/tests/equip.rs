@@ -88,7 +88,6 @@ async fn a_flow_with_a_loadout_comes_back_and_its_step_starts_with_the_flows_fil
     }));
 
     // the record is taken back: the list answers, with the flow as it was
-    assert!(!s.state.flows.leaves_records());
     let list = flow_list(&s).await;
     let back = find(&list, "e0000001").unwrap();
     assert_eq!(back["status"], "gated");
@@ -211,25 +210,4 @@ fn a_loadouts_agent_keeps_a_claude_routes_flags_and_drops_another_harnesss() {
         equip_agent(&codex, &plain),
         json!({ "harness": "claude", "model": "haiku", "effort": "low", "extra": "" })
     );
-}
-
-#[test]
-fn a_cards_flow_is_one_a_live_coordinators_task_names() {
-    let run = |action: &str, tasks: Value| -> canopy_core::runtypes::Run {
-        let mut r: canopy_core::runtypes::Run = serde_json::from_value(json!({
-            "id": "r1", "repoId": "app", "action": action, "verb": "v", "progress": "p", "expectsChange": false,
-            "chat": false, "harness": "claude", "note": "", "status": "working", "startedAt": 0, "steps": [],
-            "prompt": null,
-        }))
-        .unwrap();
-        r.tasks = tasks.as_array().cloned();
-        r
-    };
-    let named = json!([{ "id": "t1", "flow": "abc12345" }]);
-    assert!(card_flow(&[run("coordinate", named.clone())], "abc12345"));
-    assert!(!card_flow(&[run("coordinate", named.clone())], "other000"));
-    // a task list on anything but a coordinator is not a card's
-    assert!(!card_flow(&[run("ask", named)], "abc12345"));
-    // no coordinator is live at a start, so no record is a card's then
-    assert!(!card_flow(&[], "abc12345"));
 }

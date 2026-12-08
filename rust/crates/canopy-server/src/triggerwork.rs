@@ -8,12 +8,9 @@
 //!   with its words; the workflow as a trigger runs it; the branch slots;
 //!   each step's profile, Claude Code and installed), then the branch run
 //!   or the flow on a branch through `BranchStarts` (flows.rs, answered by
-//!   branches.rs). A start whose repo has a gates file that is not JSON
-//!   (`BranchStarts::unreadable`) answers `StartOutcome::Waits` at that
-//!   point, before anything is written, which leaves the event queued as
-//!   recorded; `waits_on` names it, `/api/triggers` answers 500 while one
-//!   waits, and the landing hub stops answering. An event
-//!   that opens a PR starts as there (`landing.rs` says when that PR's
+//!   branches.rs). A start after the server has gone answers
+//!   `StartOutcome::Waits`, which leaves the event queued as recorded. An
+//!   event that opens a PR starts as there (`landing.rs` says when that PR's
 //!   part stops it).
 //! - `resume` picks a stopped flow on a branch up where it stopped, with
 //!   the pickup's refusals, or carries the event's branch on with a fix
@@ -43,7 +40,6 @@ use canopy_core::trigger::{Incoming, Plan, TriggerRule, opens_pr, trigger_plan};
 use canopy_core::types::Repo;
 use canopy_core::workflows::{bundled_dir, find_workflow, load_workflows};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::app::AppState;
@@ -131,8 +127,6 @@ pub async fn trigger_spec(
 /// The runner and the flows behind trigger events.
 pub struct ServerWork {
     pub me: Arc<OnceLock<Weak<AppState>>>,
-    /// the events whose last start waited on a part this port does not have
-    waiting: Arc<Mutex<HashSet<String>>>,
 }
 
 fn plain(message: impl Into<String>) -> TriggerError {
@@ -148,10 +142,7 @@ fn from_branch(e: BranchRefusal) -> TriggerError {
 
 impl ServerWork {
     pub fn new(me: Arc<OnceLock<Weak<AppState>>>) -> ServerWork {
-        ServerWork {
-            me,
-            waiting: Arc::default(),
-        }
+        ServerWork { me }
     }
 
     fn state(&self) -> Option<Arc<AppState>> {
@@ -260,13 +251,6 @@ async fn start_trigger_run(
             return Err(TriggerError::with(400, why));
         }
         current()?;
-    }
-    // past here a branch is cut; a file it needs that will not read leaves
-    // the event queued as recorded
-    if let Some(why) = hub.branches.unreadable(&repo) {
-        s.landing
-            .mark_unsure(&format!("a trigger event in {} waits: {why}", repo.name));
-        return Ok(StartOutcome::Waits);
     }
     let pr = opens_pr(&event);
     let note = event["note"].as_str().unwrap_or("").to_string();
@@ -404,20 +388,7 @@ impl TriggerWork for ServerWork {
             return Box::pin(async { Ok(StartOutcome::Waits) });
         };
         let priority = priority.unwrap_or_else(|| "low".into());
-        let (id, waiting) = (
-            event["id"].as_str().unwrap_or("").to_string(),
-            self.waiting.clone(),
-        );
-        Box::pin(async move {
-            let out = start_trigger_run(s, event, repo, valid, priority).await;
-            let mut w = waiting.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(out, Ok(StartOutcome::Waits)) {
-                w.insert(id);
-            } else {
-                w.remove(&id);
-            }
-            out
-        })
+        Box::pin(start_trigger_run(s, event, repo, valid, priority))
     }
 
     fn resume(
@@ -535,13 +506,6 @@ impl TriggerWork for ServerWork {
                 .await
                 .map_err(from_branch)
         }))
-    }
-
-    fn waits_on(&self, event: &str) -> bool {
-        self.waiting
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(event)
     }
 }
 

@@ -628,13 +628,6 @@ async fn start_repo_run_inner(
         {
             return Err(StartError::Http(400, why.into()));
         }
-        if on_branch
-            // The issue adapter runs after all refusals, as the Bun route does.
-            // Keep the non-issue branch checks here and resolve the note below.
-            && let Some(what) = crate::branches::branch_refusal(raw, repo, "")
-        {
-            return Err(StartError::Unreadable(what.into()));
-        }
         Ok(())
     };
     if let Err(e) = checks() {

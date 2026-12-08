@@ -31,26 +31,20 @@
 //! the trigger engine, the work ledger, the live collisions and the
 //! capacity frame, as index.ts sends them.
 //!
-//! Only the server that keeps the records works the queue. The Bun server
-//! keeps them while it holds the flows lock (`flows/owner.lock`), and with
-//! it the flows, the work ledger, the PR watch, the groups and the trigger
-//! events, all of which move landing records. canopy-server keeps them
-//! (`keeps_records`, from `AppState::keep_flows` once the flows lock is
-//! taken after the bind, in index.ts's order: the records read before the
-//! flows come back, the queue worked after, before the trigger events are
-//! taken back) only where `not_kept_why` finds the Bun server's other
-//! keepers would leave the queue alone and no lock says another canopy
-//! keeps them: no
-//! flows lock, no record of a card's flow on a branch (flows.rs leaves
-//! those on disk, and finds none while no coordinator is live; every other
-//! flow, one with a loadout included, is canopy-server's own and hands its
-//! branch over here), no group awaiting work or cleanup, no push
-//! subscription, and a `notices.json` the Bun
-//! server's start reads. A queued trigger event starts here as there.
-//! The flows lock (`flowslock.rs`) is the server's, taken in `keep_flows`
-//! for the trigger events, the flows, the work ledger and this queue alike;
-//! `not_kept_why` stops at a lock another canopy holds. Where it does not
-//! keep them, every landing route answers 503.
+//! Only the server that keeps the records works the queue. It keeps them
+//! while it holds the flows lock (`flows/owner.lock`, `flowslock.rs`),
+//! taken in `AppState::keep_flows` after the bind for the trigger events,
+//! the flows, the work ledger, the PR watch, the groups and this queue
+//! alike: the records read before the flows come back, the queue worked
+//! after, before the trigger events are taken back (`keeps_records`).
+//! `not_kept_why` names what stops it: a lock another canopy holds, or a
+//! group record, PR watch, branch record or queue file whose JSON serde
+//! cannot hold (a lone surrogate or a number past a double, which only a
+//! file the retired Bun server wrote can carry). Working the queue would
+//! write such a file back without what it could not read, so the server
+//! leaves the records alone, and every landing route answers 503. A notices
+//! file that will not read is set aside with a line in the log, and the
+//! queue starts with no notices.
 //!
 //! The runner's changes reach `on_run`, the stall hub calls `record` and
 //! `count_stall`, the capacity hub `held_starts`, `wake` and `fix`, and the
@@ -72,9 +66,10 @@
 //! - any other method or path under `/api/landing`: the Bun server's 404.
 //!
 //! The hub also stops answering (500 on every route, naming why) once it
-//! meets a gates, scenarios or review file that is not JSON, a record or
-//! notices.json that will not read, or a trigger event whose start needs
-//! a file that will not read (`triggerwork.rs`).
+//! meets a record whose JSON serde cannot hold after it took the records
+//! (`read_dir`). A gates or scenarios file that will not read holds that
+//! repo's entries with the file's words, and a review file that will not
+//! read sorts as any other review error does.
 //!
 //! Two smaller differences: a sort of a JavaScript or TypeScript change
 //! asks `bun` (core's `review.rs`), and a backend without it cannot sort
@@ -99,7 +94,7 @@ use canopy_core::landing::{
     score_output, sent_back, tail, unqueue, working,
 };
 use canopy_core::pathx::{basename, join};
-use canopy_core::review::{BunTranspile, Rules, Transpile, folds_case, read_rules, sort_branch};
+use canopy_core::review::{BunTranspile, Transpile, folds_case, read_rules, sort_branch};
 use canopy_core::runtypes::is_run_active;
 use canopy_core::scenario::{ScenarioSet, ScenarioSettings};
 use canopy_core::touch::Touched;
@@ -926,7 +921,7 @@ impl LandingHub {
             Ok(t) => match jsjson::parse(&t) {
                 Ok(Some(v)) => v,
                 _ => {
-                    self.mark_unsure("notices.json is not JSON");
+                    log("notices.json will not read; the queue starts with no notices");
                     json!([])
                 }
             },
@@ -1246,9 +1241,6 @@ impl LandingHub {
     pub async fn sort_run(&self, rec: &Value, now: f64) -> Result<Value, String> {
         let repo_path = field(rec, "repoPath");
         let rules = read_rules(&repo_path).await;
-        if matches!(rules, Rules::Error { unheld: true, .. }) {
-            self.mark_unsure(&format!("{repo_path}'s review.json is not JSON"));
-        }
         let set = read_scenario_set(&self.places.scenarios_root, &repo_path)
             .await
             .unwrap_or_default();
@@ -2370,9 +2362,6 @@ impl LandingHub {
             let gates = match read_gates(&repo_path) {
                 Ok(g) => g,
                 Err(err) => {
-                    if err.unheld {
-                        self.mark_unsure(&format!("{repo_path}'s gates file is not JSON"));
-                    }
                     self.hold_repo(repo_id, &repo_path, &err.message);
                     return;
                 }
@@ -2380,9 +2369,6 @@ impl LandingHub {
             let settings = match read_scenario_settings(&repo_path).await {
                 Ok(s) => s,
                 Err(f) => {
-                    if f.unheld {
-                        self.mark_unsure(&format!("{repo_path}'s scenarios file is not JSON"));
-                    }
                     self.hold_repo(repo_id, &repo_path, &f.error);
                     return;
                 }
@@ -3224,15 +3210,8 @@ impl LandingDeps for ServerDeps {
 /// Why canopy-server leaves the landing records alone (and answers 503),
 /// or None where it keeps them. See the header.
 pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
-    // the lock this server took is no lock at all: a Bun server here would
-    // have taken it too
     if canopy_core::flowslock::held_elsewhere(config_dir) {
         return Some("a flows lock is there: another canopy may keep the records");
-    }
-    if crate::work_reads::left_branch_flows(config_dir) {
-        return Some(
-            "a card's flow on a branch, which this port leaves on disk, hands its branch over",
-        );
     }
     if crate::group_records::has_unheld(std::path::Path::new(&join(config_dir, "landing/groups"))) {
         return Some("a group record holds what serde cannot read");
@@ -3250,12 +3229,6 @@ pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
                 return Some("a PR watch holds what serde cannot read");
             }
         }
-    }
-    match jsjson::read_text(&join(config_dir, "landing/notices.json")) {
-        Ok(t) if !matches!(jsjson::parse(&t), Ok(Some(_))) => {
-            return Some("notices.json is not JSON, which fails the Bun server's start");
-        }
-        _ => {}
     }
     let runs = join(config_dir, "landing/runs");
     if let Ok(rd) = std::fs::read_dir(&runs) {

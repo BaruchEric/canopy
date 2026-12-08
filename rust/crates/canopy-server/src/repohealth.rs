@@ -887,22 +887,10 @@ impl RepoHealth {
                 json!({ "error": format!("no repo {id}") }),
             );
         };
-        let known = |info: RepoHealthInfo| -> (StatusCode, Value) {
-            // a health file whose JSON serde cannot hold (a number past a
-            // double, a lone surrogate) leaves its checks unknown
-            let unheld = info
-                .errors
-                .iter()
-                .filter_map(|e| e.strip_prefix(&format!("{HEALTH_FILE} is not JSON: ")))
-                .any(|detail| !detail.starts_with("JSON Parse error: "));
-            if unheld {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": format!("{HEALTH_FILE} holds JSON this server cannot read") }),
-                );
-            }
-            (StatusCode::OK, info.to_json())
-        };
+        // a health file that will not read is one of the info's errors,
+        // which the page shows beside the checks
+        let known =
+            |info: RepoHealthInfo| -> (StatusCode, Value) { (StatusCode::OK, info.to_json()) };
         match method {
             "GET" => known(self.of(&repo.id)),
             "POST" | "DELETE" => {

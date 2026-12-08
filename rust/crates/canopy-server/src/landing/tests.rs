@@ -3460,7 +3460,8 @@ async fn record_adoption_makes_hints_available_and_defers_observed_run_effects_u
 /* ---------- canopy-server's side ---------- */
 
 #[test]
-fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
+fn canopy_server_keeps_the_records_unless_another_canopy_holds_the_lock_or_a_record_will_not_hold()
+{
     let t = tempfile::tempdir().unwrap();
     let c = t.path().to_str().unwrap().to_string();
     let put = |rel: &str, text: &str| {
@@ -3473,21 +3474,31 @@ fn canopy_server_keeps_the_records_only_where_nothing_else_would_move_them() {
     put("landing/queue/q.json", r#"[{"id":"r","state":"red"}]"#);
     put("landing/notices.json", r#"[{"id":"n","at":1}]"#);
     assert_eq!(not_kept_why(&c), None);
-    for (rel, text) in [
-        ("flows/owner.lock", "{}"),
-        ("flows/g.json", "{"),
-        ("landing/notices.json", "["),
-        (
-            "landing/groups/g-12345678.json",
-            r#"{"id":"g-12345678","note":"\ud800"}"#,
-        ),
-    ] {
+    let alone = |rel: &str, text: &str| {
         let u = tempfile::tempdir().unwrap();
         let cu = u.path().to_str().unwrap().to_string();
         let p = join(&cu, rel);
         std::fs::create_dir_all(dirname(&p)).unwrap();
         std::fs::write(p, text).unwrap();
-        assert!(not_kept_why(&cu).is_some(), "{rel}");
+        not_kept_why(&cu)
+    };
+    // another canopy's lock, or a record working the queue would write back
+    // without what serde could not hold
+    for (rel, text) in [
+        ("flows/owner.lock", "{}"),
+        (
+            "landing/groups/g-12345678.json",
+            r#"{"id":"g-12345678","note":"\ud800"}"#,
+        ),
+        ("prs/p.json", r#"{"id":"p","title":"\ud800"}"#),
+        ("landing/runs/u.json", r#"{"id":"u","note":"\ud800"}"#),
+        ("landing/queue/u.json", r#"[{"id":"u","at":1e999}]"#),
+    ] {
+        assert!(alone(rel, text).is_some(), "{rel}");
+    }
+    // a flow record or a notices file that will not read stops nothing
+    for (rel, text) in [("flows/g.json", "{"), ("landing/notices.json", "[")] {
+        assert_eq!(alone(rel, text), None, "{rel}");
     }
     put("landing/runs/p.json", r#"{"id":"p","openPr":true}"#);
     // the work ledger and the governor's wake run here: a branch with a

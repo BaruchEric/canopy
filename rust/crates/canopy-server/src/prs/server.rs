@@ -252,9 +252,6 @@ fn error(status: StatusCode, words: &str) -> Response {
     (status, Json(json!({ "error": words }))).into_response()
 }
 
-/// Whether `/api/prs` routes can answer faithfully: the hub is not unsure,
-/// landing is not unsure, and if this server did not adopt the records,
-/// nothing on disk would have been adopted by a Bun server in its place.
 /// Why the landing queue or the PR watch stopped answering, with the 500
 /// that says so, or None.
 fn stopped(s: &AppState) -> Option<(StatusCode, String)> {

@@ -21,9 +21,9 @@
 //!   `followUp` in the TypeScript's deps). canopy-server hands in
 //!   `triggerwork.rs`'s `ServerWork`, on the runner, the flows hub and the
 //!   branch runs (`BranchStarts` in flows.rs): a start makes every check
-//!   the Bun server makes and cuts the branch, unless it needs a file that
-//!   will not read, where it answers `StartOutcome::Waits`, which
-//!   leaves the event queued as the engine recorded it; a resume picks a
+//!   the Bun server makes and cuts the branch, and once the server has gone
+//!   it answers `StartOutcome::Waits`, which leaves the event queued as the
+//!   engine recorded it; a resume picks a
 //!   stopped flow on a branch up or starts a fix run on the event's branch;
 //!   stops are the runner's and the engine's own.
 //! - `TriggerOutside` reads and writes the outside services: the issue list
@@ -37,12 +37,9 @@
 //!
 //! How each route goes:
 //!
-//! - `GET /api/triggers` answers in full, but 500 naming why while an event
-//!   is queued whose start waited on a file that will not read
-//!   (`TriggerWork::waits_on`), while the landing hub has stopped answering
-//!   (an event follows its branch's entry there, `landing.rs`), while
-//!   `triggers.json` is not JSON, and while a rule's problem is a modes
-//!   file that is not JSON (`info_refusal`).
+//! - `GET /api/triggers` answers in full. A `triggers.json` that will not
+//!   read is one of its `problems`, and a rule whose modes file will not
+//!   read carries that as its `problem`; the page shows both.
 //! - `POST /api/triggers/fire`, `/retry`, `/stop`, `DELETE
 //!   /api/triggers/events` and the hooks answer what the engine did: a
 //!   delivery that reaches a start records its event and answers `queued`,
@@ -63,19 +60,18 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use canopy_core::cron::{next_fire_in, parse_cron};
 use canopy_core::digest::{DIGEST_CRON, digest_ids, digest_line_in, ranger_digest};
-use canopy_core::flowmodes::MODES_NOT_JSON;
 use canopy_core::js::{num, pretty, truthy};
 use canopy_core::jsjson;
 use canopy_core::pathx::{join, js_trim};
 use canopy_core::trigger::{
     self as model, AgentActivity, AgentDelivery, Incoming, POLL_ISSUES, SKIPS_KEPT, ScheduleClock,
-    ScheduleSkip, TRIGGERS_NOT_JSON, TriggerRule, activity_for, after_restart, any_event,
-    carried_event, due_rules, event_live, fire_minute, from_flow, from_landing, from_pr, from_run,
-    ignore_reason, issue_note_for, known_event, last_fire, linear_fresh, linear_install_url,
-    new_event, next_fire_of, other_workspace, parse_agent_event, parse_forgejo_issue,
-    parse_github_issue, parse_linear, parse_rules, parse_sentry, prune_events, resumable,
-    retryable, sample_incoming, schedule_busy, schedule_event, schedule_key, schedule_repos,
-    service_name, stalled_event, waits_for_capacity,
+    ScheduleSkip, TriggerRule, activity_for, after_restart, any_event, carried_event, due_rules,
+    event_live, fire_minute, from_flow, from_landing, from_pr, from_run, ignore_reason,
+    issue_note_for, known_event, last_fire, linear_fresh, linear_install_url, new_event,
+    next_fire_of, other_workspace, parse_agent_event, parse_forgejo_issue, parse_github_issue,
+    parse_linear, parse_rules, parse_sentry, prune_events, resumable, retryable, sample_incoming,
+    schedule_busy, schedule_event, schedule_key, schedule_repos, service_name, stalled_event,
+    waits_for_capacity,
 };
 use canopy_core::types::{Repo, ScanResult, now_ms};
 use jiff::tz::TimeZone;
@@ -128,8 +124,8 @@ const NOT_KEEPING: &str = "this backend does not hold the flows lock, so it star
 /// issues (a test's hooks; the server's own list them).
 pub const CANNOT_LIST: &str = "this server cannot list a repo's issues";
 
-/// What starting an event's work came to (`StartOutcome`), and `Waits`: a
-/// file the start needs will not read, so the event stays as recorded.
+/// What starting an event's work came to (`StartOutcome`), and `Waits`: the
+/// server has gone, so the event stays as recorded.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub enum StartOutcome {
@@ -178,11 +174,6 @@ pub trait TriggerWork: Send + Sync {
     fn flow_known(&self, id: &str) -> bool;
     /// None when this backend cannot carry an event on
     fn follow_up(&self, event: Value, text: String) -> Option<BoxFut<Result<Value, TriggerError>>>;
-    /// whether the event's last start waited on a file that will not read
-    /// (`StartOutcome::Waits`)
-    fn waits_on(&self, _event: &str) -> bool {
-        false
-    }
 }
 
 /// A write on a GitHub or Forgejo issue (`IssueWrite`).
@@ -819,33 +810,6 @@ impl Triggers {
             info.insert("digest".into(), d.clone());
         }
         Value::Object(info)
-    }
-
-    /// Why `info()` is refused: a file it rests on will not read (the
-    /// module header says when), or None.
-    pub fn info_refusal(&self, info: &Value) -> Option<String> {
-        let waits = info["events"].as_array().is_some_and(|l| {
-            l.iter().any(|e| {
-                model::s(e, "status") == Some("queued")
-                    && self.deps.work.waits_on(model::s(e, "id").unwrap_or(""))
-            })
-        });
-        if waits {
-            return Some("a queued event waits on a file that will not read".into());
-        }
-        if info["problems"]
-            .as_array()
-            .is_some_and(|l| l.iter().any(|p| p.as_str() == Some(TRIGGERS_NOT_JSON)))
-        {
-            return Some(TRIGGERS_NOT_JSON.into());
-        }
-        info["rules"]
-            .as_array()
-            .is_some_and(|l| {
-                l.iter()
-                    .any(|r| model::s(r, "problem").is_some_and(|p| p == MODES_NOT_JSON))
-            })
-            .then(|| format!("a rule's {MODES_NOT_JSON}"))
     }
 
     /* ---------- records ---------- */
@@ -3045,6 +3009,7 @@ impl Reply {
     }
 
     /// The body as JSON, for the tests.
+    #[cfg(test)]
     pub fn value(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
@@ -3350,30 +3315,7 @@ async fn route(State(s): State<Arc<AppState>>, req: Request) -> Response {
         .handle(&parts.method, &path, &query, &parts.headers, body)
         .await;
     match got {
-        Some(reply) => {
-            if path.trim_end_matches('/') == "/api/triggers"
-                && parts.method == Method::GET
-                && reply.status == 200
-            {
-                let info = reply.value();
-                // an event follows its branch's landing entry: once the
-                // landing hub stops answering, so does this list
-                let why = s.triggers.info_refusal(&info).or_else(|| {
-                    s.landing
-                        .unsure_why()
-                        .map(|w| format!("the landing queue stopped: {w}"))
-                });
-                if let Some(why) = why {
-                    return crate::routes::cannot_answer(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &parts.method,
-                        &parts.uri,
-                        &why,
-                    );
-                }
-            }
-            reply.into_response()
-        }
+        Some(reply) => reply.into_response(),
         None => {
             let req = Request::from_parts(parts, Body::empty());
             crate::gated::fallback(State(s), req).await

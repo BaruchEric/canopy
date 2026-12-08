@@ -25,10 +25,9 @@
 //! and a `CoordError` its own status.
 //!
 //! One thing here is not in the TypeScript: `CoordDeps::unreadable`, the
-//! seam for a card whose work needs a file or record that will not read (a
-//! gates file that is not JSON, a group record). Plan, tasks and start
-//! answer 500 naming it once the Bun server's own refusals have passed and
-//! before anything is written. The default answers None, so the hub's tests
+//! seam for a card whose work needs a record that will not read (a group
+//! record). Plan, tasks and start answer 500 naming it after their other
+//! refusals and before anything is written. The default answers None, so the hub's tests
 //! run it as the TypeScript runs.
 
 use canopy_auth::{Caller, CallerKind, Right, allows};
@@ -246,10 +245,9 @@ pub trait CoordDeps: Send + Sync {
     fn set_cards(&self, coord_id: &str, tasks: Vec<Value>, next_card: Option<i64>);
     /// `coord.held = true` or `delete coord.held`, then `broadcast(coord)`
     fn set_held(&self, coord_id: &str, held: bool);
-    /// What this card's work needs that will not read (a gates file that is
-    /// not JSON, a group record). The plan, tasks and start routes answer
-    /// 500 with it once the Bun server's own refusals have passed, before
-    /// anything is written. None where the card can run.
+    /// What this card's work needs that will not read (a group record). The
+    /// plan, tasks and start routes answer 500 with it after their other
+    /// refusals, before anything is written. None where the card can run.
     fn unreadable(&self, _card: &Value) -> Option<String> {
         None
     }

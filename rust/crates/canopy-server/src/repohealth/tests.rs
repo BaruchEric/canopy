@@ -711,6 +711,28 @@ async fn a_well_check_a_run_seen_only_at_rest_and_another_repos_run_probe_nothin
 }
 
 #[tokio::test]
+async fn a_health_file_serde_cannot_hold_is_listed_as_an_error_not_refused() {
+    let file = r#"{"checks": [{"name": "\ud800", "kind": "port", "port": 1}]}"#.to_string();
+    let s = setup(
+        &[("/tmp/app", file)],
+        json!({}),
+        vec![repo()],
+        true,
+        no_tasks(),
+    );
+    s.rh.sync().await;
+    let q: HashMap<String, String> = [("id".to_string(), "app".to_string())].into();
+    let (status, body) = s.rh.handle("GET", &q, b"", Some(repo())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["checks"], json!([]));
+    let error = body["errors"][0].as_str().unwrap_or("");
+    assert!(
+        error.starts_with(".canopy/health.json is not JSON: "),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_config_writer() {
     let file = json!({ "checks": [{ "name": "api", "kind": "port", "port": 1 }] }).to_string();
     let s = setup(

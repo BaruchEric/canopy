@@ -54,9 +54,9 @@
 //! starts, wake and "start anyway" cover the flows, the landing queue, the
 //! trigger engine and the coordinator's cards (`wire_capacity`).
 //!
-//! A branch start whose repo has a gates file that is not JSON answers 500
-//! before anything is written (`branch_refusal`). A trigger's start asks
-//! the same before it mints a work item (`ServerStarts::unreadable`). A branch that opens a PR once ready
+//! A gates file that will not read leaves a branch start without its setup
+//! line, said in the run's log, as any other unreadable gates file does
+//! (`cut_branch`). A branch that opens a PR once ready
 //! opens through the PR hub (`prs.rs`), leaving a notice on failure. A fix or
 //! follow-up on a branch that held canopy's tools gets a fresh token and
 //! `mcp.json` (`runstart::run_tools`), and a session that starts fresh reads
@@ -577,17 +577,6 @@ impl WorkStart {
     }
 }
 
-/// What a branch start needs that will not read, checked before anything
-/// is written. None when it can start one.
-pub fn branch_refusal(_raw: &Value, repo: &Repo, _note: &str) -> Option<&'static str> {
-    if let Err(e) = canopy_core::gates::read_gates(&repo.path)
-        && e.unheld
-    {
-        return Some("the repo's gates file is not JSON");
-    }
-    None
-}
-
 /// What `cut` makes: the branch, an optional warm start note, and the setup
 /// line as a prepare both the runner and the flow engine take.
 struct Cut {
@@ -1012,14 +1001,6 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             return Err(StartError::Unreadable(
                 "a group record will not read".into(),
             ));
-        }
-        let issue_note = if card_work.is_some() {
-            ""
-        } else {
-            note.as_str()
-        };
-        if let Some(what) = branch_refusal(&raw, &repo, issue_note) {
-            return Err(StartError::Unreadable(what.into()));
         }
         let routing = Routing::from_config(&raw);
         let scope = AgentScope {
@@ -1741,11 +1722,6 @@ fn run_json(run: &Run) -> Value {
 }
 
 impl BranchStarts for ServerStarts {
-    fn unreadable(&self, repo: &Repo) -> Option<String> {
-        let raw = (self.state().ok()?.config)().ok()?.raw;
-        branch_refusal(&raw, repo, "").map(String::from)
-    }
-
     fn with_branch_start(
         &self,
         repo_id: &str,

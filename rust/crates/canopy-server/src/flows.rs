@@ -46,20 +46,14 @@
 //! the trigger engine takes its events. An incubator seed's flow (a stage)
 //! comes back with the others, its steps held to a stage's rule (yolo off,
 //! no extra flags), and the incubator takes its sprouts back after them. A
-//! flow with a loadout that is no live card's comes back as the Bun server
-//! brings it back: a step that names no profile runs on Claude Code with
-//! the loadout's model, effort and provider (`equip_agent`). The record on
-//! disk does not say whose flow it was: the Bun server knows a card's flow
-//! only by a live coordinator whose task names it, and no coordinator
-//! outlives a restart, so `card_flow` finds none at a start and every flow
-//! with a loadout comes back. A card's flow that a live coordinator names
-//! would be left on disk untouched, and while one is, `GET /api/flows`
-//! answers 503. A stop lets go of the records first (`detach`), then stops
-//! every flow, as index.ts's stop does.
+//! flow with a loadout comes back too: a step that names no profile runs on
+//! Claude Code with the loadout's model, effort and provider
+//! (`equip_agent`). No coordinator outlives a restart, so a card's flow
+//! comes back as any other does. A stop lets go of the records first
+//! (`detach`), then stops every flow, as index.ts's stop does.
 //!
 //! Each route, and which way it goes:
-//! - `GET /api/flows` and `/api/fleets`: the engine's lists (503 while a
-//!   record is left, above). `DELETE /api/flows?id=` and `/api/fleet?id=`
+//! - `GET /api/flows` and `/api/fleets`: the engine's lists. `DELETE /api/flows?id=` and `/api/fleet?id=`
 //!   dismiss; `POST /api/flows/resume`, `/pickup`, `/stop` and
 //!   `/api/fleet/stop` answer as there. A pickup's refusals read the
 //!   landing queue's entry and record, whether a writer works on the
@@ -76,12 +70,6 @@
 //! branch of their own goes through `BranchStarts`, named after the
 //! TypeScript functions they stand for; canopy-server hands in
 //! `branches.rs`'s `ServerStarts`. An implementation must:
-//! - `unreadable(repo)`: what a branch start in `repo` needs that will not
-//!   read (a gates file that is not JSON), or None. A trigger event's
-//!   start asks it after every check the Bun server makes before its
-//!   branch, and answers `StartOutcome::Waits` when it names one (the event
-//!   stays queued, `/api/triggers` answers 500 while it does, and the
-//!   landing hub stops answering).
 //! - `with_branch_start(repo_id, job)`: `withBranchStart` in index.ts: run
 //!   `job` once every branch start queued before it on that repo is done,
 //!   one at a time per repo, in the order asked, the same queue a group and
@@ -140,7 +128,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, bun_json, cannot_answer, not_found};
+use crate::routes::{BodyRefusal, bun_json, not_found};
 use crate::triggers::{StartOutcome, TriggerError, Triggers, Valid};
 
 /* ---------- branch runs ---------- */
@@ -193,7 +181,6 @@ pub type BranchJob =
 /// What the flows hub and the trigger engine need of branch runs (the
 /// module header says what an implementation must do).
 pub trait BranchStarts: Send + Sync {
-    fn unreadable(&self, repo: &Repo) -> Option<String>;
     fn with_branch_start(
         &self,
         repo_id: &str,
@@ -296,8 +283,6 @@ pub struct FlowsHub {
     /// the stall watchdog, whose resumes count as writers on their branch
     pub stalls: OnceLock<Arc<crate::stalls::StallHub>>,
     files: Arc<Mutex<Option<FlowFiles>>>,
-    /// records left on disk, not taken back (the header says which)
-    left: Mutex<Vec<String>>,
     root: String,
     config_dir: String,
 }
@@ -602,7 +587,6 @@ impl FlowsHub {
             branches: s.branches,
             stalls: OnceLock::new(),
             files,
-            left: Mutex::new(vec![]),
             root: s.root,
             config_dir: s.config_dir,
         })
@@ -617,20 +601,9 @@ impl FlowsHub {
         *self.files.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(FlowFiles::new(&self.root, &dir));
         let (root, at) = (self.root.clone(), dir.clone());
-        let records = tokio::task::spawn_blocking(move || load_flow_records(&root, &at))
+        let back = tokio::task::spawn_blocking(move || load_flow_records(&root, &at))
             .await
             .unwrap_or_default();
-        let mut back = vec![];
-        let mut left = vec![];
-        for rec in records {
-            let id = rec["flow"]["id"].as_str().unwrap_or("").to_string();
-            if card_flow(&self.runner.list(), &id) {
-                left.push(id);
-            } else {
-                back.push(rec);
-            }
-        }
-        *self.left.lock().unwrap_or_else(|e| e.into_inner()) = left;
         self.settled().await;
         self.flows.restore(
             back,
@@ -668,15 +641,6 @@ impl FlowsHub {
         if let Some(f) = files {
             f.idle().await;
         }
-    }
-
-    /// Whether a record is left on disk that this port does not take back.
-    pub fn leaves_records(&self) -> bool {
-        !self
-            .left
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
     }
 
     /// `branchBusy(state, origin)`: a writer on the branch, or one about
@@ -752,23 +716,6 @@ impl FlowsHub {
 }
 
 /* ---------- a flow with a loadout ---------- */
-
-/// Whether a flow is a coordinator card's, which this port leaves on disk
-/// for the coordinator's own port. The Bun server tells one only by a live
-/// coordinator whose task names the flow (`CoordinatorHub.followFlow` reads
-/// `tasks[].flow` off the coordinate run); the flow's record carries the
-/// same `equip` as any other flow with a loadout and no word of its card.
-/// No coordinator outlives a restart, so this answers false at a start.
-pub fn card_flow(runs: &[canopy_core::runtypes::Run], flow_id: &str) -> bool {
-    runs.iter().any(|r| {
-        r.action == "coordinate"
-            && r.tasks.as_ref().is_some_and(|tasks| {
-                tasks
-                    .iter()
-                    .any(|t| t.get("flow").and_then(Value::as_str) == Some(flow_id))
-            })
-    })
-}
 
 /// `dropFlowTools`: removes a flow's settings file and `mcp.json`, kept
 /// under `flow-<id>`; nothing for a flow that has none.
@@ -1115,12 +1062,7 @@ async fn flows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -
     let hub = hub_of(&s);
     hub.settled().await;
     match method {
-        Method::GET => {
-            if hub.leaves_records() {
-                return left_records(&method, &uri);
-            }
-            bun_json(StatusCode::OK, json!(hub.flows.list()))
-        }
+        Method::GET => bun_json(StatusCode::OK, json!(hub.flows.list())),
         Method::DELETE => match hub.flows.dismiss(&query(&uri, "id").unwrap_or_default()) {
             Ok(()) => bun_json(StatusCode::OK, json!({ "ok": true })),
             Err(e) => refuse(400, e),
@@ -1194,23 +1136,9 @@ async fn stop_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> 
     }
 }
 
-/// While a card's flow is left on disk for its coordinator, the lists
-/// would leave it out.
-fn left_records(method: &Method, uri: &Uri) -> Response {
-    cannot_answer(
-        StatusCode::SERVICE_UNAVAILABLE,
-        method,
-        uri,
-        "a card's flow on a branch is left on disk while its coordinator is live",
-    )
-}
-
 /// `GET /api/fleets`.
-async fn fleets_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+async fn fleets_route(State(s): State<Arc<AppState>>) -> Response {
     let hub = hub_of(&s);
-    if hub.leaves_records() {
-        return left_records(&method, &uri);
-    }
     bun_json(StatusCode::OK, json!(hub.flows.fleets()))
 }
 

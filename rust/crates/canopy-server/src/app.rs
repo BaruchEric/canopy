@@ -623,7 +623,7 @@ impl AppState {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
                 // as index.ts's adopt takes them: the work ledger first, so
                 // a run a restored record starts is written on its item; the
-                // landing records read where nothing else would move them;
+                // landing records read unless one will not hold;
                 // the flows the last server left; the landing queue worked,
                 // with what the restored flows' runs said meanwhile; then
                 // the trigger events waiting on both
@@ -2724,8 +2724,7 @@ mod tests {
 
     /// The server takes the flows lock as index.ts does after its bind,
     /// keeps the trigger events from then on, answers `GET /api/triggers`
-    /// only while no start waits on a part this port does not have (here
-    /// the repo's warm worktree pool), and lets go of the lock when it
+    /// whatever became of an event's start, and lets go of the lock when it
     /// stops.
     #[tokio::test]
     async fn the_server_takes_the_flows_lock_keeps_the_trigger_events_and_lets_go_on_stop() {
@@ -2738,8 +2737,7 @@ mod tests {
             r#"{"rules": [{"name": "shop", "repo": "a/repo", "secretEnv": "CANOPY_TRIGGER_SHOP_SECRET"}]}"#,
         )
         .unwrap();
-        // seed an unheld gates file (lone surrogate) to verify a trigger whose
-        // branch start hits an unheld refusal stays queued and marks the hub unsure
+        // a gates file serde cannot hold (a lone surrogate) stops no start
         let gates_dir = root.path().join("a/repo/.canopy");
         std::fs::create_dir_all(&gates_dir).unwrap();
         std::fs::write(gates_dir.join("gates.json"), r#"{"setup":"\ud800"}"#).unwrap();
@@ -2791,13 +2789,11 @@ mod tests {
         let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
         assert_eq!(info["keeping"], true);
         assert_eq!(info["events"], json!([]));
-        // a test fire records its event; its start waits on a file that
-        // will not read: queued here
+        // a test fire records its event and starts it; the repo is no git
+        // repo, so its branch cannot be cut and the event fails with why
         let fired = send(&addr, "POST", "/api/triggers/fire", r#"{"rule":"shop"}"#).await;
         assert!(fired.starts_with("HTTP/1.1 201"), "{fired}");
         let event = body(&fired)["event"].clone();
-        assert_eq!(body(&fired)["kind"], "queued");
-        assert_eq!(event["status"], "queued");
         assert_eq!(event["source"], "manual");
         state.triggers.idle().await;
         let kept: Value = serde_json::from_str(
@@ -2805,38 +2801,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kept["events"][0]["id"], event["id"]);
-        // the list is not answered while it waits, nor the landing queue,
-        // which would hold its run
-        let waits = get(&addr, "/api/triggers", 1 << 16).await;
-        assert!(waits.starts_with("HTTP/1.1 500"), "{waits}");
-        assert!(state.landing.unsure());
-        // taken off the queue, nothing waits; the list stays unanswered, as
-        // the landing hub does
-        let id = event["id"].as_str().unwrap();
-        let stopped = send(
-            &addr,
-            "POST",
-            "/api/triggers/stop",
-            &format!(r#"{{"id":"{id}"}}"#),
-        )
-        .await;
-        assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
-        assert_eq!(body(&stopped)["reason"], "taken off the queue");
-        let unheld = get(&addr, "/api/triggers", 1 << 16).await;
-        assert!(unheld.starts_with("HTTP/1.1 500"), "{unheld}");
-        assert_eq!(
-            state.triggers.info().await["events"][0]["status"],
-            "stopped"
-        );
-        // a resume reaches the runner this port does not have
-        let resumed = send(
-            &addr,
-            "POST",
-            "/api/triggers/resume",
-            &format!(r#"{{"id":"{id}"}}"#),
-        )
-        .await;
-        assert!(resumed.starts_with("HTTP/1.1 409"), "{resumed}");
+        // the list answers with the event as it ended, and the landing queue
+        // answers too
+        let listed = get(&addr, "/api/triggers", 1 << 16).await;
+        assert!(listed.starts_with("HTTP/1.1 200"), "{listed}");
+        let listed = body(&listed)["events"][0].clone();
+        assert_eq!(listed["id"], event["id"]);
+        assert_eq!(listed["status"], "failed", "{listed}");
+        assert!(!state.landing.unsure());
         // an act the hub does not know needs an id first, as there, and then
         // is no route of the hub's: 404 {"error":"not found"}
         let bare = send(&addr, "POST", "/api/triggers/other", "{}").await;

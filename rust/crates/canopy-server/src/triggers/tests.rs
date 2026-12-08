@@ -823,6 +823,24 @@ async fn full_branch_slots_queue_it_and_a_run_ending_starts_it() {
 }
 
 #[tokio::test]
+async fn a_queued_event_stopped_is_taken_off_the_queue_without_asking_the_runner() {
+    let t = T::new();
+    rec(&t.rec).busy = Some("shop has 2 branch runs going".into());
+    let h = t.hub(Over::default());
+    h.adopt().await;
+    sentry_ok(&h).await;
+    let e = first(&h);
+    has(&e, json!({ "status": "queued" }));
+    let stopped = h.stop_event(&id(&e)).await.unwrap();
+    has(
+        &stopped,
+        json!({ "status": "stopped", "reason": "taken off the queue" }),
+    );
+    has(&first(&h), json!({ "status": "stopped" }));
+    assert!(rec(&t.rec).stopped.is_empty());
+}
+
+#[tokio::test]
 async fn a_held_start_waits_as_queued_with_the_governors_words_is_listed_starts_on_a_wake_or_once_as_interactive_on_a_release_fr_036_plan_2()
  {
     const HOLD: &str = "waiting for capacity: the 5-hour window is spent (resets 15:00)";
