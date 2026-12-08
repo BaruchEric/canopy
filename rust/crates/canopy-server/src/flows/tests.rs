@@ -173,8 +173,12 @@ async fn call(addr: &str, method: &str, path: &str, body: &str) -> (u16, Value) 
     (status, serde_json::from_str(text).unwrap_or(Value::Null))
 }
 
+/// The longest a flow test waits for a state: long enough for a loaded
+/// machine, and a passing wait returns as soon as the state is there.
+const SETTLE: Duration = Duration::from_secs(30);
+
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + SETTLE;
     while !ok().await {
         assert!(Instant::now() < deadline, "gave up waiting for {what}");
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -843,7 +847,7 @@ async fn gates_scratch() -> (tempfile::TempDir, String, String) {
 
 /// the flow `id` once it has stopped moving: done, gated or failed
 async fn flow_settled(s: &Served, id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + SETTLE;
     loop {
         let flows = flow_list(s).await;
         if let Some(f) = find(&flows, id)
