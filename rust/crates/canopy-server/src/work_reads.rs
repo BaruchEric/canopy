@@ -13,13 +13,14 @@
 //!   git, none caught preparing or merging, no unrecorded worktree on a
 //!   branch) and its follow pass would rebase none (no tree that follows a
 //!   base whose commit moved past `syncedTo`), each with the shells the
-//!   shell routes hold in it. With trees on record and a flows lock another canopy holds it
-//!   is 501, since a canopy without the lock lists none. Wherever a route
-//!   here reads the lock, the one this server took is no lock at all.
-//! - `/api/health` is `selfcheck.rs`'s, which answers it while each of its
-//!   checks says what the Bun server's would and 501 otherwise.
+//!   shell routes hold in it. With trees on record and a flows lock another
+//!   canopy holds it is 503, since a canopy without the lock lists none, and
+//!   so it is while the keeper has yet to take the records back. Wherever a
+//!   route here reads the lock, the one this server took is no lock at all.
+//! - `/api/health` is `selfcheck.rs`'s.
 //!
-//! Other methods on the read-only paths answer 501. The landing queue is `landing.rs`'s.
+//! A record that will not read answers 500 (`UNREAD`). Other methods on the
+//! read-only paths answer 404. The landing queue is `landing.rs`'s.
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -42,24 +43,54 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::routes::not_ported;
+use crate::routes::{cannot_answer, param};
 use crate::tree::repo_key;
 
-use crate::routes::param;
+/// Why a read of the kept records cannot answer: its status and words.
+pub(crate) type Unknown = (StatusCode, &'static str);
 
-/// An answer, or None where it would not be the Bun server's (501).
-type Answer = Option<Value>;
+/// A record on disk that will not read.
+pub(crate) const UNREAD: Unknown = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "a record on disk will not read",
+);
+/// Records on disk while another canopy holds the flows lock.
+const ELSEWHERE: Unknown = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "another canopy holds the flows lock and keeps the records",
+);
+/// Kept trees the keeper has yet to take back.
+const UNSETTLED: Unknown = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "the kept trees are still being taken back",
+);
+/// Kept trees whose shells the shell routes have yet to count.
+const UNCOUNTED: Unknown = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "the shells in the kept trees are not counted yet",
+);
+/// A ledger another keeper's work could move.
+const LEDGER_MOVES: Unknown = (
+    StatusCode::SERVICE_UNAVAILABLE,
+    "this server does not keep the work ledger, and work in flight may move its items",
+);
 
-async fn answer(a: Answer, method: Method, uri: Uri) -> Response {
+/// An answer, or why not.
+type Answer = Result<Value, Unknown>;
+
+fn answer(a: Answer, method: Method, uri: Uri) -> Response {
     match a {
-        Some(v) => Json(v).into_response(),
-        None => not_ported(method, uri).await,
+        Ok(v) => Json(v).into_response(),
+        Err((status, why)) => cannot_answer(status, &method, &uri, why),
     }
 }
 
-/// File work off the async workers; a task that panicked is a 501.
+/// File work off the async workers; a task that panicked is a 500.
 async fn blocking<F: FnOnce() -> Answer + Send + 'static>(f: F) -> Answer {
-    tokio::task::spawn_blocking(f).await.ok().flatten()
+    tokio::task::spawn_blocking(f).await.unwrap_or(Err((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the read failed",
+    )))
 }
 
 use crate::routes::has_json;
@@ -192,11 +223,11 @@ pub(crate) fn pr_watch_idle(config_dir: &str, landing_kept: bool) -> bool {
 /// `GET /api/work?repo=&state=`'s list, where every item's facts are empty.
 fn work_answer(config_dir: &str, repo: Option<String>, state: Option<String>) -> Answer {
     if !quiet(config_dir) || landing_records(config_dir) {
-        return None;
+        return Err(LEDGER_MOVES);
     }
-    let items = read_work_items(&work_dir(config_dir)).ok()?;
+    let items = read_work_items(&work_dir(config_dir)).map_err(|_| UNREAD)?;
     if !items.is_empty() && lock_elsewhere(config_dir) {
-        return None;
+        return Err(ELSEWHERE);
     }
     let none = WorkFacts::default();
     let moves = items.iter().any(|i| {
@@ -204,7 +235,7 @@ fn work_answer(config_dir: &str, repo: Option<String>, state: Option<String>) ->
         state_of(stored, i.get("closedAt").is_some(), &none) != stored
     });
     if moves {
-        return None;
+        return Err(LEDGER_MOVES);
     }
     let mut items: Vec<Value> = items
         .into_iter()
@@ -228,7 +259,7 @@ fn work_answer(config_dir: &str, repo: Option<String>, state: Option<String>) ->
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let items: Vec<Value> = items.iter().map(jsjson::to_js).collect();
-    Some(json!({ "items": items, "archived": 0 }))
+    Ok(json!({ "items": items, "archived": 0 }))
 }
 
 pub(crate) async fn work(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
@@ -242,7 +273,7 @@ pub(crate) async fn work(State(s): State<Arc<AppState>>, method: Method, uri: Ur
     let repo = param(&uri, "repo").filter(|r| !r.is_empty());
     let dir = s.config_dir.clone();
     let a = blocking(move || work_answer(&dir, repo, state)).await;
-    answer(a, method, uri).await
+    answer(a, method, uri)
 }
 
 /* ---------- the kept worktrees ---------- */
@@ -354,12 +385,11 @@ pub(crate) struct KeptTree {
 }
 
 /// The kept trees as the keeper's records hold them once its adopt has run
-/// (`BranchTrees.records`), for a shell in one (`terms/trees.rs`). None
-/// where they are not this port's to tell, which is where `GET /api/trees`
-/// answers 501: a record that will not read, trees on record with a flows
-/// lock another canopy holds, or a record the adopt or its follow pass
-/// would change.
-pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
+/// (`BranchTrees.records`), for a shell in one (`terms/trees.rs`), or why
+/// not, under the conditions `GET /api/trees` refuses: a record that will
+/// not read, trees on record with a flows lock another canopy holds, or a
+/// record the adopt or its follow pass would change.
+pub(crate) async fn kept_trees(s: &AppState) -> Result<Vec<KeptTree>, Unknown> {
     let root = resolve(&join(&s.config_dir, "trees"));
     let local: Vec<Repo> = s
         .result
@@ -373,15 +403,16 @@ pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
     let on_disk = tokio::task::spawn_blocking(move || trees_on_disk(&root, local))
         .await
         .ok()
-        .flatten()?;
+        .flatten()
+        .ok_or(UNREAD)?;
     if !on_disk.is_empty() && lock_elsewhere(&s.config_dir) {
-        return None;
+        return Err(ELSEWHERE);
     }
     let mut out = vec![];
     let adopted = s.card_trees.adopted();
     for rt in &on_disk {
         if !adopted && !settled(s, rt, &mut HashMap::new()).await {
-            return None;
+            return Err(UNSETTLED);
         }
         for t in &rt.trees {
             out.push(KeptTree {
@@ -393,10 +424,10 @@ pub(crate) async fn kept_trees(s: &AppState) -> Option<Vec<KeptTree>> {
             });
         }
     }
-    Some(out)
+    Ok(out)
 }
 
-pub(crate) async fn tree_info(s: &AppState) -> Option<Value> {
+pub(crate) async fn tree_info(s: &AppState) -> Answer {
     let root = resolve(&join(&s.config_dir, "trees"));
     let ports = std::env::var("CANOPY_TREE_PORTS").unwrap_or_else(|_| TREE_PORTS_DEFAULT.into());
     let local: Vec<Repo> = s
@@ -413,11 +444,14 @@ pub(crate) async fn tree_info(s: &AppState) -> Option<Value> {
         .await
         .ok()
         .flatten();
-    let on_disk = on_disk?;
+    let on_disk = on_disk.ok_or(UNREAD)?;
     // the shells in a tree are the shell routes' to count (`terms.rs`)
     let uncounted = s.gates.tmux && s.shells.get().is_none();
-    if !on_disk.is_empty() && (lock_elsewhere(&s.config_dir) || uncounted) {
-        return None;
+    if !on_disk.is_empty() && lock_elsewhere(&s.config_dir) {
+        return Err(ELSEWHERE);
+    }
+    if !on_disk.is_empty() && uncounted {
+        return Err(UNCOUNTED);
     }
     let mut repos = vec![];
     let adopted = s.card_trees.adopted();
@@ -442,7 +476,7 @@ pub(crate) async fn tree_info(s: &AppState) -> Option<Value> {
                 }
             }
         } else if !settled(s, rt, &mut waits).await {
-            return None;
+            return Err(UNSETTLED);
         }
         if rt.trees.is_empty() {
             continue;
@@ -475,11 +509,11 @@ pub(crate) async fn tree_info(s: &AppState) -> Option<Value> {
         }
         repos.push(json!({ "repoId": rt.repo.id, "repoPath": rt.repo.path, "trees": trees }));
     }
-    Some(json!({ "root": root, "ports": ports, "repos": repos }))
+    Ok(json!({ "root": root, "ports": ports, "repos": repos }))
 }
 
 async fn trees(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    answer(tree_info(&s).await, method, uri).await
+    answer(tree_info(&s).await, method, uri)
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -556,7 +590,7 @@ mod tests {
         let (_t, c) = dir();
         assert_eq!(
             work_answer(&c, None, None),
-            Some(json!({ "items": [], "archived": 0 }))
+            Ok(json!({ "items": [], "archived": 0 }))
         );
         for v in [
             item("w-testaaaa", "open", 5.0, &["app"], false),
@@ -599,13 +633,13 @@ mod tests {
             "work/w-testdddd.json",
             &item("w-testdddd", "working", 1.0, &["app"], false).to_string(),
         );
-        assert_eq!(work_answer(&c, None, None), None);
+        assert_eq!(work_answer(&c, None, None), Err(LEDGER_MOVES));
         std::fs::remove_file(join(&c, "work/w-testdddd.json")).unwrap();
         put(&c, "landing/runs/r.json", "{}");
-        assert_eq!(work_answer(&c, None, None), None);
+        assert_eq!(work_answer(&c, None, None), Err(LEDGER_MOVES));
         std::fs::remove_file(join(&c, "landing/runs/r.json")).unwrap();
         put(&c, "flows/owner.lock", "{}");
-        assert_eq!(work_answer(&c, None, None), None);
+        assert_eq!(work_answer(&c, None, None), Err(ELSEWHERE));
     }
 
     async fn sh(dir: &str, args: &[&str]) -> String {
@@ -729,19 +763,19 @@ mod tests {
 
         // a tree that follows a base it was never synced to would be rebased
         record(json!({ "sync": true }));
-        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 501);
+        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 503);
         let main = sh(&app, &["rev-parse", "main"]).await;
         record(json!({ "sync": true, "syncedTo": main }));
         assert_eq!(call(&addr, "GET", "/api/trees").await.0, 200);
         // one caught preparing fails at the start
         record(json!({ "state": "preparing" }));
-        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 501);
+        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 503);
         // one whose folder git no longer lists is dropped
         record(json!({ "slug": "gone", "branch": "gone" }));
-        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 501);
+        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 503);
         // an unrecorded worktree on a branch is adopted
         std::fs::remove_file(format!("{repo_dir}/{TREES_RECORD}")).unwrap();
-        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 501);
+        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 503);
         // and with no tree at all the list is empty, lock or not
         sh(&app, &["worktree", "remove", "--force", &tree]).await;
         put(&config, "flows/owner.lock", "{}");
@@ -750,6 +784,13 @@ mod tests {
         // with trees on record and the lock there, a canopy without it lists none
         sh(&app, &["worktree", "add", "-q", &tree, "feat"]).await;
         record(json!({}));
-        assert_eq!(call(&addr, "GET", "/api/trees").await.0, 501);
+        let (status, body) = call(&addr, "GET", "/api/trees").await;
+        assert_eq!(
+            (status, body["error"].clone()),
+            (
+                503,
+                json!("GET /api/trees cannot answer: another canopy holds the flows lock and keeps the records")
+            )
+        );
     }
 }

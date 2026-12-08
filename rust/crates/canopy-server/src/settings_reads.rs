@@ -1,57 +1,33 @@
 //! First-load reads whose answer comes from settings, files and the machine
 //! rather than live work (src/server/index.ts and the feature modules behind
-//! it). Each answers only where canopy-server can say what the Bun server
-//! would, and 501 otherwise, as do every other method on these paths:
+//! it):
 //!
 //! - `GET /api/history` (`loadHistory`): `{ available: false, reason }` when
 //!   no claude-history CLI is found, the way `locateHistory` looks. With one
 //!   found, this port runs the reports and builds the overview; session reads
 //!   remain outside this slice.
-//! - `GET /api/clips` (server/clips.ts): `clips.json` read back and pruned,
-//!   `?ids=` as there. A file that will not read for a reason other than
-//!   not being there answers 501, since the Bun server's 500 carries Node's
-//!   own words for it.
 //! - `GET /api/secrets` serves signed checkout metadata and public key state
 //!   on a reader. Writer info and audit reads relay to its Unix socket.
 //! - The ranger routes read and change the native supervisor and its persisted wake queue.
-//! - `GET /api/kit` (server/kit.ts): the scan's answer when kit.json is not
-//!   there, which names the file in Bun's words. Any kit.json that is there
-//!   answers 501: a parse error carries JavaScriptCore's words, and a kit
-//!   that parses is scanned across machines.
-//! - `GET /api/worktrees` (server/warm.ts): the listing while the warm pool
-//!   and the landing queue hold nothing: no landing run record, no folder
-//!   under any repo's key in the worktrees root (a run's tree, an orphan or
-//!   a warm slot), no warm record with entries, and no repo this machine
-//!   keeps warm trees for (which the pool would start cutting). The root
-//!   must be there unless no repo is local, since the Bun server holding the
-//!   flows lock makes it at its start and answers its volume's free bytes.
-//!   A malformed gates file reports its JSON.parse error.
 //!
-//! Not here: `/api/capacity`, the readings and their routes, is
-//! `capacity.rs`'s, and `/api/triggers` is the trigger engine's own
+//! Not here: `/api/clips` is `clips.rs`'s, `/api/kit` the kit hub's
+//! (`kit.rs`), `/api/worktrees` the warm pool's (`warm.rs`), `/api/capacity`
+//! `capacity.rs`'s, and `/api/triggers` the trigger engine's own
 //! (`triggers.rs`).
 
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-#[cfg(test)]
-use canopy_core::clips::{CLIP_FILES_BUDGET, is_clip_id, parse_clips, prune_clips};
-#[cfg(test)]
-use canopy_core::gates::read_gates;
 use canopy_core::history::{RING_DAYS, history_bin, history_overview, locate_history};
 use canopy_core::pathx::join;
-#[cfg(test)]
-use canopy_core::pathx::{normalize, resolve};
 use canopy_core::ranger::{TELEGRAM_PLUGIN, ranger_handle, ranger_term_id};
 use canopy_core::types::{Repo, now_ms};
-#[cfg(test)]
-use canopy_core::warm::{WARM_RECORD, free_bytes, holds_nothing, warm_for};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::routes::{config, not_ported, read};
+use crate::routes::{config, read};
 #[cfg(test)]
 use crate::secret_reader::SecretReader;
 
@@ -59,26 +35,20 @@ use crate::secret_reader::SecretReader;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Body(StatusCode, Value),
-    #[cfg_attr(not(test), allow(dead_code))]
-    NotPorted,
 }
 
 /// The answer of a feature module's read (the ranger's), plain
 /// `application/json` as its `new Response` gives it.
-async fn reply(a: Answer, method: Method, uri: Uri) -> Response {
-    match a {
-        Answer::Body(status, body) => (status, Json(body)).into_response(),
-        Answer::NotPorted => not_ported(method, uri).await,
-    }
+fn reply(a: Answer) -> Response {
+    let Answer::Body(status, body) = a;
+    (status, Json(body)).into_response()
 }
 
 /// The answer of a read index.ts gives through `json()` (history), with
 /// the content type of Bun's `Response.json`.
-async fn bun_reply(a: Answer, method: Method, uri: Uri) -> Response {
-    match a {
-        Answer::Body(status, body) => (status, crate::routes::BunJson(body)).into_response(),
-        Answer::NotPorted => not_ported(method, uri).await,
-    }
+fn bun_reply(a: Answer) -> Response {
+    let Answer::Body(status, body) = a;
+    (status, crate::routes::BunJson(body)).into_response()
 }
 
 /// A blocking read off the async workers, as the port's file work goes.
@@ -218,7 +188,7 @@ fn overview_days(query: Option<&str>) -> u32 {
         )
 }
 
-async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+async fn history(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
     let days = overview_days(uri.query());
     let refresh = crate::routes::param(&uri, "refresh").as_deref() == Some("1");
     let scanned_at = s.result.read().await.scanned_at;
@@ -241,7 +211,7 @@ async fn history(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
             .await
         })
         .await;
-    bun_reply(a, method, uri).await
+    bun_reply(a)
 }
 
 pub(crate) async fn history_context(
@@ -292,12 +262,6 @@ pub(crate) async fn history_context(
                     .and_then(Value::as_str)
                     .unwrap_or("history unavailable")
                     .to_string(),
-            ));
-        }
-        Answer::NotPorted => {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "claude-history is not available".into(),
             ));
         }
     };
@@ -360,43 +324,6 @@ pub(crate) async fn ranger_harness_share(s: &AppState) -> Option<String> {
         &harness_weeks(Some(&history), &cards_of(&rows), WEEKS),
         HARNESS_SHARE_MAX,
     )
-}
-
-/* ---------- clips ---------- */
-
-/// `GET /api/clips[?ids=a,b]`: the clips past neither the age nor the cap,
-/// newest first; with `ids`, only those.
-#[cfg(test)]
-pub fn clips_answer(config_dir: &str, query: &str, now: f64) -> Answer {
-    let raw = match read_text(&join(config_dir, "clips.json")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::from("[]"),
-        Err(_) => return Answer::NotPorted,
-    };
-    let all = serde_json::from_str::<Value>(&raw)
-        .map(|v| parse_clips(&v))
-        .unwrap_or_default();
-    let (kept, _) = prune_clips(&all, now, CLIP_FILES_BUDGET);
-    let want: Option<Vec<String>> = form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == "ids")
-        .map(|(_, v)| {
-            v.split(',')
-                .filter(|id| is_clip_id(id))
-                .map(String::from)
-                .collect()
-        });
-    let clips: Vec<Value> = match want {
-        Some(ids) => kept
-            .into_iter()
-            .filter(|c| {
-                c["id"]
-                    .as_str()
-                    .is_some_and(|id| ids.iter().any(|w| w == id))
-            })
-            .collect(),
-        None => kept,
-    };
-    Answer::Body(StatusCode::OK, json!({ "clips": clips }))
 }
 
 /* ---------- secrets ---------- */
@@ -707,7 +634,7 @@ async fn ranger(
                 let Ok(remaining) = s.ranger.wakes.list().await else {
                     return error(StatusCode::SERVICE_UNAVAILABLE, RANGER_UNAVAILABLE);
                 };
-                return reply(current_ranger(&s, remaining).await, method, uri).await;
+                return reply(current_ranger(&s, remaining).await);
             }
             _ => return error(StatusCode::NOT_FOUND, "not found"),
         }
@@ -754,7 +681,7 @@ async fn ranger(
         Some(left) => ranger_answer_of(&s, left, wakes).await,
         None => current_ranger(&s, wakes).await,
     };
-    reply(answer, method, uri).await
+    reply(answer)
 }
 
 /* ---------- kit ---------- */
@@ -763,122 +690,6 @@ async fn ranger(
 /// `~/.claude/kit.json`.
 pub(crate) fn kit_path() -> String {
     env_raw("CANOPY_KIT").unwrap_or_else(|| join(&home(), ".claude/kit.json"))
-}
-
-/// `GET /api/kit` once the scan has read kit.json: the error the Bun server
-/// keeps when the file is not there, and 501 for any other.
-#[cfg(test)]
-pub fn kit_answer(path: &str) -> Answer {
-    // a path Bun would name otherwise than as given is not answered
-    if !path.starts_with('/') || normalize(path) != path {
-        return Answer::NotPorted;
-    }
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let error = format!("kit.json: ENOENT: no such file or directory, open '{path}'");
-            Answer::Body(
-                StatusCode::OK,
-                json!({
-                    "ok": false,
-                    "error": error,
-                    "machines": [],
-                    "cells": [],
-                    "loadouts": { "base": [], "loadouts": [], "errors": [error], "servers": [] },
-                }),
-            )
-        }
-        _ => Answer::NotPorted,
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-async fn kit(method: Method, uri: Uri) -> Response {
-    let a = blocking(move || kit_answer(&kit_path())).await;
-    reply(a, method, uri).await
-}
-
-/* ---------- worktrees ---------- */
-
-#[cfg(test)]
-use crate::routes::has_json;
-
-#[cfg(test)]
-fn root_holds_work(root: &str) -> bool {
-    let Ok(keys) = std::fs::read_dir(root) else {
-        return false;
-    };
-    for key in keys.flatten() {
-        let key = key.path();
-        let Ok(entries) = std::fs::read_dir(&key) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            // stat, not lstat: a link to a folder counts, as `listRunTreeDirs` has it
-            if std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()) {
-                return true;
-            }
-            if name == WARM_RECORD
-                && !read_text(&e.path().to_string_lossy()).is_ok_and(|t| holds_nothing(&t))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// `GET /api/worktrees` (`WarmPool.info`) while nothing is held: each local
-/// repo with its count from the config, its gates file's `warm`, and no
-/// runs, warm trees, refill, fails or orphans; the root and its volume's
-/// free bytes.
-#[cfg(test)]
-pub fn worktrees_answer(raw: &Value, config_dir: &str, repos: &[Repo]) -> Answer {
-    let local: Vec<&Repo> = repos
-        .iter()
-        .filter(|r| r.host.is_none() && r.path.starts_with('/'))
-        .collect();
-    let root = resolve(&join(config_dir, "worktrees"));
-    let root_there = std::fs::metadata(&root).is_ok_and(|m| m.is_dir());
-    if has_json(&join(config_dir, "landing/runs"))
-        || root_holds_work(&root)
-        || (!root_there && !local.is_empty())
-        || local.iter().any(|r| warm_for(raw, &r.path) > 0.0)
-    {
-        return Answer::NotPorted;
-    }
-    let mut out = vec![];
-    for r in local {
-        let gates = match read_gates(&r.path) {
-            Ok(g) => g,
-            Err(e) if e.unheld => return Answer::NotPorted,
-            Err(e) => {
-                return Answer::Body(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": e.message }),
-                );
-            }
-        };
-        let mut repo = Map::new();
-        repo.insert("repoId".into(), json!(r.id));
-        repo.insert("repoPath".into(), json!(r.path));
-        repo.insert("want".into(), json!(0));
-        if let Some(w) = gates.get("warm") {
-            repo.insert("fileWarm".into(), w.clone());
-        }
-        repo.insert("runs".into(), json!([]));
-        repo.insert("warm".into(), json!([]));
-        repo.insert("refilling".into(), Value::Null);
-        repo.insert("fails".into(), json!([]));
-        repo.insert("orphans".into(), json!([]));
-        out.push(Value::Object(repo));
-    }
-    let free = free_bytes(&root).unwrap_or(0.0);
-    Answer::Body(
-        StatusCode::OK,
-        json!({ "root": root, "free": canopy_core::js::num(free), "repos": out }),
-    )
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -969,47 +780,6 @@ mod tests {
         assert_eq!(available["days"].as_array().unwrap().len(), 30);
         assert_eq!(overview_days(Some("window=90d")), 90);
         assert_eq!(overview_days(Some("window=30d")), 30);
-    }
-
-    #[test]
-    fn clips_are_read_back_pruned_and_picked_by_id() {
-        let (_d, cfg) = dir();
-        assert_eq!(body(clips_answer(&cfg, "", 1.0)), json!({ "clips": [] }));
-        let now = 100.0 * 86_400_000.0;
-        let old = now - 15.0 * 86_400_000.0;
-        write(
-            &join(&cfg, "clips.json"),
-            &json!([
-                { "id": "c-aaaaaaaa", "text": "old", "source": "cli", "at": old },
-                { "id": "c-bbbbbbbb", "text": "pinned", "source": "page", "at": old, "pinned": true },
-                { "id": "c-cccccccc", "text": "new", "source": "clipboard", "at": now - 1.0 },
-                { "id": "bad", "text": "x", "source": "cli", "at": now },
-            ])
-            .to_string(),
-        );
-        let all = body(clips_answer(&cfg, "", now));
-        let ids: Vec<&str> = all["clips"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, vec!["c-cccccccc", "c-bbbbbbbb"]);
-        assert_eq!(all["clips"][0]["source"], "device");
-        let some = body(clips_answer(&cfg, "ids=c-bbbbbbbb,c-aaaaaaaa,nope", now));
-        assert_eq!(some["clips"].as_array().unwrap().len(), 1);
-        assert_eq!(some["clips"][0]["id"], "c-bbbbbbbb");
-        assert_eq!(
-            body(clips_answer(&cfg, "ids=", now)),
-            json!({ "clips": [] })
-        );
-        // a file that is not JSON is no clips
-        write(&join(&cfg, "clips.json"), "{nope");
-        assert_eq!(body(clips_answer(&cfg, "", now)), json!({ "clips": [] }));
-        // one that will not read is the Bun server's 500, in Node's words
-        std::fs::remove_file(join(&cfg, "clips.json")).unwrap();
-        std::fs::create_dir(join(&cfg, "clips.json")).unwrap();
-        assert_eq!(clips_answer(&cfg, "", now), Answer::NotPorted);
     }
 
     #[tokio::test]
@@ -1155,134 +925,5 @@ mod tests {
             ));
             assert_eq!(info["telegram"], word);
         }
-    }
-
-    #[test]
-    fn kit_json_not_there_is_the_scans_error_and_any_other_is_not_answered_here() {
-        let (_d, home) = dir();
-        let path = format!("{home}/.claude/kit.json");
-        let a = body(kit_answer(&path));
-        let error = format!("kit.json: ENOENT: no such file or directory, open '{path}'");
-        assert_eq!(
-            a,
-            json!({ "ok": false, "error": error, "machines": [], "cells": [], "loadouts": { "base": [], "loadouts": [], "errors": [error], "servers": [] } })
-        );
-        write(&path, "{}");
-        assert_eq!(kit_answer(&path), Answer::NotPorted);
-        assert_eq!(kit_answer("kit.json"), Answer::NotPorted);
-        assert_eq!(kit_answer(""), Answer::NotPorted);
-        assert_eq!(
-            kit_answer(&format!("{home}/x/../kit.json")),
-            Answer::NotPorted
-        );
-    }
-
-    fn repo(id: &str, path: &str) -> Repo {
-        Repo {
-            id: id.into(),
-            name: id.into(),
-            path: path.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_worktrees_listing_while_nothing_is_held() {
-        let (_d, cfg) = dir();
-        let (_r, repos) = dir();
-        let app = join(&repos, "app");
-        let web = join(&repos, "web");
-        write(
-            &join(&app, ".canopy/gates.json"),
-            r#"{"gates":[],"warm":1}"#,
-        );
-        std::fs::create_dir_all(&web).unwrap();
-        let list = vec![
-            repo("app", &app),
-            repo("web", &web),
-            Repo {
-                host: Some("mini".into()),
-                ..repo("far", "/srv/far")
-            },
-        ];
-        // no root, and local repos: the Bun server holding the lock makes it
-        assert_eq!(worktrees_answer(&json!({}), &cfg, &list), Answer::NotPorted);
-        std::fs::create_dir_all(join(&cfg, "worktrees")).unwrap();
-        let a = body(worktrees_answer(&json!({}), &cfg, &list));
-        assert_eq!(a["root"], join(&cfg, "worktrees"));
-        assert!(a["free"].as_f64().is_some_and(|n| n > 0.0));
-        assert_eq!(
-            a["repos"],
-            json!([
-                { "repoId": "app", "repoPath": app, "want": 0, "fileWarm": 1, "runs": [], "warm": [], "refilling": null, "fails": [], "orphans": [] },
-                { "repoId": "web", "repoPath": web, "want": 0, "runs": [], "warm": [], "refilling": null, "fails": [], "orphans": [] },
-            ])
-        );
-        // an empty record, as a lock holder's adopt leaves one, holds nothing
-        write(
-            &join(&cfg, "worktrees/app-1234abcd/warm.json"),
-            r#"{"trees":[],"fails":[]}"#,
-        );
-        assert!(matches!(
-            worktrees_answer(&json!({}), &cfg, &list),
-            Answer::Body(StatusCode::OK, _)
-        ));
-        // no repo at all needs no root
-        assert!(matches!(
-            worktrees_answer(&json!({}), "/no/such/config", &[]),
-            Answer::Body(StatusCode::OK, _)
-        ));
-    }
-
-    #[test]
-    fn the_worktrees_listing_is_not_answered_while_anything_is_held() {
-        let (_d, cfg) = dir();
-        let (_r, repos) = dir();
-        let app = join(&repos, "app");
-        std::fs::create_dir_all(&app).unwrap();
-        std::fs::create_dir_all(join(&cfg, "worktrees")).unwrap();
-        let list = vec![repo("app", &app)];
-        let held = |f: &dyn Fn()| {
-            f();
-            assert_eq!(worktrees_answer(&json!({}), &cfg, &list), Answer::NotPorted);
-        };
-        // a repo this machine keeps warm trees for
-        let mut warm = Map::new();
-        warm.insert(app.clone(), json!(1));
-        assert_eq!(
-            worktrees_answer(&json!({ "warm": warm }), &cfg, &list),
-            Answer::NotPorted
-        );
-        // a warm record with a fail in it
-        held(&|| {
-            write(
-                &join(&cfg, "worktrees/app-1/warm.json"),
-                r#"{"trees":[],"fails":[{"dir":"x"}]}"#,
-            )
-        });
-        std::fs::remove_dir_all(join(&cfg, "worktrees/app-1")).unwrap();
-        // a run's tree or a warm slot under a repo's key
-        held(&|| std::fs::create_dir_all(join(&cfg, "worktrees/app-1/r-1")).unwrap());
-        std::fs::remove_dir_all(join(&cfg, "worktrees/app-1")).unwrap();
-        // a landing run on record
-        held(&|| write(&join(&cfg, "landing/runs/r-1.json"), "{}"));
-        std::fs::remove_dir_all(join(&cfg, "landing")).unwrap();
-        write(&join(&app, ".canopy/gates.json"), "{");
-        assert_eq!(
-            worktrees_answer(&json!({}), &cfg, &list),
-            Answer::Body(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": ".canopy/gates.json is not JSON: JSON Parse error: Expected '}'"})
-            )
-        );
-        held(&|| write(&join(&app, ".canopy/gates.json"), "😀"));
-        write(&join(&app, ".canopy/gates.json"), "[]");
-        assert_eq!(
-            worktrees_answer(&json!({}), &cfg, &list),
-            Answer::Body(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": ".canopy/gates.json must be an object" })
-            )
-        );
     }
 }

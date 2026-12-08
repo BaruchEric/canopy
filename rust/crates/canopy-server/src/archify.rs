@@ -434,7 +434,6 @@ async fn dispatch(
             Err(BodyRefusal::Malformed) => {
                 return bun_json(StatusCode::BAD_REQUEST, json!({"error": "malformed body"}));
             }
-            Err(BodyRefusal::Unheld) => return crate::routes::not_ported(method, uri).await,
         };
         if fields.contains_key("note") && fields.get("note").and_then(Value::as_str).is_none() {
             return bun_json(

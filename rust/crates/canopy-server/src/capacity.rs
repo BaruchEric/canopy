@@ -1202,22 +1202,29 @@ impl CapacityHub {
     }
 }
 
-/// Why the readings or the held list would not be the Bun server's here,
-/// or None: an unowned record could bring back a held start.
-pub fn unknown_why(
+/// Why the readings or the held list would leave out a held start, with
+/// the status to refuse them with, or None: a record this server does not
+/// keep (503) or that will not read (500) could bring one back.
+pub fn held_refusal(
     config_dir: &str,
     landing_keeps: bool,
     prs_keeps: bool,
     prs_unsure: bool,
-) -> Option<&'static str> {
+) -> Option<(u16, &'static str)> {
+    if prs_unsure {
+        return Some((500, "the PR watch's records will not read"));
+    }
     let has = |sub: &str| crate::routes::has_json(&join(config_dir, sub));
     let landing = has("landing/runs") || has("landing/queue") || has("landing/groups");
-    let prs = has("prs");
-    if prs_unsure || (prs && !prs_keeps) || (landing && !landing_keeps) {
-        return Some("the starts the work hubs hold are not in the Rust port yet");
+    if (has("prs") && !prs_keeps) || (landing && !landing_keeps) {
+        return Some((503, NOT_KEPT));
     }
     None
 }
+
+/// Why the held list is refused while another canopy keeps the records.
+pub(crate) const NOT_KEPT: &str =
+    "this server does not keep the landing or PR records that may hold starts";
 
 async fn capacity_route(
     axum::extract::State(s): axum::extract::State<Arc<crate::app::AppState>>,
@@ -1232,18 +1239,23 @@ async fn capacity_route(
         (status, axum::Json(v)).into_response()
     };
     let Some(hub) = s.capacity.get().cloned() else {
-        return crate::routes::not_ported(method, uri).await;
+        return crate::routes::cannot_answer(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            &method,
+            &uri,
+            "the capacity readings have not started yet",
+        );
     };
     let dir = s.config_dir.clone();
     let (landing, prs, unsure) = (s.landing.keeping(), s.prs.keeps(), s.prs.unsure());
-    let guard = tokio::task::spawn_blocking(move || unknown_why(&dir, landing, prs, unsure)).await;
-    let why = match guard {
-        Ok(why) => why,
+    let guard = tokio::task::spawn_blocking(move || held_refusal(&dir, landing, prs, unsure)).await;
+    let refused = match guard {
+        Ok(refused) => refused,
         Err(error) => return answer(500, json!({ "error": error.to_string() })),
     };
-    if let Some(why) = why {
-        let words = format!("{method} {} is not in the Rust port yet: {why}", uri.path());
-        return answer(501, json!({ "error": words }));
+    if let Some((status, why)) = refused {
+        let words = format!("{method} {} cannot answer: {why}", uri.path());
+        return answer(status, json!({ "error": words }));
     }
     match hub.handle(method.as_str(), uri.path(), &body).await {
         Some((status, v)) => answer(status, v),

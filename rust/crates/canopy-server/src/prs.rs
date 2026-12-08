@@ -9,7 +9,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-pub use server::{new_hub, open_pr, route};
+pub use server::{new_hub, open_pr, route, watch_refusal};
 
 use canopy_core::capacity::{Limited, limited_words};
 use canopy_core::cron::parse_date_time;
@@ -518,6 +518,11 @@ impl PrHub {
 
     pub fn unsure(&self) -> bool {
         lock(&self.inner).unsure.is_some()
+    }
+
+    /// Why the watch stopped answering, the first reason it met.
+    pub fn unsure_why(&self) -> Option<String> {
+        lock(&self.inner).unsure.clone()
     }
 
     pub fn mark_unsure(&self, why: &str) {

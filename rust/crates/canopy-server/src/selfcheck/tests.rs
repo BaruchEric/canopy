@@ -456,13 +456,12 @@ async fn canopy_worktrees_is_kept_ok_with_the_counts_and_the_free_disk() {
 }
 
 #[tokio::test]
-async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_says_and_501_otherwise()
- {
+async fn the_list_is_answered_unless_a_poll_found_this_server_lists_no_issues() {
     let s = serve().await;
     let (status, body) = call(&s.addr, "GET", "/api/health", "").await;
     assert_eq!(status, 200, "{body}");
     assert!(body["checks"].as_array().is_some_and(|a| !a.is_empty()));
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     // each trigger rule is a check of its own, ok until it polls
     std::fs::write(
         format!("{}/triggers.json", s.config()),
@@ -475,16 +474,17 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
         .expect("json");
     assert_eq!(check["label"], "issue polls: gh");
     assert_eq!(check["state"], "ok");
-    assert_eq!(unknown_why(&s.state).await, None);
-    // a poll this port cannot run says so, and the list is not answered
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
+    // a poll that found this server lists no issues says so, and the list
+    // is not answered
     use crate::triggers::TriggerOutside as _;
     s.state.trigger_outside.report_poll(
         "gh",
-        crate::triggers::Probe::Fail("listing a repo's issues is not in the Rust port yet".into()),
+        crate::triggers::Probe::Fail(crate::triggers::CANNOT_LIST.into()),
     );
     assert_eq!(
-        unknown_why(&s.state).await.as_deref(),
-        Some("the trigger rules' issue polls are not in the Rust port yet")
+        health_refusal(&s.state).await.map(|(_, why)| why).as_deref(),
+        Some("the trigger rules' issue polls cannot list issues on this server")
     );
     let (status, body) = call(&s.addr, "GET", "/api/health", "").await;
     assert_eq!(status, 501);
@@ -497,14 +497,14 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
     let _ = std::fs::remove_file(format!("{}/triggers.json", s.config()));
     s.state.triggers.load_rules().await;
     assert!(one(&s, "canopy:triggers:gh").is_none());
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     std::fs::create_dir_all(format!("{}/push", s.config())).expect("a folder");
     std::fs::write(
         format!("{}/push/subscriptions.json", s.config()),
         r#"[{"client":"x"}]"#,
     )
     .expect("a write");
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     let _ = std::fs::remove_file(format!("{}/push/subscriptions.json", s.config()));
     // A local repo with a remote can report health once its status is known.
     git(
@@ -513,7 +513,7 @@ async fn the_list_is_answered_while_canopy_server_can_say_what_the_bun_servers_s
     )
     .await;
     s.state.rescan().await.expect("a rescan");
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     assert_eq!(
         call(&s.addr, "GET", "/api/repos/health?id=app", "").await.0,
         200
@@ -528,19 +528,19 @@ async fn broker_and_library_sync_make_the_list_unknown_while_ranger_has_a_native
         ..off()
     };
     let s = serve_with(json!({}), chan, |_| {}).await;
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     let tmux = crate::gated::Gates {
         tmux: true,
         ..off()
     };
     let s = serve_with(json!({ "ranger": { "on": true } }), tmux, |_| {}).await;
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     // kept shells are the shells' own pass now (`terms/keeping.rs`)
     let s = serve_with(json!({ "keepShells": true }), tmux, |_| {}).await;
-    assert_eq!(unknown_why(&s.state).await.as_deref(), None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why).as_deref(), None);
     // librarySync is kept natively now (`libsync.rs`), so turning it on is known
     let s = serve_with(json!({ "librarySync": "on" }), off(), |_| {}).await;
-    assert_eq!(unknown_why(&s.state).await, None);
+    assert_eq!(health_refusal(&s.state).await.map(|(_, why)| why), None);
     // and with none of them, the ranger turned on reads down for want of tmux
     let s = serve_with(json!({ "ranger": { "on": true } }), off(), |_| {}).await;
     until("the ranger's start", || {

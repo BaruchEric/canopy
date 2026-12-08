@@ -136,7 +136,7 @@ pub struct AppState {
     pub stages: Arc<crate::stages::StageRuntime>,
     /// the health hub and the capacity readings, set by `main` once the
     /// gate is built (`selfcheck.rs`, `capacity.rs`); unset, their routes
-    /// answer 501. `shells` is the shell routes' own, for health's tmux check.
+    /// answer 503. `shells` is the shell routes' own, for health's tmux check.
     pub health: std::sync::OnceLock<Arc<crate::selfcheck::HealthServer>>,
     pub capacity: std::sync::OnceLock<Arc<crate::capacity::CapacityHub>>,
     pub shells: std::sync::OnceLock<Arc<crate::terms::Terms>>,
@@ -1531,7 +1531,7 @@ mod tests {
         );
         let other = get(addr, "/api/capacity", 1 << 14).await;
         assert!(
-            other.starts_with("HTTP/1.1 501") && other.contains("not in the Rust port yet"),
+            other.starts_with("HTTP/1.1 503") && other.contains("have not started yet"),
             "{other}"
         );
         let events = get(addr, "/api/events", 256).await;
@@ -1716,7 +1716,7 @@ mod tests {
         assert!(
             get(&s.addr, "/api/incubator", 4096)
                 .await
-                .starts_with("HTTP/1.1 501")
+                .starts_with("HTTP/1.1 500")
         );
         assert!(
             get(&s.addr, "/api/incubator/one?id=nope", 4096)
@@ -1749,16 +1749,15 @@ mod tests {
         let record = r#"{"id":"g-00000001","repoId":"app","repoPath":"/app","action":"ask","note":"\ud800","expectedMembers":1,"members":[{"origin":"a","run":"run","profile":null}],"autoLand":false,"startedAt":0,"state":"dropped"}"#;
         std::fs::write(&path, record).unwrap();
         assert!(s.state.keep_flows().await);
-        for path in ["/api/groups", "/api/landing"] {
-            assert!(
-                get(&s.addr, path, 4096).await.starts_with("HTTP/1.1 501"),
-                "{path}"
-            );
+        // the group hub stops (500); the landing queue is left alone (503)
+        for (path, status) in [("/api/groups", "500"), ("/api/landing", "503")] {
+            let got = get(&s.addr, path, 4096).await;
+            assert!(got.starts_with(&format!("HTTP/1.1 {status}")), "{path}: {got}");
         }
+        let pruned = send(&s.addr, "POST", "/api/runs/prune", "{}").await;
         assert!(
-            send(&s.addr, "POST", "/api/runs/prune", "{}")
-                .await
-                .starts_with("HTTP/1.1 501")
+            pruned.starts_with("HTTP/1.1 500") && pruned.contains("a group record will not read"),
+            "{pruned}"
         );
         assert!(s.state.landing.public_frame().is_none());
         s.state.stop().await;
@@ -2771,8 +2770,8 @@ mod tests {
         let info = body(&get(&addr, "/api/triggers", 1 << 16).await);
         assert_eq!(info["keeping"], true);
         assert_eq!(info["events"], json!([]));
-        // a test fire records its event; its start waits on the warm pool,
-        // which this port does not have: queued here
+        // a test fire records its event; its start waits on a file that
+        // will not read: queued here
         let fired = send(&addr, "POST", "/api/triggers/fire", r#"{"rule":"shop"}"#).await;
         assert!(fired.starts_with("HTTP/1.1 201"), "{fired}");
         let event = body(&fired)["event"].clone();
@@ -2785,13 +2784,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kept["events"][0]["id"], event["id"]);
-        // the Bun server would have started it, so the list is not answered,
-        // nor the landing queue, which would hold its run
+        // the list is not answered while it waits, nor the landing queue,
+        // which would hold its run
         let waits = get(&addr, "/api/triggers", 1 << 16).await;
-        assert!(waits.starts_with("HTTP/1.1 501"), "{waits}");
+        assert!(waits.starts_with("HTTP/1.1 500"), "{waits}");
         assert!(state.landing.unsure());
         // taken off the queue, nothing waits; the list stays unanswered, as
-        // the landing hub does: the Bun server's queue holds the stopped run
+        // the landing hub does
         let id = event["id"].as_str().unwrap();
         let stopped = send(
             &addr,
@@ -2803,7 +2802,7 @@ mod tests {
         assert!(stopped.starts_with("HTTP/1.1 200"), "{stopped}");
         assert_eq!(body(&stopped)["reason"], "taken off the queue");
         let unheld = get(&addr, "/api/triggers", 1 << 16).await;
-        assert!(unheld.starts_with("HTTP/1.1 501"), "{unheld}");
+        assert!(unheld.starts_with("HTTP/1.1 500"), "{unheld}");
         assert_eq!(
             state.triggers.info().await["events"][0]["status"],
             "stopped"

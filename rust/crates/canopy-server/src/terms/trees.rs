@@ -5,9 +5,9 @@
 //! The trees are the keeper's records, which the Bun server holds in memory
 //! once its adopt has run. This port has no keeper: it reads the records off
 //! the disk for each lookup (`work_reads::kept_trees`) and answers only
-//! where the adopt and its follow pass would leave them as they are. Where
-//! they would change one, a lookup is 501 in `UNSURE`'s words, under the
-//! same conditions as `GET /api/trees`.
+//! where the adopt and its follow pass would leave them as they are.
+//! Otherwise a lookup refuses with `kept_trees`'s status and words, under
+//! the same conditions as `GET /api/trees`.
 
 use crate::app::AppState;
 use crate::work_reads::{KeptTree, kept_trees};
@@ -16,8 +16,10 @@ use canopy_core::pathx::{join, resolve};
 use canopy_core::types::Repo;
 use std::path::Path;
 
-/// why a lookup is refused where the records are not this port's to tell
-pub(super) const UNSURE: &str = "the kept worktrees' adopt is not in the Rust port yet";
+/// A refusal of `kept_trees` as a shell route gives it.
+fn refusal((status, why): crate::work_reads::Unknown) -> (u16, String) {
+    (status.as_u16(), format!("a shell cannot land in a kept worktree: {why}"))
+}
 
 /// `treeEnv`: the tree's name, and its port under both names when it has one.
 fn tree_env(t: &KeptTree) -> Vec<(String, String)> {
@@ -34,12 +36,15 @@ fn tree_env(t: &KeptTree) -> Vec<(String, String)> {
 /// tree (`treeEnv(treeAt(dir))`), for a tree card's own shell and a shell
 /// restored into one. A folder outside the trees' root is no tree whatever
 /// the records hold, so nothing is read for it.
-pub(super) async fn env_at(s: &AppState, dir: &str) -> Result<Vec<(String, String)>, String> {
+pub(super) async fn env_at(
+    s: &AppState,
+    dir: &str,
+) -> Result<Vec<(String, String)>, (u16, String)> {
     let root = resolve(&join(&s.config_dir, "trees"));
     if !dir.starts_with(&format!("{root}/")) {
         return Ok(vec![]);
     }
-    let trees = kept_trees(s).await.ok_or(UNSURE)?;
+    let trees = kept_trees(s).await.map_err(refusal)?;
     Ok(trees
         .iter()
         .find(|t| t.dir == dir)
@@ -57,7 +62,7 @@ pub(super) async fn shell_place(
     tree: Option<&str>,
 ) -> Result<(String, Vec<(String, String)>), (u16, String)> {
     let Some(name) = tree.filter(|t| !t.is_empty()) else {
-        let env = env_at(s, &repo.path).await.map_err(|why| (501, why))?;
+        let env = env_at(s, &repo.path).await?;
         return Ok((repo.path.clone(), env));
     };
     let none = || (404, format!("{} keeps no worktree named {name}", repo.name));
@@ -65,7 +70,7 @@ pub(super) async fn shell_place(
     if repo.host.is_some() || !repo.path.starts_with('/') {
         return Err(none());
     }
-    let trees = kept_trees(s).await.ok_or((501, UNSURE.to_string()))?;
+    let trees = kept_trees(s).await.map_err(refusal)?;
     let tree = trees
         .iter()
         .find(|t| t.repo_path == repo.path && (t.slug == name || t.branch == name))

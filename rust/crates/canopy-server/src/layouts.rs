@@ -321,8 +321,8 @@ impl Layouts {
             }
             Err(BodyError::Unheld) => {
                 return (
-                    501,
-                    json!({ "error": format!("{method} {path} is not in the Rust port yet") }),
+                    400,
+                    json!({ "error": "the body holds JSON this server cannot read" }),
                 );
             }
         };

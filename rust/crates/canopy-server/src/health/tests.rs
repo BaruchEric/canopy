@@ -333,7 +333,7 @@ async fn an_auto_check_with_no_heal_reads_as_none() {
 async fn a_heal_this_port_does_not_run_keeps_its_button_and_answers_501() {
     let Hub { h, .. } = &hub();
     h.add(CheckDef {
-        do_heal: Some(Heal::NotPorted("not here yet".into())),
+        do_heal: Some(Heal::Unwired("not here yet".into())),
         ..def(HealMode::Button)
     });
     let c = h.get("canopy:x").expect("the check");

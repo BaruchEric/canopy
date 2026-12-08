@@ -170,7 +170,7 @@ async fn change(s: &AppState, method: Method, uri: &Uri, body: &[u8]) -> Result<
                 }
                 source_options(&text).ok_or_else(|| {
                     (
-                        StatusCode::NOT_IMPLEMENTED,
+                        StatusCode::BAD_REQUEST,
                         "the source contains a JSON value this server cannot represent".to_owned(),
                     )
                 })?

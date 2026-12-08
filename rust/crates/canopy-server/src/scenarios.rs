@@ -159,7 +159,6 @@ pub async fn read_scenario_set(root: &str, repo_path: &str) -> Result<ScenarioSe
 pub(crate) enum ScenarioFailure {
     Status(u16, Value),
     Internal(String),
-    NotPorted,
 }
 
 impl From<String> for ScenarioFailure {
@@ -486,7 +485,6 @@ impl ScenarioRoutes {
                     json!({"error": "malformed body"}),
                 ));
             }
-            Err(crate::routes::BodyRefusal::Unheld) => return Err(ScenarioFailure::NotPorted),
         };
         let repo_id = body.get("repo").and_then(Value::as_str);
         let repo = self.repo_for(repo_id).await?;
@@ -553,7 +551,6 @@ async fn route(
         Ok((status, answer)) => scenario_response(status, answer),
         Err(ScenarioFailure::Status(status, answer)) => scenario_response(status, answer),
         Err(ScenarioFailure::Internal(error)) => scenario_response(500, json!({"error": error})),
-        Err(ScenarioFailure::NotPorted) => crate::routes::not_ported(method, uri).await,
     }
 }
 

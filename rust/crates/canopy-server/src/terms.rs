@@ -26,10 +26,9 @@
 //!   `tree=` lands the shell in the kept worktree it names by slug or
 //!   branch, with the tree's name and port in its environment, which a card
 //!   of the trees source gets too (`terms/trees.rs`).
-//!   What this port does not do yet answers 501 before the upgrade, never
-//!   a shell that differs from the Bun server's: a shell in a kept worktree
-//!   while the keeper's adopt or follow pass would change a record (the
-//!   keeper is not ported, so what its records would hold is not known).
+//!   A shell in a kept worktree whose records will not read (500) or that
+//!   the keeper has yet to take back (503) is refused before the upgrade,
+//!   never landed somewhere else (`terms/trees.rs`).
 //!   The native ranger supervisor holds its marked session. The ranger's
 //!   name without `attach=1` is refused 400, and with the ranger off a join
 //!   closes 4404, as nothing holds a session under it.
@@ -59,11 +58,9 @@
 //!   picture.
 //! - `POST /api/terms/say`: a person's words typed into a shell and sent,
 //!   held back by a choice or Codex's agent list on its screen, as the Bun
-//!   server's. While a broker is set it answers 501 once the words and the
-//!   shell check out: whether the shell's agent waits on a permission or a
-//!   question is the registry's cards and the asks to say, and neither is
-//!   ported. A steer and Escape reach the ranger's session by its name when
-//!   tmux holds one.
+//!   server's, and 409 while the shell's agent waits on a permission or a
+//!   question (its registry card, or an open ask, `shell_waits`). A steer
+//!   and Escape reach the ranger's session by its name when tmux holds one.
 //! - The moves (`terms/move.rs`) carry an agent session between peer checkouts:
 //!   plan, stop and snapshot the source shell, serve its transcript, clean up
 //!   after the target lands it, and resume it in a target shell.
@@ -80,11 +77,9 @@
 //! The sweep's end of a shell is here (`sweep_shell`) with nothing to call
 //! it yet: the sweep's hub is not ported.
 //!
-//! Left out: with a broker set a steer, which reads the registry's asks. The
-//! tmux client's
-//! environment also goes without `TMUX` and `TMUX_PANE`, where the Bun
-//! server passes its own on: a server started inside a tmux pane would
-//! otherwise find every attach refused as nested.
+//! Left out: the tmux client's environment goes without `TMUX` and
+//! `TMUX_PANE`, where the Bun server passes its own on: a server started
+//! inside a tmux pane would otherwise find every attach refused as nested.
 
 use axum::Router;
 mod images;
@@ -3242,7 +3237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_a_broker_set_a_steer_is_not_in_the_rust_port_yet() {
+    async fn with_a_broker_set_and_no_agent_waiting_a_steer_types() {
         let Some(tmux) = Tmux::new() else { return };
         let root = Root::new();
         let opts = Opts {

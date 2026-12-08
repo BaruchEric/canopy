@@ -15,11 +15,10 @@
 //!   had before a restart, and every change is handed back to be kept
 //!   (`healthstore.rs`, FR-088).
 //!
-//! A heal canopy-server cannot run yet (one that reruns flows, restarts a
-//! task or the ranger, or prunes the warm pool) is `Heal::NotPorted`: the
-//! check keeps its button, as the Bun server's does, and the button answers
-//! 501 with the reason before it changes anything. An auto heal of one
-//! counts as a failed heal.
+//! A heal whose hook this server was built without (a test's deps with no
+//! task hub) is `Heal::Unwired`: the check keeps its button, and the button
+//! answers 501 with the reason before it changes anything. An auto heal of
+//! one counts as a failed heal.
 //!
 //! The routes, `GET /api/health` and `POST /api/health/heal`, are in
 //! `selfcheck.rs`, which knows when the list is the Bun server's.
@@ -54,8 +53,8 @@ pub type HealFn = Arc<dyn Fn() -> BoxFuture<'static, Result<(), String>> + Send 
 #[derive(Clone)]
 pub enum Heal {
     Run(HealFn),
-    /// the Bun server's heal, which canopy-server does not run yet, and why
-    NotPorted(String),
+    /// a heal whose hook this server lacks, and why
+    Unwired(String),
 }
 
 /// `CheckDef`.
@@ -402,8 +401,8 @@ impl HealthHub {
     }
 
     /// The button: start counting again and heal now. 404 for an unknown
-    /// check, 409 for one no hand here can heal, 501 for a heal this port
-    /// does not run.
+    /// check, 409 for one no hand here can heal, 501 for a heal whose hook
+    /// this server lacks.
     pub async fn heal(&self, id: &str) -> Result<HealthCheck, HealthError> {
         let last = {
             let mut inner = lock(&self.inner);
@@ -420,7 +419,7 @@ impl HealthHub {
                     message: format!("{} has no heal canopy can run", e.check.label),
                 });
             }
-            if let Some(Heal::NotPorted(why)) = &e.def.do_heal {
+            if let Some(Heal::Unwired(why)) = &e.def.do_heal {
                 return Err(HealthError {
                     status: 501,
                     message: why.clone(),
@@ -567,7 +566,7 @@ impl HealthHub {
                 .await
                 .err()
                 .map(|w| format!("the heal failed: {w}")),
-            Heal::NotPorted(why) => Some(format!("the heal failed: {why}")),
+            Heal::Unwired(why) => Some(format!("the heal failed: {why}")),
         };
         if let (None, Some(probe)) = (&failed, probe) {
             let held = {

@@ -1238,28 +1238,22 @@ async fn a_runs_rate_limit_event_is_the_backends_reading_and_capacity_json_keeps
 }
 
 #[test]
-fn only_unowned_records_that_may_hold_starts_block_capacity_routes() {
+fn only_unkept_or_unread_records_that_may_hold_starts_block_capacity_routes() {
     let dir = tempfile::tempdir().expect("a folder");
     let d = dir.path().to_string_lossy().into_owned();
-    assert_eq!(unknown_why(&d, false, false, false), None);
+    assert_eq!(held_refusal(&d, false, false, false), None);
     // a landing record is known while the landing hub here keeps it
     std::fs::create_dir_all(dir.path().join("landing/runs")).expect("a folder");
     std::fs::write(dir.path().join("landing/runs/r.json"), "{}").expect("a write");
-    assert_eq!(unknown_why(&d, true, false, false), None);
-    assert_eq!(
-        unknown_why(&d, false, false, false),
-        Some("the starts the work hubs hold are not in the Rust port yet")
-    );
+    assert_eq!(held_refusal(&d, true, false, false), None);
+    assert_eq!(held_refusal(&d, false, false, false), Some((503, NOT_KEPT)));
     // a PR watch is known while the PR hub here keeps it and is not unsure
     std::fs::create_dir_all(dir.path().join("prs")).expect("a folder");
     std::fs::write(dir.path().join("prs/x.json"), "{}").expect("a write");
-    assert_eq!(unknown_why(&d, true, true, false), None);
+    assert_eq!(held_refusal(&d, true, true, false), None);
+    assert_eq!(held_refusal(&d, true, false, false), Some((503, NOT_KEPT)));
     assert_eq!(
-        unknown_why(&d, true, false, false),
-        Some("the starts the work hubs hold are not in the Rust port yet")
-    );
-    assert_eq!(
-        unknown_why(&d, true, true, true),
-        Some("the starts the work hubs hold are not in the Rust port yet")
+        held_refusal(&d, true, true, true),
+        Some((500, "the PR watch's records will not read"))
     );
 }

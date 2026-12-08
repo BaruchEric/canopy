@@ -36,16 +36,14 @@
 //!   appear with their first pass. The activity loop reports after fetching
 //!   owned remotes, syncing peers and updating pull request counts.
 //!
-//! `GET /api/health` and the heal answer 501, naming why, where a check
-//! would say something canopy-server cannot know (`unknown_why`): a broker
-//! set, the Library's sync on, a browser subscribed to push or a push key that will
-//! not read, a trigger rule's poll that could not run here (each rule is a
-//! check of its own, `canopy:triggers:<name>`, from `triggerwork.rs`;
-//! ok until its first poll, which needs gh or Forgejo), a source on
-//! another host or forge, anything
-//! held in the worktrees (`GET /api/worktrees`'s own condition), a PR watch
-//! when this server does not keep it (`!prs.keeps()` or `prs.unsure()`), a local source that
-//! does not scan.
+//! `GET /api/health` and the heal refuse, naming why, where the list would
+//! leave out what this server cannot know (`health_refusal`): 500 when the
+//! config, the landing records or the PR watch's records will not read, 503
+//! while a PR watch is live that this server does not keep, and 501 where
+//! a trigger rule's poll found this server lists no issues (each rule is a
+//! check of its own, `canopy:triggers:<name>`, from `triggerwork.rs`; ok
+//! until its first poll, which needs gh or Forgejo; only a test's outside
+//! hooks list none).
 
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -72,7 +70,6 @@ use crate::app::AppState;
 use crate::health::{CheckDef, GaveUpFn, Heal, HealthHub, HubDeps, ProbeFn, ranger_result};
 use crate::healthstore::HealthRecords;
 use crate::repohealth::{ProbeDeps, RepoHealth, RepoHealthDeps, run_here};
-use crate::routes::not_ported;
 
 pub(crate) const GONE_CHECK: &str = "canopy:gone";
 pub(crate) const PRS_CHECK: &str = "canopy:prs";
@@ -171,27 +168,26 @@ fn config_raw(s: &AppState) -> Option<Value> {
     (s.config)().ok().map(|c| c.raw)
 }
 
-/// Why canopy's list would not be the Bun server's here, or None.
-pub async fn unknown_why(s: &AppState) -> Option<String> {
+/// Why canopy's list would leave out what this server cannot know, with
+/// the status to refuse it with, or None.
+pub async fn health_refusal(s: &AppState) -> Option<(StatusCode, String)> {
     let Some(_raw) = config_raw(s) else {
-        return Some("the config could not be read".into());
+        return Some((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the config could not be read".into(),
+        ));
     };
-    let dir = s.config_dir.clone();
-    let why = if s
+    if s
         .health
         .get()
-        .is_some_and(|h| crate::triggerwork::unported_report(&h.hub))
+        .is_some_and(|h| crate::triggerwork::cannot_list_report(&h.hub))
     {
-        "the trigger rules' issue polls are not in the Rust port yet"
-    } else if s.landing.unsure()
-        || s.prs.unsure()
-        || (!s.prs.keeps() && !crate::work_reads::pr_watch_idle(&dir, s.landing.keeping()))
-    {
-        "the PR watch is not in the Rust port yet"
-    } else {
-        return None;
-    };
-    Some(why.into())
+        return Some((
+            StatusCode::NOT_IMPLEMENTED,
+            "the trigger rules' issue polls cannot list issues on this server".into(),
+        ));
+    }
+    crate::prs::watch_refusal(s).await
 }
 
 fn probe(
@@ -780,20 +776,30 @@ fn refuse(status: StatusCode, error: &str) -> Response {
     (status, Json(json!({ "error": error }))).into_response()
 }
 
-/// 501 naming why, or the server when its list is the Bun server's
+/// The refusal naming why, or the server when its list is whole.
 async fn known(
     s: &AppState,
     method: &Method,
     uri: &Uri,
 ) -> Result<Arc<HealthServer>, Box<Response>> {
     let Some(server) = s.health.get().cloned() else {
-        return Err(Box::new(not_ported(method.clone(), uri.clone()).await));
+        return Err(Box::new(no_health(method, uri)));
     };
-    if let Some(why) = unknown_why(s).await {
-        let words = format!("{method} {} is not in the Rust port yet: {why}", uri.path());
-        return Err(Box::new(refuse(StatusCode::NOT_IMPLEMENTED, &words)));
+    if let Some((status, why)) = health_refusal(s).await {
+        let words = format!("{method} {} cannot answer: {why}", uri.path());
+        return Err(Box::new(refuse(status, &words)));
     }
     Ok(server)
+}
+
+/// Before the health hub is up (a scratch server's first moments).
+fn no_health(method: &Method, uri: &Uri) -> Response {
+    crate::routes::cannot_answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        method,
+        uri,
+        "the health checks have not started yet",
+    )
 }
 
 async fn health(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
@@ -845,7 +851,7 @@ async fn repo_health(
     body: Bytes,
 ) -> Response {
     let Some(server) = s.health.get().cloned() else {
-        return not_ported(method, uri).await;
+        return no_health(&method, &uri);
     };
     let query = query_map(q.as_deref());
     let id = query.get("id").cloned().unwrap_or_default();
@@ -857,20 +863,17 @@ async fn repo_health(
         .iter()
         .find(|r| r.id == id)
         .cloned();
-    match server
+    let (status, v) = server
         .repos
         .handle(method.as_str(), &query, &body, repo)
-        .await
-    {
-        // JSON.stringify's numbers: an every of 1e20 seconds is written out
-        Some((status, v)) => (
-            status,
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            canopy_core::jsjson::stringify_compact(&v),
-        )
-            .into_response(),
-        None => not_ported(method, uri).await,
-    }
+        .await;
+    // JSON.stringify's numbers: an every of 1e20 seconds is written out
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        canopy_core::jsjson::stringify_compact(&v),
+    )
+        .into_response()
 }
 
 pub fn routes() -> Router<Arc<AppState>> {

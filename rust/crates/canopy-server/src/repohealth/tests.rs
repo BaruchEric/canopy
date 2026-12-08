@@ -251,7 +251,7 @@ async fn task_its_status_as_a_state() {
             &no_tasks()
         )
         .await,
-        fail("the task hub is not in the Rust port yet", None)
+        fail(NO_TASKS, None)
     );
 }
 
@@ -414,7 +414,7 @@ async fn a_fix_runs_first_else_a_task_restarts_and_a_compose_service_restarts() 
             &repo(),
             &no_tasks()
         ),
-        Some(Heal::NotPorted(_))
+        Some(Heal::Unwired(_))
     ));
 }
 
@@ -731,13 +731,13 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
         s.rh.handle("GET", &q(&[("id", "app")]), b"", Some(repo()))
             .await;
     assert_eq!(
-        got.map(|(st, v)| (st.as_u16(), v["checks"][0]["name"].clone())),
-        Some((200, json!("api")))
+        (got.0.as_u16(), got.1["checks"][0]["name"].clone()),
+        (200, json!("api"))
     );
     let none = s.rh.handle("GET", &q(&[("id", "nope")]), b"", None).await;
     assert_eq!(
         none,
-        Some((StatusCode::NOT_FOUND, json!({ "error": "no repo nope" })))
+        (StatusCode::NOT_FOUND, json!({ "error": "no repo nope" }))
     );
     let bad =
         s.rh.handle(
@@ -749,20 +749,20 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
         .await;
     assert_eq!(
         bad,
-        Some((
+        (
             StatusCode::BAD_REQUEST,
             json!({ "error": "x: a port check needs a port, 1 to 65535" })
-        ))
+        )
     );
     let not_json =
         s.rh.handle("POST", &q(&[("id", "app")]), b"nope", Some(repo()))
             .await;
     assert_eq!(
         not_json,
-        Some((
+        (
             StatusCode::BAD_REQUEST,
             json!({ "error": "a check is an object" })
-        ))
+        )
     );
     let good =
         s.rh.handle(
@@ -772,7 +772,12 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
             Some(repo()),
         )
         .await;
-    assert_eq!(good, None);
+    // these deps keep no config folder to store a check in
+    let unwired = (
+        StatusCode::NOT_IMPLEMENTED,
+        json!({ "error": "this server has no config folder to keep checks in" }),
+    );
+    assert_eq!(good, unwired);
     let delete =
         s.rh.handle(
             "DELETE",
@@ -781,19 +786,19 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
             Some(repo()),
         )
         .await;
-    assert_eq!(delete, None);
+    assert_eq!(delete, unwired);
     let put =
         s.rh.handle("PUT", &q(&[("id", "app")]), b"", Some(repo()))
             .await;
     assert_eq!(
         put,
-        Some((
+        (
             StatusCode::METHOD_NOT_ALLOWED,
             json!({ "error": "method not allowed" })
-        ))
+        )
     );
-    // JavaScript reads a number past a double and a lone surrogate, serde
-    // cannot: the check Bun would judge is not answered here
+    // a number past a double and a lone surrogate, which serde cannot hold,
+    // make a malformed body
     for body in [
         &br#"{"name":"x","kind":"port","port":1,"every":1e999}"#[..],
         br#"{"name":"\ud800"}"#,
@@ -801,17 +806,22 @@ async fn the_routes_refuse_as_the_bun_servers_do_and_a_valid_write_needs_the_con
         let unheld =
             s.rh.handle("POST", &q(&[("id", "app")]), body, Some(repo()))
                 .await;
-        assert_eq!(unheld, None, "{}", String::from_utf8_lossy(body));
+        assert_eq!(
+            unheld,
+            (StatusCode::BAD_REQUEST, json!({ "error": "malformed body" })),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
     }
     let empty =
         s.rh.handle("POST", &q(&[("id", "app")]), b"", Some(repo()))
             .await;
     assert_eq!(
         empty,
-        Some((
+        (
             StatusCode::BAD_REQUEST,
             json!({ "error": "a check is an object" })
-        ))
+        )
     );
 }
 

@@ -117,7 +117,7 @@ async fn a_shell_lands_in_the_tree_tree_names_with_its_name_and_port_and_is_coun
 }
 
 #[tokio::test]
-async fn a_name_the_repo_keeps_no_tree_under_is_a_404_and_a_record_the_adopt_would_change_a_501() {
+async fn a_name_the_repo_keeps_no_tree_under_is_a_404_and_a_record_the_adopt_would_change_a_503() {
     let root = Root::new();
     let tree = kept_tree(&root, "ready");
     let s = serve(&root, None);
@@ -129,8 +129,8 @@ async fn a_name_the_repo_keeps_no_tree_under_is_a_404_and_a_record_the_adopt_wou
     );
     drop(s);
 
-    // a tree caught preparing fails at the keeper's start, which this port
-    // does not run: where it would land is not known
+    // a tree caught preparing fails at the keeper's start, which this test
+    // does not run: where it would land is not known yet
     let repo_dir = Path::new(&tree)
         .parent()
         .unwrap()
@@ -140,11 +140,11 @@ async fn a_name_the_repo_keeps_no_tree_under_is_a_404_and_a_record_the_adopt_wou
     let record = json!({ "trees": [{ "slug": "feat-x", "branch": "feat/x", "base": "main", "port": 7907, "madeAt": 5, "caches": false, "state": "preparing", "sync": false }] });
     std::fs::write(format!("{repo_dir}/{TREES_RECORD}"), record.to_string()).unwrap();
     let s = serve(&root, None);
-    let unsure = r#"{"error":"the kept worktrees' adopt is not in the Rust port yet"}"#;
+    let unsure = r#"{"error":"a shell cannot land in a kept worktree: the kept trees are still being taken back"}"#;
     let path = format!("/api/term?id=app&term={ID}&tree=feat-x");
     let (status, body) = http(&s.addr, "GET", &path, "").await;
-    assert_eq!((status, body.as_str()), (501, unsure));
-    assert_eq!(trees_on(&s.addr).await.0, 501);
+    assert_eq!((status, body.as_str()), (503, unsure));
+    assert_eq!(trees_on(&s.addr).await.0, 503);
     // a shell in the checkout itself needs no record
     let c = connect(&s.addr, &[("term", ID)]).await;
     type_until(&c, "echo plain-$((40 + 2))", "plain-42").await;

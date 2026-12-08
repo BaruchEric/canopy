@@ -8,20 +8,19 @@
 //!   with its words; the workflow as a trigger runs it; the branch slots;
 //!   each step's profile, Claude Code and installed), then the branch run
 //!   or the flow on a branch through `BranchStarts` (flows.rs, answered by
-//!   branches.rs). A start that needs a part this port does not have (the
-//!   warm pool, a gates file that is not JSON: `BranchStarts::unported`)
-//!   answers `StartOutcome::Waits` at that point, before anything is
-//!   written, which leaves the event queued as recorded; `waits_on` names
-//!   it, `/api/triggers` answers 501 while one waits, and the landing hub
-//!   stops answering, since the Bun server's would hold the run. An event
+//!   branches.rs). A start whose repo has a gates file that is not JSON
+//!   (`BranchStarts::unreadable`) answers `StartOutcome::Waits` at that
+//!   point, before anything is written, which leaves the event queued as
+//!   recorded; `waits_on` names it, `/api/triggers` answers 500 while one
+//!   waits, and the landing hub stops answering. An event
 //!   that opens a PR starts as there (`landing.rs` says when that PR's
 //!   part stops it).
 //! - `resume` picks a stopped flow on a branch up where it stopped, with
 //!   the pickup's refusals, or carries the event's branch on with a fix
 //!   run through `BranchStarts::start_branch_fix`, after the branch-gone,
-//!   busy and PR-held refusals; the fix answers 501 for a part it needs
-//!   that this port does not have (a provider's settings file that is not
-//!   JSON, under a loadout).
+//!   busy and PR-held refusals; the fix answers 500 for a file it needs
+//!   that will not read (a provider's settings file that is not JSON,
+//!   under a loadout).
 //! - `follow_up` does the same with the session's message.
 //! - `stop_run` and `stop_flow` are the runner's and the engine's own
 //!   stops; `run_known` and `flow_known` read what they hold.
@@ -32,8 +31,9 @@
 //! and removed as the rules change (`rulesChanged`) and reported ok until a
 //! poll or a hook reports on it (`reportPoll`). Rules named before the
 //! health hub exists are kept and handed over once it does
-//! (`health_ready`). A report that a poll could not run in this port
-//! (`unported_report`) makes `/api/health` answer 501 from then on.
+//! (`health_ready`). A report that a poll could not list issues here
+//! (`cannot_list_report`, only where the outside hooks are a test's) makes
+//! `/api/health` answer 501 from then on.
 
 use canopy_core::actions::{ActionSpec, action_spec};
 use canopy_core::flow::{BoxFuture, StartOpts};
@@ -261,13 +261,11 @@ async fn start_trigger_run(
         }
         current()?;
     }
-    // past here the Bun server cuts a branch; a part of that this port
-    // does not have leaves the event queued as recorded
-    if let Some(why) = hub.branches.unported(&repo) {
-        s.landing.mark_unsure(&format!(
-            "a trigger event in {} waits: {why}, where the Bun server would start its run",
-            repo.name
-        ));
+    // past here a branch is cut; a file it needs that will not read leaves
+    // the event queued as recorded
+    if let Some(why) = hub.branches.unreadable(&repo) {
+        s.landing
+            .mark_unsure(&format!("a trigger event in {} waits: {why}", repo.name));
         return Ok(StartOutcome::Waits);
     }
     let pr = opens_pr(&event);
@@ -637,14 +635,11 @@ fn rules_changed_on(hub: &HealthHub, names: &[String]) {
     }
 }
 
-/// Whether a rule's poll check last said a poll could not run in this port,
-/// which the Bun server's would have run.
-pub fn unported_report(hub: &HealthHub) -> bool {
+/// Whether a rule's poll check last said this server cannot list issues.
+pub fn cannot_list_report(hub: &HealthHub) -> bool {
     hub.list().iter().any(|c| {
         c.id.starts_with(TRIGGERS_CHECK)
-            && c.why
-                .as_deref()
-                .is_some_and(|w| w.contains("is not in the Rust port yet"))
+            && c.why.as_deref() == Some(crate::triggers::CANNOT_LIST)
     })
 }
 

@@ -12,10 +12,9 @@
 //!
 //! The kit's machines and cells are kit.rs's. Provider hand-file adopt and
 //! restore are here, and each publishes the kit hub's last info with the new
-//! loadouts, as `providerAct` does. A kit.json that is there and is not
-//! JSON, whose error is JavaScriptCore's words, is not answered: while one
-//! is, `unread` is true, `GET /api/loadouts` answers 501 and so does a
-//! start that would read the loadouts.
+//! loadouts, as `providerAct` does. While a kit.json is there and will not
+//! read, `unread` is true, and `GET /api/loadouts`, its resolve and a start
+//! that would read the loadouts answer 500 (`KIT_UNREAD`).
 //!
 //! A failed write's reason is Node's words for the call that failed (open,
 //! rename, mkdir, rm), as the Bun server's error message carries them. A
@@ -47,7 +46,10 @@ use serde_json::{Map, Value, json};
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{bun_json, not_found, not_ported};
+use crate::routes::{bun_json, cannot_answer, not_found};
+
+/// Why the loadouts are unknown while kit.json will not read.
+pub(crate) const KIT_UNREAD: &str = "kit.json is not JSON, so the loadouts are unknown";
 
 /// `KIT_EVERY`: how often the kit is read again.
 pub const KIT_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -232,8 +234,8 @@ impl LoadoutsHub {
         self.kept().info.clone()
     }
 
-    /// Whether kit.json is there and could not be read as the Bun server
-    /// reads it, so nothing here can speak for the loadouts.
+    /// Whether kit.json is there and will not read, so nothing here can
+    /// speak for the loadouts.
     pub fn unread(&self) -> bool {
         self.kept().unread
     }
@@ -822,7 +824,7 @@ async fn list(
         .is_some_and(|c| c.kind == canopy_auth::rights::CallerKind::Coordinator);
     match s.runs.loadouts.view(coordinator.then_some("coordinator")) {
         Some(v) => bun_json(StatusCode::OK, v),
-        None => not_ported(method, uri).await,
+        None => cannot_answer(StatusCode::INTERNAL_SERVER_ERROR, &method, &uri, KIT_UNREAD),
     }
 }
 
@@ -841,7 +843,7 @@ async fn resolve(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Re
     let action = crate::routes::param(&uri, "action");
     let workflow = crate::routes::param(&uri, "workflow");
     if s.runs.loadouts.unread() {
-        return not_ported(method, uri).await;
+        return cannot_answer(StatusCode::INTERNAL_SERVER_ERROR, &method, &uri, KIT_UNREAD);
     }
     let raw = match (s.config)() {
         Ok(c) => c.raw,

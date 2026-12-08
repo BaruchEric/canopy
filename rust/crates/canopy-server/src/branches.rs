@@ -54,14 +54,9 @@
 //! starts, wake and "start anyway" cover the flows, the landing queue, the
 //! trigger engine and the coordinator's cards (`wire_capacity`).
 //!
-//! What a branch start needs that this port does not have answers 501
-//! before anything is written (`branch_refusal`): a dev task in the
-//! worktree (the task hub), a warm worktree pool configured for the repo, a
-//! gates file that is not JSON (its reason is JavaScriptCore's words), and
-//! a note that opens with a GitHub issue in a repo with a remote (the issue
-//! is read with gh). A trigger's start asks the same before it mints a work
-//! item (`ServerStarts::unported`, without the note's issue, which a
-//! trigger's start does not read). A branch that opens a PR once ready
+//! A branch start whose repo has a gates file that is not JSON answers 500
+//! before anything is written (`branch_refusal`). A trigger's start asks
+//! the same before it mints a work item (`ServerStarts::unreadable`). A branch that opens a PR once ready
 //! opens through the PR hub (`prs.rs`), leaving a notice on failure. A fix or
 //! follow-up on a branch that held canopy's tools gets a fresh token and
 //! `mcp.json` (`runstart::run_tools`), and a session that starts fresh reads
@@ -117,22 +112,23 @@ fn who_now() -> Option<String> {
 
 /// A start refused: the Bun server's status and words, the repo's branch
 /// slots full (`SlotsFullError`, a 409 to a route and a wait to a
-/// trigger), a hold of the governor's (a 409 with `until`), or a part this
-/// port does not have (501).
+/// trigger), a hold of the governor's (a 409 with `until`), or a file or
+/// record the start needs that will not read (500, its words naming it).
 #[derive(Debug, Clone, PartialEq)]
 pub enum StartError {
     Http(u16, String),
     SlotsFull(String),
     CapacityHeld { message: String, until: Option<f64> },
-    NotPorted(String),
+    Unreadable(String),
 }
 
 impl StartError {
     pub fn message(&self) -> String {
         match self {
-            StartError::Http(_, m) | StartError::SlotsFull(m) => m.clone(),
+            StartError::Http(_, m) | StartError::SlotsFull(m) | StartError::Unreadable(m) => {
+                m.clone()
+            }
             StartError::CapacityHeld { message, .. } => message.clone(),
-            StartError::NotPorted(what) => format!("{what} is not in the Rust port yet"),
         }
     }
 
@@ -152,9 +148,9 @@ impl StartError {
                 BunJson(json!({ "error": message, "until": until })),
             )
                 .into_response(),
-            StartError::NotPorted(_) => (
-                StatusCode::NOT_IMPLEMENTED,
-                BunJson(json!({ "error": self.message() })),
+            StartError::Unreadable(m) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                BunJson(json!({ "error": m })),
             )
                 .into_response(),
         }
@@ -167,7 +163,7 @@ impl StartError {
             StartError::Http(s, _) => *s,
             StartError::SlotsFull(_) => 409,
             StartError::CapacityHeld { .. } => 500,
-            StartError::NotPorted(_) => 501,
+            StartError::Unreadable(_) => 500,
         };
         canopy_core::landing::LandError::with(self.message(), status)
     }
@@ -581,13 +577,13 @@ impl WorkStart {
     }
 }
 
-/// The parts a branch start needs that this port does not have, checked
-/// before anything is written. None when it can start one.
+/// What a branch start needs that will not read, checked before anything
+/// is written. None when it can start one.
 pub fn branch_refusal(_raw: &Value, repo: &Repo, _note: &str) -> Option<&'static str> {
     if let Err(e) = canopy_core::gates::read_gates(&repo.path)
         && e.unheld
     {
-        return Some("a gates file that is not JSON");
+        return Some("the repo's gates file is not JSON");
     }
     None
 }
@@ -917,7 +913,7 @@ pub async fn start_branch_run(
                     e @ StartError::Http(..) if made.is_none() => e,
                     e @ (StartError::SlotsFull(_)
                     | StartError::CapacityHeld { .. }
-                    | StartError::NotPorted(_)) => e,
+                    | StartError::Unreadable(_)) => e,
                     StartError::Http(status, m) if status == 409 || status == 503 => {
                         StartError::Http(status, m)
                     }
@@ -1015,8 +1011,8 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             .map(|c| c.raw)
             .map_err(|e| StartError::Http(500, e))?;
         if s.groups.unsure() {
-            return Err(StartError::NotPorted(
-                "a group record serde cannot hold".into(),
+            return Err(StartError::Unreadable(
+                "a group record will not read".into(),
             ));
         }
         let issue_note = if card_work.is_some() {
@@ -1025,7 +1021,7 @@ pub async fn start_group(s: &AppState, args: GroupStartArgs) -> Result<Value, St
             note.as_str()
         };
         if let Some(what) = branch_refusal(&raw, &repo, issue_note) {
-            return Err(StartError::NotPorted(what.into()));
+            return Err(StartError::Unreadable(what.into()));
         }
         let routing = Routing::from_config(&raw);
         let scope = AgentScope {
@@ -1301,7 +1297,11 @@ pub async fn start_branch_fix(
                 &equip,
                 &field(rec, "harness"),
             )),
-            Err(_) => return Err(StartError::NotPorted("a run's loadout".into())),
+            Err(_) => {
+                return Err(StartError::Unreadable(
+                    "the run's recorded loadout will not read".into(),
+                ));
+            }
         },
     };
     let profile = s
@@ -1729,7 +1729,7 @@ fn refusal_of(e: StartError) -> BranchRefusal {
         StartError::SlotsFull(m) => BranchRefusal::SlotsFull(m),
         StartError::CapacityHeld { message, .. } => BranchRefusal::CapacityHeld(message),
         StartError::Http(status, m) => BranchRefusal::Http(status, m),
-        e @ StartError::NotPorted(_) => BranchRefusal::Http(501, e.message()),
+        StartError::Unreadable(m) => BranchRefusal::Http(500, m),
     }
 }
 
@@ -1738,9 +1738,9 @@ fn run_json(run: &Run) -> Value {
 }
 
 impl BranchStarts for ServerStarts {
-    fn unported(&self, repo: &Repo) -> Option<String> {
+    fn unreadable(&self, repo: &Repo) -> Option<String> {
         let raw = (self.state().ok()?.config)().ok()?.raw;
-        branch_refusal(&raw, repo, "").map(|what| format!("{what} is not in the Rust port yet"))
+        branch_refusal(&raw, repo, "").map(String::from)
     }
 
     fn with_branch_start(

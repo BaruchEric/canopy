@@ -664,7 +664,7 @@ pub fn frame_text(v: &Value) -> String {
 
 /// `/api/work` and under it: the hub's answers while it keeps the records;
 /// otherwise `GET /api/work` is `work_reads.rs`'s read of the ledger on
-/// disk, and the rest answer 501.
+/// disk, and the rest answer 503.
 pub async fn route(
     axum::extract::State(s): axum::extract::State<Arc<crate::app::AppState>>,
     caller: Option<axum::Extension<crate::gate::GateCaller>>,
@@ -677,7 +677,12 @@ pub async fn route(
         if method == axum::http::Method::GET && uri.path() == "/api/work" {
             return crate::work_reads::work(axum::extract::State(s), method, uri).await;
         }
-        return crate::routes::not_ported(method, uri).await;
+        return crate::routes::cannot_answer(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            &method,
+            &uri,
+            "this server does not keep the work ledger",
+        );
     }
     let caller = crate::runs::caller_of(&caller);
     let reply = s.branches.work.handle(

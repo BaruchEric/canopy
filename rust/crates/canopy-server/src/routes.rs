@@ -78,12 +78,13 @@ pub(crate) fn request_json_error(text: &str, empty: bool) -> Option<Response> {
     )
 }
 
-/// An API path this port does not answer yet. The Bun server's answer for
-/// a path it has no route for comes from index.ts's `json()`, so this
-/// carries its content type.
-pub async fn not_ported(method: Method, uri: Uri) -> Response {
-    let body = json!({ "error": format!("{method} {} is not in the Rust port yet", uri.path()) });
-    (StatusCode::NOT_IMPLEMENTED, BunJson(body)).into_response()
+/// A route that will not answer, and why: `{ error: "<METHOD> <path>
+/// cannot answer: <why>" }` with index.ts's content type. 500 when a record
+/// or file the answer rests on would not load, 503 while something it waits
+/// on clears by itself.
+pub fn cannot_answer(status: StatusCode, method: &Method, uri: &Uri, why: &str) -> Response {
+    let body = json!({ "error": format!("{method} {} cannot answer: {why}", uri.path()) });
+    (status, BunJson(body)).into_response()
 }
 
 /// The first value of a query parameter, decoded as `URLSearchParams` does.
@@ -95,18 +96,15 @@ pub(crate) fn param(uri: &Uri, key: &str) -> Option<String> {
 
 /// Why `object_body` refused a body.
 pub(crate) enum BodyRefusal {
-    /// bad JSON, null or an array: the Bun server's 400 "malformed body"
+    /// bad JSON, null, an array, or JSON serde cannot hold (a lone
+    /// surrogate, a number past a double): 400 "malformed body"
     Malformed,
-    /// JSON that JavaScript reads and serde cannot hold, which this port
-    /// does not answer
-    Unheld,
 }
 
 /// `objectBody()` (index.ts): `req.json().catch(() => null)` when it is an
 /// object.
 pub(crate) fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, BodyRefusal> {
     match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
-        Err(canopy_core::jsjson::Unheld) => Err(BodyRefusal::Unheld),
         Ok(Some(Value::Object(m))) => Ok(m),
         _ => Err(BodyRefusal::Malformed),
     }

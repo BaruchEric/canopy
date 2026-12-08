@@ -348,10 +348,14 @@ pub async fn probe_port(host: &str, port: u16) -> ProbeResult {
     }
 }
 
+/// What a task check says where this server has no task hub (a test's
+/// deps; the server's own have one).
+pub(crate) const NO_TASKS: &str = "this server has no task hub";
+
 /// `probeTask()`: a task's status as a state.
 async fn probe_task(repo: &Repo, task: &str, deps: &ProbeDeps) -> Result<ProbeResult, String> {
     let Some(status) = &deps.task_status else {
-        return Err("the task hub is not in the Rust port yet".into());
+        return Err(NO_TASKS.into());
     };
     let Some((status, code)) = status(repo.clone(), task.to_string()).await? else {
         return Ok(fail(&format!("no task named {task}"), None));
@@ -519,7 +523,7 @@ pub fn probe_for(c: &Value, repo: &Repo, deps: &ProbeDeps) -> crate::health::Pro
         Box::pin(async move {
             if let Some(during) = word(&c, "while") {
                 let Some(status) = &deps.task_status else {
-                    return Err("the task hub is not in the Rust port yet".into());
+                    return Err(NO_TASKS.into());
                 };
                 let t = status(repo.clone(), during.to_string()).await?;
                 // backoff is the task coming back: what it serves is meant to be up
@@ -560,7 +564,7 @@ pub fn heal_for(c: &Value, repo: &Repo, deps: &ProbeDeps) -> Option<Heal> {
                 let task = word(c, "task").unwrap_or("").to_string();
                 Heal::Run(Arc::new(move || restart(repo.clone(), task.clone())))
             }
-            None => Heal::NotPorted("restarting a task is not in the Rust port yet".into()),
+            None => Heal::Unwired("this server cannot restart tasks".into()),
         }),
         Some("compose") => Some(ran(compose_argv(
             word(c, "file"),
@@ -869,50 +873,61 @@ impl RepoHealth {
 
     /// `GET /api/repos/health?id=` a repo's merged checks; `POST` with a
     /// check stores it in canopy's layer; `DELETE ?id=&name=` takes one out.
-    /// None where the Bun server's answer is not known here (501).
     pub async fn handle(
         &self,
         method: &str,
         query: &HashMap<String, String>,
         body: &[u8],
         repo: Option<Repo>,
-    ) -> Option<(StatusCode, Value)> {
+    ) -> (StatusCode, Value) {
         let id = query.get("id").cloned().unwrap_or_default();
         let Some(repo) = repo else {
-            return Some((
+            return (
                 StatusCode::NOT_FOUND,
                 json!({ "error": format!("no repo {id}") }),
-            ));
+            );
         };
-        let known = |info: RepoHealthInfo| -> Option<(StatusCode, Value)> {
-            // Retain the unsupported response when valid input or a diagnostic
-            // contains a value the wire model cannot represent.
-            let unworded = info
+        let known = |info: RepoHealthInfo| -> (StatusCode, Value) {
+            // a health file whose JSON serde cannot hold (a number past a
+            // double, a lone surrogate) leaves its checks unknown
+            let unheld = info
                 .errors
                 .iter()
                 .filter_map(|e| e.strip_prefix(&format!("{HEALTH_FILE} is not JSON: ")))
                 .any(|detail| !detail.starts_with("JSON Parse error: "));
-            (!unworded).then(|| (StatusCode::OK, info.to_json()))
+            if unheld {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": format!("{HEALTH_FILE} holds JSON this server cannot read") }),
+                );
+            }
+            (StatusCode::OK, info.to_json())
         };
         match method {
             "GET" => known(self.of(&repo.id)),
             "POST" | "DELETE" => {
                 let (name, check) = if method == "POST" {
-                    // a body JavaScript reads and serde_json cannot hold (a
-                    // number past a double, a lone surrogate) gets the 501:
-                    // its check would read otherwise than Bun's
+                    // a body serde_json cannot hold (a number past a double,
+                    // a lone surrogate) is malformed
                     let parsed = match canopy_core::jsjson::parse(&String::from_utf8_lossy(body)) {
                         Ok(v) => v.unwrap_or(Value::Null),
-                        Err(_) => return None,
+                        Err(_) => {
+                            return (StatusCode::BAD_REQUEST, json!({ "error": "malformed body" }));
+                        }
                     };
                     match normalize_check(&parsed) {
                         Ok(c) => (word(&c, "name").unwrap_or_default().to_owned(), Some(c)),
-                        Err(e) => return Some((StatusCode::BAD_REQUEST, json!({"error":e}))),
+                        Err(e) => return (StatusCode::BAD_REQUEST, json!({"error":e})),
                     }
                 } else {
                     (query.get("name").cloned().unwrap_or_default(), None)
                 };
-                let config = self.deps.config_dir.clone()?;
+                let Some(config) = self.deps.config_dir.clone() else {
+                    return (
+                        StatusCode::NOT_IMPLEMENTED,
+                        json!({ "error": "this server has no config folder to keep checks in" }),
+                    );
+                };
                 let saved = tokio::task::spawn_blocking(move || {
                     canopy_core::store::set_health_check_at(&config, &repo.path, &name, check)
                 })
@@ -920,15 +935,15 @@ impl RepoHealth {
                 .map_err(|e| e.to_string())
                 .and_then(|r| r);
                 if let Err(e) = saved {
-                    return Some((StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e })));
+                    return (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e }));
                 }
                 self.sync().await;
                 known(self.of(&repo.id))
             }
-            _ => Some((
+            _ => (
                 StatusCode::METHOD_NOT_ALLOWED,
                 json!({ "error": "method not allowed" }),
-            )),
+            ),
         }
     }
 

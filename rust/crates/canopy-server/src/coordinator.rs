@@ -24,12 +24,12 @@
 //! request: a body over `MAX_BODY` is 413, one that is no JSON object 400,
 //! and a `CoordError` its own status.
 //!
-//! One thing here is not in the TypeScript: `CoordDeps::unported`, the seam
-//! for a card whose work needs a part canopy-server does not have (a kept
-//! tree, a project, a loadout). Plan, tasks and start answer 501 with the
-//! part's name once the Bun server's own refusals have passed and before
-//! anything is written. The default answers None, so the hub's tests run it
-//! as the TypeScript runs.
+//! One thing here is not in the TypeScript: `CoordDeps::unreadable`, the
+//! seam for a card whose work needs a file or record that will not read (a
+//! gates file that is not JSON, a group record). Plan, tasks and start
+//! answer 500 naming it once the Bun server's own refusals have passed and
+//! before anything is written. The default answers None, so the hub's tests
+//! run it as the TypeScript runs.
 
 use canopy_auth::{Caller, CallerKind, Right, allows};
 use canopy_core::capacity::{Limited, is_capacity_words, limited_words_in};
@@ -246,12 +246,11 @@ pub trait CoordDeps: Send + Sync {
     fn set_cards(&self, coord_id: &str, tasks: Vec<Value>, next_card: Option<i64>);
     /// `coord.held = true` or `delete coord.held`, then `broadcast(coord)`
     fn set_held(&self, coord_id: &str, held: bool);
-    /// A part of this card's work that canopy-server does not have yet (a
-    /// kept tree, a project, a loadout), named as a 501 names it. The plan,
-    /// tasks and start routes answer 501 with it once the Bun server's own
-    /// refusals have passed, before anything is written. None where the card
-    /// can run here, and in the TypeScript, which has every part.
-    fn unported(&self, _card: &Value) -> Option<String> {
+    /// What this card's work needs that will not read (a gates file that is
+    /// not JSON, a group record). The plan, tasks and start routes answer
+    /// 500 with it once the Bun server's own refusals have passed, before
+    /// anything is written. None where the card can run.
+    fn unreadable(&self, _card: &Value) -> Option<String> {
         None
     }
     /// the work item's settle line
@@ -814,13 +813,10 @@ impl CoordinatorHub {
         })
     }
 
-    /// The 501 for the first card that needs a part this port lacks.
-    fn ported<'c>(&self, cards: impl IntoIterator<Item = &'c Value>) -> Result<(), CoordError> {
-        match cards.into_iter().find_map(|t| self.deps.unported(t)) {
-            Some(part) => Err(CoordError::new(
-                format!("{part} is not in the Rust port yet"),
-                501,
-            )),
+    /// The 500 for the first card whose work needs what will not read.
+    fn readable<'c>(&self, cards: impl IntoIterator<Item = &'c Value>) -> Result<(), CoordError> {
+        match cards.into_iter().find_map(|t| self.deps.unreadable(t)) {
+            Some(why) => Err(CoordError::new(why, 500)),
             None => Ok(()),
         }
     }
@@ -852,7 +848,7 @@ impl CoordinatorHub {
                 validate_plan(&input, ctx)
             })
             .map_err(|e| CoordError::new(e, 400))?;
-        self.ported(&got)?;
+        self.readable(&got)?;
         let added: Vec<Value> = got
             .iter()
             .map(|t| {
@@ -988,7 +984,7 @@ impl CoordinatorHub {
                     };
                     CoordError::new(e, status)
                 })?;
-            self.ported([&got])?;
+            self.readable([&got])?;
             self.set_tasks(
                 &coord_id,
                 tasks
@@ -1040,7 +1036,7 @@ impl CoordinatorHub {
                     if !tasks.iter().any(|t| state_of(t) == "proposed") {
                         return Err(CoordError::conflict("no proposed cards to start"));
                     }
-                    self.ported(tasks.iter().filter(|t| state_of(t) == "proposed"))?;
+                    self.readable(tasks.iter().filter(|t| state_of(t) == "proposed"))?;
                     self.set_tasks(
                         &coord_id,
                         tasks
@@ -1079,7 +1075,7 @@ impl CoordinatorHub {
                             )));
                         }
                     }
-                    self.ported(tasks.iter().filter(|t| want.iter().any(|w| w == id_of(t))))?;
+                    self.readable(tasks.iter().filter(|t| want.iter().any(|w| w == id_of(t))))?;
                     self.set_tasks(
                         &coord_id,
                         tasks
@@ -2803,12 +2799,6 @@ impl CoordinatorHub {
             Ok(b) => b,
             Err(crate::routes::BodyRefusal::Malformed) => {
                 return Some((400, json!({ "error": "the body must be a JSON object" })));
-            }
-            Err(crate::routes::BodyRefusal::Unheld) => {
-                return Some((
-                    501,
-                    json!({ "error": "a body serde cannot hold is not in the Rust port yet" }),
-                ));
             }
         };
         let got = match act {

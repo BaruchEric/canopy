@@ -245,7 +245,7 @@ async fn a_kit_json_that_does_not_parse_leaves_no_loadouts_and_says_why() {
     assert!(hub.info().loadouts.is_empty());
     // The TypeScript's loadouts carried the parse error too. This port's
     // LoadoutsHub marks a kit.json that is not JSON unread instead, and a
-    // start or GET /api/loadouts answers 501 (loadouts.rs, runstart.rs).
+    // start or GET /api/loadouts answers 500 (loadouts.rs, runstart.rs).
     assert!(hub.unread());
     let errors = &t.kit.info()["loadouts"]["errors"];
     assert!(errors[0].as_str().unwrap().starts_with("kit.json: "), "{errors}");

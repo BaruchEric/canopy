@@ -453,7 +453,7 @@ async fn its_lane_reads_and_nothing_that_lands_pushes_answers_stops_or_configure
     }
     // main.rs starts the health checks, which this scratch server has none
     // of: the gate lets the read through to a route with nothing to answer
-    assert_eq!(t.get("/api/health", &token).await.0, 501);
+    assert_eq!(t.get("/api/health", &token).await.0, 503);
     for (p, body) in [
         ("/api/landing/land", json!({ "run": id })),
         ("/api/prs/open", json!({ "run": id })),

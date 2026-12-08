@@ -89,8 +89,8 @@ pub struct Keeper {
     /// the record files, which a server without the flows lock lists
     pub sprouts: Arc<SproutFiles>,
     places: LeftoverPlaces,
-    /// a record JavaScript reads and serde cannot hold: nothing was taken
-    /// back, and the incubator's routes answer 501
+    /// a record serde cannot hold: nothing was taken back, and the
+    /// incubator's routes answer 500
     unheld: AtomicBool,
     timers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// the seeds' mirrors, the one keeper of them, so two syncs of a seed

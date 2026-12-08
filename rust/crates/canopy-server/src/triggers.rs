@@ -21,8 +21,8 @@
 //!   `followUp` in the TypeScript's deps). canopy-server hands in
 //!   `triggerwork.rs`'s `ServerWork`, on the runner, the flows hub and the
 //!   branch runs (`BranchStarts` in flows.rs): a start makes every check
-//!   the Bun server makes and cuts the branch, unless it needs a part this
-//!   port does not have, where it answers `StartOutcome::Waits`, which
+//!   the Bun server makes and cuts the branch, unless it needs a file that
+//!   will not read, where it answers `StartOutcome::Waits`, which
 //!   leaves the event queued as the engine recorded it; a resume picks a
 //!   stopped flow on a branch up or starts a fix run on the event's branch;
 //!   stops are the runner's and the engine's own.
@@ -37,14 +37,12 @@
 //!
 //! How each route goes:
 //!
-//! - `GET /api/triggers` answers in full, but 501 while an event is queued
-//!   that the Bun server would have started (its start waited on a part
-//!   this port does not have, `TriggerWork::waits_on`), while the landing
-//!   hub has stopped answering (an event follows its branch's entry there,
-//!   `landing.rs`), while `triggers.json` is not JSON (JavaScriptCore's words
-//!   are not copied), and while a rule's problem is a modes file that is
-//!   not JSON (the same). The flows the events follow are this server's own
-//!   now (`flows.rs`), so flow records on disk no longer make it 501.
+//! - `GET /api/triggers` answers in full, but 500 naming why while an event
+//!   is queued whose start waited on a file that will not read
+//!   (`TriggerWork::waits_on`), while the landing hub has stopped answering
+//!   (an event follows its branch's entry there, `landing.rs`), while
+//!   `triggers.json` is not JSON, and while a rule's problem is a modes
+//!   file that is not JSON (`info_refusal`).
 //! - `POST /api/triggers/fire`, `/retry`, `/stop`, `DELETE
 //!   /api/triggers/events` and the hooks answer what the engine did: a
 //!   delivery that reaches a start records its event and answers `queued`,
@@ -52,8 +50,8 @@
 //! - `POST /api/triggers/poll` lists through the rule's issue provider
 //!   and reports failed listings on the rule's health check.
 //! - `POST /api/triggers/resume` answers its refusals, then picks the flow
-//!   up or starts the fix run through `TriggerWork` (501 only for a part
-//!   the fix needs that this port does not have).
+//!   up or starts the fix run through `TriggerWork` (500 for a file the
+//!   fix needs that will not read).
 //! - Linear agent session hooks publish activities and links. The install and
 //!   callback routes exchange the one-time code and identify the workspace.
 
@@ -126,8 +124,12 @@ impl TriggerError {
 
 const NOT_KEEPING: &str = "this backend does not hold the flows lock, so it starts no trigger";
 
-/// What starting an event's work came to (`StartOutcome`), and `Waits`, the
-/// port's own: no runner here, so the event stays as recorded.
+/// What a rule's poll check says where this server's outside hooks list no
+/// issues (a test's hooks; the server's own list them).
+pub const CANNOT_LIST: &str = "this server cannot list a repo's issues";
+
+/// What starting an event's work came to (`StartOutcome`), and `Waits`: a
+/// file the start needs will not read, so the event stays as recorded.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub enum StartOutcome {
@@ -176,9 +178,8 @@ pub trait TriggerWork: Send + Sync {
     fn flow_known(&self, id: &str) -> bool;
     /// None when this backend cannot carry an event on
     fn follow_up(&self, event: Value, text: String) -> Option<BoxFut<Result<Value, TriggerError>>>;
-    /// whether the event's last start only waited on a part this backend
-    /// does not have (`StartOutcome::Waits`), so the Bun server would have
-    /// started it
+    /// whether the event's last start waited on a file that will not read
+    /// (`StartOutcome::Waits`)
     fn waits_on(&self, _event: &str) -> bool {
         false
     }
@@ -820,24 +821,31 @@ impl Triggers {
         Value::Object(info)
     }
 
-    /// Whether `info()` would not be the Bun server's answer on this
-    /// config dir (the module header says when).
-    pub async fn info_unheld(&self, info: &Value, config_dir: &str) -> bool {
-        let _ = config_dir;
+    /// Why `info()` is refused: a file it rests on will not read (the
+    /// module header says when), or None.
+    pub fn info_refusal(&self, info: &Value) -> Option<String> {
         let waits = info["events"].as_array().is_some_and(|l| {
             l.iter().any(|e| {
                 model::s(e, "status") == Some("queued")
                     && self.deps.work.waits_on(model::s(e, "id").unwrap_or(""))
             })
         });
-        let unworded = info["problems"]
+        if waits {
+            return Some("a queued event waits on a file that will not read".into());
+        }
+        if info["problems"]
             .as_array()
             .is_some_and(|l| l.iter().any(|p| p.as_str() == Some(TRIGGERS_NOT_JSON)))
-            || info["rules"].as_array().is_some_and(|l| {
+        {
+            return Some(TRIGGERS_NOT_JSON.into());
+        }
+        info["rules"]
+            .as_array()
+            .is_some_and(|l| {
                 l.iter()
                     .any(|r| model::s(r, "problem").is_some_and(|p| p == MODES_NOT_JSON))
-            });
-        waits || unworded
+            })
+            .then(|| format!("a rule's {MODES_NOT_JSON}"))
     }
 
     /* ---------- records ---------- */
@@ -1010,9 +1018,9 @@ impl Triggers {
             .collect();
         let polls = due.iter().map(|name| self.poll(name));
         for r in futures_util::future::join_all(polls).await {
-            // a poll this port cannot list says so on health, not each tick here
+            // a poll this server cannot list says so on health, not each tick here
             if let Err(e) = r
-                && e.status != 501
+                && e.message != CANNOT_LIST
             {
                 eprintln!("triggers: {}", e.message);
             }
@@ -1389,9 +1397,10 @@ impl Triggers {
             return Ok(());
         };
         if !self.deps.outside.lists() {
-            let why = "listing a repo's issues is not in the Rust port yet";
-            self.deps.outside.report_poll(name, Probe::Fail(why.into()));
-            return Err(TriggerError::with(501, why));
+            self.deps
+                .outside
+                .report_poll(name, Probe::Fail(CANNOT_LIST.into()));
+            return Err(TriggerError::with(501, CANNOT_LIST));
         }
         let listed = match self
             .deps
@@ -2734,7 +2743,7 @@ impl Triggers {
         if !self.deps.outside.answers_sessions() {
             return Reply::json(
                 501,
-                &json!({ "error": "answering a Linear agent session is not in the Rust port yet" }),
+                &json!({ "error": "this server cannot answer a Linear agent session" }),
             );
         }
         let session = d.session().to_string();
@@ -3331,7 +3340,7 @@ pub fn tick_every(hub: Arc<Triggers>, every: Duration) -> impl Future<Output = (
 }
 
 /// Every request under the hub's paths; what it does not answer is the
-/// fallback's 501.
+/// fallback's 404.
 async fn route(State(s): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_string();
@@ -3349,8 +3358,18 @@ async fn route(State(s): State<Arc<AppState>>, req: Request) -> Response {
                 let info = reply.value();
                 // an event follows its branch's landing entry: once the
                 // landing hub stops answering, so does this list
-                if s.triggers.info_unheld(&info, &s.config_dir).await || s.landing.unsure() {
-                    return crate::routes::not_ported(parts.method, parts.uri).await;
+                let why = s.triggers.info_refusal(&info).or_else(|| {
+                    s.landing
+                        .unsure_why()
+                        .map(|w| format!("the landing queue stopped: {w}"))
+                });
+                if let Some(why) = why {
+                    return crate::routes::cannot_answer(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &parts.method,
+                        &parts.uri,
+                        &why,
+                    );
                 }
             }
             reply.into_response()

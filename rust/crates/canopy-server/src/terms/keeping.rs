@@ -404,9 +404,7 @@ impl Terms {
         };
         // a shell kept in a worktree comes back into it, with the tree's
         // port again
-        let tree_env = super::trees::env_at(s, &path)
-            .await
-            .map_err(|why| (501, why))?;
+        let tree_env = super::trees::env_at(s, &path).await?;
         // the harness that was running, with the repo's own flags for it
         // when its shell route is that harness; checked before anything is
         // undone

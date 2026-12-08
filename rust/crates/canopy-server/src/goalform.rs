@@ -23,7 +23,7 @@
 //!
 //! One body is not read here: a content type that also names
 //! `application/x-www-form-urlencoded`, which Bun reads as a URL-encoded
-//! form. That is `TwoTypes`, and the route answers 501.
+//! form. That is `TwoTypes`, and the route answers 400.
 
 /// One field's value.
 #[derive(Debug, Clone, PartialEq, Eq)]

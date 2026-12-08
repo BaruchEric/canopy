@@ -54,11 +54,11 @@
 //! outlives a restart, so `card_flow` finds none at a start and every flow
 //! with a loadout comes back. A card's flow that a live coordinator names
 //! would be left on disk untouched, and while one is, `GET /api/flows`
-//! answers 501. A stop lets go of the records first (`detach`), then stops
+//! answers 503. A stop lets go of the records first (`detach`), then stops
 //! every flow, as index.ts's stop does.
 //!
 //! Each route, and which way it goes:
-//! - `GET /api/flows` and `/api/fleets`: the engine's lists (501 while a
+//! - `GET /api/flows` and `/api/fleets`: the engine's lists (503 while a
 //!   record is left, above). `DELETE /api/flows?id=` and `/api/fleet?id=`
 //!   dismiss; `POST /api/flows/resume`, `/pickup`, `/stop` and
 //!   `/api/fleet/stop` answer as there. A pickup's refusals read the
@@ -76,12 +76,12 @@
 //! branch of their own goes through `BranchStarts`, named after the
 //! TypeScript functions they stand for; canopy-server hands in
 //! `branches.rs`'s `ServerStarts`. An implementation must:
-//! - `unported(repo)`: the part of a branch start in `repo` this port does
-//!   not have, or None. A trigger event's start asks it after every check
-//!   the Bun server makes before its branch, and answers
-//!   `StartOutcome::Waits` when it names one (the event stays queued,
-//!   `/api/triggers` answers 501 while it does, and the landing hub stops
-//!   answering, since the Bun server's would hold the run).
+//! - `unreadable(repo)`: what a branch start in `repo` needs that will not
+//!   read (a gates file that is not JSON), or None. A trigger event's
+//!   start asks it after every check the Bun server makes before its
+//!   branch, and answers `StartOutcome::Waits` when it names one (the event
+//!   stays queued, `/api/triggers` answers 500 while it does, and the
+//!   landing hub stops answering).
 //! - `with_branch_start(repo_id, job)`: `withBranchStart` in index.ts: run
 //!   `job` once every branch start queued before it on that repo is done,
 //!   one at a time per repo, in the order asked, the same queue a group and
@@ -140,7 +140,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, bun_json, not_found, not_ported};
+use crate::routes::{BodyRefusal, bun_json, cannot_answer, not_found};
 use crate::triggers::{StartOutcome, TriggerError, Triggers, Valid};
 
 /* ---------- branch runs ---------- */
@@ -193,7 +193,7 @@ pub type BranchJob =
 /// What the flows hub and the trigger engine need of branch runs (the
 /// module header says what an implementation must do).
 pub trait BranchStarts: Send + Sync {
-    fn unported(&self, repo: &Repo) -> Option<String>;
+    fn unreadable(&self, repo: &Repo) -> Option<String>;
     fn with_branch_start(
         &self,
         repo_id: &str,
@@ -1059,10 +1059,6 @@ fn refuse(status: u16, error: impl Into<String>) -> Response {
     )
 }
 
-fn part_refusal(what: &str) -> Response {
-    refuse(501, format!("{what} is not in the Rust port yet"))
-}
-
 fn query(uri: &Uri, key: &str) -> Option<String> {
     form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
         .find(|(k, _)| k == key)
@@ -1075,7 +1071,7 @@ fn json_body(body: &[u8]) -> Result<Value, Box<Response>> {
     serde_json::from_str(&text).map_err(|_| {
         Box::new(
             crate::routes::request_json_error(&text, body.is_empty())
-                .unwrap_or_else(|| part_refusal("a body serde cannot hold")),
+                .unwrap_or_else(|| refuse(400, "malformed body")),
         )
     })
 }
@@ -1121,7 +1117,7 @@ async fn flows_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -
     match method {
         Method::GET => {
             if hub.leaves_records() {
-                return not_ported(method, uri).await;
+                return left_records(&method, &uri);
             }
             bun_json(StatusCode::OK, json!(hub.flows.list()))
         }
@@ -1159,7 +1155,6 @@ async fn pickup_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -
     let b = match crate::routes::object_body(&body) {
         Ok(b) => b,
         Err(BodyRefusal::Malformed) => return refuse(400, "malformed body"),
-        Err(BodyRefusal::Unheld) => return part_refusal("a body serde cannot hold"),
     };
     let Some(id) = b.get("id").and_then(Value::as_str) else {
         return refuse(400, "missing flow id");
@@ -1199,11 +1194,22 @@ async fn stop_route(State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> 
     }
 }
 
+/// While a card's flow is left on disk for its coordinator, the lists
+/// would leave it out.
+fn left_records(method: &Method, uri: &Uri) -> Response {
+    cannot_answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        method,
+        uri,
+        "a card's flow on a branch is left on disk while its coordinator is live",
+    )
+}
+
 /// `GET /api/fleets`.
 async fn fleets_route(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
     let hub = hub_of(&s);
     if hub.leaves_records() {
-        return not_ported(method, uri).await;
+        return left_records(&method, &uri);
     }
     bun_json(StatusCode::OK, json!(hub.flows.fleets()))
 }
@@ -1322,7 +1328,7 @@ async fn fleet_route(
         .iter()
         .any(|(_, r)| r.as_ref().err().is_some_and(|e| e == MODES_NOT_JSON))
     {
-        return part_refusal("a modes file that is not JSON");
+        return refuse(500, MODES_NOT_JSON);
     }
     let runnable: Vec<String> = eligible
         .iter()
@@ -1502,7 +1508,7 @@ async fn start_route(
     let modes = match with_repo_modes(&repo, &wf).await {
         Ok(w) => w,
         Err(e) if e == MODES_NOT_JSON => {
-            return part_refusal("a modes file that is not JSON");
+            return refuse(500, MODES_NOT_JSON);
         }
         Err(e) => return refuse(400, e),
     };
@@ -1555,7 +1561,7 @@ async fn workflows_route(State(s): State<Arc<AppState>>, method: Method, uri: Ur
         match read_flow_modes(&repo.path).await {
             Ok(m) => canopy_core::flowgraph::ModesRead::Ok(m),
             Err(e) if e == MODES_NOT_JSON => {
-                return part_refusal("a modes file that is not JSON");
+                return refuse(500, MODES_NOT_JSON);
             }
             Err(e) => canopy_core::flowgraph::ModesRead::Bad(e),
         }

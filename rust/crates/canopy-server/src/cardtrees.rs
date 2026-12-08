@@ -512,7 +512,7 @@ async fn create(
 async fn publish(s: &AppState) {
     s.coordinator.hub.on_trees();
     if s.events.receiver_count() > 0
-        && let Some(info) = crate::work_reads::tree_info(s).await
+        && let Ok(info) = crate::work_reads::tree_info(s).await
     {
         let _ = s
             .events
@@ -1020,9 +1020,6 @@ pub(crate) async fn route(
     let (status, reply) = mutate(&s, uri.path(), &body)
         .await
         .unwrap_or_else(|(status, msg)| (status, json!({"error":msg})));
-    if status == 501 {
-        return crate::routes::not_ported(axum::http::Method::POST, uri).await;
-    }
     (
         axum::http::StatusCode::from_u16(status).unwrap(),
         axum::Json(reply),

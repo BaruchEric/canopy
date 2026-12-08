@@ -371,9 +371,7 @@ impl World {
         let path = format!("/api/groups/{sub}");
         let raw = body.to_string();
         match self.hub.handle(&Method::POST, &path, raw.as_bytes()).await {
-            Ok(v) => v,
-            Err(Some(v)) => v,
-            Err(None) => (501, json!({ "error": "not ported" })),
+            Ok(v) | Err(v) => v,
         }
     }
 

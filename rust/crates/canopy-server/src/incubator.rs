@@ -17,10 +17,9 @@
 //!   `DELETE /api/incubator?id=`.
 //! - `GET /api/incubator/advice` and its `POST {key, accept}`.
 //!
-//! What still answers 501:
-//! - any route while a sprout record or the improvements list holds JSON
-//!   that JavaScript reads and serde cannot hold (`Keeper::unheld`), and a
-//!   JSON body of that kind.
+//! Every route answers 500 (`UNREAD`) while a sprout record or the
+//! improvements list holds JSON serde cannot hold (`Keeper::unheld`). A body
+//! of that kind reads as no object, and its route's 400 says so.
 //!
 //! An error the incubator throws with no status is the Bun server's 500
 //! with the error's message, as `runs.rs` answers a thrown error.
@@ -39,7 +38,7 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::routes::{not_ported, param};
+use crate::routes::{cannot_answer, param};
 
 /// Whether this server keeps the incubator: only once it holds the flows
 /// lock and has taken its sprouts back.
@@ -208,20 +207,26 @@ async fn read_only(s: Arc<AppState>, keeping: Keeping, method: Method, uri: Uri)
     .await;
     match result {
         Ok(Some((status, value))) => answer(status, &value),
-        _ => not_ported(method, uri).await,
+        Ok(None) => unread(&method, &uri),
+        Err(e) => refuse(500, &e.to_string()),
     }
 }
 
 /// `req.json().catch(() => null)`, then `isObj`: the body as an object, or
 /// None for anything else. Err is JSON serde cannot hold.
-async fn object_body(headers: &HeaderMap, body: Body) -> Result<Option<Map<String, Value>>, Unheld> {
-    let Some(bytes) = crate::body::body_up_to(headers, body, crate::intake::BODY_MAX).await else {
-        return Ok(None);
-    };
-    Ok(match jsjson::parse(&String::from_utf8_lossy(&bytes))? {
-        Some(Value::Object(m)) => Some(m),
+async fn object_body(headers: &HeaderMap, body: Body) -> Option<Map<String, Value>> {
+    let bytes = crate::body::body_up_to(headers, body, crate::intake::BODY_MAX).await?;
+    match jsjson::parse(&String::from_utf8_lossy(&bytes)) {
+        Ok(Some(Value::Object(m))) => Some(m),
         _ => None,
-    })
+    }
+}
+
+/// Why every incubator route refuses while a record will not read.
+const UNREAD: &str = "a sprout record or the improvements list will not read";
+
+fn unread(method: &Method, uri: &Uri) -> Response {
+    cannot_answer(StatusCode::INTERNAL_SERVER_ERROR, method, uri, UNREAD)
 }
 
 /// Accepting returns either a user workflow file or an idle chat with a draft.
@@ -314,7 +319,6 @@ async fn accept_advice(
 async fn advice_route(
     s: &AppState,
     method: &Method,
-    uri: &Uri,
     headers: &HeaderMap,
     body: Body,
 ) -> Response {
@@ -328,9 +332,7 @@ async fn advice_route(
     if method != Method::POST {
         return refuse(404, "not found");
     }
-    let Ok(b) = object_body(headers, body).await else {
-        return not_ported(method.clone(), uri.clone()).await;
-    };
+    let b = object_body(headers, body).await;
     let (Some(key), Some(accept)) = (
         b.as_ref().and_then(|b| b.get("key")).and_then(Value::as_str),
         b.as_ref()
@@ -383,7 +385,6 @@ async fn owner(
     let path = uri.path();
     let id = param(&uri, "id").unwrap_or_default();
     let ok = |v: &Value| Ok(answer(StatusCode::OK, v));
-    let unheld = || async { Ok(not_ported(method.clone(), uri.clone()).await) };
     // the engine has heard every change of the runner's made so far
     s.flows.settled().await;
     if path == "/api/incubator" && method == Method::GET {
@@ -409,7 +410,7 @@ async fn owner(
         return ok(&inc.detail(&id).await?);
     }
     if path == "/api/incubator/advice" {
-        return Ok(advice_route(s, &method, &uri, &headers, body).await);
+        return Ok(advice_route(s, &method, &headers, body).await);
     }
     if path == "/api/incubator/input" && method == Method::POST {
         let intake = crate::intake::read_intake(&headers, body).await?;
@@ -417,10 +418,7 @@ async fn owner(
     }
     if method == Method::POST && path == "/api/incubator/handoff" {
         // the user's yes or no to an extend's push: a yes names the head it saw
-        let Ok(b) = object_body(&headers, body).await else {
-            return unheld().await;
-        };
-        let b = b.unwrap_or_default();
+        let b = object_body(&headers, body).await.unwrap_or_default();
         let reason = b.get("reason");
         let (Some(approve), Some(head), true) = (
             b.get("approve").and_then(Value::as_bool),
@@ -438,10 +436,7 @@ async fn owner(
     if method == Method::POST
         && (path == "/api/incubator/answer" || path == "/api/incubator/resume")
     {
-        let Ok(b) = object_body(&headers, body).await else {
-            return unheld().await;
-        };
-        let Some(b) = b else {
+        let Some(b) = object_body(&headers, body).await else {
             return Ok(refuse(400, "send a JSON object"));
         };
         if path == "/api/incubator/resume" {
@@ -474,7 +469,7 @@ async fn route(
     body: Body,
 ) -> Response {
     if s.inc_keeper.unheld() {
-        return not_ported(method, uri).await;
+        return unread(&method, &uri);
     }
     let keeping = s.incubator.read().await.clone();
     // any server can say where stages run, and one that does not keep the

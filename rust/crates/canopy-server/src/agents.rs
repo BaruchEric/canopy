@@ -134,12 +134,6 @@ async fn post_scope(State(s): State<Arc<AppState>>, body: Bytes) -> Response {
     let b = match object_body(&body) {
         Ok(b) => b,
         Err(BodyRefusal::Malformed) => return err(StatusCode::BAD_REQUEST, "malformed body"),
-        Err(BodyRefusal::Unheld) => {
-            return err(
-                StatusCode::NOT_IMPLEMENTED,
-                "a body serde cannot hold is not in the Rust port yet",
-            );
-        }
     };
     let kind = b.get("kind").and_then(Value::as_str).unwrap_or("");
     let name = b.get("name").and_then(Value::as_str).unwrap_or("");

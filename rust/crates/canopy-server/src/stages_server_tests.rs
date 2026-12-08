@@ -164,7 +164,7 @@ pub(crate) async fn runs(s: &Served) -> Vec<Value> {
 /// Read one health check, consulting the hub when the aggregate page is unavailable.
 async fn health_of(s: &Served, id: &str) -> Value {
     let page = get(&s.addr, "/api/health").await;
-    if page.status == 501 {
+    if page.status != 200 {
         let hub = &s.state.health.get().expect("health's checks").hub;
         let check = hub.get(id).and_then(|c| serde_json::to_value(c).ok());
         return check.unwrap_or(Value::Null);
@@ -684,10 +684,9 @@ async fn health_goes_down_with_claude_s_words_a_project_waits_on_them_and_a_new_
 ///
 /// The TypeScript changes the flow role through `POST /api/agents/role`,
 /// with beats a minute apart, to show the change is taken at once and not
-/// at the next hello. That route is not in this port (it answers 501), so
-/// here the role changes where the route would write it, in config.json,
-/// and the server takes it at its next beat, 50 ms apart. Left out: that a
-/// routing change refreshes the queue with no beat in between.
+/// at the next hello. Here the role changes where that route writes it, in
+/// config.json, and the server takes it at its next beat, 50 ms apart. Left
+/// out: that a routing change refreshes the queue with no beat in between.
 #[tokio::test]
 async fn codex_stages_start_and_routing_changes_refresh_the_queue_j() {
     let claude = json!({ "harness": "claude", "model": "default", "effort": "default", "yolo": true, "extra": "" });

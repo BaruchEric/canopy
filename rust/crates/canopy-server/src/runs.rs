@@ -11,12 +11,13 @@
 //!   neither). `/export` is its markdown, with where a landed or sent-back
 //!   branch went from the landing hub, while that hub keeps the records
 //!   (or none is on disk) and still answers, and no PR record is on disk
-//!   (the PR watch says where a PR'd branch went), else 501.
+//!   (the PR watch says where a PR'd branch went), else 500 or 503 naming
+//!   why (`runlog_refusal`).
 //!   `/replay` folds a kept wire (`canopy_core::wirereplay`) and redacts it
 //!   again with the current secrets.
 //! - `POST /api/runs/prune` prunes the kept transcripts past the sweep's
 //!   transcript span under the same quiet (the runs it holds are the live
-//!   runs and the transcripts still being written), else 501.
+//!   runs and the transcripts still being written), else the same refusal.
 //! - `POST /api/repos/run?id=` starts a run in the repo's checkout or on a
 //!   branch of its own (`branches.rs`: a propose run goes on one by default
 //!   where the repo has a main or master to cut from), on the harness its
@@ -24,11 +25,9 @@
 //!   JSON-RPC) or Antigravity (`antigravity.rs`, ACP to `agy acp`), each
 //!   driver hearing canopy's version from package.json in its handshake. A
 //!   priority other than interactive asks the capacity hub's governor. It
-//!   answers 501 where the start needs a part canopy-server does not have
-//!   yet: an incubator seed's stage, a kit.json or a provider's settings
-//!   file it cannot read as the Bun server does (`runstart.rs`), and on a
-//!   branch what `branch_refusal` names (a dev task, the warm pool, a gates
-//!   file that is not JSON, a note naming a GitHub issue). A group (`times`
+//!   answers 500 where the start needs a file that will not read: a kit.json
+//!   (`runstart.rs`), and on a branch a gates file that is not JSON
+//!   (`branch_refusal`). A group (`times`
 //!   over 1) starts through `branches.rs`. A start takes the loadout it
 //!   names, or the one kit.json's defaults hand it (`runstart.rs`,
 //!   `loadouts.rs`). A start that asks for canopy's tools, or whose route's
@@ -45,8 +44,7 @@
 //!   keeps its rule first, refused as the Bun server refuses it (409 for a
 //!   rule the page did not offer or that does not cover the prompt, 400 for
 //!   a scope the run has not), tells the pages, and lets every run's
-//!   waiting permission the new rule covers through. It answers 501 only
-//!   for an answer key a broker would have to take (`remembered.rs`).
+//!   waiting permission the new rule covers through.
 //!   `stop`, `say`, `interrupt`, `name` and `model` are
 //!   the runner's, with the Bun server's refusals and statuses. `side`
 //!   starts a side question under the same conditions as a start. `child`
@@ -56,8 +54,8 @@
 //!   (`fork.rs`).
 //! - A body that must be an object (`objectBody`, read through
 //!   `routes.rs`'s `object_body` as the landing routes read theirs) answers
-//!   501 where JavaScript reads it and serde cannot hold it: a lone
-//!   surrogate, a number past what a double holds.
+//!   400 "malformed body" where serde cannot hold it: a lone surrogate, a
+//!   number past what a double holds.
 //!
 //! The stall watchdog runs every minute, as the Bun server's `StallHub`
 //! does (`stalls.rs`, with its resume of a stopped branch run through
@@ -104,7 +102,7 @@ use tokio::sync::broadcast;
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
-use crate::routes::{BodyRefusal, not_found, not_ported};
+use crate::routes::{cannot_answer, not_found};
 
 /// The runner and the transcripts it writes.
 pub struct Runs {
@@ -396,17 +394,31 @@ pub fn status_hook(
     )
 }
 
-/// Both export and pruning depend on the landing queue and PR watches.
-fn runlog_facts_known(s: &AppState) -> bool {
+/// Why an export or a prune cannot answer, with its status: both read the
+/// landing queue, the groups and the PR watch, so one whose records will
+/// not read (500) or that another canopy keeps (503) stops them. None when
+/// they can.
+fn runlog_refusal(s: &AppState) -> Option<(StatusCode, String)> {
+    let broken = |why: String| Some((StatusCode::INTERNAL_SERVER_ERROR, why));
+    if let Some(why) = s.landing.unsure_why() {
+        return broken(format!("the landing queue stopped: {why}"));
+    }
+    if let Some(why) = s.prs.unsure_why() {
+        return broken(format!("the PR watch stopped: {why}"));
+    }
+    if s.groups.unsure() {
+        return broken("a group record will not read".into());
+    }
     let has = |sub: &str| crate::routes::has_json(&canopy_core::pathx::join(&s.config_dir, sub));
     let landing =
         has("landing") || has("landing/runs") || has("landing/queue") || has("landing/groups");
-    let prs = has("prs");
-    !s.prs.unsure()
-        && (s.prs.keeps() || !prs)
-        && !s.landing.unsure()
-        && !s.groups.unsure()
-        && (s.landing.keeping() || !landing)
+    if (has("prs") && !s.prs.keeps()) || (landing && !s.landing.keeping()) {
+        return Some((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this server does not keep the landing or PR records".into(),
+        ));
+    }
+    None
 }
 
 /// `where` in the export: a branch landed or sent back, from the queue,
@@ -458,15 +470,9 @@ fn query(uri: &Uri, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// `objectBody()` (`routes.rs`): a JSON object, else the Bun server's 400;
-/// a body JavaScript reads but serde cannot hold is 501.
+/// `objectBody()` (`routes.rs`): a JSON object, else the Bun server's 400.
 pub(crate) fn object_body(body: &[u8]) -> Result<serde_json::Map<String, Value>, Box<Response>> {
-    crate::routes::object_body(body).map_err(|e| {
-        Box::new(match e {
-            BodyRefusal::Malformed => refuse(400, "malformed body"),
-            BodyRefusal::Unheld => part_refusal("a body serde cannot hold"),
-        })
-    })
+    crate::routes::object_body(body).map_err(|_| Box::new(refuse(400, "malformed body")))
 }
 
 /// `req.json()` read as the routes that take it unchecked read it: a body
@@ -554,7 +560,7 @@ async fn one(
         && t != "export"
         && t != "replay"
     {
-        return not_ported(method, uri).await;
+        return not_found().await;
     }
     if !is_run_id(&id) {
         return refuse(404, "no run by that id");
@@ -606,8 +612,8 @@ async fn one(
             ok(serde_json::to_value(redact_replay(replay, &secrets)).unwrap_or(Value::Null))
         }
         _ => {
-            if !runlog_facts_known(&s) {
-                return not_ported(method, uri).await;
+            if let Some((status, why)) = runlog_refusal(&s) {
+                return cannot_answer(status, &method, &uri, &why);
             }
             let secrets = match s.runs.logger.current_secrets(&[]) {
                 Ok(p) => p.secrets,
@@ -645,8 +651,8 @@ async fn one(
 
 /// `POST /api/runs/prune`.
 async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
-    if !runlog_facts_known(&s) {
-        return not_ported(method, uri).await;
+    if let Some((status, why)) = runlog_refusal(&s) {
+        return cannot_answer(status, &method, &uri, &why);
     }
     let raw = match crate::routes::config(&s).await {
         Ok(raw) => raw,
@@ -735,9 +741,6 @@ async fn prune(State(s): State<Arc<AppState>>, method: Method, uri: Uri) -> Resp
     }
 }
 
-fn part_refusal(what: &str) -> Response {
-    refuse(501, format!("{what} is not in the Rust port yet"))
-}
 
 /// What a start needs settled before the runner: the routed agent, its
 /// harness here, the device and the person.

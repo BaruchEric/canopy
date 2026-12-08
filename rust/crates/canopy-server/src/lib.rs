@@ -15,8 +15,7 @@
 //! transcripts (`runs.rs`, `branches.rs`), the live collisions
 //! (`collisions.rs`) and the stall watchdog (`stalls.rs`). A file watcher
 //! per local source puts a change on its card at once (`watch.rs`).
-//! What the port has not taken answers 501; docs/rust-port.md has the
-//! ledger.
+//! docs/rust-port.md has the ledger of the port from TypeScript.
 //!
 //! `canopy ui` (canopy-rs) is the production entry: it calls `serve` on the
 //! shared config and port 7850. The standalone binary is the parity tool:

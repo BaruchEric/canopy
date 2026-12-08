@@ -14,21 +14,18 @@
 //! - `GET /api/coordinator/workflows` answers as the Bun server's.
 //! - `POST /api/coordinator/new` reads the form as Bun does (`goalform.rs`)
 //!   and starts a goal at the anchor, with the Bun server's refusals in its
-//!   order. It answers 501 for a content type that names a URL-encoded form
-//!   too (Bun reads that body as one), and for a file sent with an empty
-//!   file name (the Bun server answers that in JavaScriptCore's words).
+//!   order. It answers 400 for a content type that names a URL-encoded form
+//!   too, and for a file sent with an empty file name.
 //! - `POST /api/coordinator/{plan, tasks, start, hold, followup}` go to the
-//!   hub. A card that needs a part canopy-server does not have answers 501
-//!   on plan, tasks and start, naming the part (`card_part`, the one seam):
-//!   what a branch start
-//!   refuses here (the warm pool, a gates file that is not JSON), and a
-//!   group where the group hub is unsure. `start_child` asks
-//!   again, and a card whose part went missing since fails with the same
-//!   words. A verdict or judge gate in a card's flow asks the gateway
+//!   hub. A card whose work needs what will not read answers 500 on plan,
+//!   tasks and start, naming it (`card_part`, the one seam): a gates file
+//!   that is not JSON, and a group record where the group hub is unsure.
+//!   `start_child` asks again, and a card whose file stopped reading since
+//!   fails with the same words. A verdict or judge gate in a card's flow asks the gateway
 //!   (`jev.rs`) as any flow's does.
 //! - `POST /api/repos/run` with `coordinate` (`runs.rs`) starts through
 //!   `start_coordinator`.
-//! - Any other method on these paths is 501, as an unknown route is.
+//! - Any other method on these paths is 404, as an unknown route is.
 //!
 //! What differs from the Bun server and is not compared: the listener's
 //! bind failure carries the OS's words, and the listener has no cap of its
@@ -374,7 +371,7 @@ impl CoordServer {
     }
 
     /// The repos as they are now, for the hub's `known`, `tree_card` and
-    /// `unported`.
+    /// `unreadable`.
     async fn see_repos(&self, s: &AppState) {
         let repos = s.result.read().await.repos.clone();
         *lock(&self.repos) = repos;
@@ -847,8 +844,8 @@ async fn new_goal(
         }
         Err(FormError::TwoTypes) => {
             return Err(Refusal::new(
-                501,
-                not_ported("a goal's form whose content type names a URL-encoded form too"),
+                400,
+                "the form's content type names a URL-encoded form too",
             ));
         }
     };
@@ -938,13 +935,8 @@ async fn new_goal(
             format!("claude does not take effort {effort}"),
         ));
     }
-    // Bun hands a file part with an empty file name over with no name at
-    // all, and the Bun server then fails in JavaScriptCore's own words
     if uploads.iter().any(|(n, _)| n.is_empty()) {
-        return Err(Refusal::new(
-            501,
-            not_ported("a goal's file sent with an empty file name"),
-        ));
+        return Err(Refusal::new(400, "a goal's file was sent with an empty file name"));
     }
     let labels: Vec<&str> = uploads.iter().map(|(n, _)| n.as_str()).collect();
     let names = goal_file_names(&labels);
@@ -979,10 +971,8 @@ async fn new_goal(
 
 /* ---------- a card's start ---------- */
 
-/// The one seam between a card and the parts of a run's start this port does
-/// not have.  Loadouts, projects and trees are handled by the coordinator
-/// below; this remains for the small set of server-only starts that still
-/// cannot be represented by the Rust port.
+/// The one seam between a card and what its run's start needs that will
+/// not read: a gates file that is not JSON, or a group record.
 pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -> Option<String> {
     if let Some(repo) = repo
         && let Some(what) = crate::branches::branch_refusal(raw, repo, "")
@@ -991,14 +981,11 @@ pub fn card_part(s: &AppState, raw: &Value, repo: Option<&Repo>, card: &Value) -
     }
     let times = card.get("times").and_then(Value::as_f64).unwrap_or(1.0);
     if times > 1.0 && s.groups.unsure() {
-        return Some("a group record serde cannot hold".into());
+        return Some("a group record will not read".into());
     }
     None
 }
 
-fn not_ported(part: &str) -> String {
-    format!("{part} is not in the Rust port yet")
-}
 
 /// What a card's start came to, short of a child: the words it waits with,
 /// or the words it fails with.
@@ -1574,7 +1561,7 @@ async fn coord_child(
     let raw = (s.config)().map(|c| c.raw)?;
     // asked again: the machine may have changed since the card was taken
     if let Some(part) = card_part(s, &raw, Some(&repo), task) {
-        return Err(CardStop::Fail(not_ported(&part)));
+        return Err(CardStop::Fail(part));
     }
     let times = task
         .get("times")
@@ -2461,7 +2448,7 @@ impl CoordDeps for ServerCoord {
         }
     }
 
-    fn unported(&self, card: &Value) -> Option<String> {
+    fn unreadable(&self, card: &Value) -> Option<String> {
         let s = self.state()?;
         let raw = (s.config)().ok()?.raw;
         let repo = str_at(card, "repo").and_then(|id| self.repo(id));

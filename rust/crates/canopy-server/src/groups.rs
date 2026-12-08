@@ -6,7 +6,6 @@
 use crate::app::AppState;
 use crate::branches::Me;
 use crate::group_records::{load, public_group};
-use crate::routes::not_ported;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -1903,9 +1902,9 @@ impl GroupHub {
         method: &Method,
         path: &str,
         body: &[u8],
-    ) -> Result<(u16, Value), Option<(u16, Value)>> {
+    ) -> Result<(u16, Value), (u16, Value)> {
         if self.unsure() {
-            return Err(None);
+            return Err((500, json!({ "error": "a group record will not read" })));
         }
         if method == Method::GET && path == "/api/groups" {
             return Ok((200, Value::Array(self.info())));
@@ -1916,18 +1915,17 @@ impl GroupHub {
                 "/api/groups/pick" | "/api/groups/review" | "/api/groups/drop"
             )
         {
-            return Err(Some((404, json!({ "error": "not found" }))));
+            return Err((404, json!({ "error": "not found" })));
         }
         let body = match jsjson::parse(&String::from_utf8_lossy(body)) {
             Ok(Some(v)) => v,
-            Ok(None) => return Err(Some((400, json!({ "error": "invalid JSON body" })))),
-            Err(Unheld) => return Err(None),
+            Ok(None) | Err(Unheld) => return Err((400, json!({ "error": "invalid JSON body" }))),
         };
         let Some(id) = body.get("group").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return Err(Some((400, json!({ "error": "group is required" }))));
+            return Err((400, json!({ "error": "group is required" })));
         };
         let Some(group) = self.lock().group(id).cloned() else {
-            return Err(Some((404, json!({ "error": "no group by that id" }))));
+            return Err((404, json!({ "error": "no group by that id" })));
         };
         let resolve = |needle: &str| -> Option<Value> {
             list_at(&group, "members")
@@ -2044,7 +2042,7 @@ impl GroupHub {
                 let current = self.get_public(id).unwrap_or(Value::Null);
                 Ok((200, current))
             }
-            Err(e) => Err(Some((e.status, json!({ "error": e.message })))),
+            Err(e) => Err((e.status, json!({ "error": e.message }))),
         }
     }
 }
@@ -2224,12 +2222,11 @@ async fn route(State(s): State<Arc<AppState>>, method: Method, uri: Uri, body: B
             Json(jsjson::to_js(&v)),
         )
             .into_response(),
-        Err(Some((status, v))) => (
+        Err((status, v)) => (
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Json(jsjson::to_js(&v)),
         )
             .into_response(),
-        Err(None) => not_ported(method, uri).await,
     }
 }
 

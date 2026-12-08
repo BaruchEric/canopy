@@ -20,7 +20,7 @@ use crate::branches::{FixStart, Me, StartError};
 use crate::landing::RunScenario;
 use crate::prs::{Fut, PrDeps, PrError, PrHub, TICK_EVERY};
 use crate::prscenarios::PrScenarioDeps;
-use crate::routes::{BodyRefusal, not_ported, object_body};
+use crate::routes::{BodyRefusal, cannot_answer, object_body};
 use crate::scenarios::{ScenarioJudge, ScenarioRunner, scenarios_root};
 
 pub struct ServerPrDeps {
@@ -103,8 +103,7 @@ impl PrDeps for ServerPrDeps {
             .await
             .map(|run| serde_json::to_value(run).unwrap_or(Value::Null))
             .map_err(|e| match e {
-                StartError::NotPorted(_) => {
-                    let msg = e.message();
+                StartError::Unreadable(msg) => {
                     s.prs.mark_unsure(&msg);
                     msg
                 }
@@ -230,10 +229,13 @@ pub fn new_hub(config_dir: &str, jev: Option<Arc<dyn ScenarioJudge>>, me: Me) ->
 /// `land`, `land_all` or `drop_branch`.
 pub async fn open_pr(s: &AppState, id: &str, draft: bool) -> Result<Value, (StatusCode, String)> {
     let _turn = s.landing.pr_open.write().await;
-    if s.landing.unsure() || s.prs.unsure() || !s.landing.keeping() {
+    if let Some(refused) = stopped(s) {
+        return Err(refused);
+    }
+    if !s.landing.keeping() {
         return Err((
-            StatusCode::NOT_IMPLEMENTED,
-            "the landing records are unavailable".into(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this server does not keep the landing records".into(),
         ));
     }
     s.prs.open(id, draft).await.map_err(err_pair)
@@ -253,18 +255,44 @@ fn error(status: StatusCode, words: &str) -> Response {
 /// Whether `/api/prs` routes can answer faithfully: the hub is not unsure,
 /// landing is not unsure, and if this server did not adopt the records,
 /// nothing on disk would have been adopted by a Bun server in its place.
-async fn available(s: &AppState) -> bool {
-    if s.prs.unsure() || s.landing.unsure() {
-        return false;
+/// Why the landing queue or the PR watch stopped answering, with the 500
+/// that says so, or None.
+fn stopped(s: &AppState) -> Option<(StatusCode, String)> {
+    if let Some(why) = s.landing.unsure_why() {
+        return Some((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the landing queue stopped: {why}"),
+        ));
+    }
+    s.prs.unsure_why().map(|why| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the PR watch stopped: {why}"),
+        )
+    })
+}
+
+/// Why the PR routes cannot answer: the landing queue or the PR watch
+/// stopped (500), or a PR watch is live that this server does not keep
+/// (503). None when they can.
+pub async fn watch_refusal(s: &AppState) -> Option<(StatusCode, String)> {
+    if let Some(refused) = stopped(s) {
+        return Some(refused);
     }
     if s.prs.keeps() {
-        return true;
+        return None;
     }
     let dir = s.config_dir.clone();
     let kept = s.landing.keeping();
-    tokio::task::spawn_blocking(move || crate::work_reads::pr_watch_idle(&dir, kept))
+    let idle = tokio::task::spawn_blocking(move || crate::work_reads::pr_watch_idle(&dir, kept))
         .await
-        .unwrap_or(false)
+        .unwrap_or(false);
+    (!idle).then(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a PR watch is live that this server does not keep".into(),
+        )
+    })
 }
 
 pub async fn route(s: &Arc<AppState>, req: Request) -> Response {
@@ -273,8 +301,8 @@ pub async fn route(s: &Arc<AppState>, req: Request) -> Response {
     let uri = parts.uri;
     let path = uri.path();
     if method == Method::GET && path == "/api/prs" {
-        if !available(s).await {
-            return not_ported(method, uri).await;
+        if let Some((status, why)) = watch_refusal(s).await {
+            return cannot_answer(status, &method, &uri, &why);
         }
         return Json(s.prs.info()).into_response();
     }
@@ -287,7 +315,6 @@ pub async fn route(s: &Arc<AppState>, req: Request) -> Response {
     let obj = match object_body(&body) {
         Ok(v) => v,
         Err(BodyRefusal::Malformed) => return error(StatusCode::BAD_REQUEST, "malformed body"),
-        Err(BodyRefusal::Unheld) => return not_ported(method, uri).await,
     };
     let Some(run) = obj.get("run").and_then(|v| v.as_str()) else {
         return error(StatusCode::BAD_REQUEST, "run is required");
@@ -306,8 +333,8 @@ pub async fn route(s: &Arc<AppState>, req: Request) -> Response {
             );
         }
     }
-    if !available(s).await {
-        return not_ported(method, uri).await;
+    if let Some((status, why)) = watch_refusal(s).await {
+        return cannot_answer(status, &method, &uri, &why);
     }
     match path {
         "/api/prs/open" => {
@@ -317,7 +344,6 @@ pub async fn route(s: &Arc<AppState>, req: Request) -> Response {
             let draft = obj.get("draft") == Some(&Value::Bool(true));
             match tokio::spawn(async move { open_pr(&state, &id, draft).await }).await {
                 Ok(Ok(watch)) => (StatusCode::CREATED, Json(watch)).into_response(),
-                Ok(Err((StatusCode::NOT_IMPLEMENTED, _))) => not_ported(method, uri).await,
                 Ok(Err((status, why))) => error(status, &why),
                 Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
             }

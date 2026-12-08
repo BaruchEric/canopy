@@ -8,11 +8,9 @@
 //!   run's next prompt, and checks the folder and the files on disk before
 //!   a match answers (`runsInside`, `pathsInside`).
 //! - `POST /api/runs/answer` with an allow that remembers keeps its rule
-//!   through `runs.rs`, which calls `key_holds` for the one part left out:
-//!   an answer key the broker would have to take. This port has no tailchan
-//!   hub, so a keep that carries a key while a broker is set answers 501.
-//!   Without a broker, or without the header, the Bun server keeps the rule
-//!   unkeyed, and so does this one.
+//!   through `runs.rs`, which asks the asks hub (`asks.rs`'s `key_holds`)
+//!   whether the answer key holds with the broker. Without a broker, or
+//!   without the header, the rule is kept unkeyed.
 //! - `GET /api/remembered` lists the rules. `POST /api/remembered/check` is
 //!   a terminal session's hook asking after a keyed rule for its own call
 //!   (`canopy_core::sessionrules`). `POST /api/remembered/forget` drops a
@@ -98,7 +96,7 @@ pub enum KeyHolds {
     /// unkeyed, as the Bun server keeps it
     No,
     /// a key the broker would have to try
-    Unported,
+    AsksBroker,
 }
 
 /// `keyHolds`, as far as it goes without tailchan: false wherever the Bun
@@ -120,7 +118,7 @@ pub fn key_holds(chan: bool, headers: &HeaderMap) -> KeyHolds {
     if !one_word {
         return KeyHolds::No;
     }
-    KeyHolds::Unported
+    KeyHolds::AsksBroker
 }
 
 /// The `remembered` frame every page hears after a change.
@@ -234,7 +232,7 @@ mod tests {
                 ("sec-fetch-site", "same-origin"),
             ]),
         ] {
-            assert!(matches!(key_holds(true, &h), KeyHolds::Unported));
+            assert!(matches!(key_holds(true, &h), KeyHolds::AsksBroker));
         }
     }
 }

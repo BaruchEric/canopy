@@ -540,8 +540,8 @@ async fn an_incubator_seeds_run_takes_no_loadout() {
     assert_eq!(body["error"], "an incubator seed's run takes no loadout");
 }
 
-/// A file that is there and is not JSON answers 501 here: the reason the Bun
-/// server gives is JavaScriptCore's words for where the text stops parsing.
+/// A file that is there and is not JSON answers 400, with serde's words for
+/// where the text stops parsing.
 #[tokio::test]
 async fn a_provider_whose_settings_file_cannot_be_read_refuses_the_start() {
     let k = serve_route().await;
@@ -560,7 +560,7 @@ async fn a_provider_whose_settings_file_cannot_be_read_refuses_the_start() {
     std::fs::write(format!("{providers}/broken.json"), "{ not json").unwrap();
     k.set_config(ask_on("broken"));
     let (status, broken) = k.try_start(json!({ "loadout": "docs" }), "app").await;
-    assert_eq!(status, 501, "{broken}");
+    assert_eq!(status, 400, "{broken}");
     std::fs::write(format!("{providers}/list.json"), "[1]").unwrap();
     k.set_config(ask_on("list"));
     let (status, list) = k.try_start(json!({ "loadout": "docs" }), "app").await;

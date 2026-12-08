@@ -50,7 +50,7 @@
 //! The flows lock (`flowslock.rs`) is the server's, taken in `keep_flows`
 //! for the trigger events, the flows, the work ledger and this queue alike;
 //! `not_kept_why` stops at a lock another canopy holds. Where it does not
-//! keep them, every landing route answers 501, as before.
+//! keep them, every landing route answers 503.
 //!
 //! The runner's changes reach `on_run`, the stall hub calls `record` and
 //! `count_stall`, the capacity hub `held_starts`, `wake` and `fix`, and the
@@ -66,18 +66,15 @@
 //! - `POST /api/landing/land`, `land-all`, `seen`, `drop`, `orphan`: in full.
 //! - `POST /api/landing/fix` and `/api/landing/followup`: every refusal
 //!   as the Bun server makes it, then the run on the branch, in the name
-//!   of who asked (`branches::WHO`), or 501 for a part a fix needs that
-//!   this port does not have (a provider's settings file that is not JSON,
+//!   of who asked (`branches::WHO`), or 500 naming a file the fix needs
+//!   that will not read (a provider's settings file that is not JSON,
 //!   under a loadout).
 //! - any other method or path under `/api/landing`: the Bun server's 404.
 //!
-//! The hub also stops answering (501 on every route) once it meets what it
-//! cannot word as the Bun server does: a gates, scenarios or review file
-//! that is not JSON (whose reason the Bun server words in
-//! JavaScriptCore's words, serde here), or
-//! a trigger event whose start waits on a
-//! part this port does not have (`triggerwork.rs`: the Bun server's queue
-//! would hold its run).
+//! The hub also stops answering (500 on every route, naming why) once it
+//! meets a gates, scenarios or review file that is not JSON, a record or
+//! notices.json that will not read, or a trigger event whose start needs
+//! a file that will not read (`triggerwork.rs`).
 //!
 //! Two smaller differences: a sort of a JavaScript or TypeScript change
 //! asks `bun` (core's `review.rs`), and a backend without it cannot sort
@@ -123,7 +120,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::app::AppState;
-use crate::routes::not_ported;
+use crate::routes::cannot_answer;
 use crate::scenarios::{
     CheckOutcome, EvidenceReader, ScenarioJudge, ScenarioPass, ScenarioRunner, read_scenario_set,
     read_scenario_settings, run_scenario_set, scenarios_root, set_dir_of,
@@ -242,7 +239,7 @@ pub trait LandingDeps: Send + Sync + 'static {
     ) -> Fut<'a, Result<Value, LandError>> {
         Box::pin(async {
             Err(LandError::with(
-                "POST /api/landing/followup is not in the Rust port yet",
+                "this server cannot carry a landing record on",
                 501,
             ))
         })
@@ -334,8 +331,9 @@ pub struct LandingHub {
     writes: mpsc::UnboundedSender<Write>,
     /// tasks started off an event and not done, for `idle`
     busy: watch::Sender<usize>,
-    /// set once the hub met what it cannot word as the Bun server does
-    unsure: std::sync::atomic::AtomicBool,
+    /// why the hub stopped answering, once it met a file or record that
+    /// will not read
+    unsure: Mutex<Option<String>>,
     me: Weak<LandingHub>,
 }
 
@@ -480,7 +478,7 @@ impl LandingHub {
             pr_open: Default::default(),
             writes: tx,
             busy,
-            unsure: std::sync::atomic::AtomicBool::new(false),
+            unsure: Mutex::new(None),
             me: me.clone(),
         });
         // one writer, so each file's writes land in the order asked for
@@ -522,14 +520,22 @@ impl LandingHub {
         (self.now)()
     }
 
-    /// Whether the hub met what it cannot word as the Bun server does.
+    /// Whether the hub met a file or record that will not read.
     pub fn unsure(&self) -> bool {
-        self.unsure.load(std::sync::atomic::Ordering::SeqCst)
+        self.unsure_why().is_some()
+    }
+
+    /// Why the hub stopped answering, the first reason it met.
+    pub fn unsure_why(&self) -> Option<String> {
+        self.unsure.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn mark_unsure(&self, why: &str) {
-        log(&format!("{why}; the landing routes answer 501 from here"));
-        self.unsure.store(true, std::sync::atomic::Ordering::SeqCst);
+        log(&format!("{why}; the landing routes refuse from here"));
+        self.unsure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| why.to_string());
     }
 
     /// Work started off an event, kept so `idle` can wait for it.
@@ -917,9 +923,7 @@ impl LandingHub {
             Ok(t) => match jsjson::parse(&t) {
                 Ok(Some(v)) => v,
                 _ => {
-                    self.mark_unsure(
-                        "notices.json is not JSON, which fails the Bun server's start",
-                    );
+                    self.mark_unsure("notices.json is not JSON");
                     json!([])
                 }
             },
@@ -3214,9 +3218,8 @@ impl LandingDeps for ServerDeps {
 
 /* ---------- whether canopy-server keeps the records ---------- */
 
-/// Why canopy-server leaves the landing records alone (and answers 501),
-/// or None where it keeps them as a Bun server alone on this config dir
-/// would. See the header.
+/// Why canopy-server leaves the landing records alone (and answers 503),
+/// or None where it keeps them. See the header.
 pub fn not_kept_why(config_dir: &str) -> Option<&'static str> {
     // the lock this server took is no lock at all: a Bun server here would
     // have taken it too
@@ -3330,7 +3333,7 @@ pub async fn keep_records(hub: Arc<LandingHub>, config_dir: String) {
 
 /* ---------- the routes ---------- */
 
-/// What a landing route answers: JSON with its status, or 501. `Json` is
+/// What a landing route answers: JSON with its status. `Json` is
 /// landing.ts's own answer, plain `application/json`; `BunJson` is one of
 /// index.ts's routes ahead of the hub, which its `json()` gives with the
 /// content type of Bun's `Response.json`.
@@ -3338,7 +3341,6 @@ pub async fn keep_records(hub: Arc<LandingHub>, config_dir: String) {
 pub enum Reply {
     Json(u16, Value),
     BunJson(u16, Value),
-    NotPorted,
 }
 
 fn error(status: u16, words: &str) -> Reply {
@@ -3355,9 +3357,6 @@ fn from_index(r: Reply) -> Reply {
 }
 
 fn refusal(e: LandError) -> Reply {
-    if e.status == 501 {
-        return Reply::NotPorted;
-    }
     error(e.status, &e.message)
 }
 
@@ -3368,14 +3367,9 @@ fn param(query: &str, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// `objectBody()` (`routes.rs`), or the answer that refuses it; a body
-/// JavaScript reads but serde cannot is not this port's to answer.
+/// `objectBody()` (`routes.rs`), or the 400 that refuses it.
 fn object_body(body: &[u8]) -> Result<Map<String, Value>, Reply> {
-    use crate::routes::BodyRefusal;
-    crate::routes::object_body(body).map_err(|e| match e {
-        BodyRefusal::Unheld => Reply::NotPorted,
-        BodyRefusal::Malformed => error(400, "malformed body"),
-    })
+    crate::routes::object_body(body).map_err(|_| error(400, "malformed body"))
 }
 
 /// `LandingHub.handle()` with index.ts's own landing routes ahead of it:
@@ -3390,7 +3384,10 @@ pub async fn handle(
     if path == "/api/landing" && method == Method::GET {
         return match hub.deps.groups() {
             Some(groups) => Reply::BunJson(200, with_groups(hub.info(), groups)),
-            None => Reply::NotPorted,
+            None => Reply::BunJson(
+                500,
+                json!({ "error": "GET /api/landing cannot answer: a group record will not read" }),
+            ),
         };
     }
     if path == "/api/landing/followup" && method == Method::POST {
@@ -3537,8 +3534,21 @@ async fn landing_route(
     body: Bytes,
 ) -> Response {
     // only the server that keeps the records answers for them
-    if !s.landing.keeping() || s.landing.unsure() {
-        return not_ported(method, uri).await;
+    if !s.landing.keeping() {
+        return cannot_answer(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &method,
+            &uri,
+            "this server does not keep the landing records",
+        );
+    }
+    if let Some(why) = s.landing.unsure_why() {
+        return cannot_answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &method,
+            &uri,
+            &format!("the landing queue stopped: {why}"),
+        );
     }
     // a fix or a follow-up starts its run in the name of who asked
     let who = Some(crate::runs::by_whom(&crate::runs::caller_of(&caller)));
@@ -3563,7 +3573,6 @@ async fn landing_route(
             crate::routes::BunJson(jsjson::to_js(&v)),
         )
             .into_response(),
-        Reply::NotPorted => not_ported(method, uri).await,
     }
 }
 

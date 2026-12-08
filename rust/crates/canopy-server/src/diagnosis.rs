@@ -527,7 +527,6 @@ pub async fn route(
                     json!({ "error": "malformed body" }),
                 );
             }
-            Err(BodyRefusal::Unheld) => return crate::routes::not_ported(method, uri).await,
         };
         if fields.get("act").and_then(Value::as_str) == Some("remove") {
             return match remove_diagnosis(&repo.path).await {

@@ -23,8 +23,8 @@
 //!
 //! The body: `run`, the original's id; `step`, a step's id or its number
 //! from 1, absent for the end; `profile`, an agent profile for the fork;
-//! `note`, words for it; `client`. Nothing here answers 501 of its own; the
-//! loadout's parts answer as `runstart.rs` says.
+//! `note`, words for it; `client`. The loadout's parts answer as
+//! `runstart.rs` says.
 
 use std::sync::Arc;
 
@@ -493,7 +493,7 @@ pub async fn start_fork_run(
                     e @ StartError::Http(..) if made.is_none() => e,
                     e @ (StartError::SlotsFull(_)
                     | StartError::CapacityHeld { .. }
-                    | StartError::NotPorted(_)) => e,
+                    | StartError::Unreadable(_)) => e,
                     StartError::Http(503, m) => StartError::Http(503, m),
                     other => StartError::Http(400, other.message()),
                 })

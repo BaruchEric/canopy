@@ -1,8 +1,8 @@
 //! Routes whose answer the Bun server decides by what this machine has:
 //! the tasks need tmux, tailchan and its registry and asks need a broker's
-//! address, and voice needs its keys. Where the Bun server would find none,
-//! these say what it says. Where it would find one, the feature itself is
-//! not in this port yet, so the route answers 501 like any other.
+//! address, and voice needs its keys. Where the machine has none, these say
+//! what the Bun server said. Where it has one, the feature's own routes
+//! answer, and a path none of them takes is a 404 like any other.
 
 use axum::Json;
 use axum::extract::Request;

@@ -26,14 +26,14 @@
 //!   start. A fix on a branch (`branches.rs`) is given its run's loadout
 //!   back whole, rebuilt from the equip.
 //!
-//! Still 501 here: a start that would read the loadouts while kit.json is
-//! there and cannot be read as the Bun server reads it (`LoadoutsHub::
-//! unread`), and a provider's settings file that is there and is not JSON
-//! or cannot be opened, whose refusal carries JavaScriptCore's or Node's
-//! words. A failed write of a run's file is refused in Rust's words for the
-//! error, not Node's.
+//! A start that would read the loadouts while kit.json is there and will
+//! not read (`LoadoutsHub::unread`) answers 500. A provider's settings file
+//! that is missing, cannot be opened or is not JSON answers 400, its words
+//! Rust's for the error. So is a failed write of a run's file.
 
 use canopy_auth::MintOpts;
+
+use crate::loadouts::KIT_UNREAD;
 use canopy_auth::rights::CallerKind;
 use canopy_core::actions::{ActionSpec, action_spec};
 use canopy_core::loadout::{self, Loadout, LoadoutDefault, LoadoutStartOptions, LoadoutStartPlan};
@@ -317,8 +317,7 @@ pub(crate) async fn plan_loadout(
 /// `providerSettings`: the settings file of the Claude provider the agent
 /// names, or None when it names none. One that cannot be read refuses the
 /// start, since a run must never go to another endpoint than the route said.
-/// A file that is there and is not JSON answers 501: the reason is
-/// JavaScriptCore's words.
+/// A file that cannot be opened or is not JSON refuses it the same way.
 fn provider_settings(s: &AppState, agent: &Value) -> Result<Option<Value>, StartError> {
     let provider = agent.get("provider").and_then(Value::as_str).unwrap_or("");
     if harness_of(agent) != "claude" || !canopy_core::harness::takes_provider("claude", provider) {
@@ -338,17 +337,10 @@ fn provider_settings(s: &AppState, agent: &Value) -> Result<Option<Value>, Start
                 "ENOENT: no such file or directory, open '{file}'"
             )));
         }
-        Err(_) => {
-            return Err(StartError::NotPorted(
-                "a provider's settings file that cannot be opened".into(),
-            ));
-        }
+        Err(e) => return Err(cannot(e.to_string())),
     };
-    let Ok(got) = serde_json::from_str::<Value>(&text) else {
-        return Err(StartError::NotPorted(
-            "a provider's settings file that is not JSON".into(),
-        ));
-    };
+    let got = serde_json::from_str::<Value>(&text)
+        .map_err(|e| cannot(format!("it is not JSON: {e}")))?;
     if !got.is_object() {
         return Err(cannot("it is not a JSON object".into()));
     }
@@ -524,12 +516,12 @@ async fn start_repo_run_inner(
     };
     let none = canopy_core::coordinator::NO_LOADOUT;
     let hub = s.runs.loadouts.clone();
-    // a start that would read the loadouts needs a kit.json this port reads
+    // a start that would read the loadouts needs a kit.json that reads
     if (workspace.is_none() || how.loadout.is_some())
         && how.loadout.as_deref() != Some(none)
         && hub.unread()
     {
-        return Err(StartError::NotPorted("a run's loadout".into()));
+        return Err(StartError::Unreadable(KIT_UNREAD.into()));
     }
     let routing = Routing::from_config(raw);
     let role = if action == "chat" { "chat" } else { "job" };
@@ -641,7 +633,7 @@ async fn start_repo_run_inner(
             // Keep the non-issue branch checks here and resolve the note below.
             && let Some(what) = crate::branches::branch_refusal(raw, repo, "")
         {
-            return Err(StartError::NotPorted(what.into()));
+            return Err(StartError::Unreadable(what.into()));
         }
         Ok(())
     };

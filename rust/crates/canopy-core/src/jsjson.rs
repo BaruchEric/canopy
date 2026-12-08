@@ -5,7 +5,8 @@
 //! array-index keys ("0", "17") come first in numeric order, and a file
 //! that JavaScript reads but serde_json will not (a lone surrogate escape,
 //! a number past f64, nesting past 128) is told apart from one that is not
-//! JSON at all, so a caller can answer 501 rather than a wrong empty list.
+//! JSON at all, so a caller can say the record will not read rather than
+//! answer a wrong empty list.
 //! `stringify_pretty` writes a whole state file as `JSON.stringify(v, null,
 //! 2)` does, for the files canopy writes from the Rust side too.
 
