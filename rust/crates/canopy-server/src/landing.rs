@@ -43,8 +43,8 @@
 //! file the retired Bun server wrote can carry). Working the queue would
 //! write such a file back without what it could not read, so the server
 //! leaves the records alone, and every landing route answers 503. A notices
-//! file that will not read is set aside with a line in the log, and the
-//! queue starts with no notices.
+//! file that will not read costs its notices: the queue starts with none,
+//! says so in the log, and the next notice is written over the file.
 //!
 //! The runner's changes reach `on_run`, the stall hub calls `record` and
 //! `count_stall`, the capacity hub `held_starts`, `wake` and `fix`, and the
