@@ -284,6 +284,7 @@ fn parse_new_args_reads_the_goal_repeated_repo_and_file_and_model_and_effort() {
             files: words(&["a.png"]),
             model: Some("sonnet".into()),
             effort: None,
+            manager: None,
         })
     );
     assert_eq!(
@@ -291,6 +292,14 @@ fn parse_new_args_reads_the_goal_repeated_repo_and_file_and_model_and_effort() {
         Ok(NewGoalArgs {
             goal: "ship it".into(),
             effort: Some("high".into()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(
+        parse_new_args(&words(&["keep", "it", "green", "--manager", "canopy"])),
+        Ok(NewGoalArgs {
+            goal: "keep it green".into(),
+            manager: Some("canopy".into()),
             ..Default::default()
         })
     );
@@ -315,6 +324,10 @@ fn parse_new_args_refuses_no_goal_a_flag_without_a_value_and_an_unknown_flag() {
     assert_eq!(
         parse_new_args(&words(&["goal", "--wat", "x"])),
         Err("unknown flag --wat".into())
+    );
+    assert_eq!(
+        parse_new_args(&words(&["goal", "--manager"])),
+        Err("--manager needs a value".into())
     );
 }
 
@@ -341,10 +354,26 @@ fn new_goal_form_puts_goal_repos_files_model_and_effort_in_the_form() {
     );
     assert_eq!(form.get("model"), Some(&FormValue::Text("opus".into())));
     assert_eq!(form.get("effort"), None);
+    assert_eq!(form.get("manager"), None);
     let body = String::from_utf8(form.body("XX")).unwrap();
     assert!(body.starts_with("--XX\r\nContent-Disposition: form-data; name=\"goal\"\r\n\r\ng\r\n"));
     assert!(body.contains("name=\"files[]\"; filename=\"x.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nhi\r\n"));
     assert!(body.ends_with("--XX--\r\n"));
+}
+
+#[test]
+fn new_goal_form_sends_the_manager_and_no_repos_when_none_were_named() {
+    let args = NewGoalArgs {
+        goal: "g".into(),
+        manager: Some("m-k3f9a2bq".into()),
+        ..Default::default()
+    };
+    let form = new_goal_form(&args, vec![]);
+    assert_eq!(
+        form.get("manager"),
+        Some(&FormValue::Text("m-k3f9a2bq".into()))
+    );
+    assert!(form.get_all("repos[]").is_empty());
 }
 
 #[test]
@@ -430,4 +459,44 @@ async fn coordinator_new_sends_the_form_and_prints_the_goals_link() {
             .starts_with("home did not answer: http://127.0.0.1:1: ECONNREFUSED"),
         "{down:?}"
     );
+}
+
+fn managers_or_goal(s: &crate::ask::tests::Seen) -> crate::ask::tests::Answer {
+    if s.path == "/api/managers" {
+        return json_answer(
+            200,
+            json!({"managers": [{"id": "m-k3f9a2bq", "name": "Canopy", "repos": ["dev-tools/canopy"], "proposed": [], "goals": []}]}),
+        );
+    }
+    json_answer(201, json!({"id": "c0ffee12"}))
+}
+
+#[tokio::test]
+async fn coordinator_new_names_a_manager_by_name_and_sends_its_id_and_no_repos() {
+    let take = Stub::start(managers_or_goal).await;
+    let (lines, r) = send(
+        words(&["new", "keep", "it", "green", "--manager", "canopy"]),
+        &take.url,
+    )
+    .await;
+    r.unwrap();
+    assert_eq!(
+        lines,
+        [format!("c0ffee12  {}/?view=manager&run=c0ffee12", take.url)]
+    );
+    assert_eq!(take.paths(), ["/api/managers", "/api/coordinator/new"]);
+    let body = take.seen.lock().unwrap()[1].body.clone();
+    assert!(
+        body.contains("name=\"manager\"\r\n\r\nm-k3f9a2bq\r\n"),
+        "{body}"
+    );
+    assert!(!body.contains("repos[]"), "{body}");
+}
+
+#[tokio::test]
+async fn coordinator_new_with_a_manager_the_backend_does_not_hold_sends_no_goal() {
+    let take = Stub::start(managers_or_goal).await;
+    let (_, r) = send(words(&["new", "x", "--manager", "shop"]), &take.url).await;
+    assert_eq!(r, Err("no standing manager shop".into()));
+    assert_eq!(take.paths(), ["/api/managers"]);
 }

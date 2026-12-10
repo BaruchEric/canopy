@@ -55,6 +55,7 @@ mod launch;
 mod library;
 mod libsync;
 mod loadouts;
+mod manager;
 mod mapsection;
 mod mcp;
 mod newargs;
@@ -120,6 +121,7 @@ pub const COMMANDS: &[&str] = &[
     "capacity",
     "loadouts",
     "coordinator",
+    "manager",
     "kit",
     "plugins",
     "mcp",
@@ -272,6 +274,7 @@ const HTTP_VERBS: &[&str] = &[
     "tenant",
     "tenants",
     "coordinator",
+    "manager",
     "mcp",
     "secrets",
     "new",
@@ -709,6 +712,23 @@ async fn http_verb(
             auth::auth_cmd(rest, &caller, &client, &mut o, &env).await
         }
         "coordinator" => coordinator::coordinator_cmd(rest, &caller, &client, &mut o).await,
+        "manager" => {
+            // memory set - reads what stdin holds, all of it
+            let stdin = || {
+                use std::io::Read as _;
+                let mut text = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .map(|_| text)
+                    .map_err(|e| e.to_string())
+            };
+            let when = |ms: f64| jsdate::locale_string(ms);
+            let env = manager::ManagerEnv {
+                stdin: &stdin,
+                when: &when,
+            };
+            manager::manager_cmd(rest, &caller, &client, &mut o, &env).await
+        }
         "tenant" | "tenants" => {
             let host = tenant::Real {
                 client: ask::Client::new(caller.clone()),
@@ -1380,8 +1400,8 @@ mod tests {
     }
 
     #[test]
-    fn auth_tenant_coordinator_and_mcp_run_here() {
-        for verb in ["auth", "tenant", "tenants", "coordinator", "mcp"] {
+    fn auth_tenant_coordinator_manager_and_mcp_run_here() {
+        for verb in ["auth", "tenant", "tenants", "coordinator", "manager", "mcp"] {
             assert!(
                 matches!(plan(&args(&[verb])), Plan::Http { verb: v, .. } if v == verb),
                 "{verb}"

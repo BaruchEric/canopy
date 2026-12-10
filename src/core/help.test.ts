@@ -45,6 +45,17 @@ describe("verbHelp", () => {
     expect(runs).toContain("--backend URL | --on NAME");
     expect(runs).not.toContain("--priority");
   });
+  test("manager has a line per command and its backend flag, and coordinator new takes --manager", () => {
+    const manager = verbHelp("manager") ?? "";
+    for (const form of ["canopy manager [--json]", "canopy manager add <name> --repo <id>...", "canopy manager memory <manager> undo", "canopy manager memory <manager> restore <n>", "canopy manager keep <manager> <proposal>", "canopy manager drop <manager> <proposal>"]) {
+      expect(manager).toContain(`  ${form}  `);
+    }
+    expect(manager).toContain("--backend URL | --on NAME");
+    expect(manager).not.toContain("canopy coordinator");
+    const coordinator = verbHelp("coordinator") ?? "";
+    expect(coordinator).toContain("[--manager M]");
+    expect(coordinator).not.toContain("canopy manager");
+  });
   test("another word for a command gets that command's lines", () => {
     expect(verbHelp("notes")).toBe(verbHelp("note"));
     expect(verbHelp("clips")).toBe(verbHelp("clip"));
