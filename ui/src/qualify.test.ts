@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { qualify, split, type Reg } from "./backends";
+import type { StandingManager } from "../../src/core/standing";
 import {
   mergeHistory,
   qDevice,
@@ -10,7 +11,10 @@ import {
   qHistory,
   qJob,
   qKept,
+  qManager,
+  qMemory,
   qRepo,
+  qStatus,
   qRun,
   qScan,
   qSprout,
@@ -308,4 +312,34 @@ test("branch origins, flow slots and both run group pointers share foreign quali
   const branch = { name: "run/a", target: "main", base: "b", dir: "/a", state: "working" as const, origin: "a", group: "g", work: "work-a" };
   expect(qRun(q, { ...run, group: "g", branch })).toMatchObject({ group: "mac|g", branch: { origin: "mac|a", group: "mac|g", work: "work-a", name: "run/a" } });
   expect(qFlow(q, { ...flow, branch }).branch).toMatchObject({ origin: "mac|a", group: "mac|g" });
+});
+
+describe("standing managers (FR-089)", () => {
+  const plainManager: StandingManager = {
+    id: "m-k3f9a2bq",
+    name: "canopy",
+    repos: ["dev-tools/canopy", "dev-tools/tailchan"],
+    createdAt: 1,
+    updatedAt: 2,
+    memory: { chars: 30, lines: 1, version: 3, updatedAt: 2 },
+    proposed: [{ id: "p3", text: "Eric wants PRs under 400 lines", at: 2, run: "r-abc" }],
+    goals: [{ run: "r-abc", goal: "fix the scan", startedAt: 1, endedAt: 2, cards: { done: 4 } }],
+  };
+
+  test("a manager's id, repos, goals' runs and proposals' runs go under the backend's name", () => {
+    const m = qManager(q, plainManager);
+    expect(m.id).toBe("mac|m-k3f9a2bq");
+    expect(m.repos).toEqual(["mac|dev-tools/canopy", "mac|dev-tools/tailchan"]);
+    expect(m.goals[0]).toEqual({ run: "mac|r-abc", goal: "fix the scan", startedAt: 1, endedAt: 2, cards: { done: 4 } });
+    expect(m.proposed[0]).toEqual({ id: "p3", text: "Eric wants PRs under 400 lines", at: 2, run: "mac|r-abc" });
+    expect(m.name).toBe("canopy");
+    expect(m.memory).toEqual(plainManager.memory);
+  });
+
+  test("the managers frame qualifies every manager, and the memory and the digest name theirs", () => {
+    expect(qEvent(q, { type: "managers", managers: [plainManager] })).toEqual({ type: "managers", managers: [qManager(q, plainManager)] });
+    expect(qMemory(q, { id: "m-k3f9a2bq", text: "x", version: 1, versions: [], path: "/c/managers/m-k3f9a2bq/memory.md" })).toMatchObject({ id: "mac|m-k3f9a2bq", path: "/c/managers/m-k3f9a2bq/memory.md" });
+    expect(qStatus(q, { text: "t", at: 1, manager: { id: "m-k3f9a2bq", name: "canopy" } }).manager).toEqual({ id: "mac|m-k3f9a2bq", name: "canopy" });
+    expect(qStatus(q, { text: "t", at: 1 })).toEqual({ text: "t", at: 1 });
+  });
 });

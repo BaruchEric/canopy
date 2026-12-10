@@ -8,7 +8,11 @@
  * model and effort the coordinator starts on. Start goal hands it to a
  * backend that runs a coordinator (`newGoal`), at no repo, and opens the
  * goal. With no such backend online the goal side still drafts, over this
- * page's own repos, and start goal stays off.
+ * page's own repos, and start goal stays off. Where that backend holds
+ * standing managers (FR-089), the goal may run under one: it carries the
+ * manager's memory and earlier goals, and plans in its repos unless the `@`
+ * words name others. The overview's new goal picks one through the address
+ * (`for=`).
  *
  * A project goes to the incubator: the words as the idea, links, a repo to
  * start from, the files and a voice memo as its inputs, on a backend that
@@ -23,12 +27,15 @@ import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEve
 import { useShallow } from "zustand/react/shallow";
 import { HARNESS } from "../../../src/core/harness";
 import { sizeWord } from "../../../src/core/sprout";
+import { liveGoal, type StandingManager } from "../../../src/core/standing";
 import type { AgentEffort, Mention } from "../../../src/core/types";
 import { NO_ROUTES } from "../agents";
 import { coordBackends, coordDefaults, goalLimitsWhy, goalRepoChoices, goalRepoRows, namedRepos } from "../goals";
 import { applyPick, mentionAt, type Sigil } from "../mentions";
 import { goalLeaves, kindOf, NEW_KIND_KEY, projectFilesWhy, projectForm, projectHasInput } from "../newbox";
-import { managerNew, newKindHere, openManager, type NewKind } from "../routes";
+import { backendOf } from "../registry";
+import { managerForHere, managerNew, newKindHere, openManager, type NewKind } from "../routes";
+import { repoWords } from "../standing";
 import { cannotStart, sproutBackend, stagesChoice, stagesUnread } from "../sprouts";
 import { isOnline, useStore } from "../store";
 import { Recorder } from "./IncubatorSheets";
@@ -53,6 +60,8 @@ const PLACEHOLDER: Record<NewKind, string> = {
   goal: "what should get done? @ names a repo",
   project: "the idea, in as many words as you like",
 };
+
+const NO_MANAGERS: readonly StandingManager[] = [];
 
 /** an attached file and the key its chip keeps while others go */
 interface Attached {
@@ -131,9 +140,29 @@ export function NewComposer({ autoFocus = false }: { autoFocus?: boolean }) {
   const agents = useStore((s) => s.agents);
   const newGoal = useStore((s) => s.newGoal);
   const coords = useMemo(() => coordBackends(conns, order), [conns, order]);
-  const [coordPick, setCoordPick] = useState<string | null>(null);
+  // a standing manager the address picked runs its goal on its own backend
+  const [coordPick, setCoordPick] = useState<string | null>(() => {
+    const asked = managerForHere(search());
+    return asked ? backendOf(asked) : null;
+  });
   // the backend picked while it still runs a coordinator, else the first that does
   const coordOn = coordPick !== null && coords.includes(coordPick) ? coordPick : coords[0];
+  // the standing manager the goal runs under, by its qualified id; none by default
+  const [managerPick, setManagerPick] = useState<string | null>(() => managerForHere(search()));
+  const standingHere = useStore((s) => (coordOn !== undefined ? s.managers[coordOn] : undefined)) ?? NO_MANAGERS;
+  const standing = managerPick === null ? undefined : standingHere.find((m) => m.id === managerPick);
+  // one goal at a time per manager: the server refuses a second
+  const busyManager = standing && liveGoal(standing) ? `${standing.name} has a goal going; it takes one at a time.` : null;
+  useEffect(() => {
+    const pop = () => {
+      const asked = managerForHere(search());
+      if (asked === null) return;
+      setManagerPick(asked);
+      setCoordPick(backendOf(asked));
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
   const where = coordOn ?? home;
   const choices = useMemo(() => goalRepoChoices(repos, where), [repos, where]);
   const routes = agents[where];
@@ -154,7 +183,7 @@ export function NewComposer({ autoFocus = false }: { autoFocus?: boolean }) {
   const open = at !== null && rows.length > 0 && dismissed !== atKey;
 
   const named = useMemo(() => namedRepos(text, choices), [text, choices]);
-  const goalWhy = goalLimitsWhy({ text, repos: named.length, files: files.map((f) => f.file) });
+  const goalWhy = goalLimitsWhy({ text, repos: named.length, files: files.map((f) => f.file) }) ?? busyManager;
   const models = withFirst(CLAUDE.models, model ?? defaults.model);
   const efforts = withFirst(CLAUDE.efforts, effort ?? defaults.effort);
 
@@ -231,6 +260,7 @@ export function NewComposer({ autoFocus = false }: { autoFocus?: boolean }) {
         files: files.map((f) => f.file),
         ...(model !== null ? { model } : {}),
         ...(effort !== null ? { effort } : {}),
+        ...(standing ? { manager: standing.id } : {}),
       });
       openManager(id);
     } catch (err) {
@@ -339,6 +369,8 @@ export function NewComposer({ autoFocus = false }: { autoFocus?: boolean }) {
                   setCoordPick(e.target.value);
                   setModel(null);
                   setEffort(null);
+                  // a standing manager belongs to its backend
+                  setManagerPick(null);
                 }}
               >
                 {coords.map((b) => (
@@ -474,6 +506,29 @@ export function NewComposer({ autoFocus = false }: { autoFocus?: boolean }) {
       {why && <p className="note err mgr-new-why">{why}</p>}
       {kind === "project" && unread && <p className="note">{unread}</p>}
       {leaves && <p className="note mgr-new-leaves">{leaves}</p>}
+      {kind === "goal" && coordOn !== undefined && standingHere.length > 0 && (
+        <div className="mgr-new-agent mgr-st-pick">
+          <label>
+            manager
+            <select className="settings-input" value={standing?.id ?? ""} aria-label="The standing manager the goal runs under" onChange={(e) => setManagerPick(e.target.value === "" ? null : e.target.value)}>
+              <option value="">no standing manager</option>
+              {standingHere.map((m) => {
+                const going = liveGoal(m) !== undefined;
+                return (
+                  <option key={m.id} value={m.id} disabled={going && m.id !== standing?.id}>
+                    {m.name}
+                    {going ? " · goal going" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          {/* the @ words name the goal's repos over the manager's own */}
+          {standing && (
+            <span className="mgr-new-from mgr-st-plans">{named.length === 0 ? `plans in: ${repoWords(standing.repos, repos)}` : `plans in the repos named with @, with ${standing.name}'s memory`}</span>
+          )}
+        </div>
+      )}
       {kind === "goal" && coordOn !== undefined && (
         <div className="mgr-new-agent">
           <span>Claude Code</span>

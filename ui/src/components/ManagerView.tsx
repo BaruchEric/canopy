@@ -13,7 +13,8 @@
  * workers or the chat.
  */
 import { Fragment, useEffect, useMemo, useState, type MouseEvent } from "react";
-import { goalRepoChoices, runRepoName } from "../goals";
+import { coordBackends, goalRepoChoices, runRepoName } from "../goals";
+import { managerOfRun, type StandingManager } from "../../../src/core/standing";
 import { isGoalAnchor } from "../../../src/core/coordinator";
 import type { CoordTask, Loadout, Run, RunCardAction } from "../../../src/core/types";
 import { durationWord } from "../agentcards";
@@ -26,7 +27,7 @@ import { PHONE, useMedia } from "../media";
 import { backendOf, isHome, plainOf } from "../registry";
 import { managerHere, managerNew, managerUrl, openManager, sproutHere, type ManagerOpen } from "../routes";
 import { harnessOf } from "../runs";
-import { connOf, idParts, idText, landingAll, prsAll, recordsIn, useStore, type CanopyState } from "../store";
+import { connOf, idParts, idText, landingAll, managersAll, prsAll, recordsIn, useStore, type CanopyState } from "../store";
 import { HoldButton } from "./CoordTasks";
 import { EquipSheet } from "./EquipSheet";
 import { GateChoices, oneAtATime, useGateGuard } from "./FlowSheet";
@@ -35,6 +36,7 @@ import { NewComposer } from "./NewComposer";
 import { RunPromptForm } from "./Prompts";
 import { useNow } from "./Registry";
 import { RunPane, useSecondPress } from "./RunSheet";
+import { StandingManagers } from "./StandingManagers";
 
 /** a write from the page: its error shows under the head, and `propagate`
  *  throws it on so a form keeps what was typed */
@@ -43,6 +45,7 @@ type Act = (fn: () => Promise<void>, propagate?: boolean) => Promise<void>;
 const errText = (err: unknown): string => String(err instanceof Error ? err.message : err);
 
 const NO_LOADOUTS: readonly Loadout[] = [];
+const NO_MANAGERS: readonly StandingManager[] = [];
 
 /** the address's query; a test or a server render may have no location */
 const search = (): string => (typeof location === "undefined" ? "" : location.search);
@@ -58,7 +61,10 @@ const NOTE_MAX = 4000;
  * goals going and the incubator's projects. With no goal named, one going
  * and no project in the incubator, that goal opens and the address names
  * it, once every backend has sent its runs or is known to be away, unless
- * the address asks for the new box (`new=1`) or a project's sheet. A goal
+ * the address asks for the new box (`new=1`) or a project's sheet, and
+ * not while a standing manager exists, or a backend that runs a coordinator
+ * has yet to say whether it holds one: the overview is where Eric finds
+ * them (FR-089). A goal
  * the page does not hold is called ended only when its backend's runs are
  * in; while they are on their way, or the backend is offline, asks for a
  * sign-in or is hidden, the view says that instead. One the page holds
@@ -90,7 +96,11 @@ export function ManagerView() {
   const away = useStore((s) => s.backendOrder.filter((b) => isAway(reachOf(s, b)) && !recordsIn(s, b)).join(" "));
   // a project in the incubator is something else to pick, so the overview stays
   const projects = useStore((s) => Object.keys(s.sprouts).length);
-  const onlyId = runId === null && !fresh && waiting === "" && live.length === 1 && projects === 0 && sproutHere(search()) === null ? live[0]?.id : undefined;
+  // the standing managers held, and whether a backend that could hold one has not said yet
+  const standing = useStore((s) => managersAll(s).length);
+  const unheard = useStore((s) => coordBackends(s.conns, s.backendOrder).some((b) => !s.managersRead[b]));
+  const onlyId =
+    runId === null && !fresh && waiting === "" && live.length === 1 && projects === 0 && standing === 0 && !unheard && sproutHere(search()) === null ? live[0]?.id : undefined;
   useEffect(() => {
     if (!onlyId) return;
     history.replaceState(null, "", managerUrl(onlyId));
@@ -168,6 +178,7 @@ function GoalPicker({ live, why, on, waiting, away, fresh }: { live: Run[]; why:
         </p>
       )}
       <NewComposer autoFocus={fresh} />
+      <StandingManagers />
       <h2 className="mgr-h">goals</h2>
       {live.length === 0 ? (
         waiting.length === 0 && <p className="mgr-empty">No coordinator is running.</p>
@@ -207,7 +218,13 @@ function GoalView({ coord }: { coord: Run }) {
   const trees = useStore((s) => s.trees);
   const repos = useStore((s) => s.repos);
   const sprouts = useStore((s) => s.sprouts);
-  const rows = useMemo(() => managerRows(coord, { runs, flows, landing, prs, loadouts, trees, repos, sprouts }), [coord, runs, flows, landing, prs, loadouts, trees, repos, sprouts]);
+  // the standing managers on the goal's backend, one of which may be its own (FR-089)
+  const managers = useStore((s) => s.managers[backendOf(coord.id)]) ?? NO_MANAGERS;
+  const standing = useMemo(() => managerOfRun(managers, coord.id), [managers, coord.id]);
+  const rows = useMemo(
+    () => managerRows(coord, { runs, flows, landing, prs, loadouts, trees, repos, sprouts, managers }),
+    [coord, runs, flows, landing, prs, loadouts, trees, repos, sprouts, managers],
+  );
   // the ring and lane picked: a card's id, or "manager" for the chat
   const [picked, setPicked] = useState<string | null>(null);
   // the card whose equip sheet is open
@@ -230,7 +247,7 @@ function GoalView({ coord }: { coord: Run }) {
     requestAnimationFrame(() => document.getElementById(id === "manager" ? "mgr-chat" : laneDom(id))?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
   };
 
-  const head = <GoalHead coord={coord} goal={rows.goal} act={act} />;
+  const head = <GoalHead coord={coord} goal={rows.goal} standing={standing} act={act} />;
   const err = error && (
     <p className="note err mgr-error" role="alert">
       {error}
@@ -283,9 +300,10 @@ function GoalView({ coord }: { coord: Run }) {
 
 /* ---------- the goal's head ---------- */
 
-function GoalHead({ coord, goal, act }: { coord: Run; goal: Goal; act: Act }) {
+function GoalHead({ coord, goal, standing, act }: { coord: Run; goal: Goal; standing: StandingManager | undefined; act: Act }) {
   const now = useNow();
   const stopRun = useStore((s) => s.stopRun);
+  const showMemory = useStore((s) => s.showMemory);
   const [adding, setAdding] = useState(false);
   // a second press ends the goal; the button goes back after a while, and a
   // double click is one press
@@ -303,6 +321,11 @@ function GoalHead({ coord, goal, act }: { coord: Run; goal: Goal; act: Act }) {
             {goal.effort ? `, ${goal.effort} effort` : ""}
           </span>
           {!isHome(coord.id) && <span>on {backendOf(coord.id)}</span>}
+          {standing && (
+            <a className="mgr-chip mgr-st-chip" href={managerUrl(null)} title="The standing manager this goal runs under; the overview lists it" onClick={(e) => follow(e, null)}>
+              standing manager {standing.name}
+            </a>
+          )}
           <span>started {durationWord(now - goal.startedAt)} ago</span>
           <span className="sky">{goal.working} working</span>
           <span className="lichen">
@@ -311,24 +334,34 @@ function GoalHead({ coord, goal, act }: { coord: Run; goal: Goal; act: Act }) {
         </p>
         {isGoalAnchor(coord.repoId) && <p className="mgr-top">goal from the top</p>}
       </div>
-      {going && (
+      {(going || standing) && (
         <div className="mgr-head-acts">
-          <HoldButton run={coord} act={act} />
-          <button type="button" className="mini" aria-expanded={adding} title="Put a card of your own in this goal's plan" onClick={() => setAdding(!adding)}>
-            add a task
-          </button>
-          <a className="mini" href={managerUrl(null, { new: true })} title="Start another goal or a project, over the goals and projects going" onClick={(e) => follow(e, null, { new: true })}>
-            + new
-          </a>
-          <button
-            type="button"
-            className={`mini mgr-end${ending.armed ? " on" : ""}`}
-            title={ending.armed ? "Stops the coordinator; its cards already running go on" : "Stop the coordinator. A second press ends it"}
-            onClick={ending.press}
-            onBlur={ending.disarm}
-          >
-            {ending.armed ? "press again to end" : "end goal"}
-          </button>
+          {going && (
+            <>
+              <HoldButton run={coord} act={act} />
+              <button type="button" className="mini" aria-expanded={adding} title="Put a card of your own in this goal's plan" onClick={() => setAdding(!adding)}>
+                add a task
+              </button>
+              <a className="mini" href={managerUrl(null, { new: true })} title="Start another goal or a project, over the goals and projects going" onClick={(e) => follow(e, null, { new: true })}>
+                + new
+              </a>
+              <button
+                type="button"
+                className={`mini mgr-end${ending.armed ? " on" : ""}`}
+                title={ending.armed ? "Stops the coordinator; its cards already running go on" : "Stop the coordinator. A second press ends it"}
+                onClick={ending.press}
+                onBlur={ending.disarm}
+              >
+                {ending.armed ? "press again to end" : "end goal"}
+              </button>
+            </>
+          )}
+          {/* the memory is the manager's, so it stays after the goal ends */}
+          {standing && (
+            <button type="button" className="mini" title="What its standing manager remembers, its versions and the lines it proposed" onClick={() => showMemory(standing.id)}>
+              memory
+            </button>
+          )}
         </div>
       )}
       {going && goal.held && <p className="mgr-held">Held. Running workers go on, and no new card starts until you resume.</p>}
@@ -522,6 +555,8 @@ function Needs({ coord, needs, act }: { coord: Run; needs: readonly Need[]; act:
                     open project
                   </button>
                 </div>
+              ) : n.kind === "memory" ? (
+                <MemoryAnswer need={n} act={act} />
               ) : n.kind === "group" ? (
                 <div className="mgr-need-acts">
                   <button
@@ -552,6 +587,27 @@ function useOnce(): { busy: boolean; once: (send: () => Promise<void>) => void }
   const [busy, setBusy] = useState(false);
   const [send] = useState(() => oneAtATime(setBusy));
   return { busy, once: (fn) => void send(fn) };
+}
+
+/** A line the goal's standing manager proposed: keep adds it to the end of
+ *  the memory as a new version, drop lets it go. One answer at a time. */
+function MemoryAnswer({ need, act }: { need: Need; act: Act }) {
+  const { busy, once } = useOnce();
+  const answer = (keep: boolean) => {
+    const { managerId, proposalId } = need;
+    if (!managerId || !proposalId) return;
+    once(() => act(() => useStore.getState().answerProposal(managerId, proposalId, keep).then(() => {})));
+  };
+  return (
+    <div className="mgr-need-acts">
+      <button type="button" className="mini strong" disabled={busy} title="Add it to the end of the memory, as a new version" onClick={() => answer(true)}>
+        keep
+      </button>
+      <button type="button" className="mini" disabled={busy} title="Let it go; the memory stays as it is" onClick={() => answer(false)}>
+        drop
+      </button>
+    </div>
+  );
 }
 
 /** The manager's proposed cards, started at once. */

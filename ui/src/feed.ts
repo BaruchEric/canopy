@@ -552,6 +552,8 @@ export function describeEvent(
     case "remembered":
     // the kit has its own page
     case "kit":
+    // the standing managers have their rows in the manager's overview
+    case "managers":
     case "secrets":
     // keep awake is a setting; its row in Settings says where it stands
     case "awake":

@@ -54,6 +54,10 @@ describe("view tab badges", () => {
     expect(managerBadge([{ waiting: 0 }], [{ status: "building" }, { status: "testing" }])).toEqual({ text: "3", tone: "sky", title: "1 goal going and 2 projects on the way; nothing waits on you" });
     expect(managerBadge([], [{ status: "building" }, { status: "approving" }])).toEqual({ text: "1", tone: "rust", title: "1 thing waits on you across 2 projects" });
     expect(managerBadge([{ waiting: 2 }], [{ status: "approving" }])).toEqual({ text: "3", tone: "rust", title: "3 things wait on you across 1 goal and 1 project" });
+    // a standing manager with no goal going whose lines wait (FR-089)
+    expect(managerBadge([], [], [{ waiting: 2 }])).toEqual({ text: "2", tone: "rust", title: "2 things wait on you across 1 standing manager" });
+    expect(managerBadge([{ waiting: 1 }], [], [{ waiting: 1 }, { waiting: 0 }])).toEqual({ text: "2", tone: "rust", title: "2 things wait on you across 1 goal and 1 standing manager" });
+    expect(managerBadge([], [], [{ waiting: 0 }])).toBeNull();
   });
 });
 

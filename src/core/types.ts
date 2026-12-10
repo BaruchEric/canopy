@@ -8,6 +8,7 @@ import type { PeopleInfo } from "./people";
 import type { Collision } from "./touch";
 import type { RunGroup } from "./group";
 import type { PaneSizes } from "./panesizes";
+import type { StandingManager } from "./standing";
 
 export interface RepoFile {
   /** path relative to the repo root */
@@ -2180,6 +2181,8 @@ export type ServerEvent =
   /** each backend's usage windows, the reported hit and held starts */
   | { type: "capacity"; capacity: CapacityInfo }
   | { type: "kit"; kit: KitInfo }
+  /** every standing manager on the backend, whole, after any of them changes (FR-089) */
+  | { type: "managers"; managers: StandingManager[] }
   | { type: "secrets"; info: SecretsInfo }
   /** keep awake, whole, whenever its mode or hold changes (core/awake) */
   | { type: "awake"; awake: AwakeInfo }
