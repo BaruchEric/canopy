@@ -29,6 +29,7 @@ One long-lived agent per component (the mini's compose stack, peer sync, tailcha
 ### FR-089 · A standing manager per project
 P3 · added 2026-12-09 · source: Claude (the Orca bots video Eric sent on 2026-12-09, Alex Finn, 03:04 to 09:00; orca.dev/docs/bots)
 Orca's bot is one named agent per project that outlives any single task, with a `MEMORY.md` of its own and a status answer from three repos and the open PR in 32 seconds. canopy's manager (FR-065, FR-067) is one goal's chat: its token reads the tree, the runs, the kept trees and the landing queue, but it has no PRs, no short answer about one project, no memory Eric can edit, and no life past its goal. A standing manager is a named record on a backend that holds a set of repos, a memory file Eric can read, edit and undo, the lines a manager proposed for it, and the goals run under it. A goal started under one gets the memory and the earlier goals in its brief and may read a status digest of its repos. The fence and "it never starts or lands anything itself" stay. Design: [docs/superpowers/specs/2026-12-09-standing-manager-design.md](docs/superpowers/specs/2026-12-09-standing-manager-design.md).
+Core, server/auth, CLI, UI, coordinator brief, and docs merged onto `main` (2026-12-09); browser check (`scripts/browser/check.sh`) and live deploy remain.
 
 ### FR-037 · A durable work ledger
 P2 · added 2026-10-25 · source: Eric (software-factory survey, 2026-10-25; Beads, Symphony)
