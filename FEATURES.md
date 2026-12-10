@@ -26,11 +26,6 @@ One long-lived agent per component (the mini's compose stack, peer sync, tailcha
 
 ## In Progress
 
-### FR-089 · A standing manager per project
-P3 · added 2026-12-09 · source: Claude (the Orca bots video Eric sent on 2026-12-09, Alex Finn, 03:04 to 09:00; orca.dev/docs/bots)
-Orca's bot is one named agent per project that outlives any single task, with a `MEMORY.md` of its own and a status answer from three repos and the open PR in 32 seconds. canopy's manager (FR-065, FR-067) is one goal's chat: its token reads the tree, the runs, the kept trees and the landing queue, but it has no PRs, no short answer about one project, no memory Eric can edit, and no life past its goal. A standing manager is a named record on a backend that holds a set of repos, a memory file Eric can read, edit and undo, the lines a manager proposed for it, and the goals run under it. A goal started under one gets the memory and the earlier goals in its brief and may read a status digest of its repos. The fence and "it never starts or lands anything itself" stay. Design: [docs/superpowers/specs/2026-12-09-standing-manager-design.md](docs/superpowers/specs/2026-12-09-standing-manager-design.md).
-Core, server/auth, CLI, UI, coordinator brief, and docs merged onto `main` (2026-12-09); browser check (`scripts/browser/check.sh`) and live deploy remain.
-
 ### FR-037 · A durable work ledger
 P2 · added 2026-10-25 · source: Eric (software-factory survey, 2026-10-25; Beads, Symphony)
 A work item per branch (`w-xxxxxxxx`: title, repo, state derived from the hubs, the runs, branches, PRs, trigger events and coordinator cards that served it, and handoff notes) kept under `<configDir>/work/` by the flows-lock holder, not in the repo; git carries the id in the branch name, a `Canopy-Work:` commit trailer and the PR body, so `canopy work rebuild` re-derives the links. Notes are fenced into every later run on the branch; agents leave a `## Handoff` line in their closing text.
@@ -56,6 +51,10 @@ Spec: docs/superpowers/specs/2026-10-24-library-sync-design.md (2026-10-24). Pha
 The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: a CLI pull merged while librarySync was off; `--accept` stayed armed when the peer was away and let a later mass deletion through; a Library file missing on disk was rebuilt from the merged keys only and the next stamping pass tombstoned the rest, spreading the deletion to the peer (`--adopt` before the Library had ever run hit the same path); `--adopt` had no already-joined guard. The mini runs the fix, and librarySync went back on for the Mac on 2026-11-03.
 
 ## Shipped
+
+### FR-089 · A standing manager per project
+P3 · added 2026-12-09 · source: Claude (the Orca bots video Eric sent on 2026-12-09, Alex Finn, 03:04 to 09:00; orca.dev/docs/bots) · shipped 2026-12-09
+A standing manager is a named record on one backend (`managers/<id>/`) holding a set of repos, a versioned `memory.md` (up to 30 versions, undo/restore, and hand edits recorded as `file`), proposed memory lines waiting for Eric, and goal history (up to 50). Each goal remains a fresh fenced `coordinate` run whose brief carries the memory and the newest five ended goals, with `GET /api/coordinator/status` (a read-only digest of branches, runs, trees, PRs, and landings) and `POST /api/coordinator/remember` (proposing one line at a time, never writing memory directly). Includes `/api/managers*` routes and `managers` SSE frame (closed to scoped team members), `canopy manager` and `canopy coordinator new --manager`, the overview section, memory sheet, new-box manager pick, goal-head/needs-you integration, and browser check coverage at 1440px and 390px. Design: [docs/superpowers/specs/2026-12-09-standing-manager-design.md](docs/superpowers/specs/2026-12-09-standing-manager-design.md).
 
 ### FR-088 · Health history kept on disk across restarts
 P2 · added 2026-11-24 · source: Eric ("do recommend", on the FR-087 recommendation to keep each check's history on disk, 2026-11-24) · shipped 2026-11-24

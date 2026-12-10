@@ -1456,6 +1456,92 @@ try {
       check(shown && state.focused && state.search === "?view=manager&new=1", `the top bar's + new opens the box ${state.focused ? "focused" : "not focused"} (${state.search})`);
       await page.close();
     }
+    {
+      // Standing managers (FR-089) driven against the real scratch server's
+      // /api/managers routes: add a manager from the overview, open its status
+      // digest, edit/save/undo its memory in the sheet, start a new goal with
+      // it picked (`for=`), check phone sizes and no sideways scroll at 390px,
+      // and remove it cleanly on a second press.
+      const page = await composerPage(1440);
+      await page.goto(`${base}/?view=manager`, { waitUntil: "load" });
+      await page.waitForSelector(".mgr-st", { timeout: 20_000 });
+      await page.waitForTimeout(800);
+      await page.locator(".mgr-st").getByRole("button", { name: "add a manager" }).click();
+      await page.locator(".mgr-st-form input[type='text']").fill("Demo team");
+      await page.locator(".mgr-st-checks label", { hasText: "demo" }).locator("input[type='checkbox']").check();
+      await page.locator(".mgr-st-form").getByRole("button", { name: "add" }).click();
+      const row = page.locator(".mgr-st-row").filter({ hasText: "Demo team" });
+      const added = await row.waitFor({ timeout: 10_000 }).then(() => true, () => false);
+      check(added, `at 1440px adding a standing manager shows its row in the overview`);
+
+      await row.getByRole("button", { name: "status" }).click();
+      const digest = await row.locator(".mgr-st-digest").waitFor({ timeout: 10_000 }).then(() => row.locator(".mgr-st-digest").innerText(), () => "");
+      check(digest.startsWith("Demo team:") && digest.includes("demo"), `at 1440px status opens the manager's real digest ("${digest.split("\n")[0] ?? ""}")`);
+      await page.screenshot({ path: `${shots}/manager-standing-1440.png` });
+
+      await row.getByRole("button", { name: "memory" }).click();
+      const box = page.locator(".mgr-st-sheet .mgr-st-text");
+      await box.waitFor({ timeout: 10_000 });
+      await box.fill("- keep PRs short\n");
+      await page.locator(".mgr-st-sheet").getByRole("button", { name: "save" }).click();
+      await page.waitForFunction(() => document.querySelector(".mgr-st-count")?.textContent?.includes("version 1") ?? false, { timeout: 10_000 });
+      await box.fill("- keep PRs short\n- run clippy\n");
+      await page.locator(".mgr-st-sheet").getByRole("button", { name: "save" }).click();
+      await page.waitForFunction(() => document.querySelector(".mgr-st-count")?.textContent?.includes("version 2") ?? false, { timeout: 10_000 });
+      await page.locator(".mgr-st-sheet").getByRole("button", { name: "undo" }).click();
+      await page.waitForFunction(() => document.querySelector(".mgr-st-count")?.textContent?.includes("version 3") ?? false, { timeout: 10_000 });
+      const afterUndo = await box.inputValue();
+      const versions = await page.locator(".mgr-st-version").count();
+      check(afterUndo === "- keep PRs short\n" && versions === 3, `at 1440px saving twice and undoing brings back version 1 as version 3 (${versions} versions)`);
+      await page.screenshot({ path: `${shots}/manager-memory-1440.png` });
+      await page.locator(".sheet-head .close").click();
+      await page.waitForTimeout(300);
+
+      await row.getByRole("button", { name: "new goal" }).click();
+      await page.waitForTimeout(500);
+      const picked = await page.evaluate(() => ({
+        search: location.search,
+        plans: document.querySelector(".mgr-st-plans")?.textContent?.trim() ?? "",
+      }));
+      check(picked.search.includes("for=") && picked.plans === "plans in: demo", `at 1440px new goal picks the standing manager in the new box (${picked.search}; "${picked.plans}")`);
+      await page.close();
+
+      // At 390px: no sideways scroll, every button in the standing managers
+      // section and in the memory sheet is at least 44px tall, and no typed
+      // field is under 16px.
+      const phone = await composerPage(390);
+      await phone.goto(`${base}/?view=manager`, { waitUntil: "load" });
+      const prow = phone.locator(".mgr-st-row").filter({ hasText: "Demo team" });
+      await prow.waitFor({ timeout: 20_000 });
+      await phone.waitForTimeout(800);
+      const fitRow = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const rowBtns = await shortButtons(phone, ".mgr-st");
+      check(fitRow <= 0, `at 390px the overview with standing managers has no side scroll${fitRow > 0 ? ` (${fitRow}px past)` : ""}`);
+      check(rowBtns.seen >= 6 && rowBtns.short.length === 0, `at 390px every button in standing managers is a finger tall (${rowBtns.seen} of them)${rowBtns.short.length ? `: ${rowBtns.short.join(", ")}` : ""}`);
+      await phone.screenshot({ path: `${shots}/manager-standing-390.png` });
+
+      await prow.getByRole("button", { name: "memory" }).click();
+      await phone.locator(".mgr-st-sheet .mgr-st-text").waitFor({ timeout: 10_000 });
+      await phone.waitForTimeout(400);
+      const fitSheet = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const sheetBtns = await shortButtons(phone, ".mgr-st-sheet");
+      const sheetSmall = await smallFields(phone);
+      check(fitSheet <= 0, `at 390px the memory sheet has no side scroll${fitSheet > 0 ? ` (${fitSheet}px past)` : ""}`);
+      check(sheetBtns.seen >= 4 && sheetBtns.short.length === 0, `at 390px every button in the memory sheet is a finger tall (${sheetBtns.seen} of them)${sheetBtns.short.length ? `: ${sheetBtns.short.join(", ")}` : ""}`);
+      check(sheetSmall.length === 0, `at 390px no field in the memory sheet is under 16px${sheetSmall.length ? `: ${[...new Set(sheetSmall)].join(", ")}` : ""}`);
+      await phone.screenshot({ path: `${shots}/manager-memory-390.png` });
+      await phone.locator(".sheet-head .close").click();
+      await phone.waitForTimeout(300);
+
+      // Remove on a second press (past CONFIRM_GAP_MS) so the scratch server is clean afterwards
+      const rm = prow.getByRole("button", { name: /remove/ });
+      await rm.click();
+      await phone.waitForTimeout(600);
+      await rm.click();
+      const gone = await prow.waitFor({ state: "detached", timeout: 10_000 }).then(() => true, () => false);
+      check(gone, `at 390px a second press removes the standing manager`);
+      await phone.close();
+    }
   }
 
   {
