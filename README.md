@@ -142,7 +142,7 @@ canopy worktrees add <repo> <branch> [--base REF] [--no-caches] [--no-sync]   # 
 canopy worktrees sync <repo> <branch>   # rebase a kept worktree onto its base now, uncommitted work stashed and put back
 canopy worktrees auto <repo> <branch> on|off   # whether the worktree follows its base by itself, rebased whenever the base moves
 canopy worktrees merge <repo> <branch> [--no-squash] [--no-commit] [--keep]   # worktrunk's wt merge: commit, squash, rebase onto the base, run the gates, fast-forward the base, remove the tree and branch
-canopy worktrees clean [repo]      # remove the kept worktrees already merged into their base that hold nothing and no run, branch and all
+canopy worktrees clean [repo]      # remove the kept worktrees already merged into their base (the default branch when the base branch is gone) that hold nothing and no run, branch and all
 canopy worktrees rm <repo> <branch> [--force] [--delete-branch]   # remove a kept worktree; refused while it holds work unless forced
 canopy worktrees path <repo> <branch>   # print a kept worktree's folder
 canopy worktrees start <repo> <run branch> [task]   # run a task, the dev task unless named, in a run's worktree on a port of its own

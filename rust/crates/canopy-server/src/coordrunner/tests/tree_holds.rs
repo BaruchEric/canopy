@@ -4,7 +4,7 @@ use super::*;
 use crate::keeper::testkit::until;
 use std::path::Path;
 
-async fn tree(s: &Up, branch: &str) -> Option<Value> {
+pub(super) async fn tree(s: &Up, branch: &str) -> Option<Value> {
     let (status, body) = get(s.port, "/api/trees", Some(&s.page)).await;
     if status != 200 {
         return None;
@@ -20,7 +20,7 @@ async fn tree(s: &Up, branch: &str) -> Option<Value> {
         .cloned()
 }
 
-async fn page(s: &Up, path: &str, input: Value) -> (u16, Value) {
+pub(super) async fn page(s: &Up, path: &str, input: Value) -> (u16, Value) {
     let (status, text) = post(s.port, path, input, Some(&s.page)).await;
     (status, json_of(&text))
 }

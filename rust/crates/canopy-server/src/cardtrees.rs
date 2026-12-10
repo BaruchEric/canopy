@@ -7,7 +7,7 @@ use canopy_core::branchtrees::{TREES_RECORD, tree_slug};
 use canopy_core::exec::{ExecOptions, exec, git};
 use canopy_core::pathx::{dirname, join};
 use canopy_core::types::Repo;
-use canopy_core::worktree::{default_branch, repo_key, rev_of, why};
+use canopy_core::worktree::{counted_base, default_branch, repo_key, rev_of, why};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -627,7 +627,7 @@ async fn remove(s: &AppState, repo: &Repo, row: &Value, force: bool) -> Result<(
         return Err((409, format!("git no longer lists {branch} at {dir}")));
     }
     if !force {
-        let base = field(row, "base");
+        let base = counted_base(&repo.path, field(row, "base")).await;
         let (status, ahead) =
             tokio::join!(git(&dir, &["status", "--porcelain=v2", "-uall"]), async {
                 git(&dir, &["rev-list", "--count", &format!("{base}..HEAD")]).await
@@ -779,7 +779,7 @@ async fn mutate(s: &Arc<AppState>, path: &str, body: &Value) -> Result<(u16, Val
             if !sync_val {
                 s.card_trees.set_waiting(&dir, None);
             }
-            let base = field(&rows[index], "base").to_owned();
+            let base = counted_base(&repo.path, field(&rows[index], "base")).await;
             let mut tree = rows[index].clone();
             save(&root, &rows).await.map_err(|e| (500, e))?;
             drop(guard);

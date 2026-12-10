@@ -206,7 +206,11 @@ usage:
   canopy worktrees [repo] [--json]   every run and warm worktree on the backend, the failed refills, the orphans and the free disk
   canopy worktrees warm <repo> [N]   keep N prepared worktrees for the repo on this machine; no N takes the gates file's warm
   canopy worktrees prune [repo]      remove orphans and stale warm trees and forget failed refills, so the pool tries again
-  canopy worktrees add <repo> <branch> [--base REF] [--no-caches]   keep a worktree on the branch (new, from the base) with setup run and build caches cloned in
+  canopy worktrees add <repo> <branch> [--base REF] [--no-caches] [--no-sync]   keep a worktree on the branch (new, from the base) with setup run and build caches cloned in; it follows its base unless --no-sync
+  canopy worktrees sync <repo> <branch>   rebase a kept worktree onto its base now, uncommitted work stashed and put back
+  canopy worktrees auto <repo> <branch> on|off   whether the worktree follows its base by itself, rebased whenever the base moves
+  canopy worktrees merge <repo> <branch> [--no-squash] [--no-commit] [--keep]   commit, squash, rebase onto the base, run the gates, fast-forward the base, remove the tree and branch
+  canopy worktrees clean [repo]      remove the kept worktrees already merged into their base (the default branch when the base branch is gone) that hold nothing and no run, branch and all
   canopy worktrees rm <repo> <branch> [--force] [--delete-branch]   remove a kept worktree; refused while it holds changes, commits or shells unless forced
   canopy worktrees path <repo> <branch>   print a kept worktree's folder
   canopy worktrees start <repo> <run branch> [task]   run a task, the dev task unless named, in a run's worktree on a port of its own

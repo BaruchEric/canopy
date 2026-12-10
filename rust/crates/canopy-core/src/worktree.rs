@@ -119,6 +119,20 @@ pub async fn rev_of(path: &str, reference: &str) -> Option<String> {
     (r.code == 0 && !o.is_empty()).then_some(o)
 }
 
+/// The ref a kept tree's commits are counted against: its base while that
+/// still names a commit, else the default branch. A feature branch is
+/// deleted once it lands, and a tree cut from it would have nothing left to
+/// be counted against. No default branch either, and the base comes back as
+/// it is.
+pub async fn counted_base(repo: &str, base: &str) -> String {
+    if base.is_empty() || rev_of(repo, base).await.is_some() {
+        return base.to_string();
+    }
+    default_branch(repo)
+        .await
+        .unwrap_or_else(|| base.to_string())
+}
+
 /// `addRunTree()`: a run's worktree on a new branch from `base`.
 pub async fn add_run_tree(repo: &str, dir: &str, branch: &str, base: &str) -> Result<(), String> {
     git(repo, &["worktree", "prune"], 30_000).await;

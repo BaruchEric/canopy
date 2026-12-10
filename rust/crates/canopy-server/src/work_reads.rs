@@ -36,7 +36,7 @@ use canopy_core::pathx::{basename, join, resolve};
 use canopy_core::types::Repo;
 use canopy_core::work::{WORK_STATES, WorkFacts, state_of};
 use canopy_core::workstore::{read_work_items, work_dir};
-use canopy_core::worktree::rev_of;
+use canopy_core::worktree::{counted_base, rev_of};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -475,7 +475,7 @@ pub(crate) async fn tree_info(s: &AppState) -> Answer {
             let mut tree = t.json.as_object().cloned().unwrap_or_default();
             tree.insert("dir".into(), json!(dir));
             let st = if Path::new(&dir).exists() {
-                tree_status(&dir, &t.base).await
+                tree_status(&dir, &counted_base(&rt.repo.path, &t.base).await).await
             } else {
                 json!({ "head": "", "ahead": 0, "behind": 0, "files": 0 })
                     .as_object()
