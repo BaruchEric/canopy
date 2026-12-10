@@ -87,28 +87,36 @@ export function MemorySheet({ id, seed }: { id: string; seed?: { memory: Manager
 
   useEffect(() => {
     if (seed) return;
+    let cancelled = false;
     readMemory(id).then(
       (m) => {
-        if (alive.current) take(m);
+        if (!cancelled && alive.current) take(m);
       },
       (err: unknown) => {
-        if (alive.current) setReadErr(errText(err));
+        if (!cancelled && alive.current) setReadErr(errText(err));
       },
     );
+    return () => {
+      cancelled = true;
+    };
     // read once as the sheet opens
   }, [id]);
 
   // a version saved elsewhere (another page, a kept line, the CLI) comes in
-  // when the box holds nothing of Eric's
+  // when the box holds nothing of Eric's; typing cancels an in-flight read
   const listed = manager?.memory.version;
   useEffect(() => {
     if (seed || memory === null || dirty || busy !== null || listed === undefined || listed <= memory.version) return;
+    let cancelled = false;
     readMemory(id).then(
       (m) => {
-        if (alive.current) take(m);
+        if (!cancelled && alive.current) take(m);
       },
       () => {},
     );
+    return () => {
+      cancelled = true;
+    };
   }, [listed, memory, dirty, busy]);
 
   const act = async (key: string, fn: () => Promise<void>) => {
