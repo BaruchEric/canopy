@@ -160,10 +160,15 @@ mod tests {
             }
         });
         for _ in 0..3 {
-            assert_eq!(reach(&url).await.result, ProbeResult::Open);
+            let probe = reach(&url).await;
+            assert_eq!(probe.result, ProbeResult::Open, "{:?}", probe.why);
         }
         respondent.await.unwrap();
-        assert_eq!(reach(&url).await.result, ProbeResult::Open);
+        // the listener is gone, so the port refuses; the reason is printed
+        // because this line failed once in a whole-workspace run (2026-12-10)
+        // and 380 runs since have not failed again
+        let probe = reach(&url).await;
+        assert_eq!(probe.result, ProbeResult::Open, "{:?}", probe.why);
     }
 
     #[tokio::test]
