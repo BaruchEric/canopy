@@ -99,7 +99,11 @@ canopy coordinator <run> [--json]  # one coordinator's cards: id, state, repo, l
 canopy coordinator hold <run>      # start no card of the goal until it is resumed; running cards go on
 canopy coordinator resume <run>    # lift the hold
 canopy coordinator start <run> [id ...]   # start these cards, ahead of the rest, or every proposed card when no id is given
-canopy coordinator new <goal> [--repo R ...] [--file PATH ...] [--model M] [--effort E] [--on NAME]   # start a goal from the top at no repo: prints the run id and its manager link
+canopy coordinator new <goal> [--repo R ...] [--file PATH ...] [--model M] [--effort E] [--manager M] [--on NAME]   # start a goal from the top at no repo (or under a standing manager): prints the run id and its manager link
+canopy manager [--json] [--backend URL | --on NAME]   # standing managers: id, name, repos, goals, memory lines, proposed lines
+canopy manager add <name> --repo <id>...              # create a standing manager (edit, rm, status)
+canopy manager memory <manager> [set <file|-> | add <line> | undo | versions | restore <n>]   # read or edit a manager's versioned memory
+canopy manager proposed <manager> | keep <manager> <id> | drop <manager> <id>                 # review memory lines proposed by goals
 canopy new "<idea>" [--file f]... [--url u]... [--repo url] [--backend URL]   # start a project in the incubator; asks where stages run before it sends a file, then prints the link at the backend's public address
 canopy new https://github.com/a/b  # one url alone is the repo when it reads as one, else a link (stderr says which); an unknown flag is an error, and -- ends the flags
 canopy incubator [list] [--json]   # the projects: id, status, title, and why each waits (a park, questions, the stage runner)

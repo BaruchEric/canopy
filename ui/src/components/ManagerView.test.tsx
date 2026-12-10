@@ -8,7 +8,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RunGroup } from "../../../src/core/group";
-import type { CoordTask, Flow, LandEntry, LandingRun, Run, RunBranch, RunReview, Sprout } from "../../../src/core/types";
+import type { StandingManager } from "../../../src/core/standing";
+import type { About, CoordTask, Flow, LandEntry, LandingRun, Repo, Run, RunBranch, RunReview, Sprout } from "../../../src/core/types";
 import { NO_ROUTES } from "../agents";
 import type { BackendState } from "../backends";
 import { registry, setRegistry } from "../registry";
@@ -42,6 +43,7 @@ afterEach(() => {
   useStore.setState({ runs: pristine.runs, flows: pristine.flows, landing: pristine.landing, prs: pristine.prs, repos: pristine.repos, kit: pristine.kit, sprouts: pristine.sprouts, sproutsReady: pristine.sproutsReady, stages: pristine.stages });
   setRegistry(pristineRegistry.home, [...pristineRegistry.names]);
   useStore.setState({ home: pristine.home, backendOrder: pristine.backendOrder, loaded: pristine.loaded, conns: pristine.conns, agents: pristine.agents, authByBackend: pristine.authByBackend });
+  useStore.setState({ managers: pristine.managers, managersRead: pristine.managersRead });
 });
 
 const conn = (name: string, state: BackendState): Conn => ({ ...connOf(pristine, "none"), name, status: { state } });
@@ -551,5 +553,123 @@ describe("the chat's box", () => {
     const html = renderCurrent(<RunPane run={working} repo={undefined} />);
     expect(html).toContain("Claude Code is at work: steer it");
     expect(buttons(html)).toEqual(["interrupt", "*send"]);
+  });
+});
+
+describe("standing managers (FR-089)", () => {
+  const ABOUT: About = { version: "0", commit: null, committedAt: null, dirty: false, startedAt: 0, bun: "", platform: "", arch: "", hostname: "", root: "", homepage: null, coordinator: true };
+
+  /** home ("mac") with no coordinator, and the mini, loaded, which runs one and has answered for its managers */
+  function coordMini(managers: StandingManager[]): void {
+    backends({ state: "online", loaded: true });
+    const conns = useStore.getState().conns;
+    const mini = conns["mini"];
+    if (mini) useStore.setState({ conns: { ...conns, mini: { ...mini, about: ABOUT } } });
+    useStore.setState({ managers: { mini: managers }, managersRead: { mini: true } });
+  }
+
+  const repo = (id: string, name: string): Repo => ({ id, name, path: `/r/${name}`, group: "", source: "", status: null });
+
+  const manager = (over: Partial<StandingManager> = {}): StandingManager => ({
+    id: "mini|m-a",
+    name: "canopy",
+    repos: ["mini|dev-tools/canopy", "mini|dev-tools/tailchan"],
+    createdAt: 1,
+    updatedAt: 1,
+    memory: { chars: 0, lines: 0, version: 0, updatedAt: null },
+    proposed: [],
+    goals: [],
+    ...over,
+  });
+
+  const miniGoal = (): Run => ({ ...coord([]), id: "mini|k" });
+
+  test("the overview has the section between the new box and the goals; with no coordinator backend there is none", () => {
+    screen(false);
+    at("?view=manager");
+    coordMini([]);
+    useStore.setState({ runs: {} });
+    const html = renderCurrent(<ManagerView />);
+    const box = html.indexOf('aria-label="new goal or project"');
+    const standing = html.indexOf('aria-label="standing managers"');
+    expect(box).toBeGreaterThan(-1);
+    expect(standing).toBeGreaterThan(box);
+    expect(html.indexOf("No coordinator is running.")).toBeGreaterThan(standing);
+    expect(section(html, "standing managers")).toContain("No standing managers yet.");
+    backends(null);
+    expect(renderCurrent(<ManagerView />)).not.toContain('aria-label="standing managers"');
+  });
+
+  test("the one goal going does not open by itself while a standing manager exists, or before every coordinator backend has said", () => {
+    screen(false);
+    at("?view=manager");
+    coordMini([manager()]);
+    useStore.setState({ runs: { "mini|k": miniGoal() } });
+    expect(renderCurrent(<ManagerView />)).not.toContain(`>${GOAL}</h1>`);
+    useStore.setState({ managers: { mini: [] }, managersRead: {} });
+    expect(renderCurrent(<ManagerView />)).not.toContain(`>${GOAL}</h1>`);
+    useStore.setState({ managersRead: { mini: true } });
+    expect(renderCurrent(<ManagerView />)).toContain(`>${GOAL}</h1>`);
+  });
+
+  test("the new goal box from a manager's new goal picks it, says where it plans, and lists a manager with a goal going as off", () => {
+    screen(false);
+    at("?view=manager&new=1&kind=goal&for=mini%7Cm-a");
+    coordMini([manager(), manager({ id: "mini|m-b", name: "tailchan", goals: [{ run: "mini|j", goal: "g", startedAt: 1 }] })]);
+    useStore.setState({ runs: {}, repos: [repo("mini|dev-tools/canopy", "canopy"), repo("mini|dev-tools/tailchan", "tailchan")] });
+    const box = section(renderCurrent(<ManagerView />), "new goal or project");
+    expect(box).toContain('aria-label="The standing manager the goal runs under"');
+    expect(box).toContain('<option value="">no standing manager</option>');
+    expect(box).toContain('<option value="mini|m-a" selected="">canopy</option>');
+    expect(box).toContain('<option value="mini|m-b" disabled="">tailchan · goal going</option>');
+    expect(box).toContain("plans in: canopy, tailchan");
+  });
+
+  test("without a manager in the address the box picks none, and a backend with no managers shows no pick", () => {
+    screen(false);
+    at("?view=manager&new=1&kind=goal");
+    coordMini([manager()]);
+    useStore.setState({ runs: {} });
+    const box = section(renderCurrent(<ManagerView />), "new goal or project");
+    expect(box).toContain('<option value="" selected="">no standing manager</option>');
+    expect(box).not.toContain("plans in");
+    coordMini([]);
+    expect(section(renderCurrent(<ManagerView />), "new goal or project")).not.toContain("no standing manager");
+  });
+
+  test("a goal under a standing manager names it in a chip, offers its memory, and lists each line it proposed in needs you", () => {
+    screen(false);
+    at("?view=manager&run=mini%7Ck");
+    coordMini([
+      manager({
+        goals: [{ run: "mini|k", goal: GOAL, startedAt: 100 }],
+        proposed: [{ id: "p3", text: "Eric wants PRs under 400 lines", at: 200, run: "mini|k" }],
+      }),
+    ]);
+    useStore.setState({ runs: { "mini|k": miniGoal() } });
+    const html = renderCurrent(<ManagerView />);
+    expect(html).toContain(`>${GOAL}</h1>`);
+    expect(html).toContain('<a class="mgr-chip mgr-st-chip" href="/?view=manager"');
+    expect(html).toContain("standing manager canopy");
+    expect(buttons(html.slice(0, html.indexOf('aria-label="rings"')))).toContain("memory");
+    const needs = section(html, "needs you");
+    expect(needs).toContain("wants to remember: Eric wants PRs under 400 lines");
+    expect(buttons(needs)).toEqual(["*keep", "drop"]);
+  });
+
+  test("after the goal ends, the chip and memory stay, and a goal with no standing manager has neither", () => {
+    screen(false);
+    at("?view=manager&run=mini%7Ck");
+    coordMini([manager({ goals: [{ run: "mini|k", goal: GOAL, startedAt: 100, endedAt: 200 }] })]);
+    useStore.setState({ runs: { "mini|k": { ...miniGoal(), status: "done" } } });
+    const ended = renderCurrent(<ManagerView />);
+    expect(ended).toContain("This goal has ended.");
+    expect(ended).toContain("standing manager canopy");
+    const head = buttons(ended.slice(0, ended.indexOf('aria-label="rings"')));
+    expect(head).toEqual(["memory"]);
+    coordMini([]);
+    const plain = renderCurrent(<ManagerView />);
+    expect(plain).not.toContain("mgr-st-chip");
+    expect(buttons(plain.slice(0, plain.indexOf('aria-label="rings"')))).not.toContain("memory");
   });
 });

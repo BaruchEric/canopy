@@ -8076,6 +8076,229 @@ button.rtab:hover .rtab-pen {
   padding: 0;
 }
 
+/* the standing managers between the new box and the goals (FR-089,
+   StandingManagers.tsx): a row each in the goals' list, its name over its
+   facts, the lines it proposed a lichen chip, its actions in a row that
+   wraps, and under it what one opened: the status digest, its goals, or
+   the form. The form ticks repos from a list that scrolls on its own. A
+   phone gives every action and checkbox row a finger and shares the width
+   between the actions. */
+.mgr-st-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 26px 0 8px;
+}
+.mgr-st-head > .mgr-h {
+  margin: 0;
+}
+.mgr-st-head > .mini {
+  margin-left: auto;
+}
+.mgr-pick .mgr-st-list {
+  margin-top: 0;
+}
+.mgr-st-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 8px;
+  border-top: 1px solid var(--hair);
+}
+.mgr-st-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mgr-st-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mgr-st-proposed {
+  color: var(--lichen);
+  background: color-mix(in srgb, var(--lichen) 14%, transparent);
+}
+.mgr-st-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mgr-view.phone .mgr-st-acts > .mini {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.mgr-st-row > .note,
+.mgr-st-form .note,
+.mgr-st-sheet .note {
+  margin: 0;
+}
+.mgr-st-status,
+.mgr-st-goals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--hair);
+}
+.mgr-st-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.mgr-st-when {
+  font-size: var(--t-sm);
+  color: var(--ink-faint);
+}
+/* the digest and an earlier version's text keep their lines and wrap the
+   long ones, so the page never scrolls sideways */
+.mgr-st-digest,
+.mgr-st-look {
+  max-height: 24em;
+  margin: 0;
+  padding: 8px 10px;
+  overflow-y: auto;
+  font-size: var(--t-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--well);
+  border-radius: var(--r);
+}
+.mgr-st-goals {
+  list-style: none;
+}
+.mgr-st-goal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+.mgr-st-date {
+  font-family: var(--mono);
+  font-size: var(--t-sm);
+  color: var(--ink-faint);
+}
+.mgr-st-line {
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.mgr-st-cards {
+  font-size: var(--t-sm);
+  color: var(--ink-dim);
+}
+.mgr-st-none {
+  margin: 0;
+}
+.mgr-st-form {
+  max-width: 720px;
+}
+.mgr-st-on {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-dim);
+}
+.mgr-st-on > select {
+  width: auto;
+  max-width: 100%;
+}
+.mgr-st-repos {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.mgr-st-repos > legend {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--ink-dim);
+}
+.mgr-st-repos > .mgr-empty {
+  margin: 0;
+}
+.mgr-st-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  max-height: 260px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--hair);
+  border-radius: var(--r);
+}
+.mgr-st-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 2px 6px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.mgr-st-check:hover {
+  background: var(--wash);
+}
+.mgr-st-check > input {
+  flex: none;
+}
+.mgr-st-repo {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-st-id {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: var(--t-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-faint);
+}
+.mgr-view.phone .mgr-st-check {
+  min-height: 44px;
+}
+/* the new box's manager pick: a long name cuts inside the select rather
+   than pushing the page sideways */
+.mgr-st-pick > label {
+  max-width: 100%;
+}
+.mgr-st-pick select {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+/* the goal's head names its standing manager in a chip that leads back */
+.mgr-st-chip {
+  text-decoration: none;
+}
+.mgr-st-chip:hover {
+  color: var(--ink);
+}
+
 /* a repo's landing queue: the card's word, its panel section */
 .landing-card.queued {
   --tone: var(--lichen);
@@ -8232,6 +8455,125 @@ a.landing-state {
   gap: 8px;
   padding: 10px 16px;
   border-top: 1px solid var(--hair);
+}
+
+/* a standing manager's memory (FR-089, MemorySheet.tsx): the text in a box
+   at the size iOS does not zoom onto, its count, undo and save, then the
+   proposed lines on a lichen rail with keep and drop, the earlier versions
+   with a look and a restore, and the file's path small in the foot. A
+   phone gives every button a finger. */
+.mgr-st-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mgr-st-sheet > .mgr-sub,
+.mgr-st-sheet > .mgr-empty {
+  margin: 0;
+}
+.mgr-st-text {
+  min-height: 12em;
+  font-size: var(--t-xl);
+}
+.mgr-st-count {
+  margin: 0;
+  font-size: var(--t-sm);
+  color: var(--ink-faint);
+}
+.mgr-st-count.over {
+  color: var(--rust);
+}
+.mgr-st-sheet-acts,
+.mgr-st-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mgr-st-newer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--sky);
+}
+.mgr-st-newer > * {
+  margin: 0;
+}
+.mgr-st-newer > .mgr-st-look {
+  align-self: stretch;
+}
+.mgr-st-sheet .mgr-st-h {
+  margin: 14px 0 0;
+}
+.mgr-st-proposals,
+.mgr-st-versions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mgr-st-proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--lichen);
+}
+.mgr-st-at {
+  font-size: var(--t-sm);
+  color: var(--ink-faint);
+}
+.mgr-st-pacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mgr-st-version {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+}
+.mgr-st-vhead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: var(--t-sm);
+  color: var(--ink-dim);
+}
+.mgr-st-n {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+.mgr-st-first {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.mgr-st-path {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--t-xs);
+  color: var(--ink-faint);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .sheet:has(> .mgr-st-sheet) .mini {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .mgr-st-sheet-acts > .mini,
+  .mgr-st-pacts > .mini {
+    flex: 1 1 auto;
+  }
 }
 .sheet-hint {
   flex: 1;

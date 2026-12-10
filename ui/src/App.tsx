@@ -36,7 +36,8 @@ import { noteCopied, onCopied, pageCopyText } from "./clipsink";
 import { panelOfWindow } from "./itempanel";
 import { dropAskHere, isOwnWindow, openManager, openPage, parseRoute, viewOf } from "./routes";
 import { SORT_MODES, type Theme } from "./settings";
-import { SIDEBAR, attentionCount, dockless, landingAll, prsAll, statusOf, useStore, type CanopyState } from "./store";
+import { SIDEBAR, attentionCount, dockless, landingAll, managersAll, prsAll, statusOf, useStore, type CanopyState } from "./store";
+import { idleLines } from "./standing";
 import { heldEverywhere, viewShown } from "./scopeGate";
 import { useShallow } from "zustand/react/shallow";
 import { agentsBadge, gitBadge, healthBadge, managerBadge, type Badge, type BadgeTone } from "./badges";
@@ -104,8 +105,9 @@ let goalsOut: Goal[] = [];
 /** The live coordinators' goals as the top view reads them, worked out
  *  once per change of what they read. Needs never read the loadouts. */
 function liveGoals(s: CanopyState): Goal[] {
-  const inputs = { runs: s.runs, flows: s.flows, landing: landingAll(s), prs: prsAll(s), loadouts: [] };
-  const key = [inputs.runs, inputs.flows, inputs.landing, inputs.prs];
+  // a goal's standing manager's proposed lines wait on Eric there too (FR-089)
+  const inputs = { runs: s.runs, flows: s.flows, landing: landingAll(s), prs: prsAll(s), loadouts: [], managers: managersAll(s) };
+  const key = [inputs.runs, inputs.flows, inputs.landing, inputs.prs, inputs.managers];
   if (key.some((k, i) => k !== goalsIn[i])) {
     goalsIn = key;
     goalsOut = liveCoordinators(s.runs).map((c) => managerRows(c, inputs).goal);
@@ -129,7 +131,7 @@ function badgeOf(s: CanopyState, key: string): Badge | null {
     case "work":
       return workBadge(workRows(s.work, s.backendOrder, { landing: s.landing, triggers: s.triggers, qual }));
     case "manager":
-      return managerBadge(liveGoals(s), Object.values(s.sprouts));
+      return managerBadge(liveGoals(s), Object.values(s.sprouts), idleLines(managersAll(s)));
     default:
       return null;
   }

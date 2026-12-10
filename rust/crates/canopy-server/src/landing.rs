@@ -3026,6 +3026,19 @@ fn with_groups(mut info: Value, groups: Vec<Value>) -> Value {
     info
 }
 
+/// What `GET /api/landing` answers on this server when it answers 200, for
+/// a standing manager's status digest (FR-089); None where the route would
+/// refuse: this server does not keep the records, the queue stopped, or a
+/// group record will not read.
+pub(crate) fn landing_read(hub: &LandingHub) -> Option<Value> {
+    if !hub.keeping() || hub.unsure_why().is_some() {
+        return None;
+    }
+    hub.deps
+        .groups()
+        .map(|groups| with_groups(hub.info(), groups))
+}
+
 impl LandingDeps for ServerDeps {
     fn groups(&self) -> Option<Vec<Value>> {
         let Some(s) = self.state() else {

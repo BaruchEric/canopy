@@ -176,9 +176,26 @@ usage:
   canopy coordinator hold <run>     start no card of the goal until resumed; running children go on
   canopy coordinator resume <run>   lift a hold
   canopy coordinator start <run> [id ...]   start these cards, or every proposed one
-  canopy coordinator new <goal> [--repo R ...] [--file PATH ...] [--model M] [--effort E] [--on NAME]
+  canopy coordinator new <goal> [--repo R ...] [--file PATH ...] [--model M] [--effort E] [--manager M] [--on NAME]
                                     start a goal from the top at no repo; prints the run id and its link
+                                    --manager runs it under that standing manager, on its repos unless --repo names others
     --backend URL | --on NAME       select the backend that owns the goal
+  canopy manager [--json]           the standing managers: id, name, repos, goals, memory lines, proposed lines
+                                    name a manager by its id or by its name in any case
+  canopy manager add <name> --repo <id>...   make one over these repos; prints its id
+  canopy manager edit <manager> [--name N] [--repo <id>...]   rename it, or give it these repos in place of its own
+  canopy manager rm <manager>       remove it; its folder is kept under managers/.removed
+  canopy manager status <manager> [--json]   the status digest of its repos: branch, runs, trees, PRs, landing
+  canopy manager memory <manager> [--json]   print what it remembers
+  canopy manager memory <manager> set <file|->   replace the memory from a file, or stdin for -
+  canopy manager memory <manager> add <line>   append one line
+  canopy manager memory <manager> undo   bring back the text before the newest, as a new version
+  canopy manager memory <manager> versions [--json]   the kept texts, newest first: number, time, by, size, first line
+  canopy manager memory <manager> restore <n>   bring back version n's text, as a new version
+  canopy manager proposed <manager> [--json]   the lines the manager wants kept
+  canopy manager keep <manager> <proposal>   add a proposed line to the memory
+  canopy manager drop <manager> <proposal>   throw a proposed line away
+    --backend URL | --on NAME       select the backend that holds the manager
   canopy groups [repo]              list best-of-N groups and each member's branch, state and profile
   canopy groups pick <group> <run>  choose a green member as the winner
     --backend URL | --on NAME       select the backend that owns the group

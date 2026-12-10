@@ -7,9 +7,10 @@ import type { Copied } from "./clipsink";
 import { copyText } from "./share";
 import { create } from "zustand";
 import { api, onBackendSignal, PartialFleetError, readRolesFrom, resolveBase, scopeUnknown, subscribe } from "./api";
-import { scopedOr } from "./scopeGate";
+import { isScoped, scopedOr } from "./scopeGate";
 import { saveChoice } from "./preview";
 import { backendOf, baseOf, homeName, isHome, plainOf, qual, registry, setBase, setRegistry } from "./registry";
+import type { ManagerMemory, ManagerStatus, StandingManager } from "../../src/core/standing";
 import { rangerSessions } from "./ranger";
 import { backendState, RETRY_FIRST, retryWait, sliceIn, split, type BackendStatus, type Reg } from "./backends";
 import { localNetworkPermission } from "./localnet";
@@ -892,6 +893,13 @@ export interface CanopyState {
   capacity: Record<string, CapacityInfo>;
   /** each backend's kit: the machines it reaches and their skills (server/kit) */
   kit: Record<string, KitInfo>;
+  /** each backend's standing managers (FR-089), qualified and by name. An
+   *  older backend (no route) holds none; one that holds this page to its
+   *  teams' folders, which may not list them, is missing. */
+  managers: Record<string, StandingManager[]>;
+  /** the backends whose managers read has answered, whatever it said, so
+   *  the overview knows it has heard from them */
+  managersRead: Record<string, true>;
   /** each backend's branch runs and landing queue (server/landing); an
    *  older backend that has none is missing */
   landing: Record<string, LandingInfo>;
@@ -1369,6 +1377,28 @@ export interface CanopyState {
   refreshCapacity: (backend?: string) => Promise<void>;
   /** reads one backend's kit, home by default */
   loadKit: (backend?: string) => Promise<void>;
+  /** reads one backend's standing managers, home by default (FR-089). Quiet:
+   *  an older backend that has no route holds none, and a page its teams'
+   *  folders hold, which may not list them, holds nothing for it. */
+  loadManagers: (backend?: string) => Promise<void>;
+  /** makes a standing manager on a backend from its name and repos (qualified ids) */
+  addManager: (backend: string, name: string, repos: readonly string[]) => Promise<StandingManager>;
+  /** renames a standing manager or changes its repos */
+  editManager: (id: string, change: { name?: string; repos?: readonly string[] }) => Promise<StandingManager>;
+  /** removes a standing manager; refused while a goal of it is going */
+  removeManager: (id: string) => Promise<void>;
+  /** keeps a line a manager proposed, which joins its memory, or drops it */
+  answerProposal: (id: string, proposal: string, keep: boolean) => Promise<StandingManager>;
+  /** the status digest of a manager's repos, read when asked */
+  readManagerStatus: (id: string) => Promise<ManagerStatus>;
+  /** a manager's memory and its versions, or an earlier version's text */
+  readMemory: (id: string, version?: number) => Promise<ManagerMemory>;
+  /** saves the memory over the version it was read at; a 409 says it moved on */
+  saveMemory: (id: string, text: string, base: number) => Promise<ManagerMemory>;
+  undoMemory: (id: string) => Promise<ManagerMemory>;
+  restoreMemory: (id: string, version: number) => Promise<ManagerMemory>;
+  /** opens a standing manager's memory sheet */
+  showMemory: (id: string) => void;
   /** reads one backend's landing queue, home by default */
   loadLanding: (backend?: string) => Promise<void>;
   loadWorktrees: (backend?: string) => Promise<void>;
@@ -1525,7 +1555,7 @@ export interface CanopyState {
   createSprout: (form: FormData, backend?: string, signal?: AbortSignal) => Promise<Sprout>;
   /** starts a coordinator at no repo (FR-067) on one backend; answers the
    *  run's id as this page holds it. A refusal throws the server's words. */
-  newGoal: (backend: string, input: { goal: string; repos: string[]; files: File[]; model?: string; effort?: AgentEffort }) => Promise<string>;
+  newGoal: (backend: string, input: { goal: string; repos: string[]; files: File[]; model?: string; effort?: AgentEffort; /** a standing manager the goal runs under, by its qualified id */ manager?: string }) => Promise<string>;
   addSproutInputs: (id: string, form: FormData, signal?: AbortSignal) => Promise<Sprout>;
   /** clarify's questions answered, or null to go on assumptions */
   answerSprout: (id: string, answers: Record<string, string> | null) => Promise<void>;
@@ -1813,7 +1843,9 @@ export type Sheet =
   /** a work item with every note and the box, by its qualified id (FR-037) */
   | { kind: "work"; id: string }
   /** every keyboard shortcut on `view`, from the ? key (FR-021) */
-  | { kind: "keys"; view: string };
+  | { kind: "keys"; view: string }
+  /** a standing manager's memory, by its qualified id (FR-089) */
+  | { kind: "manager-memory"; id: string };
 
 export interface ClickModifiers {
   metaKey?: boolean;
@@ -2101,6 +2133,8 @@ const healthEvents = new Map<string, number>();
 const capacityEvents = new Map<string, number>();
 /* and each backend's kit events, the same way */
 const kitEvents = new Map<string, number>();
+/* and each backend's standing managers', which a write's answer counts as too */
+const managerEvents = new Map<string, number>();
 /* and each backend's landing events */
 const landingEvents = new Map<string, number>();
 const worktreeEvents = new Map<string, number>();
@@ -2262,6 +2296,17 @@ export const wasRefused = (err: unknown): boolean => {
  *  showing one closes itself on sweepEnded. The hub pings on a resume or a
  *  settings change too, with the same last close, and a restored shell keeps
  *  its id, so only a newer close counts. */
+/** standing managers by name, as the server lists them, without regard to case */
+const byName = (list: readonly StandingManager[]): StandingManager[] => [...list].sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()) || (x.id < y.id ? -1 : 1));
+
+/** A write's answer, one manager whole, in its backend's list ahead of the
+ *  frame that follows. Counted as an event, so a list read sent before it
+ *  does not land over it. */
+function takeManager(set: (fn: (s: CanopyState) => Partial<CanopyState>) => void, b: string, m: StandingManager): void {
+  managerEvents.set(b, (managerEvents.get(b) ?? 0) + 1);
+  set((s) => ({ managers: { ...s.managers, [b]: byName([...(s.managers[b] ?? []).filter((x) => x.id !== m.id), m]) } }));
+}
+
 function takeSweep(get: () => CanopyState, set: (s: Partial<CanopyState> | ((s: CanopyState) => Partial<CanopyState>)) => void, sweep: SweepInfo): void {
   const before = get();
   const now = Date.now();
@@ -2367,6 +2412,7 @@ function resync(get: () => CanopyState, set: (fn: (s: CanopyState) => Partial<Ca
   void get().loadHealth(b);
   void get().loadCapacity(b);
   void get().loadKit(b);
+  void get().loadManagers(b);
   void get().loadLanding(b);
   void get().loadWorktrees(b);
   void get().loadTrees(b);
@@ -2628,6 +2674,8 @@ export const useStore = create<CanopyState>((set, get) => ({
   health: {},
   capacity: {},
   kit: {},
+  managers: {},
+  managersRead: {},
   landing: {},
   worktrees: {},
   trees: {},
@@ -2916,6 +2964,7 @@ export const useStore = create<CanopyState>((set, get) => ({
     void get().loadHealth();
     void get().loadCapacity();
     void get().loadKit();
+    void get().loadManagers();
     void get().loadLanding();
     void get().loadWorktrees();
     void get().loadTrees();
@@ -3133,6 +3182,7 @@ export const useStore = create<CanopyState>((set, get) => ({
     void get().loadHealth(name);
     void get().loadCapacity(name);
     void get().loadKit(name);
+    void get().loadManagers(name);
     void get().loadLanding(name);
     void get().loadWorktrees(name);
     void get().loadTrees(name);
@@ -3205,6 +3255,9 @@ export const useStore = create<CanopyState>((set, get) => ({
     const { [name]: _health, ...health } = s.health;
     const { [name]: _capacity, ...capacity } = s.capacity;
     const { [name]: _kit, ...kit } = s.kit;
+    const { [name]: _managers, ...managers } = s.managers;
+    const { [name]: _managersRead, ...managersRead } = s.managersRead;
+    managerEvents.set(name, (managerEvents.get(name) ?? 0) + 1);
     const { [name]: _landing, ...landing } = s.landing;
     const { [name]: _worktrees, ...worktrees } = s.worktrees;
     worktreeEvents.set(name, (worktreeEvents.get(name) ?? 0) + 1);
@@ -3253,6 +3306,8 @@ export const useStore = create<CanopyState>((set, get) => ({
       health,
       capacity,
       kit,
+      managers,
+      managersRead,
       landing,
       worktrees,
       trees,
@@ -3816,6 +3871,12 @@ export const useStore = create<CanopyState>((set, get) => ({
       set((st) => ({ kit: { ...st.kit, [b]: ev.kit } }));
       return;
     }
+    // the whole list, so it replaces this backend's and leaves the others
+    if (ev.type === "managers") {
+      managerEvents.set(b, (managerEvents.get(b) ?? 0) + 1);
+      set((st) => ({ managers: { ...st.managers, [b]: byName(ev.managers) }, managersRead: st.managersRead[b] ? st.managersRead : { ...st.managersRead, [b]: true } }));
+      return;
+    }
     if (ev.type === "landing") {
       landingEvents.set(b, (landingEvents.get(b) ?? 0) + 1);
       set((st) => ({ landing: { ...st.landing, [b]: ev.landing } }));
@@ -4339,6 +4400,65 @@ export const useStore = create<CanopyState>((set, get) => ({
       // an older backend has no kit; nothing shows for it
     }
   },
+  loadManagers: async (backend) => {
+    const b = backend ?? get().home;
+    const mark = managerEvents.get(b) ?? 0;
+    // a frame or a write's answer that lands while this is on its way is newer
+    const fresh = () => (managerEvents.get(b) ?? 0) === mark && isShown(get(), b);
+    const heard = () => set((s) => (s.managersRead[b] ? {} : { managersRead: { ...s.managersRead, [b]: true } }));
+    try {
+      const list = await api.managers(b);
+      if (!fresh()) return;
+      set((s) => ({ managers: { ...s.managers, [b]: byName(list) } }));
+      heard();
+    } catch (err) {
+      if (!isShown(get(), b)) return;
+      const status = typeof err === "object" && err !== null && "status" in err ? err.status : undefined;
+      // an older backend has no such route: it holds no managers
+      if (status === 404 && fresh()) set((s) => ({ managers: { ...s.managers, [b]: [] } }));
+      // a page held to its teams' folders may not list them: nothing shows for it
+      else if (isScoped(err) && fresh()) {
+        set((s) => {
+          if (!(b in s.managers)) return {};
+          const { [b]: _gone, ...managers } = s.managers;
+          return { managers };
+        });
+      }
+      // any other failure keeps what is held until the next frame or reconnect
+      heard();
+    }
+  },
+  addManager: async (backend, name, repos) => {
+    const m = await api.managerAdd(backend, name, repos);
+    takeManager(set, backend, m);
+    return m;
+  },
+  editManager: async (id, change) => {
+    const m = await api.managerEdit(id, change);
+    takeManager(set, idParts(id)[0], m);
+    return m;
+  },
+  removeManager: async (id) => {
+    await api.managerRemove(id);
+    const b = idParts(id)[0];
+    managerEvents.set(b, (managerEvents.get(b) ?? 0) + 1);
+    set((s) => {
+      const list = s.managers[b];
+      return list ? { managers: { ...s.managers, [b]: list.filter((m) => m.id !== id) } } : {};
+    });
+  },
+  answerProposal: async (id, proposal, keep) => {
+    const m = await api.managerProposed(id, proposal, keep);
+    takeManager(set, idParts(id)[0], m);
+    return m;
+  },
+  readManagerStatus: (id) => api.managerStatus(id),
+  readMemory: (id, version) => api.managerMemory(id, version),
+  // the list's memory counts follow with the frame the save sends
+  saveMemory: (id, text, base) => api.managerMemorySave(id, text, base),
+  undoMemory: (id) => api.managerUndo(id),
+  restoreMemory: (id, version) => api.managerRestore(id, version),
+  showMemory: (id) => set({ sheet: { kind: "manager-memory", id } }),
   loadLanding: async (backend) => {
     const b = backend ?? get().home;
     const mark = landingEvents.get(b) ?? 0;
@@ -4942,6 +5062,8 @@ export const useStore = create<CanopyState>((set, get) => ({
     for (const f of input.files) form.append("files[]", f);
     if (input.model) form.set("model", input.model);
     if (input.effort) form.set("effort", input.effort);
+    // the backend knows its standing managers by their plain ids too
+    if (input.manager) form.set("manager", plainOf(input.manager));
     const run = await api.coordNew(form, backend);
     set((s) => ({ runs: { ...s.runs, [run.id]: run } }));
     return run.id;
@@ -6978,6 +7100,21 @@ export function prsAll(s: Pick<CanopyState, "prs">): PrWatch[] {
     prsOut = mergePrs(s.prs);
   }
   return prsOut;
+}
+
+let managersIn: Record<string, StandingManager[]> | null = null;
+let managersOrder: readonly string[] | null = null;
+let managersOut: StandingManager[] = [];
+
+/** Every shown backend's standing managers as one list, in registry order
+ *  and by name within each, worked out once per change (FR-089). */
+export function managersAll(s: Pick<CanopyState, "managers" | "backendOrder">): StandingManager[] {
+  if (managersIn !== s.managers || managersOrder !== s.backendOrder) {
+    managersIn = s.managers;
+    managersOrder = s.backendOrder;
+    managersOut = s.backendOrder.flatMap((b) => s.managers[b] ?? []);
+  }
+  return managersOut;
 }
 
 /** The pair requests the inbox shows: each backend's where this page holds

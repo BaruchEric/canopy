@@ -20,7 +20,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 /// `COORDINATOR_USAGE`.
-pub const COORDINATOR_USAGE: &str = "usage: canopy coordinator [--json] [--backend URL | --on NAME]\n       canopy coordinator <run> [--json] [--backend URL | --on NAME]\n       canopy coordinator hold <run>\n       canopy coordinator resume <run>\n       canopy coordinator start <run> [id ...]\n       canopy coordinator new <goal> [--repo R ...] [--file PATH ...] [--model M] [--effort E] [--on NAME | --backend URL]";
+pub const COORDINATOR_USAGE: &str = "usage: canopy coordinator [--json] [--backend URL | --on NAME]\n       canopy coordinator <run> [--json] [--backend URL | --on NAME]\n       canopy coordinator hold <run>\n       canopy coordinator resume <run>\n       canopy coordinator start <run> [id ...]\n       canopy coordinator new <goal> [--repo R ...] [--file PATH ...] [--model M] [--effort E] [--manager M] [--on NAME | --backend URL]";
 
 /// `NewGoalArgs`: what `canopy coordinator new` reads.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -30,10 +30,12 @@ pub struct NewGoalArgs {
     pub files: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// the standing manager the goal runs under, as typed: an id or a name
+    pub manager: Option<String>,
 }
 
-/// `parseNewArgs()`: the goal's words, repeated --repo and --file, --model
-/// and --effort, or what is wrong.
+/// `parseNewArgs()`: the goal's words, repeated --repo and --file, --model,
+/// --effort and --manager, or what is wrong.
 pub fn parse_new_args(argv: &[String]) -> Result<NewGoalArgs, String> {
     let mut words: Vec<&str> = Vec::new();
     let mut out = NewGoalArgs::default();
@@ -45,7 +47,10 @@ pub fn parse_new_args(argv: &[String]) -> Result<NewGoalArgs, String> {
             words.push(arg);
             continue;
         }
-        if !matches!(arg, "--repo" | "--file" | "--model" | "--effort") {
+        if !matches!(
+            arg,
+            "--repo" | "--file" | "--model" | "--effort" | "--manager"
+        ) {
             return Err(format!("unknown flag {arg}"));
         }
         let Some(value) = argv.get(i).filter(|v| !v.is_empty()).cloned() else {
@@ -56,6 +61,7 @@ pub fn parse_new_args(argv: &[String]) -> Result<NewGoalArgs, String> {
             "--repo" => out.repos.push(value),
             "--file" => out.files.push(value),
             "--model" => out.model = Some(value),
+            "--manager" => out.manager = Some(value),
             _ => out.effort = Some(value),
         }
     }
@@ -141,6 +147,8 @@ impl Form {
 }
 
 /// `newGoalForm()`: the multipart body `POST /api/coordinator/new` reads.
+/// `manager` is sent as given, so resolve a name to its id first; with a
+/// manager and no repos the server takes the manager's repos.
 pub fn new_goal_form(args: &NewGoalArgs, files: Vec<(String, Vec<u8>)>) -> Form {
     let mut f = Form::default();
     f.fields
@@ -158,6 +166,10 @@ pub fn new_goal_form(args: &NewGoalArgs, files: Vec<(String, Vec<u8>)>) -> Form 
     }
     if let Some(e) = &args.effort {
         f.fields.push(("effort".into(), FormValue::Text(e.clone())));
+    }
+    if let Some(m) = &args.manager {
+        f.fields
+            .push(("manager".into(), FormValue::Text(m.clone())));
     }
     f
 }
@@ -388,7 +400,7 @@ pub(crate) async fn coordinator_cmd(
             return Ok(());
         }
         Some("new") => {
-            let parsed = parse_new_args(&args[1..])?;
+            let mut parsed = parse_new_args(&args[1..])?;
             let mut files: Vec<(String, Vec<u8>)> = Vec::new();
             for path in &parsed.files {
                 // Bun.file(path).exists() is false for a folder too
@@ -397,6 +409,11 @@ pub(crate) async fn coordinator_cmd(
                     _ => return Err(format!("no such file: {path}")),
                 };
                 files.push((basename(path), data));
+            }
+            // a manager is named by id or name; the form carries its id
+            if let Some(word) = parsed.manager.take() {
+                let m = crate::manager::resolve_manager(ask, &target, &word).await?;
+                parsed.manager = Some(field(&m, "id"));
             }
             let form = new_goal_form(&parsed, files);
             return send_goal(ask, &target, &form, given.is_some() || on.is_some(), out).await;

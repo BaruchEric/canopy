@@ -1242,6 +1242,7 @@ describe("several backends", () => {
         "/api/tasks",
         "/api/layouts",
         "/api/kit",
+        "/api/managers",
         "/api/landing",
         "/api/worktrees",
         "/api/secrets",

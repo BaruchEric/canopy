@@ -4,6 +4,7 @@ import {
   isOwnWindow,
   itemWindow,
   managerHere,
+  managerForHere,
   managerNew,
   managerUrl,
   newKindHere,
@@ -339,8 +340,20 @@ describe("managerNew", () => {
       expect(managerUrl(null, { new: true, kind: "project" })).toBe("/?view=manager&new=1&kind=project");
       expect(managerUrl(null)).toBe("/?view=manager");
       expect(managerUrl("mini|ed71ddfb")).toBe("/?view=manager&run=mini%7Ced71ddfb");
+      // a standing manager picked puts the box on a goal (FR-089)
+      expect(managerUrl(null, { manager: "mini|m-k3f9a2bq" })).toBe("/?view=manager&new=1&kind=goal&for=mini%7Cm-k3f9a2bq");
+      expect(managerUrl(null, { new: true, kind: "project", manager: "m-k3f9a2bq" })).toBe("/?view=manager&new=1&kind=goal&for=m-k3f9a2bq");
     } finally {
       delete g.location;
     }
+  });
+
+  test("the standing manager the box picks, only on a new goal's address", () => {
+    expect(managerForHere("?view=manager&new=1&kind=goal&for=mini%7Cm-k3f9a2bq")).toBe("mini|m-k3f9a2bq");
+    expect(managerForHere("?view=manager&new=1&kind=goal&for=m-k3f9a2bq")).toBe("m-k3f9a2bq");
+    expect(managerForHere("?view=manager&new=1&kind=project&for=m-k3f9a2bq")).toBeNull();
+    expect(managerForHere("?view=manager&new=1&for=m-k3f9a2bq")).toBeNull();
+    expect(managerForHere("?view=manager&for=m-k3f9a2bq")).toBeNull();
+    expect(managerForHere("?view=manager&new=1&kind=goal&for=%3Cscript%3E")).toBeNull();
   });
 });

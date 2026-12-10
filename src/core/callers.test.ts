@@ -315,8 +315,87 @@ describe("the coordinator's routes", () => {
       ["POST", "/api/auth/approve"],
       ["POST", "/api/flows/pickup"],
       ["POST", "/api/landing/followup"],
+      // a standing manager never writes its own memory, nor reads it (FR-089)
+      ["GET", "/api/managers/memory"],
+      ["PUT", "/api/managers/memory"],
+      ["POST", "/api/managers/memory/undo"],
+      ["POST", "/api/managers/memory/restore"],
+      ["POST", "/api/managers/proposed"],
+      ["POST", "/api/managers"],
     ];
     for (const [m, p] of refused) expect([m, p, allows("coordinator", needs(m, p))]).toEqual([m, p, false]);
+  });
+
+  test("the coordinator's lane, whole", () => {
+    expect([...(LANES.coordinator ?? [])].sort()).toEqual([
+      "GET /api/about",
+      "GET /api/coordinator/status",
+      "GET /api/coordinator/workflows",
+      "GET /api/landing",
+      "GET /api/loadouts",
+      "GET /api/runs",
+      "GET /api/tree",
+      "GET /api/trees",
+      "POST /api/coordinator/plan",
+      "POST /api/coordinator/remember",
+    ]);
+  });
+});
+
+describe("standing managers (FR-089)", () => {
+  test("a goal's status digest is a read and a memory line it proposes is a plan, both in the coordinator's lane", () => {
+    expect(needs("GET", "/api/coordinator/status")).toBe("read");
+    expect(needs("POST", "/api/coordinator/remember")).toBe("plan");
+    expect(LANES.coordinator?.has("GET /api/coordinator/status")).toBe(true);
+    expect(LANES.coordinator?.has("POST /api/coordinator/remember")).toBe(true);
+    expect(allows("coordinator", needs("GET", "/api/coordinator/status"))).toBe(true);
+    expect(allows("coordinator", needs("POST", "/api/coordinator/remember"))).toBe(true);
+    // whoever operates may plan, as with a plan
+    for (const kind of ["page", "cli"] as const) expect([kind, allows(kind, needs("POST", "/api/coordinator/remember"))]).toEqual([kind, true]);
+    expect(allows("none", needs("GET", "/api/coordinator/status"))).toBe(false);
+  });
+
+  test("a run's lane holds neither: a run is not a goal and has no standing manager", () => {
+    expect(LANES.run?.has("GET /api/coordinator/status")).toBe(false);
+    expect(LANES.run?.has("POST /api/coordinator/remember")).toBe(false);
+  });
+
+  test("the list and a manager's status digest are plain reads", () => {
+    for (const p of ["/api/managers", "/api/managers/status"]) {
+      expect({ p, right: needs("GET", p) }).toEqual({ p, right: "read" });
+      expect({ p, none: allows("none", needs("GET", p)) }).toEqual({ p, none: false });
+    }
+  });
+
+  test("making, editing and removing one operate", () => {
+    for (const m of ["POST", "PATCH", "DELETE"]) expect({ m, right: needs(m, "/api/managers") }).toEqual({ m, right: "operate" });
+  });
+
+  test("the memory is a hand's to read and to write, and so is keeping or dropping a proposed line", () => {
+    const hand: [string, string][] = [
+      ["GET", "/api/managers/memory"],
+      ["PUT", "/api/managers/memory"],
+      ["POST", "/api/managers/memory/undo"],
+      ["POST", "/api/managers/memory/restore"],
+      ["POST", "/api/managers/proposed"],
+    ];
+    for (const [m, p] of hand) {
+      expect({ m, p, right: needs(m, p) }).toEqual({ m, p, right: "operate" });
+      for (const kind of ["page", "cli", "shell", "ranger"] as const) expect({ m, p, kind, may: allows(kind, needs(m, p)) }).toEqual({ m, p, kind, may: true });
+      for (const kind of ["none", "run", "coordinator", "helper"] as const) expect({ m, p, kind, may: allows(kind, needs(m, p)) }).toEqual({ m, p, kind, may: false });
+    }
+  });
+
+  test("a write under the managers nobody filed is the admin's, and a method the table leaves out too", () => {
+    expect(needs("POST", "/api/managers/anything")).toBe("admin");
+    expect(needs("PUT", "/api/managers")).toBe("admin");
+    expect(needs("POST", "/api/managers/memory")).toBe("admin");
+  });
+
+  test("no lane holds a managers route, so an agent's token reaches none of them", () => {
+    for (const [kind, lane] of Object.entries(LANES)) {
+      expect({ kind, inside: [...(lane ?? [])].filter((r) => r.split(" ")[1]?.startsWith("/api/managers")) }).toEqual({ kind, inside: [] });
+    }
   });
 });
 

@@ -578,3 +578,269 @@ async fn a_tree_card_runs_in_its_own_repo_with_the_top_goals_files() {
     )));
     assert_eq!(child.spec.add_dirs.as_ref().unwrap(), &[dir]);
 }
+
+/* ---------- goals under a standing manager (FR-089) ---------- */
+
+/// A standing manager of `app`, made in the store: its id.
+async fn manager(s: &Up, name: &str) -> String {
+    let repos = s.state.result.read().await.repos.clone();
+    canopy_core::standingstore::create(
+        &s.state.config_dir,
+        name,
+        &["app".into()],
+        &repos,
+        &s.state.root,
+        canopy_core::types::now_ms(),
+    )
+    .unwrap()
+    .id
+}
+
+fn record(s: &Up, id: &str) -> canopy_core::standing::ManagerRecord {
+    canopy_core::standingstore::record(&s.state.config_dir, id, canopy_core::types::now_ms())
+        .unwrap()
+}
+
+async fn remember(port: u16, token: &str, body: Value) -> (u16, Value) {
+    let (code, body) = post(port, "/api/coordinator/remember", body, Some(token)).await;
+    (code, json_of(&body))
+}
+
+#[tokio::test]
+async fn a_goal_naming_a_manager_the_backend_does_not_hold_is_refused_and_leaves_no_folder() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let (code, body) = submit(
+        s.port,
+        &s.page,
+        form("ship it").text("manager", "m-aaaaaaaa"),
+    )
+    .await;
+    assert_eq!(
+        (code, error_of(&body).as_str()),
+        (400, canopy_core::standing::NO_MANAGER)
+    );
+    assert!(folders(&s).is_empty());
+}
+
+#[tokio::test]
+async fn a_goal_under_a_manager_that_names_no_repos_works_on_the_managers_and_goes_on_its_record() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let id = manager(&s, "Shop").await;
+    let mut events = s.state.events.subscribe();
+    let (g, d) = start(&s, form("ship the shop").text("manager", &id)).await;
+    let line = goal_top_line(&["app"], None, &[] as &[&str]);
+    assert!(d.message.lock().unwrap().contains(&line), "{line}");
+    let goals = record(&s, &id).goals;
+    assert_eq!(goals.len(), 1);
+    assert_eq!(
+        (goals[0].run.as_str(), goals[0].goal.as_str()),
+        (g["id"].as_str().unwrap(), "ship the shop")
+    );
+    assert!(goals[0].ended_at.is_none());
+    let mut heard = false;
+    while let Ok(f) = events.try_recv() {
+        let v: Value = serde_json::from_str(&f).unwrap();
+        heard |= v["type"] == "managers" && v["managers"][0]["goals"][0]["run"] == g["id"];
+    }
+    assert!(heard, "no managers frame named the goal");
+}
+
+#[tokio::test]
+async fn a_second_goal_under_a_manager_with_one_going_is_refused_in_the_specs_words() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let id = manager(&s, "Shop").await;
+    let (g, _) = start(&s, form("one").text("manager", &id)).await;
+    let before = folders(&s);
+    for f in [
+        form("two").text("manager", &id),
+        form("two").text("manager", &id).text("repos[]", "app"),
+    ] {
+        let (code, body) = submit(s.port, &s.page, f).await;
+        assert_eq!(
+            (code, error_of(&body)),
+            (
+                409,
+                canopy_core::standing::goal_going_words("Shop", g["id"].as_str().unwrap())
+            )
+        );
+    }
+    assert_eq!(folders(&s), before);
+    assert_eq!(record(&s, &id).goals.len(), 1);
+}
+
+#[tokio::test]
+async fn two_goals_sent_at_once_under_one_manager_start_one() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let id = manager(&s, "Shop").await;
+    let (a, b) = tokio::join!(
+        submit(s.port, &s.page, form("one").text("manager", &id)),
+        submit(s.port, &s.page, form("two").text("manager", &id)),
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort();
+    assert_eq!(codes, [201, 409], "{} / {}", a.1, b.1);
+    assert_eq!(record(&s, &id).goals.len(), 1);
+}
+
+#[tokio::test]
+async fn a_goal_under_a_manager_ends_on_its_record_with_its_cards_counted_when_its_run_ends() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let id = manager(&s, "Shop").await;
+    let (g, d) = start(&s, form("ship it").text("manager", &id)).await;
+    let card = json!({"title":"t","repo":"app","note":"n","action":"ask"});
+    planned(&s, &d, json!([card.clone(), card])).await;
+    s.stop_run(&g).await;
+    until("the goal ends on the manager's record", async || {
+        record(&s, &id).goals[0].ended_at.is_some()
+    })
+    .await;
+    let cards = record(&s, &id).goals[0].cards.clone().unwrap();
+    assert_eq!(cards.values().sum::<u64>(), 2, "{cards:?}");
+    // the manager takes a new goal once it ends
+    start(&s, form("again").text("manager", &id)).await;
+}
+
+#[tokio::test]
+async fn a_goal_whose_run_is_gone_by_the_time_it_goes_on_the_record_ends_there_at_once() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let id = manager(&s, "Shop").await;
+    crate::managers::goal_started(&s.state, &id, "r-gone", "ship it").await;
+    let goals = record(&s, &id).goals;
+    assert_eq!(goals[0].run, "r-gone");
+    assert!(goals[0].ended_at.is_some());
+}
+
+#[tokio::test]
+async fn a_goal_proposes_memory_lines_for_its_own_run_only_and_hears_eric_keep_or_drop_them() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let id = manager(&s, "Shop").await;
+    let (g, d) = start(&s, form("ship it").text("manager", &id)).await;
+    let goal_id = g["id"].as_str().unwrap();
+    let token = d.pass("CANOPY_TOKEN");
+
+    let (code, body) = remember(s.port, &token, json!({ "text": "use bun" })).await;
+    assert_eq!(code, 201, "{body}");
+    assert_eq!(body["ok"], true);
+    let p = &body["proposal"];
+    assert_eq!(
+        (p["id"].clone(), p["text"].clone()),
+        (json!("p1"), json!("use bun"))
+    );
+    assert!(p["at"].as_i64().is_some() && p.get("run").is_none(), "{p}");
+    let (code, body) = remember(s.port, &token, json!({ "text": " use bun " })).await;
+    assert_eq!((code, body), (200, json!({ "ok": true, "known": true })));
+    for text in [json!(""), json!(5)] {
+        let (code, body) = remember(s.port, &token, json!({ "text": text })).await;
+        assert_eq!(
+            (code, body["error"].clone()),
+            (400, json!("the memory line is empty"))
+        );
+    }
+    // the page names the run; a coordinator's token names its own or none
+    let (code, body) = remember(s.port, &s.page, json!({ "text": "x" })).await;
+    assert_eq!((code, body["error"].clone()), (400, json!("missing run")));
+    let (code, _) = remember(s.port, &s.page, json!({ "text": "tabs", "run": goal_id })).await;
+    assert_eq!(code, 201);
+    let (other, other_token) = s.coordinate("another").await;
+    let (code, body) = remember(s.port, &other_token, json!({ "text": "x", "run": goal_id })).await;
+    assert_eq!(
+        (code, body["error"].clone()),
+        (
+            403,
+            json!("a coordinator's token plans for its own run only")
+        )
+    );
+    let (code, body) = get(
+        s.port,
+        &format!("/api/coordinator/status?run={goal_id}"),
+        Some(&other_token),
+    )
+    .await;
+    assert_eq!(code, 403, "{body}");
+    s.stop_run(&other).await;
+    for n in 3..=canopy_core::standing::LIMITS.proposed {
+        let (code, body) = remember(s.port, &token, json!({ "text": format!("line {n}") })).await;
+        assert_eq!(code, 201, "{body}");
+    }
+    let (code, body) = remember(s.port, &token, json!({ "text": "one too many" })).await;
+    assert_eq!(
+        (code, body["error"].clone()),
+        (409, json!(canopy_core::standing::proposals_full()))
+    );
+
+    // a status read by the page names the run, and the goal's own token
+    // reads the manager's repos
+    let (code, body) = get(s.port, "/api/coordinator/status", Some(&s.page)).await;
+    assert_eq!((code, error_of(&body).as_str()), (400, "name the run"));
+    let (code, body) = get(
+        s.port,
+        &format!("/api/coordinator/status?run={goal_id}"),
+        Some(&s.page),
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        json_of(&body)["manager"],
+        json!({ "id": id, "name": "Shop" })
+    );
+    let (code, body) = get(s.port, "/api/coordinator/status", Some(&token)).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(
+        json_of(&body)["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Shop:"),
+        "{body}"
+    );
+
+    // Eric keeps one line and drops another, each while the goal waits
+    // idle: a note is said on the goal's next idle turn
+    for (proposal, keep, text) in [("p1", true, "use bun"), ("p2", false, "tabs")] {
+        d.ctx().result(
+            canopy_core::runtypes::RunResult {
+                text: "planned".into(),
+                turns: 1.,
+                duration_ms: 1.,
+                ..Default::default()
+            },
+            None,
+        );
+        until("the goal is idle", async || {
+            s.state.runs.runner.get(goal_id).unwrap().status
+                == canopy_core::runtypes::RunStatus::Idle
+        })
+        .await;
+        let (code, body) = post(
+            s.port,
+            "/api/managers/proposed",
+            json!({ "id": id, "proposal": proposal, "keep": keep }),
+            Some(&s.page),
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        let note = canopy_core::standing::settle_note(keep, text);
+        until("the goal's chat hears the note", async || {
+            d.said.lock().unwrap().iter().any(|t| t.contains(&note))
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_goal_from_the_top_with_no_manager_reads_the_status_of_whatever_is_live() {
+    let s = up(Some(FENCED), "enforce", ANY).await;
+    let (_, d) = start(&s, form("look around")).await;
+    let token = d.pass("CANOPY_TOKEN");
+    let (code, body) = get(s.port, "/api/coordinator/status", Some(&token)).await;
+    assert_eq!(code, 200, "{body}");
+    let status = json_of(&body);
+    assert!(
+        status["text"].is_string() && status.get("manager").is_none(),
+        "{body}"
+    );
+    let (code, body) = remember(s.port, &token, json!({ "text": "use bun" })).await;
+    assert_eq!(
+        (code, body["error"].clone()),
+        (409, json!(canopy_core::standing::NOTHING_TO_REMEMBER_INTO))
+    );
+}

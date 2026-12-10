@@ -69,6 +69,7 @@ mod library;
 mod libsync;
 mod linear;
 mod loadouts;
+mod managers;
 mod notes;
 #[cfg(test)]
 mod secret_leak_tests;
@@ -346,6 +347,8 @@ pub async fn serve(
         .gate
         .book
         .drop_kind(canopy_auth::CallerKind::Coordinator);
+    // and no standing manager keeps a goal going that ended with them
+    managers::close_open_goals(&state).await;
     // while no page or CLI is signed in, the way in is a code only this log
     // shows, printed now as the Bun server did and not first at a pair request
     keeper.gate.announce();

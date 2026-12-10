@@ -44,9 +44,11 @@ export const KIND_RIGHTS: Record<CallerKind, readonly Right[]> = {
 
 /** What a kind held to a lane may call, method and exact path; a kind with no
  *  entry is held by the table alone. A coordinator gets the reads its brief
- *  (lib/coordinator.md) names, /api/about, the kept trees, and its plan. A
- *  run gets the reads its tools make and the four plan routes, each of which
- *  also holds a run's token to its own run in its handler (FR-038). */
+ *  (lib/coordinator.md) names, /api/about, the kept trees, the status digest
+ *  of its goal's repos, its plan, and a memory line it proposes for its
+ *  standing manager (FR-089). A run gets the reads its tools make and the
+ *  four plan routes, each of which also holds a run's token to its own run
+ *  in its handler (FR-038). */
 export const LANES: Partial<Record<CallerKind, ReadonlySet<string>>> = {
   coordinator: new Set([
     "GET /api/about",
@@ -56,7 +58,9 @@ export const LANES: Partial<Record<CallerKind, ReadonlySet<string>>> = {
     "GET /api/landing",
     "GET /api/loadouts",
     "GET /api/coordinator/workflows",
+    "GET /api/coordinator/status",
     "POST /api/coordinator/plan",
+    "POST /api/coordinator/remember",
   ]),
   run: new Set([
     "GET /api/tree",
@@ -142,12 +146,30 @@ const RULES: readonly Rule[] = [
   // a coordinator's token holds plan alone: it proposes cards, and editing
   // them, starting them or holding the goal is the user's
   { methods: POST, paths: ["coordinator/plan"], right: "plan" },
+  // a goal under a standing manager proposes a line for the manager's memory
+  // as it proposes cards (FR-089): the handler holds the token to its own
+  // run, and keeping or dropping the line is the user's
+  { methods: POST, paths: ["coordinator/remember"], right: "plan" },
   // what a run's token may do beyond reading (FR-038). Whoever operates may
   // plan, so the rest keep these routes; a run's handler holds it to its own
   // run, and the coordinator's lane leaves these out
   { methods: POST, paths: ["runs/child", "runs/say", "ranger/wakes", "work/note"], right: "plan" },
   // what a card may name: the workflows a coordinator is allowed, a plain read
   { methods: ["GET"], paths: ["coordinator/workflows"], right: "read" },
+  // where a goal's repos stand, the status digest: names, branches, counts
+  // and states canopy composes from its own records, with no file's content,
+  // diff or comment in it, so a plain read (FR-089)
+  { methods: ["GET"], paths: ["coordinator/status"], right: "read" },
+  // Standing managers (FR-089). The list and a manager's status digest
+  // (GET managers, GET managers/status) are plain reads like the tree and
+  // the runs list, so they have no row. Making, renaming and removing one,
+  // and keeping or dropping a line it proposed, are a hand's. The memory is
+  // what Eric keeps for himself, so reading it takes a hand's token too.
+  // Each path is exact: a later write under managers/ stays the admin's
+  // until someone files it.
+  { methods: ["POST", "PATCH", "DELETE"], paths: ["managers"], right: "operate" },
+  { methods: ["GET", "PUT"], paths: ["managers/memory"], right: "operate" },
+  { methods: POST, paths: ["managers/memory/undo", "managers/memory/restore", "managers/proposed"], right: "operate" },
   // a new goal from the top is the user's as well: a coordinator never starts
   // one, nor follows a card in a kept tree up (FR-067)
   { methods: POST, paths: ["coordinator/tasks", "coordinator/start", "coordinator/hold", "coordinator/new", "coordinator/followup"], right: "operate" },

@@ -281,13 +281,24 @@ pub fn scoped_routes() -> Vec<&'static str> {
 }
 
 /// Routes a run's or coordinator's token reaches that stay closed to a scoped
-/// person's agent on purpose (`SCOPE_LANE_CLOSED`).
+/// person's agent on purpose (`SCOPE_LANE_CLOSED`). The landing queue, the
+/// health report and the coordinator's plans span every repo on the backend
+/// and have no cut. So do a goal's status digest and the memory lines it
+/// proposes (FR-089): a standing manager names repos across folders, as a
+/// coordinator does.
+///
+/// The routes a person calls on standing managers (`/api/managers` and
+/// below) are left unfiled for the same reason, which closes them: a scoped
+/// person neither lists the managers nor reads one's memory, and a scoped
+/// stream never hears the `managers` frame.
 pub const SCOPE_LANE_CLOSED: &[&str] = &[
     "GET /api/landing",
     "GET /api/health",
     "GET /api/loadouts",
     "GET /api/coordinator/workflows",
+    "GET /api/coordinator/status",
     "POST /api/coordinator/plan",
+    "POST /api/coordinator/remember",
 ];
 
 /// The 403 a scoped caller gets for a route nobody filed (`SCOPE_CLOSED`).
@@ -1626,6 +1637,7 @@ mod tests {
             "secrets",
             "awake",
             "pulse",
+            "managers",
         ] {
             assert_eq!(
                 scope_event(&json!({ "type": ev_type }), &view),
@@ -1633,5 +1645,53 @@ mod tests {
                 "{ev_type}"
             );
         }
+    }
+
+    #[test]
+    fn the_managers_frame_with_its_list_is_closed_to_a_scoped_stream() {
+        let view = test_view();
+        let frame = json!({
+            "type": "managers",
+            "managers": [{ "id": "m-aaaaaaaa", "name": "shop", "repos": ["rio/app"] }]
+        });
+        assert_eq!(scope_event(&frame, &view), None);
+    }
+
+    #[test]
+    fn a_goals_status_digest_and_its_memory_lines_span_every_folder_so_stay_closed() {
+        for key in [
+            "GET /api/coordinator/status",
+            "POST /api/coordinator/remember",
+        ] {
+            assert!(SCOPE_LANE_CLOSED.contains(&key), "{key}");
+            let (m, p) = key.split_once(' ').unwrap();
+            assert_eq!(scope_rule(m, p), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn every_route_on_standing_managers_is_closed_to_a_scoped_person() {
+        for (m, p) in [
+            ("GET", "/api/managers"),
+            ("POST", "/api/managers"),
+            ("PATCH", "/api/managers"),
+            ("DELETE", "/api/managers"),
+            ("GET", "/api/managers/status"),
+            ("GET", "/api/managers/memory"),
+            ("PUT", "/api/managers/memory"),
+            ("POST", "/api/managers/memory/undo"),
+            ("POST", "/api/managers/memory/restore"),
+            ("POST", "/api/managers/proposed"),
+            ("HEAD", "/api/managers"),
+            ("GET", "/api/managers/"),
+        ] {
+            assert_eq!(scope_rule(m, p), None, "{m} {p}");
+        }
+        assert!(scoped_routes().iter().all(|k| {
+            !k.split(' ')
+                .nth(1)
+                .unwrap_or("")
+                .starts_with("/api/managers")
+        }));
     }
 }

@@ -31,6 +31,7 @@ import {
   type Sprout,
   type StepStatus,
 } from "../../src/core/types";
+import { managerOfRun, type StandingManager } from "../../src/core/standing";
 import { repoTrees } from "./trees";
 import { stageStrip, type StageMark } from "./sprouts";
 import { cardCarries, cardCounts, cardStatus, childLine, coordTurn, stepLine } from "./coord";
@@ -44,12 +45,14 @@ export interface Arc { label: string; tone: Tone }
 export interface Ring { id: string; title: string; repo: string | null; word: string; tone: Tone; model: string | null; arcs: Arc[]; at: string | null; wave: number;
   /** a project card's ring: it starts no run, so it names no model */
   project: boolean }
-export type NeedKind = "prompt" | "gate" | "landing" | "cards" | "project" | "group";
+export type NeedKind = "prompt" | "gate" | "landing" | "cards" | "project" | "group" | "memory";
 export interface Need { key: string; kind: NeedKind; card: string | null; who: string; what: string; detail: string; since: number; runId?: string; prompt?: RunPrompt; flowId?: string; landingId?: string; canLand?: boolean;
   /** a project card's sprout, whose sheet the lane opens */
   sprout?: string;
   /** a best-of card's group, whose sheet holds the pick and the land */
-  groupId?: string }
+  groupId?: string;
+  /** a line the goal's standing manager proposed: the manager's qualified id and the proposal's (FR-089) */
+  managerId?: string; proposalId?: string }
 export type SayTarget = { kind: "steer"; runId: string } | { kind: "followup"; landingId: string } | { kind: "tree"; coordId: string; cardId: string; branch: string } | { kind: "none"; why: string };
 /** The kept tree a card runs in: its branch, the tree's state once the page
  *  holds the trees list, and the tree's own card (a repo id) once there is one. */
@@ -65,7 +68,10 @@ export interface ManagerInputs { runs: Record<string, Run>; flows: Record<string
   /** the kept trees by backend and the page's repos: without them a tree card's lane knows no state and no card */
   trees?: Readonly<Record<string, BranchTreesInfo>>; repos?: readonly Repo[];
   /** the incubator's sprouts by qualified id, for a project card's ring */
-  sprouts?: Readonly<Record<string, Sprout>> }
+  sprouts?: Readonly<Record<string, Sprout>>;
+  /** the standing managers, qualified as the store holds them: the goal's
+   *  own (FR-089), whose proposed lines wait on Eric */
+  managers?: readonly StandingManager[] }
 
 const STEP_TONE: Record<StepStatus, Tone> = {
   running: "sky",
@@ -662,6 +668,26 @@ function managerLook(coord: Run, asks: boolean): { word: string; tone: Tone } {
   return { word: coord.status === "working" ? "working" : "idle", tone: "sky" };
 }
 
+/** The lines the goal's standing manager proposed for its memory, each a
+ *  thing for Eric to keep or drop, from the oldest (FR-089). A goal that
+ *  runs under no standing manager has none. The ids are the page's, so a
+ *  goal's run matches the coordinator's own id on any backend. */
+export function memoryNeeds(coord: Pick<Run, "id">, managers: readonly StandingManager[]): Need[] {
+  const m = managerOfRun(managers, coord.id);
+  if (!m) return [];
+  return m.proposed.map((p) => ({
+    key: `memory:${m.id}:${p.id}`,
+    kind: "memory",
+    card: null,
+    who: m.name,
+    what: `wants to remember: ${p.text}`,
+    detail: "",
+    since: p.at,
+    managerId: m.id,
+    proposalId: p.id,
+  }));
+}
+
 /** The top view of one coordinator's goal. */
 export function managerRows(coord: Run, at: ManagerInputs): ManagerRows {
   const tasks = coord.tasks ?? [];
@@ -677,6 +703,7 @@ export function managerRows(coord: Run, at: ManagerInputs): ManagerRows {
     const detail = tasks.filter((t) => t.state === "proposed").map((t) => `${t.id} ${t.title}`).join("; ");
     found.push({ need: { key: `cards:${coord.id}`, kind: "cards", card: null, who: "manager", what: turn, detail, since: lastAt(coord) }, order: -1 });
   }
+  for (const need of memoryNeeds(coord, at.managers ?? [])) found.push({ need, order: -1 });
   works.forEach((w, i) => {
     for (const need of cardNeeds(w, at)) found.push({ need, order: i });
   });
@@ -749,13 +776,13 @@ export function confirmPress(armedAt: number | null, now: number): { armedAt: nu
 
 /** The address a change of view goes to from `href`: `view` set (none for
  *  the git view), and `project`, the top view's goal (`run`), its new box
- *  (`new`, `kind`) and a project's sheet (`sprout`) dropped, since they
+ *  (`new`, `kind`, `for`) and a project's sheet (`sprout`) dropped, since they
  *  belong to the view being left. Only the whole page changes view: a
  *  window of one thing opens the page on the view instead (App.tsx). */
 export function viewAddress(href: string, next: string): string {
   const url = new URL(href);
   if (next === "git") url.searchParams.delete("view");
   else url.searchParams.set("view", next);
-  for (const key of ["project", "new", "kind", "sprout", "run"]) url.searchParams.delete(key);
+  for (const key of ["project", "new", "kind", "for", "sprout", "run"]) url.searchParams.delete(key);
   return url.toString();
 }

@@ -203,6 +203,9 @@ mod the_coordinators_lane {
             ("HEAD", "/api/runs"),
             ("GET", "/api/landing"),
             ("POST", "/api/coordinator/plan"),
+            ("GET", "/api/coordinator/status"),
+            ("HEAD", "/api/coordinator/status"),
+            ("POST", "/api/coordinator/remember"),
         ] {
             assert!(lane_allows(K::Coordinator, m, p), "{m} {p}");
         }
@@ -223,6 +226,20 @@ mod the_coordinators_lane {
             ("POST", "/api/coordinator/tasks"),
             ("POST", "/api/coordinator/new"),
             ("POST", "/api/repos/run"),
+            ("POST", "/api/coordinator/status"),
+            ("GET", "/api/coordinator/remember"),
+            ("GET", "/api/coordinator/status/"),
+            // a standing manager's routes are a person's, never its goal's
+            ("GET", "/api/managers"),
+            ("GET", "/api/managers/status"),
+            ("GET", "/api/managers/memory"),
+            ("PUT", "/api/managers/memory"),
+            ("POST", "/api/managers"),
+            ("PATCH", "/api/managers"),
+            ("DELETE", "/api/managers"),
+            ("POST", "/api/managers/memory/undo"),
+            ("POST", "/api/managers/memory/restore"),
+            ("POST", "/api/managers/proposed"),
         ] {
             assert!(!lane_allows(K::Coordinator, m, p), "{m} {p}");
         }
@@ -262,13 +279,15 @@ mod the_coordinators_lane {
             coord,
             [
                 "GET /api/about",
+                "GET /api/coordinator/status",
                 "GET /api/coordinator/workflows",
                 "GET /api/landing",
                 "GET /api/loadouts",
                 "GET /api/runs",
                 "GET /api/tree",
                 "GET /api/trees",
-                "POST /api/coordinator/plan"
+                "POST /api/coordinator/plan",
+                "POST /api/coordinator/remember"
             ]
         );
         let mut run = lane(K::Run).unwrap().to_vec();
@@ -303,6 +322,10 @@ mod the_coordinators_lane {
             ("POST", "/api/repos/run"),
             ("POST", "/api/repos/push"),
             ("POST", "/api/coordinator/plan"),
+            // a run is not a goal and has no standing manager (FR-089)
+            ("POST", "/api/coordinator/remember"),
+            ("GET", "/api/coordinator/status"),
+            ("GET", "/api/managers"),
             ("POST", "/api/work/close"),
             ("POST", "/api/auth/approve"),
             ("DELETE", "/api/ranger/wakes"),

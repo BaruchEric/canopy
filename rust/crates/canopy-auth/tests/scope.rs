@@ -51,3 +51,20 @@ fn every_route_an_agents_token_reaches_is_filed_or_closed_on_purpose() {
         assert_eq!(scope_rule(m, p), None, "{key}");
     }
 }
+
+#[test]
+fn a_standing_managers_two_lane_routes_are_closed_to_a_scoped_persons_agent_and_need_a_token() {
+    for key in [
+        "GET /api/coordinator/status",
+        "POST /api/coordinator/remember",
+    ] {
+        let (m, p) = key.split_once(' ').unwrap();
+        assert!(
+            lane(CallerKind::Coordinator).unwrap().contains(&key),
+            "{key}"
+        );
+        assert!(SCOPE_LANE_CLOSED.contains(&key), "{key}");
+        assert_eq!(scope_rule(m, p), None, "{key}");
+        assert_ne!(needs(m, p), Need::Open, "{key}");
+    }
+}
