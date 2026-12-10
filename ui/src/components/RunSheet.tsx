@@ -25,6 +25,7 @@ import { SweepSheet } from "./Sweep";
 import { SearchSheet } from "./Search";
 import { KeysSheet } from "./Keys";
 import { WorkSheet } from "./WorkSheet";
+import { MemorySheet } from "./MemorySheet";
 import { WorkBlock } from "./WorkBlock";
 import { SproutSheet } from "./IncubatorSheets";
 import { RunPromptForm } from "./Prompts";
@@ -208,6 +209,7 @@ function Body({ sheet }: { sheet: Sheet }) {
   if (sheet.kind === "fleet") return <FleetSheet fleetId={sheet.fleetId} />;
   if (sheet.kind === "work") return <WorkSheet key={sheet.id} id={sheet.id} />;
   if (sheet.kind === "approve") return <ApproveSheet key={sheet.id} id={sheet.id} />;
+  if (sheet.kind === "manager-memory") return <MemorySheet key={sheet.id} id={sheet.id} />;
   // keyed by the pick that opened it, so every "pick" from the inbox starts
   // the sheet afresh, hand edits and all, and is never taken for the broom's
   if (sheet.kind === "sweep") return <SweepSheet key={sheet.pick === undefined ? "broom" : `pick-${sheet.pick}`} picks={sheet.picks} />;

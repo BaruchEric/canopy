@@ -159,10 +159,13 @@ export function managerHere(search: string): string | null {
 /** What the new box starts: a goal across repos, or a project through the incubator. */
 export type NewKind = "goal" | "project";
 
-/** What opening the overview asks for: the new box focused, on a kind. */
+/** What opening the overview asks for: the new box focused, on a kind,
+ *  and on the goal side a standing manager picked (FR-089). */
 export interface ManagerOpen {
   new?: true;
   kind?: NewKind;
+  /** a standing manager's qualified id, which puts the box on a goal */
+  manager?: string;
 }
 
 /** `?view=manager&new=1`: the goals and projects to pick from with the new
@@ -180,10 +183,24 @@ export function newKindHere(search: string): NewKind | null {
   return managerNew(search) && (kind === "goal" || kind === "project") ? kind : null;
 }
 
+/** `&for=<id>` beside `new=1&kind=goal`: the standing manager the new box
+ *  picks for the goal (FR-089), the id decoded (`mini|m-k3f9a2bq`), or null */
+export function managerForHere(search: string): string | null {
+  const q = new URLSearchParams(search);
+  const id = q.get("for");
+  return newKindHere(search) === "goal" && id && RUN_ID.test(id) ? id : null;
+}
+
 /** The top view's address on this page: a coordinator's goal, or with no
- *  id the goals and projects to pick from, `new` with the new box focused. */
+ *  id the goals and projects to pick from, `new` with the new box focused.
+ *  A standing manager picked puts the box on a goal. */
 export function managerUrl(runId: string | null, opts?: ManagerOpen): string {
-  const tail = runId ? `&run=${encodeURIComponent(runId)}` : opts?.new ? `&new=1${opts.kind ? `&kind=${opts.kind}` : ""}` : "";
+  const kind = opts?.manager ? "goal" : opts?.kind;
+  const tail = runId
+    ? `&run=${encodeURIComponent(runId)}`
+    : opts?.new || opts?.manager
+      ? `&new=1${kind ? `&kind=${kind}` : ""}${opts.manager ? `&for=${encodeURIComponent(opts.manager)}` : ""}`
+      : "";
   return `${location.pathname}?view=manager${tail}`;
 }
 

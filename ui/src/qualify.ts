@@ -27,6 +27,7 @@ import type { TriggerEvent } from "../../src/core/trigger";
 import type { QuickNote } from "../../src/core/notes";
 import type { Clip } from "../../src/core/clips";
 import type { Collision } from "../../src/core/touch";
+import type { ManagerMemory, ManagerStatus, StandingManager } from "../../src/core/standing";
 export { mergeHistory } from "../../src/core/historymerge";
 
 /* What one backend sends, with every id it minted given the backend's name
@@ -210,6 +211,24 @@ export const qHistory = (q: Q, h: HistoryOverview): HistoryOverview =>
 
 export const qGrep = (q: Q, g: GrepRepoResult): GrepRepoResult => ({ ...g, repo: q(g.repo) });
 
+/** A standing manager (FR-089): its own id, its repos, the runs of its
+ *  goals and of the lines they proposed, under the backend's name, as qRun
+ *  qualifies a run's. A goal's run then matches the coordinator's id on the
+ *  page. */
+export const qManager = (q: Q, m: StandingManager): StandingManager => ({
+  ...m,
+  id: q(m.id),
+  repos: m.repos.map(q),
+  goals: m.goals.map((g) => ({ ...g, run: q(g.run) })),
+  proposed: m.proposed.map((p) => ({ ...p, run: q(p.run) })),
+});
+
+/** a manager's memory names the manager; its versions and path are the backend's */
+export const qMemory = (q: Q, m: ManagerMemory): ManagerMemory => ({ ...m, id: q(m.id) });
+
+/** a status digest names the manager it covers, when there is one */
+export const qStatus = (q: Q, st: ManagerStatus): ManagerStatus => (st.manager ? { ...st, manager: { ...st.manager, id: q(st.manager.id) } } : st);
+
 export function qEvent(q: Q, ev: ServerEvent): ServerEvent {
   switch (ev.type) {
     case "repo":
@@ -290,6 +309,8 @@ export function qEvent(q: Q, ev: ServerEvent): ServerEvent {
       return { ...ev, events: qTriggers(q, ev.events) };
     case "notes":
       return { ...ev, notes: qNotes(q, ev.notes) };
+    case "managers":
+      return { ...ev, managers: ev.managers.map((m) => qManager(q, m)) };
     case "clips":
       return { ...ev, put: ev.put.map(q), gone: ev.gone.map(q) };
     // the kit names machines, not repos: nothing to qualify

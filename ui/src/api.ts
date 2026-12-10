@@ -141,6 +141,7 @@ import { isStaleOffer, newestStale, type StaleOffer } from "../../src/core/stale
 import type { Delivery, TriggerEvent, TriggersInfo } from "../../src/core/trigger";
 import type { WorkInfo, WorkItem } from "../../src/core/work";
 import type { ProfileFields } from "../../src/core/screenlayouts";
+import type { ManagerMemory, ManagerStatus, StandingManager } from "../../src/core/standing";
 import { pickUrl, split, wsUrl, type BackendSignal } from "./backends";
 import { normalizeRoutes } from "../../src/core/route";
 import { keyHeaders } from "./answerKey";
@@ -156,7 +157,10 @@ import {
   qJob,
   qCheck,
   qKept,
+  qManager,
+  qMemory,
   qRepo,
+  qStatus,
   qLanding,
   qWorktrees,
   qTrees,
@@ -1378,6 +1382,51 @@ export const api = {
   coordPlan: async (runId: string, tasks: Array<{ title: string; repo: string; note: string; action: "ask" | "propose" }>) => {
     const [b, plain] = on(runId);
     return req<{ ok: true }>(b, "/api/coordinator/plan", { method: "POST", body: JSON.stringify({ run: plain, tasks: tasks.map((t) => ({ ...t, repo: on(t.repo)[1] })) }) });
+  },
+  /* ---------- standing managers (FR-089) ---------- */
+  /** a backend's standing managers, by name, qualified for it */
+  managers: async (b: string) => fromAll(b, (await req<{ managers: StandingManager[] }>(b, "/api/managers")).managers, qManager),
+  /** makes a standing manager on a backend from a name and its repos (qualified ids) */
+  managerAdd: async (b: string, name: string, repos: readonly string[]) =>
+    from(b, (await req<{ manager: StandingManager }>(b, "/api/managers", { method: "POST", body: JSON.stringify({ name, repos: repos.map((r) => on(r)[1]) }) })).manager, qManager),
+  /** renames a standing manager or changes its repos; what is left out stays */
+  managerEdit: async (id: string, change: { name?: string; repos?: readonly string[] }) => {
+    const [b, plain] = on(id);
+    const body = { id: plain, ...(change.name !== undefined ? { name: change.name } : {}), ...(change.repos !== undefined ? { repos: change.repos.map((r) => on(r)[1]) } : {}) };
+    return from(b, (await req<{ manager: StandingManager }>(b, "/api/managers", { method: "PATCH", body: JSON.stringify(body) })).manager, qManager);
+  },
+  /** removes a standing manager; the backend keeps its folder aside, and refuses while a goal of it is going */
+  managerRemove: (id: string) => repoReq<{ ok: true }>(id, (p) => `/api/managers?${rq(p)}`, { method: "DELETE" }),
+  /** the status digest of a manager's repos */
+  managerStatus: async (id: string) => {
+    const [b, plain] = on(id);
+    return from(b, await req<ManagerStatus>(b, `/api/managers/status?${rq(plain)}`), qStatus);
+  },
+  /** a manager's memory and its versions; with `version`, that earlier text */
+  managerMemory: async (id: string, version?: number) => {
+    const [b, plain] = on(id);
+    const q = rq(plain, version !== undefined ? { version: String(version) } : {});
+    return from(b, await req<ManagerMemory>(b, `/api/managers/memory?${q}`), qMemory);
+  },
+  /** saves a memory over the version it was read at (`base`); a 409 says it moved on since */
+  managerMemorySave: async (id: string, text: string, base: number) => {
+    const [b, plain] = on(id);
+    return from(b, await req<ManagerMemory>(b, "/api/managers/memory", { method: "PUT", body: JSON.stringify({ id: plain, text, base }) }), qMemory);
+  },
+  /** brings back the text before the newest, as a new version */
+  managerUndo: async (id: string) => {
+    const [b, plain] = on(id);
+    return from(b, await req<ManagerMemory>(b, "/api/managers/memory/undo", { method: "POST", body: JSON.stringify({ id: plain }) }), qMemory);
+  },
+  /** brings back an earlier version's text, as a new version */
+  managerRestore: async (id: string, version: number) => {
+    const [b, plain] = on(id);
+    return from(b, await req<ManagerMemory>(b, "/api/managers/memory/restore", { method: "POST", body: JSON.stringify({ id: plain, version }) }), qMemory);
+  },
+  /** keeps a proposed line (it joins the memory as a new version) or drops it */
+  managerProposed: async (id: string, proposal: string, keep: boolean) => {
+    const [b, plain] = on(id);
+    return from(b, (await req<{ manager: StandingManager }>(b, "/api/managers/proposed", { method: "POST", body: JSON.stringify({ id: plain, proposal, keep }) })).manager, qManager);
   },
   /** holds a coordinator's goal, so none of its cards starts, or resumes it */
   coordHold: async (runId: string, held: boolean) => {

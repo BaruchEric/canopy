@@ -70,14 +70,16 @@ const MOVING = new Set<SproutStatus>(["queued", "clarifying", "researching", "bu
 
 /** the manager tab, which holds the goals and the incubator's projects:
  *  what waits on you across the live coordinators' goals (each its
- *  `managerRows` goal) and the projects waiting for your yes, rust as the
- *  work tab's needs; with nothing waiting, the goals going and the
+ *  `managerRows` goal), the projects waiting for your yes and the lines
+ *  standing managers with no goal going proposed (`idleLines`), rust as
+ *  the work tab's needs; with nothing waiting, the goals going and the
  *  projects on their way, sky */
-export function managerBadge(goals: readonly { waiting: number }[], sprouts: readonly Pick<Sprout, "status">[] = []): Badge | null {
+export function managerBadge(goals: readonly { waiting: number }[], sprouts: readonly Pick<Sprout, "status">[] = [], idle: readonly { waiting: number }[] = []): Badge | null {
   const moving = sprouts.filter((s) => MOVING.has(s.status));
-  if (goals.length === 0 && moving.length === 0) return null;
-  const across = [goals.length > 0 ? plural(goals.length, "goal") : "", moving.length > 0 ? plural(moving.length, "project") : ""].filter(Boolean).join(" and ");
-  const waiting = goals.reduce((n, g) => n + g.waiting, 0) + moving.filter((s) => s.status === "approving").length;
+  const lines = idle.filter((m) => m.waiting > 0);
+  if (goals.length === 0 && moving.length === 0 && lines.length === 0) return null;
+  const across = [goals.length > 0 ? plural(goals.length, "goal") : "", moving.length > 0 ? plural(moving.length, "project") : "", lines.length > 0 ? plural(lines.length, "standing manager") : ""].filter(Boolean).join(" and ");
+  const waiting = goals.reduce((n, g) => n + g.waiting, 0) + moving.filter((s) => s.status === "approving").length + lines.reduce((n, m) => n + m.waiting, 0);
   if (waiting === 0) {
     const going = [goals.length > 0 ? `${plural(goals.length, "goal")} going` : "", moving.length > 0 ? `${plural(moving.length, "project")} on the way` : ""].filter(Boolean).join(" and ");
     return { text: String(goals.length + moving.length), tone: "sky", title: `${going}; nothing waits on you` };

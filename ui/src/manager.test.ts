@@ -4,7 +4,8 @@ import type { RunGroup } from "../../src/core/group";
 import type { Repo } from "../../src/core/types";
 import type { Sprout } from "../../src/core/types";
 import { stageStrip } from "./sprouts";
-import { chatAim, CONFIRM_GAP_MS, CONFIRM_WAIT_MS, confirmPress, liveCoordinators, managerRows, sayTarget, viewAddress, waves, type Lane, type ManagerInputs } from "./manager";
+import type { StandingManager } from "../../src/core/standing";
+import { chatAim, CONFIRM_GAP_MS, CONFIRM_WAIT_MS, confirmPress, liveCoordinators, managerRows, memoryNeeds, sayTarget, viewAddress, waves, type Lane, type ManagerInputs } from "./manager";
 
 // a run's branch id is b-<run id>, so a test that mixes up a run's id and
 // its branch's finds nothing
@@ -916,10 +917,51 @@ describe("the address on a change of view", () => {
     expect(viewAddress("https://c.test/?view=manager&new=1&kind=project&sprout=sp_0123456789ab", "agents")).toBe("https://c.test/?view=agents");
     expect(viewAddress("https://c.test/?view=manager&run=k", "agents")).toBe("https://c.test/?view=agents");
     expect(viewAddress("https://c.test/?view=library&project=x", "manager")).toBe("https://c.test/?view=manager");
+    // the standing manager the box picked belongs to the box (FR-089)
+    expect(viewAddress("https://c.test/?view=manager&new=1&kind=goal&for=m-k3f9a2bq", "agents")).toBe("https://c.test/?view=agents");
   });
 
   test("back to the top view after a new goal box opens the goals, not the box again", () => {
     const left = viewAddress("https://c.test/?view=manager&new=1", "git");
     expect(new URL(viewAddress(left, "manager")).searchParams.has("new")).toBe(false);
+  });
+});
+
+describe("a standing manager's proposed lines (FR-089)", () => {
+  const standing = (over: Partial<StandingManager> = {}): StandingManager => ({
+    id: "mini|m-k3f9a2bq",
+    name: "canopy",
+    repos: ["mini|dev-tools/canopy"],
+    createdAt: 1,
+    updatedAt: 1,
+    memory: { chars: 0, lines: 0, version: 0, updatedAt: null },
+    proposed: [
+      { id: "p3", text: "Eric wants PRs under 400 lines", at: 300, run: "mini|k" },
+      { id: "p4", text: "tailchan leads, canopy follows", at: 400, run: "mini|k" },
+    ],
+    goals: [{ run: "mini|k", goal: "fix the scan", startedAt: 100 }],
+    ...over,
+  });
+
+  test("each line of the goal's own manager waits on Eric, oldest first, matched by the page's run id", () => {
+    const needs = memoryNeeds({ id: "mini|k" }, [standing({ id: "mini|m-other", name: "other", goals: [{ run: "mini|j", goal: "g", startedAt: 1 }] }), standing()]);
+    expect(needs.map((n) => [n.key, n.kind, n.who, n.what, n.since, n.managerId, n.proposalId])).toEqual([
+      ["memory:mini|m-k3f9a2bq:p3", "memory", "canopy", "wants to remember: Eric wants PRs under 400 lines", 300, "mini|m-k3f9a2bq", "p3"],
+      ["memory:mini|m-k3f9a2bq:p4", "memory", "canopy", "wants to remember: tailchan leads, canopy follows", 400, "mini|m-k3f9a2bq", "p4"],
+    ]);
+    // the plain id is another backend's run, not this one
+    expect(memoryNeeds({ id: "k" }, [standing()])).toEqual([]);
+    expect(memoryNeeds({ id: "mini|k" }, [])).toEqual([]);
+  });
+
+  test("the lines count among the goal's needs and make the manager's ring ask for Eric", () => {
+    const k = coord([], { id: "mini|k" });
+    const rows = managerRows(k, at({ managers: [standing()] }));
+    expect(rows.needs.map((n) => n.kind)).toEqual(["memory", "memory"]);
+    expect(rows.goal.waiting).toBe(2);
+    expect(rows.rings[0]?.word).toBe("needs you");
+    // without the managers passed, the goal is as it was
+    expect(managerRows(k, at()).goal.waiting).toBe(0);
+    expect(managerRows(k, at({ managers: [standing({ proposed: [] })] })).needs).toEqual([]);
   });
 });
