@@ -679,6 +679,26 @@ impl CoordinatorHub {
         Ok(run)
     }
 
+    /// The coordinator a request names, held by the plan's rule: a
+    /// coordinator's own token names its own run or none, and any other
+    /// caller names a coordinator that is still going. A goal's status
+    /// digest and the memory lines it proposes (FR-089) go by it too.
+    pub fn own_run(
+        &self,
+        id: Option<&Value>,
+        caller: Option<&Caller>,
+    ) -> Result<Value, CoordError> {
+        self.coordinator(id, caller)
+    }
+
+    /// A note for a coordinator's chat from outside its cards, said on its
+    /// next idle turn as every note is; nothing once it has ended. Eric's
+    /// keeping or dropping a memory line it proposed goes this way (FR-089).
+    pub fn tell(&self, coord_id: &str, text: String) {
+        let _t = self.turn();
+        self.queue_note(coord_id, text);
+    }
+
     fn set_tasks(&self, coord_id: &str, tasks: Vec<Value>) {
         self.deps.set_cards(coord_id, tasks, None);
     }

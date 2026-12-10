@@ -106,6 +106,9 @@ pub struct AppState {
     pub history: crate::settings_reads::HistoryCache,
     /// quick notes, whose reminders the trigger tick delivers
     pub notes: Arc<Notes>,
+    /// standing managers (FR-089): what their routes and goals hold between
+    /// calls; the records themselves are files under the config dir
+    pub managers: crate::managers::Managers,
     /// The workspace Library's lazy Python adapter and HTTP proxy.
     pub library: std::sync::OnceLock<Arc<crate::library::Library>>,
     /// The Library's cross-backend metadata sync, kept separate from the
@@ -571,6 +574,7 @@ impl AppState {
             caller_streams: Default::default(),
             history: Default::default(),
             notes,
+            managers: Default::default(),
             library: std::sync::OnceLock::new(),
             library_sync,
             launcher,
@@ -1222,6 +1226,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::scenarios::routes())
         .merge(crate::layouts::routes())
         .merge(crate::notes::routes())
+        .merge(crate::managers::routes())
         .merge(crate::triggers::routes())
         .merge(crate::runs::routes())
         .merge(crate::loadouts::routes())

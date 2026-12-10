@@ -210,7 +210,9 @@ const COORDINATOR_LANE: &[&str] = &[
     "GET /api/landing",
     "GET /api/loadouts",
     "GET /api/coordinator/workflows",
+    "GET /api/coordinator/status",
     "POST /api/coordinator/plan",
+    "POST /api/coordinator/remember",
 ];
 
 const RUN_LANE: &[&str] = &[
@@ -227,9 +229,11 @@ const RUN_LANE: &[&str] = &[
 
 /// What a kind held to a lane may call, as "METHOD /exact/path"; a kind with
 /// no lane is held by the table alone. A coordinator gets the reads its brief
-/// names, /api/about, the kept trees, and its plan. A run gets the reads its
-/// tools make and the four plan routes, each of which also holds a run's
-/// token to its own run in its handler (FR-038).
+/// names, /api/about, the kept trees, the status digest of its goal's repos,
+/// its plan, and a memory line it proposes for its standing manager
+/// (FR-089). A run gets the reads its tools make and the four plan routes,
+/// each of which also holds a run's token to its own run in its handler
+/// (FR-038).
 pub fn lane(kind: CallerKind) -> Option<&'static [&'static str]> {
     match kind {
         CallerKind::Coordinator => Some(COORDINATOR_LANE),
@@ -353,12 +357,28 @@ fn rules() -> Vec<Rule> {
             r(Operate),
         ),
         rule(POST, &["coordinator/plan"], r(Plan)),
+        rule(POST, &["coordinator/remember"], r(Plan)),
         rule(
             POST,
             &["runs/child", "runs/say", "ranger/wakes", "work/note"],
             r(Plan),
         ),
         rule(GET, &["coordinator/workflows"], r(Read)),
+        rule(GET, &["coordinator/status"], r(Read)),
+        // standing managers (FR-089): the list and a manager's status digest
+        // are plain reads with no row; the memory, reading it too, and every
+        // change are a hand's
+        rule(&["POST", "PATCH", "DELETE"], &["managers"], r(Operate)),
+        rule(&["GET", "PUT"], &["managers/memory"], r(Operate)),
+        rule(
+            POST,
+            &[
+                "managers/memory/undo",
+                "managers/memory/restore",
+                "managers/proposed",
+            ],
+            r(Operate),
+        ),
         rule(
             POST,
             &[

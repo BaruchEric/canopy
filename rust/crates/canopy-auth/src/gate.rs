@@ -529,7 +529,7 @@ impl CallerGate {
                 "a run's token reads the board and starts, says to and notes on its own run's work, and nothing else; landing, pushing and answering prompts are yours to ask of the user"
             }
             LaneVerdict::Route => {
-                "a coordinator's token reads the tree, runs, landing queue, loadouts and the workflows it may name, posts its plan, and nothing else"
+                "a coordinator's token reads the tree, runs, landing queue, loadouts, the workflows it may name and the status of its goal's repos, posts its plan and the memory lines it proposes, and nothing else"
             }
         };
         Some(Reply::error(403, error))

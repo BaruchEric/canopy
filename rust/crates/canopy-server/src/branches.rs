@@ -368,7 +368,7 @@ async fn hear_one(me: &Me, c: Change) {
                     str_at(&run, "status").unwrap_or(""),
                 );
             }
-            s.coordinator.run_ended(&run).await;
+            s.coordinator.run_ended(&s, &run).await;
         }
         Change::Landing(info) => s.branches.collisions.on_landing(&info).await,
         Change::Repo(repo) => s.branches.collisions.on_repo(&repo),
