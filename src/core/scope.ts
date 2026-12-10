@@ -214,8 +214,22 @@ export const SCOPED_ROUTES: readonly string[] = Object.keys(EXACT);
  *  LANES) that stay closed to a scoped person's agent, each on purpose, so
  *  a test can hold every lane route to being filed or named here. The
  *  landing queue, the health report and the coordinator's plans span every
- *  repo on the backend and have no cut. */
-export const SCOPE_LANE_CLOSED: readonly string[] = ["GET /api/landing", "GET /api/health", "GET /api/loadouts", "GET /api/coordinator/workflows", "POST /api/coordinator/plan"];
+ *  repo on the backend and have no cut. So do a goal's status digest and the
+ *  memory lines it proposes (FR-089): a standing manager names repos across
+ *  folders, as a coordinator does.
+ *
+ *  The routes a person calls on standing managers (`/api/managers` and
+ *  below) are left unfiled for the same reason, which closes them: a scoped
+ *  person neither lists the managers nor reads one's memory. */
+export const SCOPE_LANE_CLOSED: readonly string[] = [
+  "GET /api/landing",
+  "GET /api/health",
+  "GET /api/loadouts",
+  "GET /api/coordinator/workflows",
+  "GET /api/coordinator/status",
+  "POST /api/coordinator/plan",
+  "POST /api/coordinator/remember",
+];
 
 /** the 403 a scoped caller gets for a route nobody filed */
 export const SCOPE_CLOSED = "your teams' folders hold what you reach here, and this is not one of the things they reach; an owner or an admin sees it";

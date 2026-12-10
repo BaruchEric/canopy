@@ -2,10 +2,6 @@
 
 ## Open
 
-### FR-089 · A standing manager per project
-P3 · added 2026-12-09 · source: Claude (the Orca bots video Eric sent on 2026-12-09, Alex Finn, 03:04 to 09:00; orca.dev/docs/bots)
-Orca's bot is one named agent per project that outlives any single task. It keeps `SOUL.md` and `MEMORY.md` in a folder of its own, a list of items (planned, in progress, closed) and the workers it started. In the video it answers "whats the status of the project right now" from three repos and the open PR in 32 seconds, and one later message has it merge that PR, write a stated preference into `MEMORY.md` and start two workers, each in a worktree, with a report promised as each ends. canopy has these parts in two places. The manager (FR-065, FR-067) is one goal's chat and sees only its own plan, and the ranger is always on and reads the whole board but is one per backend, runs on Claude alone and answers over tailchan and Telegram. Worth taking first: a manager that stays with a project across goals, a status answer that covers runs, trees and PRs it did not start, and a memory file per manager that Eric can read, edit and undo. Weigh it against the manager's two rules, the 2026-10-16 fence and that it never starts or lands anything itself.
-
 ### FR-061 · Change a schedule rule's line from the clock
 P3 · added 2026-11-10 · source: Claude (follow-up to FR-060)
 The clock view fires a schedule rule and shows its line, but the line is changed only by editing `triggers.json` on the backend. A route that rewrites one rule's `cron` or `poll` (admin right, the file's other keys and its order kept, the same checks `parseRules` makes) would let the clock's line editor save a rule the way it saves a wake. Decide first whether the file should stay hand-written only: it also names the env vars that hold hook secrets.
@@ -29,6 +25,10 @@ P3 · added 2026-10-14 · source: Eric (Anthropic "Redesigning source control" p
 One long-lived agent per component (the mini's compose stack, peer sync, tailchan) reads that component's logs and health on a schedule and posts to the inbox when something looks off, catching the slow, odd drift a fixed alert misses. Reference: the "superfans" in https://www.anthropic.com/engineering/redesigning-source-control.
 
 ## In Progress
+
+### FR-089 · A standing manager per project
+P3 · added 2026-12-09 · source: Claude (the Orca bots video Eric sent on 2026-12-09, Alex Finn, 03:04 to 09:00; orca.dev/docs/bots)
+Orca's bot is one named agent per project that outlives any single task, with a `MEMORY.md` of its own and a status answer from three repos and the open PR in 32 seconds. canopy's manager (FR-065, FR-067) is one goal's chat: its token reads the tree, the runs, the kept trees and the landing queue, but it has no PRs, no short answer about one project, no memory Eric can edit, and no life past its goal. A standing manager is a named record on a backend that holds a set of repos, a memory file Eric can read, edit and undo, the lines a manager proposed for it, and the goals run under it. A goal started under one gets the memory and the earlier goals in its brief and may read a status digest of its repos. The fence and "it never starts or lands anything itself" stay. Design: [docs/superpowers/specs/2026-12-09-standing-manager-design.md](docs/superpowers/specs/2026-12-09-standing-manager-design.md).
 
 ### FR-037 · A durable work ledger
 P2 · added 2026-10-25 · source: Eric (software-factory survey, 2026-10-25; Beads, Symphony)

@@ -136,6 +136,34 @@ describe("the routes a scoped caller reaches", () => {
     }
   });
 
+  test("a goal's status digest and its memory lines span every folder, so they stay closed (FR-089)", () => {
+    for (const key of ["GET /api/coordinator/status", "POST /api/coordinator/remember"]) {
+      expect(SCOPE_LANE_CLOSED).toContain(key);
+      const [m = "", p = ""] = key.split(" ");
+      expect({ key, rule: scopeRule(m, p) }).toEqual({ key, rule: null });
+    }
+  });
+
+  test("standing managers name repos across folders, so every route on them is closed to a scoped person (FR-089)", () => {
+    for (const [m, p] of [
+      ["GET", "/api/managers"],
+      ["POST", "/api/managers"],
+      ["PATCH", "/api/managers"],
+      ["DELETE", "/api/managers"],
+      ["GET", "/api/managers/status"],
+      ["GET", "/api/managers/memory"],
+      ["PUT", "/api/managers/memory"],
+      ["POST", "/api/managers/memory/undo"],
+      ["POST", "/api/managers/memory/restore"],
+      ["POST", "/api/managers/proposed"],
+      ["HEAD", "/api/managers"],
+      ["GET", "/api/managers/"],
+    ] as const) {
+      expect({ m, p, rule: scopeRule(m, p) }).toEqual({ m, p, rule: null });
+    }
+    expect(SCOPED_ROUTES.filter((k) => k.split(" ")[1]?.startsWith("/api/managers"))).toEqual([]);
+  });
+
   test("a run that coordinates others is refused by its body", () => {
     expect(scopeBodyRefusal("POST", "/api/repos/run", { action: "coordinate" })).toContain("coordinator");
     expect(scopeBodyRefusal("POST", "/api/repos/run", { action: "fix" })).toBeNull();
@@ -270,7 +298,7 @@ describe("cutting the event stream", () => {
   });
 
   test("every other event is closed to a scoped stream", () => {
-    for (const type of ["workspaces", "agents", "incubator", "advice", "landing", "worktrees", "prs", "scenarios", "work", "notes", "clips", "triggers", "auth", "stages", "builds", "launchers", "remembered", "helpers", "peers", "chan", "registry", "asks", "ranger", "sweep", "health", "capacity", "kit", "secrets", "awake", "pulse"]) {
+    for (const type of ["workspaces", "agents", "incubator", "advice", "landing", "worktrees", "prs", "scenarios", "work", "notes", "clips", "triggers", "auth", "stages", "builds", "launchers", "remembered", "helpers", "peers", "chan", "registry", "asks", "ranger", "sweep", "health", "capacity", "kit", "secrets", "awake", "pulse", "managers"]) {
       expect(scopeEvent(ev({ type }), view)).toBeNull();
     }
   });

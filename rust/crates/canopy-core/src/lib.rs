@@ -156,6 +156,8 @@ pub mod stagetoken;
 pub mod stagewire;
 pub mod stalecopy;
 pub mod stall;
+pub mod standing;
+pub mod standingstore;
 pub mod startenv;
 pub mod steer;
 pub mod store;
