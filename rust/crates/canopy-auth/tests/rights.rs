@@ -390,8 +390,119 @@ mod coordinator_routes {
             ("POST", "/api/auth/approve"),
             ("POST", "/api/flows/pickup"),
             ("POST", "/api/landing/followup"),
+            // a standing manager never writes its own memory, nor reads it (FR-089)
+            ("GET", "/api/managers/memory"),
+            ("PUT", "/api/managers/memory"),
+            ("POST", "/api/managers/memory/undo"),
+            ("POST", "/api/managers/memory/restore"),
+            ("POST", "/api/managers/proposed"),
+            ("POST", "/api/managers"),
         ] {
             assert!(!may(K::Coordinator, m, p), "{m} {p}");
+        }
+    }
+
+    #[test]
+    fn the_coordinators_lane_whole_in_the_order_the_ts_writes_it() {
+        assert_eq!(
+            lane(K::Coordinator).unwrap(),
+            [
+                "GET /api/about",
+                "GET /api/tree",
+                "GET /api/trees",
+                "GET /api/runs",
+                "GET /api/landing",
+                "GET /api/loadouts",
+                "GET /api/coordinator/workflows",
+                "GET /api/coordinator/status",
+                "POST /api/coordinator/plan",
+                "POST /api/coordinator/remember",
+            ]
+        );
+    }
+}
+
+mod standing_managers {
+    use super::*;
+
+    #[test]
+    fn a_goals_status_digest_is_a_read_and_a_memory_line_it_proposes_a_plan_both_in_the_coordinators_lane()
+     {
+        assert_eq!(n("GET", "/api/coordinator/status"), "read");
+        assert_eq!(n("POST", "/api/coordinator/remember"), "plan");
+        let coord = lane(K::Coordinator).unwrap();
+        assert!(coord.contains(&"GET /api/coordinator/status"));
+        assert!(coord.contains(&"POST /api/coordinator/remember"));
+        assert!(may(K::Coordinator, "GET", "/api/coordinator/status"));
+        assert!(may(K::Coordinator, "POST", "/api/coordinator/remember"));
+        // whoever operates may plan, as with a plan
+        for k in [K::Page, K::Cli] {
+            assert!(may(k, "POST", "/api/coordinator/remember"), "{k}");
+        }
+        assert!(!may(K::None, "GET", "/api/coordinator/status"));
+    }
+
+    #[test]
+    fn a_runs_lane_holds_neither_since_a_run_is_not_a_goal() {
+        let run = lane(K::Run).unwrap();
+        assert!(!run.contains(&"GET /api/coordinator/status"));
+        assert!(!run.contains(&"POST /api/coordinator/remember"));
+    }
+
+    #[test]
+    fn the_list_and_a_managers_status_digest_are_plain_reads() {
+        for p in ["/api/managers", "/api/managers/status"] {
+            assert_eq!(n("GET", p), "read", "{p}");
+            assert!(!may(K::None, "GET", p), "{p}");
+        }
+    }
+
+    #[test]
+    fn making_editing_and_removing_one_operate() {
+        for m in ["POST", "PATCH", "DELETE"] {
+            assert_eq!(n(m, "/api/managers"), "operate", "{m}");
+        }
+    }
+
+    #[test]
+    fn the_memory_is_a_hands_to_read_and_write_and_so_is_keeping_or_dropping_a_line() {
+        for (m, p) in [
+            ("GET", "/api/managers/memory"),
+            ("PUT", "/api/managers/memory"),
+            ("POST", "/api/managers/memory/undo"),
+            ("POST", "/api/managers/memory/restore"),
+            ("POST", "/api/managers/proposed"),
+        ] {
+            assert_eq!(n(m, p), "operate", "{m} {p}");
+            for k in HANDS {
+                assert!(may(k, m, p), "{k} {m} {p}");
+            }
+            for k in OTHERS {
+                assert!(!may(k, m, p), "{k} {m} {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_under_the_managers_nobody_filed_is_the_admins_and_so_is_a_method_left_out() {
+        assert_eq!(n("POST", "/api/managers/anything"), "admin");
+        assert_eq!(n("PUT", "/api/managers"), "admin");
+        assert_eq!(n("POST", "/api/managers/memory"), "admin");
+    }
+
+    #[test]
+    fn no_lane_holds_a_managers_route_so_an_agents_token_reaches_none() {
+        for kind in CallerKind::ALL {
+            let inside: Vec<&&str> = lane(kind)
+                .unwrap_or(&[])
+                .iter()
+                .filter(|r| {
+                    r.split(' ')
+                        .nth(1)
+                        .is_some_and(|p| p.starts_with("/api/managers"))
+                })
+                .collect();
+            assert!(inside.is_empty(), "{kind}: {inside:?}");
         }
     }
 }

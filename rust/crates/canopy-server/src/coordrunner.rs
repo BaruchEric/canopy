@@ -426,11 +426,14 @@ impl CoordServer {
     /// once a coordinate run has ended, its token is dropped and its folder
     /// removed. A top goal's files outlive it for its cards, so they go
     /// with it only when it failed before it planned one.
-    pub async fn run_ended(&self, run: &Value) {
+    pub async fn run_ended(&self, s: &AppState, run: &Value) {
         if str_at(run, "action") != Some("coordinate") || is_run_active_value(run) {
             return;
         }
         let id = str_at(run, "id").unwrap_or("");
+        // a goal under a standing manager ends on the manager's record with
+        // its cards counted by state (FR-089)
+        crate::managers::goal_ended(s, id, list_at(run, "tasks").to_vec()).await;
         if let Some(book) = self.book.get() {
             let _ = book.drop_run(id);
         }
@@ -590,6 +593,9 @@ pub struct GoalStart {
     pub files: Vec<GoalFile>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// the standing manager the goal runs under (FR-089), by id; its block
+    /// goes into the brief after the standing rules
+    pub manager: Option<String>,
 }
 
 /// `standingRules()`: Eric's standing rules for every manager,
@@ -619,8 +625,10 @@ async fn standing_rules(coord: &CoordServer) -> Option<String> {
 
 /// `coordinatorBrief()`: the prompt a coordinator starts from: the config
 /// dir's copy, else the bundled one, else the action's own line. Its last
-/// line says where the goal was started.
-async fn coordinator_brief(s: &AppState, last: &str) -> String {
+/// line says where the goal was started. A goal under a standing manager
+/// gets the manager's block (who it is, its memory, its earlier goals)
+/// after Eric's standing rules (FR-089).
+async fn coordinator_brief(s: &AppState, last: &str, manager: Option<&str>) -> String {
     let mut brief = String::new();
     for file in [
         join(&s.config_dir, "coordinator.md"),
@@ -637,7 +645,8 @@ async fn coordinator_brief(s: &AppState, last: &str) -> String {
         brief = action_spec("coordinate").map_or_else(String::new, |a| a.task);
     }
     let rules = standing_rules(&s.coordinator).await;
-    with_standing_rules(&format!("{brief}\n\n{last}"), rules.as_deref())
+    let brief = with_standing_rules(&format!("{brief}\n\n{last}"), rules.as_deref());
+    canopy_core::standing::with_standing_manager(&brief, manager)
 }
 
 /// `startCoordinator()`: a coordinator at a repo (FR-010), or from the top
@@ -723,8 +732,20 @@ pub async fn start_coordinator(
     } else {
         goal_repo_line(&repo.id)
     };
+    // the manager's block is read before anything is made, so a manager
+    // removed since the form was checked refuses the start cleanly
+    let block = match &opts.manager {
+        Some(m) => match crate::managers::brief_block(s, m).await {
+            Ok(b) => Some(b),
+            Err(canopy_core::standing::StandingError::NotFound(_)) => {
+                return Err(Refusal::new(400, canopy_core::standing::NO_MANAGER));
+            }
+            Err(e) => return Err(Refusal::new(e.status(), e.message().to_string())),
+        },
+        None => None,
+    };
     let mut spec = action_spec("coordinate").expect("the coordinate action");
-    spec.task = coordinator_brief(s, &last).await;
+    spec.task = coordinator_brief(s, &last, block.as_deref()).await;
     let made = {
         let cwd = cwd.clone();
         tokio::task::spawn_blocking(move || {
@@ -863,7 +884,20 @@ async fn new_goal(
             format!("the goal is over {} characters", GOAL_LIMITS.goal),
         ));
     }
-    let named: Vec<String> = form
+    // A goal under a standing manager (FR-089) holds the managers' turn from
+    // its check that the manager has no goal going until its own goal is on
+    // the record, so two starts for one manager never both pass.
+    let manager_id = text("manager");
+    let mut held = None;
+    let mut manager = None;
+    if !manager_id.is_empty() {
+        held = Some(s.managers.goal_turn.lock().await);
+        let record = crate::managers::for_new_goal(s, &manager_id)
+            .await
+            .map_err(|(status, words)| Refusal::new(status, words))?;
+        manager = Some(record);
+    }
+    let mut named: Vec<String> = form
         .get_all("repos[]")
         .into_iter()
         .filter_map(|p| match p {
@@ -871,6 +905,13 @@ async fn new_goal(
             _ => None,
         })
         .collect();
+    // a goal under a manager that names no repos works on the manager's,
+    // checked against this scan as named ones are
+    if named.is_empty()
+        && let Some(m) = &manager
+    {
+        named = m.repos.clone();
+    }
     if named.len() > GOAL_LIMITS.repos {
         return Err(Refusal::new(
             400,
@@ -964,9 +1005,14 @@ async fn new_goal(
             files,
             model: (!model.is_empty()).then_some(model),
             effort: (!effort.is_empty()).then_some(effort),
+            manager: manager.as_ref().map(|m| m.id.clone()),
         },
     )
     .await?;
+    if let Some(m) = &manager {
+        crate::managers::goal_started(s, &m.id, &run.id, &goal).await;
+    }
+    drop(held);
     let state = s.clone();
     tokio::spawn(async move { prune_goals(&state).await });
     Ok(run)
@@ -2519,10 +2565,78 @@ async fn hub_route(
     }
 }
 
+/// `GET /api/coordinator/status[?run=]` (FR-089): the status digest of a
+/// goal's repos, as `GET /api/managers/status` answers it. A coordinator's
+/// token reads its own run's; anyone else names the run. The run is held by
+/// the plan's rule, so a coordinator never reads another's.
+async fn status_route(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    req: Request,
+) -> Response {
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return crate::routes::not_found().await;
+    }
+    let caller = crate::runs::caller_of(&caller);
+    let named = crate::routes::param(req.uri(), "run").filter(|r| !js_trim(r).is_empty());
+    let own = caller
+        .as_ref()
+        .is_some_and(|c| c.kind == CallerKind::Coordinator);
+    if named.is_none() && !own {
+        return answer(400, json!({ "error": "name the run" }));
+    }
+    let run = match s
+        .coordinator
+        .hub
+        .own_run(named.map(Value::String).as_ref(), caller.as_ref())
+    {
+        Ok(run) => run,
+        Err(e) => return answer(e.status, json!({ "error": e.message })),
+    };
+    let (status, body) = crate::managers::run_status(&s, &run).await;
+    answer(status, body)
+}
+
+/// `POST /api/coordinator/remember {text[, run]}` (FR-089): a line a goal
+/// proposes for its standing manager's memory, which waits for Eric to keep
+/// or drop it. A coordinator's token proposes for its own run only; anyone
+/// else names the run. 201 with the proposal, 200 when the line is known.
+async fn remember_route(
+    State(s): State<Arc<AppState>>,
+    caller: Option<Extension<GateCaller>>,
+    req: Request,
+) -> Response {
+    if req.method() != Method::POST {
+        return crate::routes::not_found().await;
+    }
+    let caller = crate::runs::caller_of(&caller);
+    let (parts, body) = req.into_parts();
+    let Some(bytes) = crate::body::body_up_to(&parts.headers, body, MAX_BODY).await else {
+        return answer(413, json!({ "error": "body too large" }));
+    };
+    let Ok(b) = crate::routes::object_body(&bytes) else {
+        return answer(400, json!({ "error": "the body must be a JSON object" }));
+    };
+    let run = match s.coordinator.hub.own_run(b.get("run"), caller.as_ref()) {
+        Ok(run) => run,
+        Err(e) => return answer(e.status, json!({ "error": e.message })),
+    };
+    let id = str_at(&run, "id").unwrap_or("");
+    // anything but a string is no line, which the store refuses in its words
+    let text = b.get("text").and_then(Value::as_str).unwrap_or("");
+    let (status, body) = crate::managers::remember(&s, id, text).await;
+    answer(status, body)
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/coordinator/workflows", any(workflows_route))
         .route("/api/coordinator/new", any(new_route))
+        // before the hub's acts, which would take them as unknown ones
+        .route("/api/coordinator/status", any(status_route))
+        .route("/api/coordinator/status/", any(status_route))
+        .route("/api/coordinator/remember", any(remember_route))
+        .route("/api/coordinator/remember/", any(remember_route))
         .route("/api/coordinator/{act}", any(hub_route))
         .route("/api/coordinator/{act}/", any(hub_route))
 }

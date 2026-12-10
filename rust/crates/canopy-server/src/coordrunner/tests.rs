@@ -44,6 +44,8 @@ struct Recorder {
     ctx: Mutex<Option<Arc<RunCtx>>>,
     /// the first message, the framed prompt
     message: Mutex<String>,
+    /// every later message, in order: the notes canopy says on an idle turn
+    said: Mutex<Vec<String>>,
 }
 
 impl Recorder {
@@ -78,7 +80,9 @@ impl RunDriver for Recorder {
         *self.ctx.lock().unwrap() = Some(ctx);
         *self.message.lock().unwrap() = message;
     }
-    fn say(&self, _text: String) {}
+    fn say(&self, text: String) {
+        self.said.lock().unwrap().push(text);
+    }
     fn stop(&self) {
         if let Some(c) = self.ctx.lock().unwrap().clone() {
             c.exited(DriveExit::default());
@@ -612,6 +616,78 @@ mod with_a_coordinators_runner {
     }
 
     #[tokio::test]
+    async fn a_goal_under_a_standing_manager_carries_its_block_with_the_memory_after_the_standing_rules_and_one_without_carries_none()
+     {
+        let s = up(Some(FENCED), "enforce", ANY).await;
+        let claude = std::path::Path::new(&s.home).join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(claude.join("manager.md"), "Prefer the quick loadout.\n").unwrap();
+        let dir = s.state.config_dir.clone();
+        let repos = s.state.result.read().await.repos.clone();
+        let m = canopy_core::standingstore::create(
+            &dir,
+            "Shop",
+            &["app".into()],
+            &repos,
+            &s.state.root,
+            canopy_core::types::now_ms(),
+        )
+        .unwrap();
+        canopy_core::standingstore::save_memory(
+            &dir,
+            &m.id,
+            "- the shop deploys on Fridays\n",
+            0,
+            "page",
+            canopy_core::types::now_ms(),
+        )
+        .unwrap();
+        let goal = |manager: Option<&str>| {
+            let mut form = crate::keeper::testkit::Form::new().text("goal", "ship it");
+            if let Some(id) = manager {
+                form = form.text("manager", id);
+            }
+            let (kind, body) = form.finish();
+            let port = s.port;
+            let page = s.page.clone();
+            async move {
+                let (status, body) = call(
+                    port,
+                    "POST",
+                    "/api/coordinator/new",
+                    Some(&page),
+                    None,
+                    Some((&kind, std::str::from_utf8(&body).unwrap())),
+                )
+                .await;
+                assert_eq!(status, 201, "{body}");
+                json_of(&body)
+            }
+        };
+        let run = goal(Some(&m.id)).await;
+        let message = s.last().message.lock().unwrap().clone();
+        let rules = message.find("## Eric's standing rules").expect("the rules");
+        let memory = message
+            .find("- the shop deploys on Fridays")
+            .expect("the memory");
+        assert!(rules < memory, "{message}");
+        assert!(message.contains("Shop"), "{message}");
+        s.stop_run(&run).await;
+        let run = goal(None).await;
+        let message = s.last().message.lock().unwrap().clone();
+        assert!(message.contains("## Eric's standing rules"), "{message}");
+        assert!(
+            !message.contains("the shop deploys on Fridays"),
+            "{message}"
+        );
+        assert_eq!(
+            canopy_core::standing::with_standing_manager(&message, None),
+            message
+        );
+        s.stop_run(&run).await;
+    }
+
+    #[tokio::test]
     async fn a_coordinate_run_starts_in_a_folder_of_its_own_under_the_seeds_0700_with_the_address_and_a_token()
      {
         use std::os::unix::fs::PermissionsExt;
@@ -801,6 +877,61 @@ mod the_coordinators_lane_on_its_own_listener {
         }
         let start = post(port, "/api/coordinator/start", json!({ "run": "x" }), t).await;
         assert_eq!(start.0, 403);
+    }
+
+    #[tokio::test]
+    async fn a_coordinators_token_reads_its_goals_status_and_may_propose_a_memory_line_there_and_reaches_no_route_of_the_managers()
+     {
+        let (s, token) = lane().await;
+        let (port, t) = (s.lane(), Some(token.as_str()));
+        let (status, body) = get(port, "/api/coordinator/status", t).await;
+        assert_eq!(status, 200, "{body}");
+        let status_of = json_of(&body);
+        // a coordinator at a repo reads that repo
+        assert!(
+            status_of["text"].as_str().unwrap().contains("app"),
+            "{body}"
+        );
+        assert!(status_of.get("manager").is_none(), "{body}");
+        // the lane let it through: the route itself refuses a goal with no
+        // standing manager
+        let (status, body) = post(
+            port,
+            "/api/coordinator/remember",
+            json!({ "text": "use bun" }),
+            t,
+        )
+        .await;
+        assert_eq!(
+            (status, error_of(&body).as_str()),
+            (409, canopy_core::standing::NOTHING_TO_REMEMBER_INTO)
+        );
+        for (method, path) in [
+            ("GET", "/api/managers"),
+            ("GET", "/api/managers/status?id=m-aaaaaaaa"),
+            ("GET", "/api/managers/memory?id=m-aaaaaaaa"),
+            ("PUT", "/api/managers/memory"),
+            ("POST", "/api/managers"),
+            ("PATCH", "/api/managers"),
+            ("DELETE", "/api/managers?id=m-aaaaaaaa"),
+            ("POST", "/api/managers/memory/undo"),
+            ("POST", "/api/managers/memory/restore"),
+            ("POST", "/api/managers/proposed"),
+        ] {
+            let got = call(
+                port,
+                method,
+                path,
+                t,
+                None,
+                Some(("application/json", "{}")),
+            )
+            .await;
+            assert_eq!(got.0, 403, "{method} {path}: {}", got.1);
+        }
+        // the main listener holds a coordinator's token to its lane too
+        assert_eq!(get(s.port, "/api/managers", t).await.0, 403);
+        assert_eq!(get(s.port, "/api/coordinator/status", t).await.0, 200);
     }
 
     #[tokio::test]
