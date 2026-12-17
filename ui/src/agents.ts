@@ -78,6 +78,14 @@ export function profileNames(routes: AgentRoutes): string[] {
   return Object.keys(routes.profiles).sort((a, b) => (a === DEFAULT_PROFILE ? -1 : b === DEFAULT_PROFILE ? 1 : a.localeCompare(b)));
 }
 
+/** The profile that stands in when the cloud is out (FR-090). One by this
+ *  name gets a button of its own beside the `+` on a repo's shells, since an
+ *  outage is no time to look for it behind a right click. */
+export const OFFLINE_PROFILE = "offline";
+
+export const offlineProfile = (routes: AgentRoutes): AgentSettings | null =>
+  hasProfile(routes.profiles, OFFLINE_PROFILE) ? (routes.profiles[OFFLINE_PROFILE] ?? null) : null;
+
 /* ---------- a pick in a select ---------- */
 
 /** A select's value for a pick: "" to inherit, `profile:<name>`, or

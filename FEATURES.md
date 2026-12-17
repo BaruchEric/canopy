@@ -52,6 +52,10 @@ The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: 
 
 ## Shipped
 
+### FR-090 · A button for the offline agent on the shells row
+P2 · added 2026-12-16 · source: Eric ("do it", on the recommendation made after he cut the internet and the chat on a cloud model could not answer) · shipped 2026-12-16
+A profile named `offline` gets a button beside the `+` on every repo's shells, "claude offline", that opens a shell with that profile's agent in it. The right-click menu on the `+` already listed named profiles (FR-052's `local` provider was one click further in), but an outage is no time to look for it. The name is the contract: no config field, no server change. On the Mac the profile is Claude Code on the `local` provider (llama-server, kept by the homelab plugin's `offline-llm` skill), asking before commands, with `--strict-mcp-config` since llama-server answers 400 to some MCP tool schemas.
+
 ### FR-089 · A standing manager per project
 P3 · added 2026-12-09 · source: Claude (the Orca bots video Eric sent on 2026-12-09, Alex Finn, 03:04 to 09:00; orca.dev/docs/bots) · shipped 2026-12-09
 A standing manager is a named record on one backend (`managers/<id>/`) holding a set of repos, a versioned `memory.md` (up to 30 versions, undo/restore, and hand edits recorded as `file`), proposed memory lines waiting for Eric, and goal history (up to 50). Each goal remains a fresh fenced `coordinate` run whose brief carries the memory and the newest five ended goals, with `GET /api/coordinator/status` (a read-only digest of branches, runs, trees, PRs, and landings) and `POST /api/coordinator/remember` (proposing one line at a time, never writing memory directly). Includes `/api/managers*` routes and `managers` SSE frame (closed to scoped team members), `canopy manager` and `canopy coordinator new --manager`, the overview section, memory sheet, new-box manager pick, goal-head/needs-you integration, and browser check coverage at 1440px and 390px. Design: [docs/superpowers/specs/2026-12-09-standing-manager-design.md](docs/superpowers/specs/2026-12-09-standing-manager-design.md).

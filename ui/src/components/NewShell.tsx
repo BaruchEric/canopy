@@ -4,7 +4,7 @@ import { isSeedId } from "../../../src/core/sprout";
 import { describeAgent } from "../../../src/core/agent";
 import { HARNESS } from "../../../src/core/harness";
 import { HARNESSES, type LaunchPick } from "../../../src/core/types";
-import { profileNames, startHarnesses } from "../agents";
+import { OFFLINE_PROFILE, offlineProfile, profileNames, startHarnesses } from "../agents";
 import { backendOf } from "../registry";
 import { connOf, routesOf, useStore } from "../store";
 import { useLacks } from "../useLacks";
@@ -28,7 +28,8 @@ function menuPlace(el: HTMLElement | null): CSSProperties {
  * was; a right click or a long press (a phone has no right click) offers
  * the same shell with an agent started in it: claude or codex, or a named
  * profile, each beating the repo's route for that one start. A harness the
- * backend lacks is greyed out.
+ * backend lacks is greyed out. A profile named `offline` also has a button
+ * in plain sight beside it (FR-090).
  */
 export function NewShellButton({ repoId }: { repoId: string }) {
   const openTerm = useStore((s) => s.openTerm);
@@ -80,6 +81,7 @@ export function NewShellButton({ repoId }: { repoId: string }) {
     else openTerm(repoId, "panel");
   };
   const profiles = profileNames(routes).filter((n) => n !== "default");
+  const offline = seed ? null : offlineProfile(routes);
   if (noShell) return null;
 
   return (
@@ -117,6 +119,21 @@ export function NewShellButton({ repoId }: { repoId: string }) {
       >
         +
       </button>
+      {offline && (
+        <button
+          type="button"
+          className="term-new term-word"
+          disabled={!has.includes(offline.harness)}
+          title={
+            has.includes(offline.harness)
+              ? `A new shell here with ${HARNESS[offline.harness].label} on the ${OFFLINE_PROFILE} profile (${describeAgent(offline, false)}), for when the internet or the cloud is out`
+              : `${HARNESS[offline.harness].label} is not installed on ${backend}`
+          }
+          onClick={() => openTerm(repoId, "panel", "agent", undefined, { profile: OFFLINE_PROFILE }, OFFLINE_PROFILE)}
+        >
+          {HARNESS[offline.harness].label} offline
+        </button>
+      )}
       {menu && (
         <div className="menu new-shell-menu" role="menu" aria-label="New shell" style={place}>
           <button type="button" role="menuitem" className="menu-item" onClick={() => start()}>
