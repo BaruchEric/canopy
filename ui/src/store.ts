@@ -22,7 +22,7 @@ import { changedAt, foldGroups as foldGroupList } from "./grouping";
 import { cardState, stateIn, type BoardState } from "./boardstate";
 import { lastEnded } from "./cardlive";
 import { foldKeys, sectionsHidden, withZoom, zoomOf, ZOOM_MAX, ZOOM_MIN, type SectionKey } from "./surface";
-import { addItemTab, addSectionTab, dropSectionTab, itemTabId, sectionTabId, type SectionPlace, type TabRef } from "./sectiontabs";
+import { addItemTab, addSectionTab, dropSectionTab, itemTabId, itemTabsAt, sectionTabId, type SectionPlace, type TabRef } from "./sectiontabs";
 import { applyTabs, captureTabs, type TabCard } from "./tabtemplates";
 import { termFontSize } from "./touch";
 import { isPresetId, matchProfile, type ProfileFields } from "../../src/core/screenlayouts";
@@ -52,7 +52,7 @@ import {
   type DockShape,
   type Zone,
 } from "./grid";
-import { heldShellUrl, openElsewhere, openItemWindow, openShellElsewhere, parseRoute, popOutItem, popOutWindow, popShell, soloUrl } from "./routes";
+import { heldShellUrl, isOwnWindow, openChatWindow, openElsewhere, openItemWindow, openShellElsewhere, parseRoute, popOutItem, popOutWindow, popShell, soloUrl } from "./routes";
 import { poppedOf, poppedOut, without } from "./panes";
 import { loadSettings, saveSettings, SCREEN_SETTINGS, shellPlace, type Settings, type ShellPlace } from "./settings";
 import { snapshot, watch, type Note as Notice, type Watch } from "./notify";
@@ -72,6 +72,7 @@ import { boardOrder, invertPick, pickWhere, rangeIds, setPick, togglePick } from
 import { anchorWord } from "./goals";
 import { appendFeed, describeEvent, feedOnSide, feedPlaceOf, feedPlaceShown, sweepLine, DEFAULT_FEED_PLACE, type FeedEntry, type FeedPlace, type FeedSnapshot } from "./feed";
 import { pasteIntoAgentShell } from "./agentsend";
+import { say } from "./said";
 import { convOf, isUnread, mergeMessages } from "./chan";
 import type { AdviceAccepted, AdviceOffer, AgentCard, AgentEffort, AgentKind, AgentPulse, Ask, AwakeInfo, AwakeMode, BranchTreesInfo, CapacityInfo, ChanMessage, HealthCheck, IncubatorStages, KitInfo, LandingInfo, PendingPair, Presence, PrWatch, RangerInfo, ScenarioNames, SecretsInfo, Sprout, SweepInfo, SweepOutcome, TailchanInfo, WorktreesInfo } from "../../src/core/types";
 import { askCloses, askGone, endedCards, freshEntry } from "./sweep";
@@ -1088,6 +1089,9 @@ export interface CanopyState {
   /** the section tab (FR-030) the strip and the sessions view show in
    *  place of `activeTerm`, until a shell's tab is picked again */
   stripPage: string | null;
+  /** the page tab last put or asked for among a panel's shells, which that
+   *  panel shows; `n` counts, so asking for the same tab again shows it again */
+  panelPage: { id: string; repoId: string; n: number } | null;
   /** which backend's checkout a card that has several stands for, by card key */
   checkoutPref: Record<string, string>;
   /** the shell showing in the strip; null when the strip is empty */
@@ -1646,7 +1650,7 @@ export interface CanopyState {
    *  between turns, else pasted into a shell of the repo that runs Claude
    *  Code or Codex (Enter left to the user), else a new chat that starts
    *  with it. Says which of the three it did. */
-  sendToAgent: (repoId: string, text: string) => Promise<"said" | "pasted" | "started">;
+  sendToAgent: (repoId: string, text: string, place?: ShellPlace) => Promise<"said" | "pasted" | "started">;
   /** review notes left on diff lines, by repo id, kept in this browser
    *  (`ui/src/reviewnotes.ts`) until sent to the repo's agent or cleared */
   reviewNotes: Record<string, Note[]>;
@@ -1711,7 +1715,7 @@ export interface CanopyState {
   /** shows a run's console */
   showRun: (runId: string) => void;
   /** Opens a run absent from the page from its kept record, if one exists. */
-  loadKeptRun: (runId: string) => Promise<void>;
+  loadKeptRun: (runId: string, over?: boolean) => Promise<void>;
   showGroup: (groupId: string) => void;
   pickRunGroup: (groupId: string, origin: string) => Promise<void>;
   reviewGroup: (groupId: string) => Promise<void>;
@@ -1827,12 +1831,14 @@ export interface CanopyState {
 }
 
 /** What a chat that stands in for an agent's shell starts with (FR-091):
- *  the harness or the profile picked, the name it goes by, and `strip` when
- *  it was asked for in the shells strip, where it opens as a tab. */
+ *  the harness or the profile picked, the name it goes by, the shells it was
+ *  asked for among, and `at`, the card among whose shells it sits when it
+ *  works in another one (a kept worktree's). */
 export interface ChatStart {
   pick?: LaunchPick;
   name?: string;
-  strip?: boolean;
+  place?: ShellPlace;
+  at?: string;
 }
 
 /** How an agent is opened: the shells it was asked for among, its first
@@ -2785,6 +2791,7 @@ export const useStore = create<CanopyState>((set, get) => ({
   terms: [],
   parkedTerms: [],
   stripPage: null,
+  panelPage: null,
   checkoutPref: layout.checkoutPref,
   activeTerm: null,
   hiddenTerms: layout.hiddenTerms,
@@ -4243,7 +4250,12 @@ export const useStore = create<CanopyState>((set, get) => ({
     // a worktree is a card of its own, which the branch already names
     const at = tree ? await treeCard(repoId, tree) : repo;
     const name = tree ? undefined : cleanLabel(label ?? "") || undefined;
-    const chat: ChatStart = { ...(pick ? { pick } : {}), ...(name ? { name } : {}), ...(place === "strip" ? { strip: true } : {}) };
+    const chat: ChatStart = {
+      ...(pick ? { pick } : {}),
+      ...(name ? { name } : {}),
+      ...(place ? { place } : {}),
+      ...(at.id !== repoId ? { at: repoId } : {}),
+    };
     if (!prompt?.trim() && ownBranchBeside(get(), at)) return set({ sheet: { kind: "plan", repoId: at.id, action: "chat", chat } });
     await get().startRun(at.id, "chat", prompt ?? "", undefined, undefined, undefined, undefined, undefined, chat);
   },
@@ -5417,6 +5429,7 @@ export const useStore = create<CanopyState>((set, get) => ({
     s.setSetting("itemTabs", addItemTab(s.settings.itemTabs, place, item));
     const id = itemTabId(place, item.kind, item.ref);
     if (place === "strip") set({ stripPage: id });
+    if (place === "panel" && item.repoId) set({ panelPage: pageShown(s, id, item.repoId) });
     if (place === "panel" && item.repoId && closedIn(s, item.repoId, "shell")) s.toggleSection(item.repoId, "shell");
     // one place only: the item leaves the dock panel it had (FR-047)
     const panel = panelOfItem(item);
@@ -5566,14 +5579,14 @@ export const useStore = create<CanopyState>((set, get) => ({
     const idle = fresh ? undefined : chatToSay(live);
     if (!idle) return get().startRun(repoId, "chat", note);
     await get().sayRun(idle.id, trimmed);
-    set({ sheet: { kind: "run", runId: idle.id } });
+    get().showRun(idle.id);
     return idle.id;
   },
-  sendToAgent: async (repoId, text) => {
+  sendToAgent: async (repoId, text, place) => {
     const idle = chatToSay(runsFor(get(), repoId));
     if (idle) {
       await get().sayRun(idle.id, text);
-      set({ sheet: { kind: "run", runId: idle.id } });
+      get().showRun(idle.id);
       return "said";
     }
     const shell = await pasteIntoAgentShell(repoId, text, null, get().terms);
@@ -5583,7 +5596,7 @@ export const useStore = create<CanopyState>((set, get) => ({
     }
     // a chat, not a new shell: a shell's first message rides its socket URL
     // and is cut at the server's prompt cap, a chat's note is not
-    await get().startRun(repoId, "chat", text);
+    await get().startRun(repoId, "chat", text, undefined, undefined, undefined, undefined, undefined, place ? { place } : undefined);
     return "started";
   },
   addNote: (note) => {
@@ -5747,8 +5760,8 @@ export const useStore = create<CanopyState>((set, get) => ({
   syncPeers: async (repoId) => {
     applyPeerRepo(get, await api.peerAction(repoId, { action: "sync" }));
   },
-  loadKeptRun: async (runId) => {
-    const request = ++runOpen;
+  loadKeptRun: async (runId, over = true) => {
+    const request = over ? ++runOpen : runOpen;
     const b = ownerOf(runId);
     const e = epoch;
     const attempt = connecting.get(b);
@@ -5757,12 +5770,12 @@ export const useStore = create<CanopyState>((set, get) => ({
     if (dead.has(e) || !isShown(get(), b)) return;
     try {
       const run = await api.keptRun(runId);
-      if (runOpen !== request || epoch !== e || dead.has(e) || !isShown(get(), b) || connecting.get(b) !== attempt || runSyncs.get(b) !== sync) return;
+      if ((over && runOpen !== request) || epoch !== e || dead.has(e) || !isShown(get(), b) || connecting.get(b) !== attempt || runSyncs.get(b) !== sync) return;
       set((s) => {
         // A newer SSE/live run wins. A newer removal must stay removed.
         const current = s.runs[runId];
         if (!current && runsHeard.get(runId) !== heard) return {};
-        return { runs: current ? s.runs : { ...s.runs, [runId]: run }, sheet: { kind: "run", runId } };
+        return { runs: current ? s.runs : { ...s.runs, [runId]: run }, ...(over ? { sheet: { kind: "run" as const, runId } } : {}) };
       });
     } catch {
       // No kept record, or its backend is unavailable: leave the page as it was.
@@ -5779,7 +5792,8 @@ export const useStore = create<CanopyState>((set, get) => ({
     const panel = runPanel(runId);
     const onDock = typeof window !== "undefined" && !new URLSearchParams(window.location.search).get("view");
     if (onDock && get().panels.includes(panel)) get().showPanel(panel);
-    else set({ sheet: { kind: "run", runId } });
+    // and so does one that sits as a tab among the shells (FR-091)
+    else if (!showRunTab(runId)) set({ sheet: { kind: "run", runId } });
   },
   closeSheet: () => {
     ++runOpen;
@@ -5830,15 +5844,32 @@ export const useStore = create<CanopyState>((set, get) => ({
     });
   },
   startRun: async (repoId, action, note, branch, pr, devTask, canopyTools, loadout, chat) => {
-    const run = await api.run(repoId, action, note, clientId(), branch, pr, devTask, canopyTools, loadout, chat?.pick, chat?.name);
+    const among = chat?.at ?? repoId;
+    const where = action === "chat" ? chatPlace(get(), among, chat?.place) : null;
+    // A browser opens a window only inside the press that asks for one, so
+    // the chat's opens now, empty, and goes to the chat once it has started.
+    const apart = where === "tab" || where === "window" ? openChatWindow(where) : null;
+    let run: Run;
+    try {
+      run = await api.run(repoId, action, note, clientId(), branch, pr, devTask, canopyTools, loadout, chat?.pick, chat?.name);
+    } catch (err) {
+      apart?.close();
+      throw err;
+    }
+    const tabbed = where === "panel" || where === "strip" ? where : null;
+    const away = apart?.goTo(run.id) ?? false;
     set((s) => ({
       // the stream may have brought a newer copy already, its name with it
       runs: { ...s.runs, [run.id]: s.runs[run.id] ?? run },
-      sheet: chat?.strip ? null : { kind: "run", runId: run.id },
+      sheet: tabbed || away ? null : { kind: "run", runId: run.id },
     }));
-    if (chat?.strip) {
+    if (tabbed) {
       const repo = get().repos.find((r) => r.id === repoId);
-      get().tabItem("strip", { kind: "run", ref: run.id, label: runPanelLabel(run, repo?.name ?? ""), repoId });
+      get().tabItem(tabbed, { kind: "run", ref: run.id, label: runPanelLabel(run, repo?.name ?? ""), repoId: among });
+      // after the tab, which tells an opening panel it needs no shell of its own
+      if (tabbed === "panel") set((s) => dockPanel(s, among));
+    } else if ((where === "tab" || where === "window") && !apart) {
+      say("The browser blocked the chat's window, so it opened here. Allow popups for this page to have it there.", true);
     }
     return run.id;
   },
@@ -5940,6 +5971,8 @@ export const useStore = create<CanopyState>((set, get) => ({
     // a chat docked as a panel (FR-047) goes with its run
     const panel = runPanel(runId);
     if (get().panels.includes(panel)) get().closePanel(panel);
+    // and so does one that sat as a tab among the shells
+    for (const t of get().settings.itemTabs) if (t.kind === "run" && t.ref === runId) get().untab(t.id);
     set((s) => {
       const { [runId]: _gone, ...runs } = s.runs;
       const sheet =
@@ -6252,9 +6285,10 @@ useStore.subscribe((s, prev) => {
     panelsShelled.add(id);
     if (!needsPanelShell(s.terms, s.shells, id)) continue;
     const start = panelShellStart(s.settings.level, id);
-    // an agent that opens as a chat has no shell to start in: the panel's
-    // foot offers the chat (`PanelShells`)
-    if (start && agentsInChat(s, repo)) continue;
+    // An agent that opens as a chat has no shell to start in: the panel's
+    // foot offers the chat (`PanelShells`). A panel that opened for a chat's
+    // tab has what it opened for.
+    if (agentsInChat(s, repo) && (start || itemTabsAt(s.settings.itemTabs, "panel", id).some((t) => t.kind === "run"))) continue;
     // Not through openTerm: that focuses the panel, and a reload that brings
     // back three panels would end on whichever was shelled last.
     const tab: TermTab = {
@@ -6363,6 +6397,62 @@ export function ownBranchBeside(s: CanopyState, repo: Pick<Repo, "id" | "host" |
  *  and an incubator seed take none, so an agent there is a shell's still. */
 export const agentsInChat = (s: CanopyState, repo: Pick<Repo, "id" | "host" | "forge">): boolean =>
   s.settings.agentIn === "chat" && !repo.host && !repo.forge && !isSeedId(repo.id);
+
+/** Where a chat that starts shows when agents open as chats (FR-091): where
+ *  a shell opened at the same card would, by `place` or else by the shells'
+ *  own setting. Null is over the page, as every chat shows when agents open
+ *  in shells. */
+function chatPlace(s: CanopyState, repoId: string, place?: ShellPlace): ShellPlace | "tab" | "window" | null {
+  const repo = s.repos.find((r) => r.id === repoId);
+  if (!repo || !agentsInChat(s, repo)) return null;
+  const route = typeof window === "undefined" ? null : parseRoute(window.location.search);
+  const alone = route !== null && isOwnWindow(route);
+  // a chat's own window goes to the chat it starts (`RunTabs`)
+  if (route?.run) return null;
+  const where = place ?? shellPlace(s.settings.shell, { panelOpen: s.panels.includes(repoId), solo: alone });
+  if (where === "tab" || where === "window") {
+    // a start nobody pressed for (a failure handed to the agent) opens none
+    return navigator.userActivation?.isActive === false ? null : where;
+  }
+  if (!alone) return where;
+  // A window of one thing has no strip. A panel's or a section's has its
+  // own repo's shells; a shell's and an agent's show no chat over them.
+  if (route.shell || route.agent) return "window";
+  return route.repo === repoId ? "panel" : null;
+}
+
+/** the counter in `panelPage`, so one tab asked for twice shows twice */
+const pageShown = (s: Pick<CanopyState, "panelPage">, id: string, repoId: string) => ({ id, repoId, n: (s.panelPage?.n ?? 0) + 1 });
+
+/** Brings a run's tab among the shells forward, in the strip or its panel,
+ *  as a press on a shell's row does for the shell. False when it has none
+ *  here, or none this view shows. */
+function showRunTab(runId: string): boolean {
+  if (typeof window === "undefined") return false;
+  const s = useStore.getState();
+  const tabs = s.settings.itemTabs.filter((t) => t.kind === "run" && t.ref === runId);
+  const route = parseRoute(window.location.search);
+  const alone = isOwnWindow(route);
+  const view = new URLSearchParams(window.location.search).get("view");
+  const strip = tabs.find((t) => t.place === "strip");
+  // the sessions view keeps its own row, which may be on another repo
+  if (strip && !alone && view !== "sessions") {
+    useStore.setState({ sheet: null, stripPage: strip.id });
+    return true;
+  }
+  const panel = tabs.find((t) => t.place === "panel");
+  const repoId = panel?.repoId;
+  if (!panel || !repoId || !s.repos.some((r) => r.id === repoId)) return false;
+  const here = alone ? (route.solo || route.section !== null) && route.repo === repoId : !view;
+  if (!here) return false;
+  useStore.setState({
+    sheet: null,
+    panelPage: pageShown(s, panel.id, repoId),
+    closedSections: unfoldIn(s.closedSections, repoId, "shell"),
+    ...(alone ? {} : dockPanel(s, repoId)),
+  });
+  return true;
+}
 
 /** A kept worktree's own card, by the tree's slug. A tree made a moment ago
  *  may not be in the last scan, so the backend is asked for one. */

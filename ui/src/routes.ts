@@ -364,6 +364,31 @@ export function openItemWindow(item: ItemRef): Window | null {
   return w ? openNamed(w.name, w.url, "window", w.slim) : null;
 }
 
+/** The window of a chat that has yet to start (FR-091): opened in the press
+ *  that asks for the chat, since a browser blocks one opened later, and sent
+ *  to the chat's own address by `goTo`, under the name a second ask for the
+ *  chat's window finds it by. `goTo` is false when the window was closed
+ *  while it waited. Null when the browser blocked it. */
+export function openChatWindow(target: "tab" | "window"): { goTo: (runId: string) => boolean; close: () => void } | null {
+  const win = openNamed(`canopy:chat:${Date.now()}`, "", target);
+  if (!win) return null;
+  const page = win.document;
+  page.title = "chat · canopy";
+  // the ground of the page that opened it, so a dark one does not flash white
+  page.documentElement.style.colorScheme = getComputedStyle(document.documentElement).colorScheme;
+  page.body.style.font = "14px system-ui, sans-serif";
+  page.body.textContent = "Starting the chat…";
+  return {
+    goTo: (runId) => {
+      if (win.closed) return false;
+      win.name = `canopy:run:${runId}`;
+      win.location.replace(runUrl(runId));
+      return true;
+    },
+    close: () => win.close(),
+  };
+}
+
 /** An item's panel popped out of the dock (FR-047, FR-084): its window
  *  joins the panes protocol under the panel's id as a repo's does. The
  *  window, or null when the browser blocked it. */

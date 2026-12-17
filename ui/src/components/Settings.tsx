@@ -51,7 +51,7 @@ const TERMINAL = [
 
 const SHELL = [
   { value: "auto", label: "auto", title: "The repo's panel when it is open, else the strip" },
-  { value: "panel", label: "panel", title: "A section of the repo's panel; it ends when the panel closes" },
+  { value: "panel", label: "panel", title: "A tab at the foot of the repo's panel" },
   { value: "strip", label: "strip", title: "The strip along the bottom of the window" },
   { value: "tab", label: "tab", title: "A browser tab of its own" },
   { value: "window", label: "window", title: "A small browser window of its own" },
@@ -449,8 +449,8 @@ export function SettingsMenu() {
               <h3 className="panel-label">shell in canopy</h3>
               <Seg label="Where a shell opened from a card lands" value={settings.shell} options={SHELL} onChange={(v) => setSetting("shell", v)} />
               <p className="settings-hint">
-                Auto puts the shell in the repo's panel when one is open and in the strip along the bottom otherwise. A shell in a
-                panel ends when you close the panel; a strip shell lives until you close it or the page.
+                Auto puts the shell in the repo's panel when one is open and in the strip along the bottom otherwise. Closing the
+                panel or the page leaves its shells running, in the shells picker; a shell's own × ends it.
               </p>
             </section>
           ),
@@ -458,15 +458,16 @@ export function SettingsMenu() {
         {
           tab: "opening",
           key: "agentIn",
-          words: "open agents in chat gui no terminal shell claude codex antigravity agent",
+          words: "open agents in chat gui no terminal tab window popup shell claude codex antigravity agent",
           node: (
             <section className="settings-row">
               <h3 className="panel-label">open agents in</h3>
               <Seg label="What starting an agent opens" value={settings.agentIn} options={AGENT_IN} onChange={(v) => setSetting("agentIn", v)} />
               <p className="settings-hint">
-                Chat runs the agent in canopy's own page, with no terminal. Plain shells stay shells, and so does an agent on a repo
-                another host holds. A chat ends when its canopy server restarts, with its record kept; an agent in a shell keeps
-                running.
+                Chat runs the agent in canopy's own page, with no terminal, and a new chat lands where "shell in canopy" above
+                says: a tab in the panel or the strip, a browser tab, or a window. Plain shells stay shells, and so does an agent on
+                a repo another host holds. Closing a chat's tab, panel or window leaves the chat going. It ends when its canopy
+                server restarts, with its record kept; an agent in a shell keeps running.
               </p>
             </section>
           ),

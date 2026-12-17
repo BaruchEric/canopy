@@ -40,7 +40,7 @@ export async function askAgent(repoId: string, text: string, showing: TermTab | 
     const repo = state.repos.find((r) => r.id === repoId);
     if (repo && agentsInChat(state, repo)) {
       if (showing && (await pasteIntoAgentShell(repoId, text, showing, [showing]))) return;
-      await state.sendToAgent(repoId, text);
+      await state.sendToAgent(repoId, text, "panel");
       return;
     }
     const { terms, openTerm } = state;

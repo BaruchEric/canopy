@@ -305,12 +305,16 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
   const words = planWords(action, workspace);
   const coordinate = action === "coordinate";
   // a workspace run takes Claude Code over a route to another harness, as
-  // the server starts it; plan, then build's task route does by itself
-  const agent = useStore((s) => {
-    const role = coordinate ? "coordinate" : spec.mode === "chat" ? "chat" : "job";
-    const scope = { kind: "task" as const, name: action };
-    return workspace ? claudeAgentFor(s, repo, role, "workspace runs need Claude Code", scope) : agentFor(s, repo, role, scope, chat?.pick);
-  });
+  // the server starts it; plan, then build's task route does by itself. A
+  // picked harness no route names resolves to settings made afresh each
+  // time, so they are compared by value: by identity the page never settles
+  const agent = useStore(
+    useShallow((s) => {
+      const role = coordinate ? "coordinate" : spec.mode === "chat" ? "chat" : "job";
+      const scope = { kind: "task" as const, name: action };
+      return workspace ? claudeAgentFor(s, repo, role, "workspace runs need Claude Code", scope) : agentFor(s, repo, role, scope, chat?.pick);
+    }),
+  );
   // FR-065: a named loadout from kit.json, for one plain run only
   const loadouts = loadoutsFor(action, useStore((s) => s.kit[backendOf(repo.id)]?.loadouts?.loadouts));
   const [loadoutPick, setLoadoutPick] = useState("");

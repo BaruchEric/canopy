@@ -10454,6 +10454,11 @@ button.ss-scope:hover {
   flex-direction: column;
   overflow: auto;
 }
+/* with room to spare the timeline takes it, so the message box keeps to the
+   foot of the tab, the panel or the window a run fills */
+.run-tab > .sheet-body.console {
+  flex: 1 1 auto;
+}
 /* a screen layout's shell tabs line: what the template holds, and its three choices */
 .layout-tabs {
   display: flex;

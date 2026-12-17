@@ -50,11 +50,35 @@ function RunTabView({ tab }: { tab: ItemTab }) {
   const run = useStore((s) => s.runs[tab.ref]);
   const repo = useStore((s) => (run ? s.repos.find((r) => r.id === run.repoId) : undefined));
   const untab = useStore((s) => s.untab);
-  if (!run) return <p className="panel-clean sec-tab-gone">That run is not on the server now.</p>;
+  if (!run) return <RunGone runId={tab.ref} />;
   return (
     <div className="sheet run-tab" data-item={itemMark(tab)}>
       <Console run={run} repo={repo} onClose={() => untab(tab.id)} />
     </div>
+  );
+}
+
+/** a tab whose run its server no longer holds, as after a restart: a press
+ *  reads the run's record into the tab */
+function RunGone({ runId }: { runId: string }) {
+  const loadKeptRun = useStore((s) => s.loadKeptRun);
+  const [asked, setAsked] = useState<"no" | "reading" | "none">("no");
+  const read = () => {
+    setAsked("reading");
+    // the record that comes puts the run where this note was
+    void loadKeptRun(runId, false).then(() => setAsked("none"));
+  };
+  return (
+    <p className="panel-clean sec-tab-gone">
+      That run is not on the server now.{" "}
+      {asked === "none" ? (
+        "No record of it was found."
+      ) : (
+        <button type="button" className="mini" disabled={asked === "reading"} onClick={read}>
+          {asked === "reading" ? "reading…" : "show its record"}
+        </button>
+      )}
+    </p>
   );
 }
 

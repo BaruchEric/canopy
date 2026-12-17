@@ -31,7 +31,9 @@
 // use; at advanced the two rows, every step and the pre-flight;
 // the board grouped by state at both; and the bar's rows on a phone at each.
 // And agents opened as chats (FR-091): the setting, the shells menu's rows, a
-// chat started from one, and the guided panel's foot at 1400 px and on a phone.
+// chat started from one as a tab beside the shells, one from the pre-flight in
+// the strip, a tab and a window of its own, and the guided panel's foot at
+// 1400 px and on a phone.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -2120,8 +2122,10 @@ try {
   }
 
   // agents opened as chats (FR-091): the setting pressed in Settings, the
-  // shells menu's rows, a real chat started from one, and the guided panel's
-  // foot, which has a chat to offer in place of the shell
+  // shells menu's rows, a real chat started from one, which lands as a tab
+  // beside the shells, the same chat row with "shell in canopy" on strip,
+  // tab and window, and the guided panel's foot, which has a chat to offer in
+  // place of the shell
   {
     const starts: Record<string, unknown>[] = [];
     const asChats = async (level: string, phone = false) => {
@@ -2166,15 +2170,66 @@ try {
     );
     const shellsBefore = await page.locator(".panel-shells .term-tab").count();
     await page.locator('.ctx-menu [role="menuitem"]', { hasText: "codex chat" }).first().click({ timeout: 4000 }).catch(() => undefined);
-    const opened = await page.locator(".sheet-body.console").waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    const tabbed = page.locator(".panel-shells .run-tab .console");
+    const opened = await tabbed.waitFor({ timeout: 10_000 }).then(() => true, () => false);
     await page.waitForTimeout(600);
     await page.screenshot({ path: `${shots}/agents-in-chat.png` });
-    const shellsAfter = await page.locator(".panel-shells .term-tab").count();
+    const shellsAfter = await page.locator(".panel-shells .xterm").count();
+    const over = await page.locator(".sheet-back").count();
+    const tall = Math.round((await tabbed.boundingBox().catch(() => null))?.height ?? 0);
+    const tabsAfter = await page.locator(".panel-shells .term-tab").count();
     check(
-      opened && starts.length === 1 && starts[0]?.["action"] === "chat" && starts[0]["harness"] === "codex" && shellsAfter === shellsBefore,
-      `"codex chat" starts one chat on codex and shows it (${opened ? "its sheet" : "no sheet"}, ${JSON.stringify(starts[0] ?? null)}), with no new shell (${shellsBefore}, then ${shellsAfter})`,
+      opened && over === 0 && tall >= 120 && starts.length === 1 && starts[0]?.["action"] === "chat" && starts[0]["harness"] === "codex" && tabsAfter === shellsBefore + 1 && shellsAfter === shellsBefore,
+      `"codex chat" starts one chat on codex (${JSON.stringify(starts[0] ?? null)}) and shows it as a tab beside the panel's shells (${opened ? `its conversation ${tall}px tall` : "no tab"}, ${over} sheets over the page), with no new shell (${shellsBefore}, then ${shellsAfter})`,
     );
+    // the shell's tab picked, then the run asked for: its tab comes forward
+    await page.locator(".panel-shells .term-tab").first().click({ timeout: 4000 }).catch(() => undefined);
+    const away = await tabbed.isHidden();
+    const runId = (await page.locator(".panel-shells .run-tab").getAttribute("data-item").catch(() => null))?.replace(/^run:/, "") ?? "none";
+    const pill = page.locator(`.pill.runs[data-run="${runId}"]`);
+    if ((await pill.count()) === 0) await page.getByRole("button", { name: "Live runs" }).first().click({ timeout: 4000 }).catch(() => undefined);
+    await page.locator(`[data-run="${runId}"]`).first().click({ timeout: 4000 }).catch(() => undefined);
+    await page.waitForTimeout(400);
+    const back = await tabbed.isVisible();
+    check(away && back && (await page.locator(".sheet-back").count()) === 0, `the run's own button brings that tab back (${away ? "hidden behind the shell" : "still showing"}, then ${back ? "showing" : "not showing"}) with no second copy over the page`);
     await page.close();
+
+    // the same start with each other place "shell in canopy" has
+    for (const shell of ["strip", "tab", "window"] as const) {
+      const p = await fresh(undefined, true);
+      await p.addInitScript(
+        (saved) => {
+          if (!localStorage.getItem("canopy.settings")) localStorage.setItem("canopy.settings", JSON.stringify(saved));
+        },
+        { level: "advanced", onboarded: true, agentIn: "chat", shell },
+      );
+      await p.goto(base, { waitUntil: "load" });
+      const more = p.locator(".card", { has: p.locator(".card-name", { hasText: /^demo$/ }) }).first().locator(".card-more button").first();
+      await more.waitFor({ timeout: 20_000 }).catch(() => undefined);
+      await p.waitForTimeout(800);
+      const popup = shell === "strip" ? null : p.waitForEvent("popup", { timeout: 10_000 }).catch(() => null);
+      await more.click({ timeout: 4000 }).catch(() => undefined);
+      // the window's is a picked harness's row, which the pre-flight carries
+      const row = shell === "window" ? /new codex chat/ : /chat…\s*(in canopy|own branch)/;
+      await p.locator('.menu [role="menuitem"]', { hasText: row }).first().click({ timeout: 4000 }).catch(() => undefined);
+      // the checkout holds the chat above, so this one goes by the pre-flight
+      await p.getByRole("checkbox", { name: "on a branch of its own" }).uncheck({ timeout: 4000 }).catch(() => undefined);
+      const asked = await p.locator(".sheet-back .sheet-foot .mini.strong").click({ timeout: 4000 }).then(() => true, () => false);
+      const other = await popup;
+      const at = other ?? p;
+      const seen = await at.locator(shell === "strip" ? ".termdock .run-tab .console" : ".run-solo .console").waitFor({ timeout: 15_000 }).then(() => true, () => false);
+      await at.waitForTimeout(500);
+      await at.screenshot({ path: `${shots}/agents-in-chat-${shell}.png` });
+      const url = other ? new URL(other.url()).search : "";
+      const said = await at.locator(".run-tab .console").boundingBox().catch(() => null);
+      const sheets = await p.locator(".sheet-back").count();
+      check(
+        seen && sheets === 0 && (said?.height ?? 0) >= 120 && (shell === "strip" || url.startsWith("?view=run&run=")),
+        `with "shell in canopy" on ${shell}, a new chat${asked ? " from the pre-flight" : ""} opens ${shell === "strip" ? "as a tab in the strip" : `in a ${shell} of its own (${url || "none opened"})`}${seen ? "" : ", but no chat shows there"}, its conversation ${Math.round(said?.height ?? 0)}px tall, and nothing covers the page (${sheets} sheets)`,
+      );
+      await other?.close();
+      await p.close();
+    }
 
     for (const phone of [false, true]) {
       const where = phone ? "on a phone " : "";
@@ -2201,7 +2256,7 @@ try {
         `${where}the guided panel's foot offers the chat ("${words}", ${box ? `${Math.round(box.height)}px tall` : "not on the screen"}) and opens no shell of its own (${screens} screens)`,
       );
       await foot.click({ timeout: 4000 }).catch(() => undefined);
-      const shown = await p.locator(".sheet-body.console").waitFor({ timeout: 10_000 }).then(() => true, () => false);
+      const shown = await p.locator(".run-tab .console, .sheet-back .console").first().waitFor({ timeout: 10_000 }).then(() => true, () => false);
       await p.waitForTimeout(400);
       await p.screenshot({ path: `${shots}/agents-in-chat-guided-open${phone ? "-phone" : ""}.png` });
       check(shown, `${where}a press on it shows the chat`);

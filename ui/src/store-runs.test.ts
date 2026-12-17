@@ -3,6 +3,8 @@
  *  stops. The backend is a fetch that answers the three routes used. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Flow, Repo, Run } from "../../src/core/types";
+import { saidNow } from "./said";
+import { itemTabId } from "./sectiontabs";
 import { checkoutInUse, checkoutRunsFor, memberFlowNotes, ownBranchBeside, runFor, runsFor, useStore } from "./store";
 
 const pristine = useStore.getState();
@@ -250,13 +252,22 @@ describe("an agent opened the way Settings says (FR-091)", () => {
     expect(useStore.getState().terms.map((t) => [t.place, t.start, t.prompt, t.harness, t.label])).toEqual([["strip", "agent", "fix it", "codex", "spare"]]);
   });
 
-  test("as a chat it starts one on the pick, with the words and the name, and shows it", async () => {
+  const tabs = () => useStore.getState().settings.itemTabs.map((t) => [t.place, t.kind, t.ref, t.repoId]);
+  const shellsOpenIn = (shell: "auto" | "panel" | "strip" | "tab" | "window") => useStore.setState((s) => ({ settings: { ...s.settings, shell } }));
+
+  test("as a chat it starts one on the pick, with the words and the name, as a tab in the panel it was asked for in", async () => {
     inChat();
     await useStore.getState().openAgent("app", { place: "panel", prompt: "fix it", pick: { profile: "offline" }, label: "offline" });
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ path: "/api/repos/run", body: { action: "chat", note: "fix it", profile: "offline", name: "offline" } });
-    expect(useStore.getState().terms).toEqual([]);
-    expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new1" });
+    // the panel it opens asks for its tasks as well
+    const starts = calls.filter((c) => c.path === "/api/repos/run");
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ path: "/api/repos/run", body: { action: "chat", note: "fix it", profile: "offline", name: "offline" } });
+    const s = useStore.getState();
+    expect(s.terms).toEqual([]);
+    expect(s.sheet).toBeNull();
+    expect(s.panels).toEqual(["app"]);
+    expect(tabs()).toEqual([["panel", "run", "new1", "app"]]);
+    expect(s.panelPage).toMatchObject({ id: itemTabId("panel", "run", "new1"), repoId: "app" });
   });
 
   test("a start from the strip lands as a tab there", async () => {
@@ -264,7 +275,181 @@ describe("an agent opened the way Settings says (FR-091)", () => {
     await useStore.getState().openAgent("app", { place: "strip", pick: { harness: "codex" } });
     const s = useStore.getState();
     expect(s.sheet).toBeNull();
-    expect(s.settings.itemTabs.map((t) => [t.place, t.kind, t.ref, t.repoId])).toEqual([["strip", "run", "new1", "app"]]);
+    expect(tabs()).toEqual([["strip", "run", "new1", "app"]]);
+    expect(s.stripPage).toBe(itemTabId("strip", "run", "new1"));
+  });
+
+  test("with no place asked for it follows the shells' setting: auto is the panel when it is open, else the strip", async () => {
+    inChat();
+    await useStore.getState().openAgent("app");
+    expect(tabs()).toEqual([["strip", "run", "new1", "app"]]);
+    useStore.getState().openPanel("app");
+    await useStore.getState().openAgent("app", { prompt: "and this" });
+    expect(tabs()).toEqual([["strip", "run", "new1", "app"], ["panel", "run", "new2", "app"]]);
+    shellsOpenIn("strip");
+    await useStore.getState().openAgent("app", { prompt: "and that" });
+    expect(tabs().at(-1)).toEqual(["strip", "run", "new3", "app"]);
+  });
+
+  test("a new chat from the menu or the pre-flight lands the same way; where agents open in shells it shows over the page", async () => {
+    shellsOpenIn("strip");
+    await useStore.getState().openChat("app", "", true);
+    expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new1" });
+    expect(tabs()).toEqual([]);
+    inChat();
+    await useStore.getState().openChat("app", "", true);
+    useStore.getState().plan("app", "chat");
+    await useStore.getState().startRun("app", "chat", "go");
+    expect(useStore.getState().sheet).toBeNull();
+    expect(tabs()).toEqual([["strip", "run", "new2", "app"], ["strip", "run", "new3", "app"]]);
+    // a run that is no chat still shows over the page
+    await useStore.getState().startRun("app", "ask", "why");
+    expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new4" });
+  });
+
+  describe("in a browser", () => {
+    const g = globalThis as unknown as { window?: unknown; document?: unknown; getComputedStyle?: unknown };
+    const real = { document: g.document, getComputedStyle: g.getComputedStyle };
+    interface Popup {
+      url: string;
+      name: string;
+      features: string | undefined;
+      closed: boolean;
+    }
+    let popups: Popup[] = [];
+    /** a page at `search` whose window.open gives windows, or none */
+    const browser = (search = "", blocks = false) => {
+      popups = [];
+      g.getComputedStyle = () => ({ colorScheme: "dark" });
+      g.document = { documentElement: {} };
+      g.window = {
+        location: { href: `http://a.test/${search}`, search },
+        open: (url: string, name: string, features?: string) => {
+          if (blocks) return null;
+          const p: Popup = { url, name, features, closed: false };
+          popups.push(p);
+          return {
+            focus: () => {},
+            close: () => (p.closed = true),
+            get closed() {
+              return p.closed;
+            },
+            set name(v: string) {
+              p.name = v;
+            },
+            location: { replace: (to: string) => (p.url = to) },
+            document: { title: "", documentElement: { style: {} }, body: { style: {}, textContent: "" } },
+          };
+        },
+      };
+    };
+    afterEach(() => {
+      delete g.window;
+      g.document = real.document;
+      g.getComputedStyle = real.getComputedStyle;
+    });
+
+    test("set to a tab or a window, it opens one in the press and sends it to the chat", async () => {
+      for (const [target, run] of [["tab", "new1"], ["window", "new2"]] as const) {
+        browser();
+        inChat();
+        shellsOpenIn(target);
+        const started = useStore.getState().openAgent("app", { prompt: "go" });
+        // before the backend has answered, so the browser allows it
+        expect(popups.map((p) => p.url)).toEqual([""]);
+        expect(popups[0]?.features === undefined).toBe(target === "tab");
+        await started;
+        expect(popups).toHaveLength(1);
+        expect(new URL(popups[0]?.url ?? "").search).toBe(`?view=run&run=${run}`);
+        // the name a second ask for the chat's window finds it by
+        expect(popups[0]?.name).toBe(`canopy:run:${run}`);
+        expect(useStore.getState().sheet).toBeNull();
+        expect(tabs()).toEqual([]);
+      }
+    });
+
+    test("a place that was asked for beats the setting, as a shell's does", async () => {
+      browser();
+      inChat();
+      shellsOpenIn("window");
+      await useStore.getState().openAgent("app", { place: "strip" });
+      expect(popups).toEqual([]);
+      expect(tabs()).toEqual([["strip", "run", "new1", "app"]]);
+    });
+
+    test("a window the browser blocked, or one closed while it waited, leaves the chat over the page", async () => {
+      browser("", true);
+      inChat();
+      shellsOpenIn("window");
+      await useStore.getState().openAgent("app");
+      expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new1" });
+      expect(saidNow()?.text).toContain("blocked the chat's window");
+      browser();
+      const started = useStore.getState().openAgent("app", { prompt: "go" });
+      const popup = popups[0];
+      if (popup) popup.closed = true;
+      await started;
+      expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new2" });
+    });
+
+    test("a chat the backend refuses takes its window with it", async () => {
+      browser();
+      inChat();
+      shellsOpenIn("window");
+      globalThis.fetch = (async () => Response.json({ error: "codex is not installed here" }, { status: 409 })) as unknown as typeof fetch;
+      await expect(useStore.getState().openAgent("app")).rejects.toThrow("codex is not installed here");
+      expect(popups.map((p) => p.closed)).toEqual([true]);
+    });
+
+    test("a window of one thing has no strip: a repo's own takes the tab, a shell's opens a window, another's shows it over itself", async () => {
+      inChat();
+      browser("?repo=app&view=solo");
+      await useStore.getState().openAgent("app");
+      expect(tabs()).toEqual([["panel", "run", "new1", "app"]]);
+      browser("?repo=app&view=shell");
+      await useStore.getState().openAgent("app", { place: "panel", prompt: "go" });
+      expect(popups).toHaveLength(1);
+      browser("?view=popup&popup=inbox");
+      await useStore.getState().openAgent("app", { prompt: "go" });
+      expect(popups).toEqual([]);
+      expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new3" });
+      expect(tabs()).toHaveLength(1);
+    });
+
+    test("showing a chat that has a tab brings the tab forward, opening its panel", async () => {
+      browser();
+      inChat();
+      await useStore.getState().openAgent("app", { place: "strip" });
+      await useStore.getState().openAgent("app", { place: "panel", prompt: "go" });
+      useStore.setState({ stripPage: null, panels: [], sheet: { kind: "search" } });
+      useStore.getState().showRun("new1");
+      expect(useStore.getState().stripPage).toBe(itemTabId("strip", "run", "new1"));
+      expect(useStore.getState().sheet).toBeNull();
+      const asked = useStore.getState().panelPage?.n ?? 0;
+      useStore.getState().showRun("new2");
+      expect(useStore.getState().panels).toEqual(["app"]);
+      expect(useStore.getState().panelPage).toEqual({ id: itemTabId("panel", "run", "new2"), repoId: "app", n: asked + 1 });
+      // a view with no dock shows it over the page
+      browser("?view=agents");
+      useStore.getState().showRun("new2");
+      expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new2" });
+    });
+  });
+
+  test("words handed to the agent by a panel's button start a chat in that panel, whatever the setting", async () => {
+    inChat();
+    shellsOpenIn("strip");
+    expect(await useStore.getState().sendToAgent("app", "save my work", "panel")).toBe("started");
+    expect(tabs()).toEqual([["panel", "run", "new1", "app"]]);
+  });
+
+  test("a chat dismissed takes its tab along", async () => {
+    inChat();
+    await useStore.getState().openAgent("app", { place: "strip" });
+    globalThis.fetch = (async () => Response.json({ ok: true })) as unknown as typeof fetch;
+    await useStore.getState().dismissRun("new1");
+    expect(tabs()).toEqual([]);
+    expect(useStore.getState().stripPage).toBeNull();
   });
 
   test("with the checkout in use and nothing to say, the pre-flight opens with the pick", async () => {
@@ -296,6 +481,8 @@ describe("an agent opened the way Settings says (FR-091)", () => {
     }));
     await useStore.getState().openAgent("app", { label: tree.branch, tree: tree.slug });
     expect(useStore.getState().runs["new1"]?.repoId).toBe("trees/try-it");
+    // among the shells of the card it was started from, as its shell is
+    expect(tabs()).toEqual([["strip", "run", "new1", "app"]]);
     expect(calls[0]?.body["name"]).toBeUndefined();
   });
 

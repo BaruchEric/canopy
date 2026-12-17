@@ -1094,6 +1094,15 @@ export function TermGrip({
   );
 }
 
+/** The least height of shells showing a chat's tab (FR-091), in the strip or
+ *  a panel: its head, its row of runs and its message box take about 225px,
+ *  and a shell's few lines would leave no conversation to read. */
+const CHAT_ROOM = 420;
+
+/** whether one of the tabs showing is a run's */
+const showsRun = (pages: readonly PageTab[], showing: readonly (string | null)[]): boolean =>
+  pages.some((t) => isItemTab(t) && t.kind === "run" && showing.includes(t.id));
+
 /** what a panel shell may grow to: its height now plus whatever the
  *  panel's scrolling part has above its floor (`PANEL_BODY_MIN`, styles.css),
  *  which is where the room comes from */
@@ -1513,6 +1522,7 @@ function ShellGear({
   const spot = useContext(ShellSpotHere);
   const zoom = useShellZoom(spot);
   const place = useStore((s) => s.settings.shell);
+  const chats = useStore((s) => s.settings.agentIn === "chat");
   const setSetting = useStore((s) => s.setSetting);
   const landing: GearEntry[] = SHELL_TARGETS.map((t) => ({
     type: "item",
@@ -1533,7 +1543,7 @@ function ShellGear({
         { label: `shells · ${spotWord(spot, what)}`, entries: [zoom] },
         { label: "layout", entries: [...(bench ? benchEntries(mode, setMode) : modeEntries(mode, setMode, what)), ...pop] },
         ...(tabs ? [{ label: "split tabs", entries: tabs }] : []),
-        { label: "new shells open in", entries: landing },
+        { label: chats ? "new shells and chats open in" : "new shells open in", entries: landing },
         {
           label: "share",
           entries: showing
@@ -1607,6 +1617,10 @@ export function TermDock() {
   const tree = narrow || !group ? null : draft && hasPane(draft, current ?? "") ? draft : group;
   const boxes = tree ? boxesOf(tree) : null;
   const targets: Record<string, Box> = boxes ?? (current ? { [current]: { x: 0, y: 0, w: 1, h: 1 } } : {});
+  // on a phone an open panel is above the strip and needs the room itself
+  const under = useStore((s) => narrow && s.panels.length > 0);
+  const talks = !under && showsRun(pages, tree ? paneIds(tree) : [current]);
+  const tall = talks ? Math.max(termHeight, CHAT_ROOM) : termHeight;
   const show = (id: string) => (isPageTabId(id) ? showStripPage(id) : showTerm(id));
   // a split tab in the row stays on the pane focused in it
   const showRowTab = (id: string) => {
@@ -1678,16 +1692,16 @@ export function TermDock() {
         ref={dock}
         className={`termdock${mode === "normal" ? "" : ` ${mode}`}${drag ? " ss-dragging" : ""}`}
         aria-label="Shells"
-        style={{ "--term-h": `${termHeight}px`, ...focusVars(focusSize) } as CSSProperties}
+        style={{ "--term-h": `${tall}px`, ...focusVars(focusSize) } as CSSProperties}
       >
         {mode === "normal" && (
           <TermGrip
             box={dock}
             cssVar="--term-h"
             label="Terminal strip height"
-            height={termHeight}
+            height={tall}
             setHeight={setTermHeight}
-            bounds={TERM}
+            bounds={talks ? { ...TERM, min: CHAT_ROOM } : TERM}
           />
         )}
         <TermTabs
@@ -1892,6 +1906,13 @@ export function PanelShells({ repo, guided = false }: { repo: Repo; guided?: boo
     setSeenPage(newestPage);
     if (newestPage) setChosen(newestPage);
   }
+  // a chat's tab put here or asked for shows (FR-091), each time it is
+  const asked = useStore((s) => (s.panelPage?.repoId === repo.id ? s.panelPage : null));
+  const [seenAsked, setSeenAsked] = useState<typeof asked>(null);
+  if (asked !== seenAsked) {
+    setSeenAsked(asked);
+    if (asked && pages.some((t) => t.id === asked.id)) setChosen(asked.id);
+  }
   // a shell brought here from another set's list shows, once
   const [seenPick, setSeenPick] = useState(frontPick);
   if (frontPick !== seenPick) {
@@ -1918,6 +1939,8 @@ export function PanelShells({ repo, guided = false }: { repo: Repo; guided?: boo
   const tree = narrow || !group ? null : draft && hasPane(draft, active ?? "") ? draft : group;
   const boxes = tree ? boxesOf(tree) : null;
   const targets: Record<string, Box> = boxes ?? (active ? { [active]: { x: 0, y: 0, w: 1, h: 1 } } : {});
+  const talks = showsRun(pages, tree ? paneIds(tree) : [active]);
+  const tall = talks ? Math.max(panelTermHeight, CHAT_ROOM) : panelTermHeight;
   // a tab in the row: a split one goes back to the pane last focused in it
   const showRowTab = (id: string) => {
     const g = groupOf(groups, id);
@@ -2007,16 +2030,16 @@ export function PanelShells({ repo, guided = false }: { repo: Repo; guided?: boo
         ref={box}
         className={`panel-shells${mode === "normal" ? "" : ` ${mode}`}${drag ? " ss-dragging" : ""}`}
         aria-label={`Shells at ${repo.name}`}
-        style={{ "--panel-term-h": `${panelTermHeight}px` } as CSSProperties}
+        style={{ "--panel-term-h": `${tall}px` } as CSSProperties}
       >
         {mode === "normal" && !closed && !bench && (
           <TermGrip
             box={box}
             cssVar="--panel-term-h"
             label={`Shell height at ${repo.name}`}
-            height={panelTermHeight}
+            height={tall}
             setHeight={(px) => setPanelTermHeight(repo.id, px)}
-            bounds={PANEL_TERM}
+            bounds={talks ? { ...PANEL_TERM, min: CHAT_ROOM } : PANEL_TERM}
             fit={() => shellRoom(box.current)}
           />
         )}

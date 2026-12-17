@@ -1046,6 +1046,18 @@ describe("several backends", () => {
     expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "live" });
   });
 
+  test("a tab reading its run's record leaves the sheet alone, and an open on the way too (FR-091)", async () => {
+    await replayPage();
+    const reads = keptReads();
+    const opening = useStore.getState().loadKeptRun("b|old");
+    const tab = useStore.getState().loadKeptRun("b|new", false);
+    reads.finish(1, "new"); await tab;
+    expect(useStore.getState().runs["b|new"]).toMatchObject({ kept: true });
+    expect(useStore.getState().sheet).toBeNull();
+    reads.finish(0, "old"); await opening;
+    expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "b|old" });
+  });
+
   test("rapid kept opens cannot let an older GET replace the newer selection", async () => {
     await replayPage();
     const reads = keptReads();
