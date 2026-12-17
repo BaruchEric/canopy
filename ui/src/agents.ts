@@ -79,12 +79,9 @@ export function profileNames(routes: AgentRoutes): string[] {
 }
 
 /** The profile that stands in when the cloud is out (FR-090). One by this
- *  name gets a button of its own beside the `+` on a repo's shells, since an
- *  outage is no time to look for it behind a right click. */
+ *  name goes by its harness too in the menu on a repo's shells row, "claude
+ *  offline", and labels the shell it starts. */
 export const OFFLINE_PROFILE = "offline";
-
-export const offlineProfile = (routes: AgentRoutes): AgentSettings | null =>
-  hasProfile(routes.profiles, OFFLINE_PROFILE) ? (routes.profiles[OFFLINE_PROFILE] ?? null) : null;
 
 /* ---------- a pick in a select ---------- */
 

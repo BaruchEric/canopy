@@ -7,7 +7,6 @@ import {
   harnessesOf,
   missingProfiles,
   overrideRows,
-  offlineProfile,
   pickLine,
   pickOf,
   pickValue,
@@ -62,13 +61,6 @@ describe("a pick in a select", () => {
 
   test("profile names: default first, then by name", () => {
     expect(profileNames(routes())).toEqual(["default", "deep", "review"]);
-  });
-
-  test("the offline profile: the one by that name, or none", () => {
-    const offline = claude({ provider: "local", yolo: false });
-    const with_ = routes();
-    expect(offlineProfile({ ...with_, profiles: { ...with_.profiles, offline } })).toEqual(offline);
-    expect(offlineProfile(with_)).toBeNull();
   });
 });
 

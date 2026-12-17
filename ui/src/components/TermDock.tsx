@@ -58,7 +58,7 @@ import { Wordmark } from "./TopBar";
 import { AgentButtons } from "./AgentButtons";
 import { LIVE, canPaste, noteScreen, noteShellFocus } from "../liveTerms";
 import { TERM_GONE, type Repo } from "../../../src/core/types";
-import { NewShellButton } from "./NewShell";
+import { ShellDrop } from "./ShellDrop";
 import { NARROW, useMedia } from "../media";
 import { splitKey } from "../sessions";
 import { boxesOf, groupOf, hasPane, headOf, leaveGroup, neighbourOf, paneIds, rowOf, setAt, splitIn, type Box, type Edge, type PaneTree } from "../splitpanes";
@@ -1118,6 +1118,7 @@ export function TermTabs({
   onShow,
   caption,
   lead,
+  newAt,
   extra,
   end,
   onMenu,
@@ -1135,6 +1136,8 @@ export function TermTabs({
   caption: string;
   /** before the tabs, after the caption */
   lead?: React.ReactNode;
+  /** the repo a `+` after the tabs opens shells at; none, and there is no + */
+  newAt?: string;
   extra?: React.ReactNode;
   end?: React.ReactNode;
   /** a tab's own menu, asked for by a right-click or a double-click on it */
@@ -1157,6 +1160,9 @@ export function TermTabs({
   const closeTerm = useStore((s) => s.closeTerm);
   const untab = useStore((s) => s.untab);
   const labels = tabLabels(terms);
+  const showing = focus === undefined ? terms.find((t) => t.id === active) : focus;
+  // a task's log, the ranger and a shell that ended hold no agent to ask
+  const agentAt = showing && showing.task === undefined && !showing.ranger && showing.exit === undefined ? showing : null;
   return (
     <div className="term-tabs" role="tablist" aria-label="Open shells">
       {caption && <span className="term-caption">{caption}</span>}
@@ -1276,10 +1282,8 @@ export function TermTabs({
           </div>
         );
       })}
-      {(() => {
-        const showing = focus === undefined ? terms.find((t) => t.id === active) : focus;
-        return showing && showing.task === undefined && !showing.ranger && showing.exit === undefined ? <AgentButtons tab={showing} /> : null;
-      })()}
+      {agentAt && <AgentButtons tab={agentAt} />}
+      <ShellDrop tab={agentAt} newAt={newAt} />
       {extra}
       {end}
     </div>
@@ -2034,7 +2038,7 @@ export function PanelShells({ repo }: { repo: Repo }) {
               if (label !== null) renameTerm(id, label);
             }}
             caption=""
-            extra={<NewShellButton repoId={repo.id} />}
+            newAt={repo.id}
             end={
               <>
                 <ModeButtons mode={closed ? "normal" : chosenMode} setMode={setMode} what="panel" bench={bench} />

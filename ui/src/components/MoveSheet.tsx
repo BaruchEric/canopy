@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import type { Harness, MoveCheck, MovePlan, TermInfo } from "../../../src/core/types";
 import { api } from "../api";
+import type { RepoCard } from "../checkouts";
 import { backendOf, qual } from "../registry";
 import { closeUndoes, MOVE_STEPS, offersResume, runMove, statusOf, type MoveOutcome, type MoveStep } from "../move";
-import { cardOf, useStore } from "../store";
+import { useStore } from "../store";
 import { termId, type TermTab } from "../term";
 import { CENTERED } from "../pop";
 import { PopGear, PopGrip } from "./PopGrip";
@@ -40,55 +40,22 @@ export function landOnce(land: (info: TermInfo) => void): (info: TermInfo) => vo
 
 /** what a move started with, kept while its sheet is open: the stop quits
  *  the agent, so the shell's harness and session go away mid-move, and the
- *  tab row this button sits on may come to show another shell */
-interface Moving {
+ *  tab row its menu sits on may come to show another shell */
+export interface Moving {
   tab: TermTab;
   toRepoId: string;
   harness: Harness;
   session: string | null;
 }
 
-/** "move to <backend>": shown while an agent runs in the shell and the repo
- *  is checked out on another backend the page shows */
-export function MoveButton({ tab, harness, session }: { tab: TermTab; harness: Harness | null; session: string | null }) {
-  const card = useStore((s) => cardOf(s, tab.repoId));
-  const [moving, setMoving] = useState<Moving | null>(null);
-  const [picking, setPicking] = useState(false);
-  const here = backendOf(tab.repoId);
-  const targets = (card?.checkouts ?? []).filter((c) => backendOf(c.id) !== here && !c.forge && !c.host);
-  const [only] = targets;
-  const open = (toRepoId: string) => {
-    if (!harness) return;
-    setPicking(false);
-    setMoving({ tab, toRepoId, harness, session });
-  };
-  return (
-    <>
-      {harness && only && (
-        <button
-          type="button"
-          className="term-new term-word"
-          title="Carry this conversation and the uncommitted work to the same repo on another machine"
-          onClick={() => (targets.length === 1 ? open(only.id) : setPicking((p) => !p))}
-        >
-          {targets.length === 1 ? `move to ${backendOf(only.id)}` : "move to…"}
-        </button>
-      )}
-      {harness && picking && targets.length > 1 && (
-        <span className="move-pick" role="menu">
-          {targets.map((t) => (
-            <button key={t.id} type="button" role="menuitem" className="mini" onClick={() => open(t.id)}>
-              {backendOf(t.id)}
-            </button>
-          ))}
-        </span>
-      )}
-      {moving && createPortal(<MoveSheet {...moving} close={() => setMoving(null)} />, document.body)}
-    </>
-  );
+/** The checkouts a shell's conversation can move to: the same repo on the
+ *  other backends the page shows. */
+export function moveTargets(card: RepoCard | undefined, repoId: string): string[] {
+  const here = backendOf(repoId);
+  return (card?.checkouts ?? []).filter((c) => backendOf(c.id) !== here && !c.forge && !c.host).map((c) => c.id);
 }
 
-function MoveSheet({ tab, harness, session, toRepoId, close }: Moving & { close: () => void }) {
+export function MoveSheet({ tab, harness, session, toRepoId, close }: Moving & { close: () => void }) {
   const from = backendOf(tab.repoId);
   const to = backendOf(toRepoId);
   const [plan, setPlan] = useState<MovePlan | null>(null);
@@ -101,7 +68,7 @@ function MoveSheet({ tab, harness, session, toRepoId, close }: Moving & { close:
   /** what "resume here" came to: null before it ran */
   const [undone, setUndone] = useState<"resumed" | "nothing" | "failed" | null>(null);
   const [land] = useState(() => landOnce((info) => useStore.getState().landMove(tab.id, tab.repoId, toRepoId, info)));
-  // the tab row may stop showing this sheet's button (the shell exits, say)
+  // the tab row may stop showing this sheet's shell (the shell exits, say)
   // while a failed clean waits: the term already loaded there lands then
   const loaded = useRef<TermInfo | null>(null);
   /** this try's move id, which the source's later calls name, and the

@@ -25,6 +25,10 @@ export async function handOff(repoId: string, from: Harness, transcript: string 
   useStore.getState().openTerm(repoId, place, "agent", prompt || undefined, { harness: otherHarness(from) });
 }
 
+/** what a hand-off from `from` does, as its button and its menu row say it */
+export const handoffTitle = (from: Harness): string =>
+  `A new shell here with ${AGENT_NAME[otherHarness(from)]}, told where this ${AGENT_NAME[from]} session's transcript is so it can carry on`;
+
 /** "switch to codex" (or claude): greyed where the backend lacks the other
  *  harness. `onDone` runs after the shell is opened (the agents view goes
  *  to the git view, where the panel shows). */
@@ -34,7 +38,6 @@ export function HandoffButton({
   from,
   transcript,
   term,
-  className = "mini",
   onDone,
 }: {
   repoId: string;
@@ -43,7 +46,6 @@ export function HandoffButton({
   transcript: string | null;
   /** the shell the session runs in, qualified, for the transcript lookup */
   term: string | null;
-  className?: string;
   onDone?: () => void;
 }) {
   const has = useStore((s) => harnessesOf(connOf(s, backend).backend));
@@ -51,9 +53,7 @@ export function HandoffButton({
   const [err, setErr] = useState<string | null>(null);
   const to = otherHarness(from);
   const missing = !has.includes(to);
-  const title = missing
-    ? `${HARNESS[to].label} is not installed on ${backend}`
-    : `A new shell here with ${AGENT_NAME[to]}, told where this ${AGENT_NAME[from]} session's transcript is so it can carry on`;
+  const title = missing ? `${HARNESS[to].label} is not installed on ${backend}` : handoffTitle(from);
   const go = () => {
     setBusy(true);
     setErr(null);
@@ -64,7 +64,7 @@ export function HandoffButton({
   };
   return (
     <>
-      <button type="button" className={className} disabled={missing || busy} title={err ?? title} aria-label={`Switch to ${HARNESS[to].label}`} onClick={go}>
+      <button type="button" className="mini" disabled={missing || busy} title={err ?? title} aria-label={`Switch to ${HARNESS[to].label}`} onClick={go}>
         switch to {HARNESS[to].label}
       </button>
       {err && <span className="settings-hint error">{err}</span>}

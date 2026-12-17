@@ -19,11 +19,13 @@
  * - Submenus open beside their row on hover or →, and a pointer crossing a
  *   sibling row on its way into an open submenu leaves it open. On a phone
  *   the menu is a sheet at the bottom and a submenu replaces its rows.
+ * - A button can drop it too (`dropCtx`), as the caret on a shells row does:
+ *   the same menu, hung from the button and closed by a second press on it.
  * - A long-press (Android's right-click) opens it too, and the word the
  *   long-press selected on its way is dropped.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, SyntheticEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { onGearChange, type GearReg } from "../ctxgears";
 import {
@@ -100,6 +102,9 @@ interface Open {
   /** what was right-clicked: a scroll that moves it closes the menu, one
    *  elsewhere (a log following its run) does not */
   target: Element | null;
+  /** `target` is a button this menu drops from: a press on it is the
+   *  button's own to answer, not one outside the menu */
+  dropped: boolean;
 }
 
 let current: Open | null = null;
@@ -118,7 +123,7 @@ const snapshot = () => current;
 const none = () => null;
 
 /** Opens a menu; `build` runs on every redraw while it is open. */
-export function openCtx(build: () => CtxSpec | null, anchor: Anchor, keyed = false, target: Element | null = null): void {
+export function openCtx(build: () => CtxSpec | null, anchor: Anchor, keyed = false, target: Element | null = null, dropped = false): void {
   const was = document.activeElement;
   current = {
     id: ++serial,
@@ -127,9 +132,21 @@ export function openCtx(build: () => CtxSpec | null, anchor: Anchor, keyed = fal
     restore: was instanceof HTMLElement && !was.closest(".ctx-menu") ? was : (current?.restore ?? null),
     keyed,
     target,
+    dropped,
   };
   notify();
 }
+
+/** Opens a menu as a button's dropdown: under the button, or over it where
+ *  the window ends. The button closes it again (`isDropped`, `closeCtx`). */
+export const dropCtx = (button: HTMLElement, build: () => CtxSpec | null, keyed = false): void =>
+  openCtx(build, { under: button.getBoundingClientRect() }, keyed, button, true);
+
+/** Whether the menu open now dropped from this button. */
+export const isDropped = (button: HTMLElement | null): boolean => current !== null && current.dropped && current.target === button;
+
+/** `isDropped`, for the button's own `aria-expanded`. */
+export const useDropped = (button: RefObject<HTMLElement | null>): boolean => useSyncExternalStore(subscribe, () => isDropped(button.current), () => false);
 
 /** Closes the menu, if one is open; `refocus` gives the focus back. */
 export function closeCtx(refocus = false): void {
@@ -326,7 +343,8 @@ function CtxMenu({ open }: { open: Open }) {
   // start the wait again
   const hoverRow = useRef<HTMLElement | null>(null);
   const [nodeHits, setNodeHits] = useState(0);
-  const [foot] = useState(footShows);
+  // the foot's word is about right-clicking, which a button's menu is not
+  const [foot] = useState(() => !open.dropped && footShows());
 
   const close = useCallback((refocus = false) => closeCtx(refocus), []);
 
@@ -339,7 +357,8 @@ function CtxMenu({ open }: { open: Open }) {
     const release = oneMenu(() => closeCtx());
     const inside = (t: EventTarget | null) => t instanceof Node && panels.current.some((p) => p?.contains(t));
     const down = (e: PointerEvent) => {
-      if (!inside(e.target)) close();
+      if (inside(e.target) || (open.dropped && e.target instanceof Node && open.target?.contains(e.target))) return;
+      close();
     };
     // a scroll closes the menu when it moved what was clicked from under
     // it; a log following its run elsewhere does not, and nor does the
@@ -392,7 +411,7 @@ function CtxMenu({ open }: { open: Open }) {
       window.removeEventListener("resize", gone);
       window.removeEventListener("blur", gone);
     };
-  }, [close, open.target]);
+  }, [close, open.target, open.dropped]);
 
   // the focus goes to the filter box, or on a touch screen to the menu
   // itself, so no keyboard slides up; once placed, since a menu still

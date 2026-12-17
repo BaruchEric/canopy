@@ -1904,6 +1904,34 @@ try {
     check(openedFile === "2" && (await fileView.locator(".finder-lines").textContent().catch(() => ""))?.includes("beta") === true, "a relative file reference opens the shell's file at the printed line");
     if (openedFile) await fileView.getByRole("button", { name: "Close", exact: true }).click();
 
+    // the caret beside the + drops the shells with an agent in them (FR-090)
+    const caret = page.getByRole("button", { name: "Shell menu" }).first();
+    await caret.click();
+    const dropped = await menuRows(page);
+    const hung = await page.evaluate(() => {
+      const b = document.querySelector('[aria-label="Shell menu"]')?.getBoundingClientRect();
+      const m = document.querySelector(".ctx-menu")?.getBoundingClientRect();
+      return b && m ? Math.round(Math.min(Math.abs(m.top - b.bottom), Math.abs(b.top - m.bottom))) : -1;
+    });
+    const said1 = await caret.getAttribute("aria-expanded");
+    await page.screenshot({ path: `${shots}/shell-drop.png` });
+    await caret.click();
+    await page.waitForTimeout(300);
+    const left = await page.locator(".ctx-menu").count();
+    check(
+      dropped[0]?.endsWith("plain shell") === true && dropped.some((r) => r.includes("codex shell")) && hung >= 0 && hung <= 4 && said1 === "true" && left === 0,
+      `the caret beside the + drops the new shells against its button (${hung}px off: "${dropped.join('", "') || "no menu"}"), and a second press closes them (${left} left)`,
+    );
+    const tabs = page.locator(".panel-shells .term-tab");
+    const had = await tabs.count();
+    await caret.click();
+    await menuRow(page, /plain shell/).click({ timeout: 4000 }).catch(() => undefined);
+    await page.waitForTimeout(600);
+    const now = await tabs.count();
+    check(now === had + 1, `its "plain shell" opens one more shell here (${had}, then ${now})`);
+    if (now > had) await tabs.last().locator(".term-x").click();
+    await page.waitForTimeout(300);
+
     await page.close();
 
     // a phone: a long press on the screen opens the sheet, and a held key of the bar stays the bar's
@@ -1924,6 +1952,16 @@ try {
     check(
       keys > 0 && onBar === 0 && (pressed[0] ?? "").startsWith("copy") && (pressed[1] ?? "").startsWith("paste") && pressed.includes(`${ROW} this shell`) && wider <= 0,
       `on a phone a long press on the shell's screen opens the same rows ("${pressed.join('", "') || "no menu"}") with nothing off the screen, and a held key of the bar (${keys} keys) opens none (${onBar})`,
+    );
+    await phone.keyboard.press("Escape");
+    await phone.waitForTimeout(300);
+    await phone.getByRole("button", { name: "Shell menu" }).first().tap({ timeout: 5000 }).catch(() => undefined);
+    const onSheet = await menuRows(phone);
+    const sheetBox = await phone.locator(".ctx-menu.ctx-sheet").first().boundingBox().catch(() => null);
+    await phone.screenshot({ path: `${shots}/shell-drop-phone.png` });
+    check(
+      onSheet[0]?.endsWith("plain shell") === true && sheetBox !== null && sheetBox.x >= 0 && sheetBox.x + sheetBox.width <= (phone.viewportSize()?.width ?? 0),
+      `on a phone the caret's menu comes up as a sheet across the screen (${onSheet.length} rows, ${sheetBox ? `${Math.round(sheetBox.width)}px wide` : "no sheet"})`,
     );
     await phone.close();
 

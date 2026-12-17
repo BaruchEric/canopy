@@ -5,8 +5,6 @@ import { api } from "../api";
 import { cardOfShell } from "../handoff";
 import { backendOf, plainOf } from "../registry";
 import type { Harness } from "../../../src/core/types";
-import { HandoffButton } from "./Handoff";
-import { MoveButton } from "./MoveSheet";
 import { devTask } from "../tasks";
 import { canSave, debugPrompt, devState, pendingAgent, SAVE_PROMPT, SETUP_PROMPT } from "../guided";
 import { LIVE, typeInto } from "../liveTerms";
@@ -85,14 +83,13 @@ export function useShellAgent(tab: TermTab): { harness: Harness | null; transcri
   return { harness: fromCard ?? pane, transcript: card?.transcript ?? null, session: card?.session ?? null };
 }
 
-/** ▶ ■ bug ✓ on a shell's tab row, for the repo of the tab showing, and
- *  "switch to" the other harness while an agent runs in it. */
+/** ▶ ■ bug ✓ on a shell's tab row, for the repo of the tab showing. What
+ *  the agent in it can do is in the row's menu (ShellDrop). */
 export function AgentButtons({ tab }: { tab: TermTab }) {
   const repo = useStore((s) => s.repos.find((r) => r.id === tab.repoId));
   const tasks = useStore((s) => s.tasks[tab.repoId]);
   const loadTasks = useStore((s) => s.loadTasks);
   const taskAct = useStore((s) => s.taskAct);
-  const agent = useShellAgent(tab);
   // a viewer asks no agent and runs no app (FR-074)
   const reads = useLacks(tab.repoId, "operate");
   useEffect(() => {
@@ -133,11 +130,6 @@ export function AgentButtons({ tab }: { tab: TermTab }) {
           ✓
         </button>
       )}
-      {!seed && agent.harness && tab.task === undefined && (
-        <HandoffButton className="term-new term-word" repoId={tab.repoId} backend={backendOf(tab.id)} from={agent.harness} transcript={agent.transcript} term={tab.id} />
-      )}
-      {/* rendered without an agent too: an open move sheet outlives the agent its stop quits */}
-      {!seed && tab.task === undefined && <MoveButton tab={tab} harness={agent.harness} session={agent.session} />}
     </span>
   );
 }

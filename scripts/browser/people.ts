@@ -286,7 +286,7 @@ try {
   check((await guest.locator(".panel .commit-box").count()) === 0, "a viewer's panel has no commit box");
   check((await guest.locator('.panel .file-row input[type="checkbox"]:not([disabled])').count()) === 0, "nor a box that stages a file");
   check((await guest.locator(".panel .panel-sync").count()) === 0, "nor pull or push");
-  check((await guest.locator(".panel .guided-btn, .panel .agent-buttons, .panel .new-shell").count()) === 0, "nor a button that asks an agent, runs the app, saves the work or opens a shell");
+  check((await guest.locator(".panel .guided-btn, .panel .agent-buttons, .panel .shell-drop").count()) === 0, "nor a button that asks an agent, runs the app, saves the work or opens a shell");
   check((await guest.locator(".tour").count()) === 0, "nor the tour of asking an agent, running and saving");
   check(guestRefused.length === 0, `a viewer's page asks the backend for nothing its role refuses (${[...new Set(guestRefused)].join(", ") || "none"})`);
   // the same at advanced: this new browser opened on intermediate, whose
@@ -304,7 +304,7 @@ try {
   await guest.screenshot({ path: `${shots}/08-viewer-dark.png` });
   await guest.goto(`${base}/?view=sessions`, { waitUntil: "load" });
   await guest.waitForSelector(".ss-side", { timeout: 20_000 });
-  check((await guest.locator(".ss-side .ss-new, .ss-side .new-shell").count()) === 0, "a viewer's sessions view offers no new shell");
+  check((await guest.locator(".ss-side .ss-new, .ss-side .shell-drop").count()) === 0, "a viewer's sessions view offers no new shell");
   await guest.screenshot({ path: `${shots}/08b-viewer-sessions.png` });
 
   /* ---------- update: a role change reaches the other page ---------- */

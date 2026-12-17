@@ -8831,10 +8831,6 @@ a.sweep-title:hover {
 .move-step.failed::before {
   content: "✕";
 }
-.move-pick {
-  display: inline-flex;
-  gap: 4px;
-}
 
 /* a finished run's replay bar (FR-043 plan 2): play, speed, the scrubber
    over the steps, jumps; it wraps to two rows on a phone */
@@ -10793,8 +10789,11 @@ body.ss-grabbing * {
 .panel-shells > .fold.open:not(:disabled) > span {
   margin-left: 0;
 }
+/* the label's room is a border, which a scrolled row's tabs stop at; as
+   padding they ran on under the label, words over words */
 .panel-shells:has(> .fold.open:not(:disabled)) .term-tabs {
-  padding-left: calc(var(--gutter) + 6.5 * var(--t-sm));
+  padding-left: 0;
+  border-left: calc(var(--gutter) + 6.5 * var(--t-sm)) solid var(--bark1);
 }
 /* a shell alone in the panel: its name is on its tab, so its head is only
    its actions, over the shell's corner while the pointer is there */
@@ -10938,9 +10937,9 @@ body.ss-grabbing * {
 .agent-buttons > button {
   white-space: nowrap;
 }
-/* a button there that says a word ("set up run", "switch to codex") rather
-   than shows a glyph sizes to it, in the tabs' own type, instead of
-   spilling out of .term-new's square over the buttons beside it */
+/* a button there that says a word ("set up run") rather than shows a glyph
+   sizes to it, in the tabs' own type, instead of spilling out of
+   .term-new's square over the buttons beside it */
 .term-new.term-word {
   width: auto;
   padding: 0 6px;
@@ -14770,18 +14769,29 @@ button.machine:hover {
   color: var(--ink-dim);
 }
 
-/* the shells row's +, the offline agent's button and the menu of agent
-   shells; flex: none, or a crowded row on a phone squeezes the span and the
-   button lies over the glyphs beside it */
-.new-shell {
+/* the shells row's + and the caret that drops the rest; flex: none, or a
+   crowded row on a phone squeezes the span and the caret lies over the
+   glyphs beside it */
+.shell-drop {
   display: inline-flex;
   flex: none;
 }
-.new-shell > button {
-  white-space: nowrap;
+.term-new + .term-new.drop {
+  margin-left: 0;
 }
-.new-shell-menu {
-  max-width: calc(100vw - 16px);
+.term-new.drop {
+  display: grid;
+  place-items: center;
+}
+.term-new.drop > .pick-caret {
+  transition: rotate 140ms var(--ease);
+}
+.term-new.drop[aria-expanded="true"] {
+  color: var(--moss);
+  background: var(--wash);
+}
+.term-new.drop[aria-expanded="true"] > .pick-caret {
+  rotate: 180deg;
 }
 
 /* one agent's settings, in a sheet, a profile row or an override */
