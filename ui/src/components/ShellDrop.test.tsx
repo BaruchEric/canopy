@@ -67,6 +67,17 @@ describe("the new shells in the menu", () => {
     expect(picked).toEqual([[{ profile: "offline" }, "offline"]]);
   });
 
+  test("where agents open as chats the rows say so, and the plain shell stays a shell (FR-091)", () => {
+    const items = newShellItems(routes({ offline }), HARNESSES, start, true);
+    expect(labels(items).slice(0, 3)).toEqual(["plain shell", "claude chat", "codex chat"]);
+    press(items, "codex chat");
+    press(items, "claude offline");
+    expect(picked).toEqual([
+      [{ harness: "codex" }, undefined],
+      [{ profile: "offline" }, "offline"],
+    ]);
+  });
+
   test("a harness the backend lacks is dimmed, and so is a profile on it", () => {
     const items = newShellItems(routes({ cheap: { ...DEFAULT_AGENT, harness: "codex" } }), ["claude"], start);
     const off = (label: string) => items.find((i) => i.label === label)?.off;
@@ -88,6 +99,8 @@ describe("what the agent in the shell can do", () => {
     const to = [qual("mini", "app"), qual("desoto", "app")];
     const items = sessionItems("claude", ["claude", "codex"], to, act);
     expect(labels(items)).toEqual(["switch to codex", "move to mini", "move to desoto"]);
+    expect(items[0]?.title).toStartWith("A new shell here with Codex");
+    expect(sessionItems("claude", ["claude", "codex"], to, act, true)[0]?.title).toStartWith("A new chat here with Codex");
     for (const i of items) if (i.kind === "run") i.run();
     expect(did).toEqual(["switch", ...to]);
   });

@@ -5,7 +5,8 @@ import type { BranchTree, Repo } from "../../../src/core/types";
 import { cleanable } from "../../../src/core/treewords";
 import { startHarnesses } from "../agents";
 import { backendOf } from "../registry";
-import { agentFor, connOf, useStore } from "../store";
+import { say } from "../said";
+import { agentFor, agentsInChat, connOf, useStore } from "../store";
 import { keepKeys } from "../surface";
 import { repoTrees, treeLines, treeRow, treesChip, treesHead } from "../trees";
 import { Section } from "./Surface";
@@ -48,6 +49,9 @@ const cardOf = (repos: readonly Repo[], repoId: string, t: BranchTree): Repo | u
   return repos.find((r) => r.path === t.dir && backendOf(r.id) === b);
 };
 
+/** what a tree's agent button opens, as its title says it */
+const treeAgentTitle = (label: string, chats: boolean): string => (chats ? `A chat in the tree with ${label}` : `A shell in the tree with ${label} started in it`);
+
 /** The kept trees on the card itself, at cozy density (compact keeps the
  *  chip): a row per tree with its branch, words and age, a shell and the
  *  agent into it, and the count past CARD_TREES. The branch opens the
@@ -59,7 +63,9 @@ export function TreeRows({ repo, selecting }: { repo: Repo; selecting: boolean }
   const showSection = useStore((s) => s.showSection);
   const openPanel = useStore((s) => s.openPanel);
   const repos = useStore((s) => s.repos);
-  const agent = useStore((s) => agentFor(s, repo, "shell"));
+  const openAgent = useStore((s) => s.openAgent);
+  const chats = useStore((s) => agentsInChat(s, repo));
+  const agent = useStore((s) => agentFor(s, repo, agentsInChat(s, repo) ? "chat" : "shell"));
   const shellHas = useStore((s) => startHarnesses(connOf(s, backendOf(repo.id)).backend, repo.host));
   if (!trees || trees.length === 0) return null;
   const now = Date.now();
@@ -120,10 +126,10 @@ export function TreeRows({ repo, selecting }: { repo: Repo; selecting: boolean }
                   <button
                     type="button"
                     className="mini"
-                    title={`A shell in the tree with ${agentLabel} started in it`}
+                    title={treeAgentTitle(agentLabel, chats)}
                     onClick={(e) => {
                       stop(e);
-                      openTerm(repo.id, undefined, "agent", undefined, undefined, t.branch, t.slug);
+                      openAgent(repo.id, { label: t.branch, tree: t.slug }).catch((err: unknown) => say(errText(err), true));
                     }}
                     onPointerDown={stop}
                     onKeyDown={keepKeys}
@@ -171,8 +177,11 @@ export function TreesSection({ repo }: { repo: Repo }) {
   const showSection = useStore((s) => s.showSection);
   const openPanel = useStore((s) => s.openPanel);
   const repos = useStore((s) => s.repos);
-  // the shell route's agent, the one "new shell" starts at the checkout
-  const agent = useStore((s) => agentFor(s, repo, "shell"));
+  // the agent "new shell" starts at the checkout, or the chat route's where
+  // agents open as chats (FR-091)
+  const openAgent = useStore((s) => s.openAgent);
+  const chats = useStore((s) => agentsInChat(s, repo));
+  const agent = useStore((s) => agentFor(s, repo, agentsInChat(s, repo) ? "chat" : "shell"));
   const shellHas = useStore((s) => startHarnesses(connOf(s, backendOf(repo.id)).backend, repo.host));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -228,11 +237,15 @@ export function TreesSection({ repo }: { repo: Repo }) {
       setBranch("");
       setBase("");
       setAdding(false);
-      if (withAgent && agentHere) openTerm(repo.id, undefined, "agent", undefined, undefined, name, slug);
+      if (withAgent && agentHere) await openAgent(repo.id, { label: name, tree: slug });
     });
   };
   // where the shell lands is the shells setting, as for the card's own shell
-  const shellIn = (t: BranchTree, start?: "agent") => openTerm(repo.id, undefined, start, undefined, undefined, t.branch, t.slug);
+  const shellIn = (t: BranchTree) => openTerm(repo.id, undefined, undefined, undefined, undefined, t.branch, t.slug);
+  const agentIn = (t: BranchTree) => {
+    setError("");
+    openAgent(repo.id, { label: t.branch, tree: t.slug }).catch((err: unknown) => setError(errText(err)));
+  };
   const merge = (t: BranchTree) => {
     setRefused(null);
     act(`merge:${t.slug}`, () => mergeTree(repo.id, t.slug));
@@ -306,8 +319,8 @@ export function TreesSection({ repo }: { repo: Repo }) {
                       type="button"
                       className="mini"
                       disabled={!agentHere}
-                      title={agentHere ? `A shell in the tree with ${agentLabel} started in it` : `${agentLabel} is not installed on ${backendOf(repo.id)}`}
-                      onClick={() => shellIn(t, "agent")}
+                      title={agentHere ? treeAgentTitle(agentLabel, chats) : `${agentLabel} is not installed on ${backendOf(repo.id)}`}
+                      onClick={() => agentIn(t)}
                     >
                       {HARNESS[agent.harness].glyph} {agentLabel}
                     </button>

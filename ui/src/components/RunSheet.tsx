@@ -6,12 +6,12 @@ import { ACTIONS, planWords, repoFacts } from "../../../src/core/actions";
 import { describeAgent, isDefaultAgent } from "../../../src/core/agent";
 import { describeLaunch, isDefaultLaunch } from "../../../src/core/launch";
 import { parseIssueRef } from "../../../src/core/issue";
-import { activeFlowFor, agentFor, claudeAgentFor, connOf, idText, landingAll, launchFor, memberFlowNotes, ownBranchBeside, prsAll, routesOf, tasksOf, treeTasksOf, useStore, type Sheet } from "../store";
+import { activeFlowFor, agentFor, claudeAgentFor, connOf, idText, landingAll, launchFor, memberFlowNotes, ownBranchBeside, prsAll, routesOf, tasksOf, treeTasksOf, useStore, type ChatStart, type Sheet } from "../store";
 import { ciChip, mergeWhy, prLine, prOfRun, prWord } from "../prs";
 import { branchByDefault, freeBranchSlots, runLanding, stoppedLandTitle } from "../landing";
 import { backendOf } from "../registry";
 import { useLacks } from "../useLacks";
-import { equipTitle, fromWord, inheritedLabel, loadoutLabel, loadoutsFor } from "../loadouts";
+import { equipTitle, fromWord, inheritedLabel, loadoutLabel, loadoutsFor, pickedWords } from "../loadouts";
 import { planPriority, priorityTitle } from "../capacity";
 import { DEFAULT_CAPACITY, type CapacitySettings } from "../../../src/core/capacity";
 import { resolveAgent } from "../../../src/core/route";
@@ -182,7 +182,7 @@ function Body({ sheet }: { sheet: Sheet }) {
 
   if (sheet.kind === "plan") {
     if (!repo) return <Missing what="That repo is no longer in the tree." onClose={close} />;
-    return <Plan repo={repo} action={sheet.action} workspace={sheet.workspace} />;
+    return <Plan repo={repo} action={sheet.action} workspace={sheet.workspace} chat={sheet.chat} />;
   }
   if (sheet.kind === "group") return <GroupSheet key={sheet.groupId} groupId={sheet.groupId} />;
   if (sheet.kind === "search") return <SearchSheet />;
@@ -284,8 +284,10 @@ export function GroupPreflight({ onBranch, times, free, picks, profiles, reviewe
   </fieldset>;
 }
 
-/** `workspace` starts the run across that workspace, `repo` being its primary */
-function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; workspace?: string | undefined }) {
+/** `workspace` starts the run across that workspace, `repo` being its primary.
+ *  `chat` is the pick and the name of a chat in an agent shell's place
+ *  (FR-091): the pick beats the route and the default loadouts. */
+function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction; workspace?: string | undefined; chat?: ChatStart | undefined }) {
   const close = useStore((s) => s.closeSheet);
   const startRun = useStore((s) => s.startRun);
   const startGroup = useStore((s) => s.startGroup);
@@ -307,7 +309,7 @@ function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; work
   const agent = useStore((s) => {
     const role = coordinate ? "coordinate" : spec.mode === "chat" ? "chat" : "job";
     const scope = { kind: "task" as const, name: action };
-    return workspace ? claudeAgentFor(s, repo, role, "workspace runs need Claude Code", scope) : agentFor(s, repo, role, scope);
+    return workspace ? claudeAgentFor(s, repo, role, "workspace runs need Claude Code", scope) : agentFor(s, repo, role, scope, chat?.pick);
   });
   // FR-065: a named loadout from kit.json, for one plain run only
   const loadouts = loadoutsFor(action, useStore((s) => s.kit[backendOf(repo.id)]?.loadouts?.loadouts));
@@ -315,7 +317,7 @@ function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; work
   const loadoutOffered = loadouts.length > 0 && !coordinate && !workspace && !repo.host && !repo.forge && times === 1;
   // FR-069: what a start that names none takes here, asked of the repo's
   // backend only when its kit.json has defaults
-  const hasDefaults = useStore((s) => s.kit[backendOf(repo.id)]?.loadouts?.defaults !== undefined);
+  const hasDefaults = useStore((s) => s.kit[backendOf(repo.id)]?.loadouts?.defaults !== undefined) && !chat?.pick;
   const [inherited, setInherited] = useState<LoadoutDefault | null>(null);
   useEffect(() => {
     setInherited(null);
@@ -331,6 +333,8 @@ function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; work
   // is not sent; no pick shows the inherited one, which the server applies
   const loadout = !loadoutOffered || loadoutPick === "none" ? undefined : loadoutPick === "" ? inheritedLoadout : loadouts.find((l) => l.name === loadoutPick);
   const sentLoadout = !loadoutOffered ? undefined : loadoutPick === "none" ? (inheritedLoadout ? "none" : undefined) : loadoutPick === "" ? undefined : loadout?.name;
+  // what a start that names no loadout takes: the pick, else the default
+  const inheritWords = chat?.pick ? pickedWords(chat.pick) : inheritedLabel(inherited, loadouts);
   // the agent that will run: the loadout's harness replaces the route's
   const harness = loadout?.harness ?? agent.harness;
   const name = AGENT_NAME[harness];
@@ -407,7 +411,7 @@ function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; work
     try {
       // the default is the backend's to apply, so a repo with no main yet keeps its propose in the checkout
       if (branchable && onBranch && times > 1) await startGroup(repo.id, action, note, times, groupProfiles(picks, times), autoLand, pr, reviewers === 2 ? 2 : undefined, raised ? "interactive" : undefined);
-      else await (workspace ? startWsRun(workspace, action, note) : startRun(repo.id, action, note, pr || startDev ? true : branchable && onBranch !== backendDefault ? onBranch : undefined, pr ? true : undefined, startDev ? true : undefined, toolsPick ?? undefined, sentLoadout));
+      else await (workspace ? startWsRun(workspace, action, note) : startRun(repo.id, action, note, pr || startDev ? true : branchable && onBranch !== backendDefault ? onBranch : undefined, pr ? true : undefined, startDev ? true : undefined, toolsPick ?? undefined, sentLoadout, chat));
     } catch (err) {
       setError(errText(err));
       setBusy(false);
@@ -425,10 +429,11 @@ function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; work
         agent={agentChip({
           loadouts: loadoutOffered ? loadouts.map((l) => ({ name: l.name, label: loadoutLabel(l), note: l.note })) : [],
           pick: loadoutPick,
-          inherited: inheritedLabel(inherited, loadouts),
+          inherited: inheritWords,
           inherits: inheritedLoadout !== undefined,
           loadout: loadout ? loadoutLabel(loadout) : null,
           route: routeWords(agent, AGENT_NAME[agent.harness]),
+          picked: chat?.pick !== undefined,
         })}
         onPick={(id, value) => {
           if (id === "branch") setOnBranch(value === NEW_WORKTREE);
@@ -544,7 +549,7 @@ function Plan({ repo, action, workspace }: { repo: Repo; action: RunAction; work
           <label className="plan-branch plan-loadout" title="Start with a named set of model, effort, skills and servers from kit.json">
             <span>loadout</span>
             <select value={loadoutPick === "none" || loadoutPick === "" ? loadoutPick : loadout?.name ?? ""} onChange={(e) => setLoadoutPick(e.target.value)} aria-label="Loadout">
-              <option value="">{inheritedLabel(inherited, loadouts)}</option>
+              <option value="">{inheritWords}</option>
               {inheritedLoadout && <option value="none">no loadout: the repo's route</option>}
               {loadouts.map((l) => (
                 <option key={l.name} value={l.name} title={l.note}>

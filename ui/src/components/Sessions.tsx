@@ -9,7 +9,8 @@ import { NARROW, useMedia } from "../media";
 import { backendOf, qual } from "../registry";
 import { agentRows, heldShellAt, machinesOf, newTabKey, nextWaitingRow, pickRepos, sessionsKey, showingIn, splitKey, stepTab, tabsIn, untabbed, type Machine, type RepoTone, type TabKind, type TabScope } from "../sessions";
 import { boxesOf, groupOf, hasPane, headOf, leaveGroup, neighbourOf, paneIds, rowOf, setAt, splitIn, type Box, type Edge, type PaneTree } from "../splitpanes";
-import { connOf, idText, statusFacts, statusOf, useStore } from "../store";
+import { say } from "../said";
+import { agentsInChat, connOf, idText, statusFacts, statusOf, useStore } from "../store";
 import { useLacksHome } from "../useLacks";
 import { isItemTab, isPageTab, isPageTabId, itemTabsAt, pageTabLabel, sectionTabId, sectionTabsAt, tabbableKeys, type PageTab } from "../sectiontabs";
 import { OVER_PAGE } from "../surface";
@@ -66,6 +67,7 @@ export function SessionsView({ onView }: { onView: (view: string) => void }) {
   const activeTerm = useStore((s) => s.activeTerm);
   const showTerm = useStore((s) => s.showTerm);
   const openTerm = useStore((s) => s.openTerm);
+  const openAgent = useStore((s) => s.openAgent);
   const joinTerm = useStore((s) => s.joinTerm);
   const closeTerm = useStore((s) => s.closeTerm);
   const swapTerms = useStore((s) => s.swapTerms);
@@ -295,7 +297,7 @@ export function SessionsView({ onView }: { onView: (view: string) => void }) {
     setPicked(null);
     if (scope && !tabsIn([{ repoId }], scope, backendOf).length) setScope({ repo: repoId });
     if (run === "shell") openTerm(repoId, "strip", undefined, undefined, undefined, name);
-    else openTerm(repoId, "strip", "agent", undefined, { harness: run }, name);
+    else openAgent(repoId, { place: "strip", pick: { harness: run }, label: name }).catch((err: unknown) => say(String(err instanceof Error ? err.message : err), true));
     refocus(main.current);
   };
   useEffect(() => {
@@ -672,6 +674,7 @@ const KINDS: readonly TabKind[] = ["shell", ...HARNESSES];
 function NewTab({ repo, kind, onOpen, onCancel }: { repo: { id: string; name: string } | undefined; kind: TabKind; onOpen: (name: string, run: TabKind) => void; onCancel: () => void }) {
   const [name, setName] = useState("");
   const have = useStore((s) => (repo ? connOf(s, backendOf(repo.id)).backend.harnesses : undefined));
+  const chats = useStore((s) => s.repos.some((r) => r.id === repo?.id && agentsInChat(s, r)));
   const usable = (k: TabKind) => k === "shell" || !have || have.includes(k);
   const [run, setRun] = useState<TabKind>(usable(kind) ? kind : "shell");
   const field = useRef<HTMLInputElement>(null);
@@ -729,7 +732,7 @@ function NewTab({ repo, kind, onOpen, onCancel }: { repo: { id: string; name: st
             aria-checked={run === k}
             className={run === k ? "on" : ""}
             disabled={!usable(k)}
-            title={usable(k) ? (k === "shell" ? "a plain shell" : `a shell with ${k} started in it`) : `${k} is not installed on this machine`}
+            title={usable(k) ? (k === "shell" ? "a plain shell" : chats ? `a chat with ${k}, as a tab here` : `a shell with ${k} started in it`) : `${k} is not installed on this machine`}
             onClick={() => {
               setRun(k);
               field.current?.focus();

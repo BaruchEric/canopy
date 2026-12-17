@@ -22,6 +22,16 @@ describe("shellPlace", () => {
 });
 
 describe("loadSettings", () => {
+  test("an agent opens in a shell until the browser says a chat, and a value from elsewhere is no answer", () => {
+    const read = (agentIn: unknown) => {
+      globalThis.localStorage = { getItem: () => JSON.stringify({ agentIn }), setItem: () => {} } as unknown as Storage;
+      return loadSettings().agentIn;
+    };
+    expect(DEFAULT_SETTINGS.agentIn).toBe("shell");
+    expect([read("chat"), read("shell"), read("window"), read(undefined)]).toEqual(["chat", "shell", "shell", "shell"]);
+    // one answer for the browser, not one per screen
+    expect(SCREEN_SETTINGS).not.toContain("agentIn");
+  });
   test("the changes list's columns and sort survive a reload, repaired", () => {
     const store = new Map<string, string>();
     (globalThis as { localStorage?: unknown }).localStorage = {

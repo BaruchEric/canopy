@@ -64,7 +64,8 @@ export type { TermTab } from "./term";
 import { clamp, needsAttention } from "./util";
 import { beat } from "./live";
 import { ownRun, pickable, selectable } from "./flows";
-import { chatToSay, chatToShow, needsMore, runBesideFlow } from "./runs";
+import { repoTrees } from "./trees";
+import { chatToSay, chatToShow, needsMore, runBesideFlow, runPanelLabel } from "./runs";
 import { readSideShown, SIDE_SHOWN_KEY, sideShownToKeep } from "./side";
 import { unreadProposals, withSession } from "./secrets";
 import { boardOrder, invertPick, pickWhere, rangeIds, setPick, togglePick } from "./select";
@@ -1284,6 +1285,12 @@ export interface CanopyState {
   /** opens a new shell at a repo where the settings say: its panel, the
    *  strip, or a tab or window of its own; `place` overrides the setting */
   openTerm: (repoId: string, place?: ShellPlace, start?: "agent", prompt?: string, pick?: LaunchPick, label?: string, tree?: string) => void;
+  /** starts an agent at a repo the way the `agentIn` setting says (FR-091):
+   *  in a new shell, through openTerm before this returns, or as a chat,
+   *  started by the time it resolves. With the checkout in use and nothing
+   *  to say yet the chat's pre-flight opens instead (FR-080). Rejects with
+   *  the backend's words when the chat cannot start. */
+  openAgent: (repoId: string, how?: AgentOpen) => Promise<void>;
   /** force ends the shell even with an agent running in it; a tab's × never passes it */
   closeTerm: (id: string, force?: boolean) => void;
   /** puts a shell's tab down here and leaves the shell running for the
@@ -1740,7 +1747,7 @@ export interface CanopyState {
   /** `priority` raises the group above its low default for this one start (FR-036) */
   startGroup: (repoId: string, action: RunAction, note: string, times: number, profiles?: (string | null)[], autoLand?: boolean, pr?: boolean, reviewers?: 2, priority?: Priority) => Promise<void>;
   /** starts one run, shows it, and resolves with its id */
-  startRun: (repoId: string, action: RunAction, note: string, branch?: boolean, pr?: true, devTask?: true, canopyTools?: boolean, loadout?: string) => Promise<string>;
+  startRun: (repoId: string, action: RunAction, note: string, branch?: boolean, pr?: true, devTask?: true, canopyTools?: boolean, loadout?: string, chat?: ChatStart) => Promise<string>;
   /** a run on a workspace's primary that sees its other members too */
   startWsRun: (name: string, action: RunAction, note: string) => Promise<void>;
   answerRun: (runId: string, promptId: string, answer: RunAnswer) => Promise<void>;
@@ -1819,9 +1826,30 @@ export interface CanopyState {
   showFleet: (fleetId: string) => void;
 }
 
+/** What a chat that stands in for an agent's shell starts with (FR-091):
+ *  the harness or the profile picked, the name it goes by, and `strip` when
+ *  it was asked for in the shells strip, where it opens as a tab. */
+export interface ChatStart {
+  pick?: LaunchPick;
+  name?: string;
+  strip?: boolean;
+}
+
+/** How an agent is opened: the shells it was asked for among, its first
+ *  message, the pick that beats the repo's route, the tab's name, and the
+ *  kept worktree it works in, by its slug. */
+export interface AgentOpen {
+  place?: ShellPlace;
+  prompt?: string;
+  pick?: LaunchPick;
+  label?: string;
+  tree?: string;
+}
+
 export type Sheet =
-  /** `workspace` makes it a run across that workspace; `repoId` is then its primary */
-  | { kind: "plan"; repoId: string; action: RunAction; workspace?: string }
+  /** `workspace` makes it a run across that workspace; `repoId` is then its
+   *  primary. `chat` is what a chat in an agent shell's place starts with */
+  | { kind: "plan"; repoId: string; action: RunAction; workspace?: string; chat?: ChatStart }
   | { kind: "run"; runId: string }
   | { kind: "group"; groupId: string }
   | { kind: "agent"; repoId: string }
@@ -4208,6 +4236,17 @@ export const useStore = create<CanopyState>((set, get) => ({
         : {}),
     });
   },
+  openAgent: async (repoId, how = {}) => {
+    const { place, prompt, pick, label, tree } = how;
+    const repo = get().repos.find((r) => r.id === repoId);
+    if (!repo || !agentsInChat(get(), repo)) return get().openTerm(repoId, place, "agent", prompt, pick, label, tree);
+    // a worktree is a card of its own, which the branch already names
+    const at = tree ? await treeCard(repoId, tree) : repo;
+    const name = tree ? undefined : cleanLabel(label ?? "") || undefined;
+    const chat: ChatStart = { ...(pick ? { pick } : {}), ...(name ? { name } : {}), ...(place === "strip" ? { strip: true } : {}) };
+    if (!prompt?.trim() && ownBranchBeside(get(), at)) return set({ sheet: { kind: "plan", repoId: at.id, action: "chat", chat } });
+    await get().startRun(at.id, "chat", prompt ?? "", undefined, undefined, undefined, undefined, undefined, chat);
+  },
   restoreShell: async (id, resume = false) => {
     const s = get();
     // said rather than skipped, so the row that asked shows why nothing came back
@@ -5790,13 +5829,17 @@ export const useStore = create<CanopyState>((set, get) => ({
       return { landing: { ...s.landing, [b]: { ...info, groups: [...(info.groups ?? []).filter(g => g.id !== group.id), group] } }, sheet: { kind: "group", groupId: group.id } };
     });
   },
-  startRun: async (repoId, action, note, branch, pr, devTask, canopyTools, loadout) => {
-    const run = await api.run(repoId, action, note, clientId(), branch, pr, devTask, canopyTools, loadout);
+  startRun: async (repoId, action, note, branch, pr, devTask, canopyTools, loadout, chat) => {
+    const run = await api.run(repoId, action, note, clientId(), branch, pr, devTask, canopyTools, loadout, chat?.pick, chat?.name);
     set((s) => ({
       // the stream may have brought a newer copy already, its name with it
       runs: { ...s.runs, [run.id]: s.runs[run.id] ?? run },
-      sheet: { kind: "run", runId: run.id },
+      sheet: chat?.strip ? null : { kind: "run", runId: run.id },
     }));
+    if (chat?.strip) {
+      const repo = get().repos.find((r) => r.id === repoId);
+      get().tabItem("strip", { kind: "run", ref: run.id, label: runPanelLabel(run, repo?.name ?? ""), repoId });
+    }
     return run.id;
   },
   startWsRun: async (name, action, note) => {
@@ -6208,6 +6251,10 @@ useStore.subscribe((s, prev) => {
     if (!isOnline(s, backendOf(id))) continue;
     panelsShelled.add(id);
     if (!needsPanelShell(s.terms, s.shells, id)) continue;
+    const start = panelShellStart(s.settings.level, id);
+    // an agent that opens as a chat has no shell to start in: the panel's
+    // foot offers the chat (`PanelShells`)
+    if (start && agentsInChat(s, repo)) continue;
     // Not through openTerm: that focuses the panel, and a reload that brings
     // back three panels would end on whichever was shelled last.
     const tab: TermTab = {
@@ -6216,7 +6263,7 @@ useStore.subscribe((s, prev) => {
       name: repo.name,
       path: repo.path,
       place: "panel",
-      ...(panelShellStart(s.settings.level, id) ? { start: "agent" as const } : {}),
+      ...(start ? { start } : {}),
     };
     useStore.setState((t) => ({ terms: [...t.terms, tab], closedSections: unfoldIn(t.closedSections, id, "shell") }));
   }
@@ -6309,6 +6356,30 @@ export function checkoutInUse(s: CanopyState, repoId: string): boolean {
 export function ownBranchBeside(s: CanopyState, repo: Pick<Repo, "id" | "host" | "forge">): boolean {
   if (repo.host || repo.forge || isSeedId(repo.id)) return false;
   return checkoutInUse(s, repo.id) && freeBranchSlots(repo.id, Object.values(s.runs), Object.values(s.flows)) > 0;
+}
+
+/** Whether an agent started at a repo opens as a chat (FR-091): the setting
+ *  says so, and a chat can run there. A repo on another host, a forge repo
+ *  and an incubator seed take none, so an agent there is a shell's still. */
+export const agentsInChat = (s: CanopyState, repo: Pick<Repo, "id" | "host" | "forge">): boolean =>
+  s.settings.agentIn === "chat" && !repo.host && !repo.forge && !isSeedId(repo.id);
+
+/** A kept worktree's own card, by the tree's slug. A tree made a moment ago
+ *  may not be in the last scan, so the backend is asked for one. */
+async function treeCard(repoId: string, slug: string): Promise<Repo> {
+  const b = backendOf(repoId);
+  const find = (): Repo | undefined => {
+    const s = useStore.getState();
+    const dir = repoTrees(s.trees, repoId)?.trees.find((t) => t.slug === slug)?.dir;
+    return dir === undefined ? undefined : s.repos.find((r) => r.path === dir && backendOf(r.id) === b);
+  };
+  let card = find();
+  if (!card) {
+    await Promise.all([useStore.getState().loadTrees(b), useStore.getState().rescan(b)]);
+    card = find();
+  }
+  if (!card) throw new Error(`the worktree ${slug} has no card on the page yet; open the agent from its row once it does`);
+  return card;
 }
 
 export function activeRunFor(s: CanopyState, repoId: string): Run | undefined {
@@ -6413,8 +6484,8 @@ export const routesOf = (s: CanopyState, backend: string): AgentRoutes => s.agen
 /** The settings a repo gets for a role on its own backend (an interactive
  *  shell unless said), through every layer of core/route. The object is
  *  the routing's own, so a selector over it settles. */
-export const agentFor = (s: CanopyState, repo: Repo, role: AgentRole = "shell", scope?: AgentScope): AgentSettings =>
-  resolveAgent(routesOf(s, backendOf(repo.id)), repo.path, role, undefined, scope).settings;
+export const agentFor = (s: CanopyState, repo: Repo, role: AgentRole = "shell", scope?: AgentScope, pick?: LaunchPick): AgentSettings =>
+  resolveAgent(routesOf(s, backendOf(repo.id)), repo.path, role, pick, scope).settings;
 
 /** The same for work only Claude Code can do (`why` says what), which
  *  passes a route to another harness over, as the server's start does. */

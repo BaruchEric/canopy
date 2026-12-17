@@ -7,7 +7,7 @@ import { agentCandidates } from "../guided";
 import { LIVE, typeInto } from "../liveTerms";
 import { backendOf } from "../registry";
 import { copyText } from "../share";
-import { connOf, useStore } from "../store";
+import { agentsInChat, connOf, useStore } from "../store";
 import type { TermTab } from "../term";
 
 const errText = (err: unknown) => String(err instanceof Error ? err.message : err);
@@ -55,7 +55,8 @@ export function PickNotes({
   const terms = useStore((s) => s.terms);
   const sendToAgent = useStore((s) => s.sendToAgent);
   const startRun = useStore((s) => s.startRun);
-  const openTerm = useStore((s) => s.openTerm);
+  const openAgent = useStore((s) => s.openAgent);
+  const chats = useStore((s) => s.repos.some((r) => r.id === repoId && agentsInChat(s, r)));
   const showTerm = useStore((s) => s.showTerm);
   const has = useStore((s) => harnessesOf(connOf(s, backendOf(repoId)).backend));
   const [menu, setMenu] = useState(false);
@@ -185,16 +186,16 @@ export function PickNotes({
               key={h}
               type="button"
               role="menuitem"
-              disabled={long}
-              title={long ? `Too long for a new shell's first prompt (${SHELL_PROMPT_MAX} characters): send to a chat` : `A new shell at the repo with ${HARNESS[h].label}, started on these notes`}
+              disabled={long && !chats}
+              title={chats ? `A new chat at the repo with ${HARNESS[h].label}, started on these notes` : long ? `Too long for a new shell's first prompt (${SHELL_PROMPT_MAX} characters): send to a chat` : `A new shell at the repo with ${HARNESS[h].label}, started on these notes`}
               onClick={() =>
                 send(async () => {
-                  openTerm(repoId, "panel", "agent", text, { harness: h });
-                  return `Started ${HARNESS[h].label} in a new shell on the notes.`;
+                  await openAgent(repoId, { place: "panel", prompt: text, pick: { harness: h } });
+                  return `Started ${HARNESS[h].label} in a new ${chats ? "chat" : "shell"} on the notes.`;
                 })
               }
             >
-              a new {HARNESS[h].label} shell
+              a new {HARNESS[h].label} {chats ? "chat" : "shell"}
             </button>
           ))}
         </div>

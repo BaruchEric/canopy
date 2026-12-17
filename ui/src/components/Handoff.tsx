@@ -5,13 +5,14 @@ import { harnessesOf } from "../agents";
 import { api } from "../api";
 import { handoffPrompt, otherHarness } from "../handoff";
 import { AGENT_NAME } from "../runs";
-import { connOf, useStore } from "../store";
+import { agentsInChat, connOf, useStore } from "../store";
 
 const errText = (err: unknown) => String(err instanceof Error ? err.message : err);
 
 /**
  * Hands a session's work to the other harness: a new panel shell in the
- * same repo on the same backend, started with the other harness and told
+ * same repo on the same backend, or a chat where agents open as chats
+ * (FR-091), started with the other harness and told
  * where the first session's transcript is. The transcript is the one the
  * agent's registry card named when there is one; otherwise the shell's
  * backend looks up the newest one for its agent in the repo. Without either
@@ -22,12 +23,12 @@ export async function handOff(repoId: string, from: Harness, transcript: string 
   let path = transcript;
   if (!path && term) path = await api.termTranscript(term, from).then((r) => r.path, () => null);
   const prompt = handoffPrompt(from, path);
-  useStore.getState().openTerm(repoId, place, "agent", prompt || undefined, { harness: otherHarness(from) });
+  await useStore.getState().openAgent(repoId, { place, pick: { harness: otherHarness(from) }, ...(prompt ? { prompt } : {}) });
 }
 
 /** what a hand-off from `from` does, as its button and its menu row say it */
-export const handoffTitle = (from: Harness): string =>
-  `A new shell here with ${AGENT_NAME[otherHarness(from)]}, told where this ${AGENT_NAME[from]} session's transcript is so it can carry on`;
+export const handoffTitle = (from: Harness, chats = false): string =>
+  `A new ${chats ? "chat" : "shell"} here with ${AGENT_NAME[otherHarness(from)]}, told where this ${AGENT_NAME[from]} session's transcript is so it can carry on`;
 
 /** "switch to codex" (or claude): greyed where the backend lacks the other
  *  harness. `onDone` runs after the shell is opened (the agents view goes
@@ -49,11 +50,12 @@ export function HandoffButton({
   onDone?: () => void;
 }) {
   const has = useStore((s) => harnessesOf(connOf(s, backend).backend));
+  const chats = useStore((s) => s.repos.some((r) => r.id === repoId && agentsInChat(s, r)));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const to = otherHarness(from);
   const missing = !has.includes(to);
-  const title = missing ? `${HARNESS[to].label} is not installed on ${backend}` : handoffTitle(from);
+  const title = missing ? `${HARNESS[to].label} is not installed on ${backend}` : handoffTitle(from, chats);
   const go = () => {
     setBusy(true);
     setErr(null);

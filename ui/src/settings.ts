@@ -59,6 +59,12 @@ export type TerminalMode = (typeof TERMINAL_MODES)[number];
 export const SHELL_TARGETS = ["auto", "panel", "strip", "tab", "window"] as const;
 export type ShellTarget = (typeof SHELL_TARGETS)[number];
 
+/** What starting an agent opens (FR-091): a shell with the agent's own
+ *  terminal screen in it, or a chat, canopy's page for a run, with no
+ *  terminal. A plain shell is a shell either way. */
+export const AGENT_VIEWS = ["shell", "chat"] as const;
+export type AgentView = (typeof AGENT_VIEWS)[number];
+
 /** The two places a shell can live inside a window; the server keeps it
  *  with the shell, so a shell nobody saved comes back where it was. */
 export type { ShellPlace } from "../../src/core/types";
@@ -120,6 +126,8 @@ export interface Settings {
   terminal: TerminalMode;
   /** where a shell in canopy lands */
   shell: ShellTarget;
+  /** what starting an agent opens */
+  agentIn: AgentView;
   theme: Theme;
   palette: Palette;
   /** pulls the palette's text, lines and surfaces apart, whichever it is */
@@ -246,6 +254,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openIn: "dock",
   terminal: "window",
   shell: "auto",
+  agentIn: "shell",
   theme: "system",
   palette: "forest",
   moreContrast: false,
@@ -454,6 +463,7 @@ export function loadSettings(): Settings {
       openIn: pick(OPEN_TARGETS, saved.openIn, DEFAULT_SETTINGS.openIn),
       terminal: pick(TERMINAL_MODES, saved.terminal, DEFAULT_SETTINGS.terminal),
       shell: pick(SHELL_TARGETS, saved.shell, DEFAULT_SETTINGS.shell),
+      agentIn: pick(AGENT_VIEWS, saved.agentIn, DEFAULT_SETTINGS.agentIn),
       theme: pick(THEMES, saved.theme, DEFAULT_SETTINGS.theme),
       palette: pick(PALETTES, saved.palette, DEFAULT_SETTINGS.palette),
       moreContrast: typeof saved.moreContrast === "boolean" ? saved.moreContrast : DEFAULT_SETTINGS.moreContrast,

@@ -33,8 +33,8 @@ export const ROLE_LABEL: Record<AgentRole, string> = {
 };
 
 export const ROLE_TITLE: Record<AgentRole, string> = {
-  shell: "Every interactive start: the panel's own shell, a new agent shell, resume, the agent and herdr openers, the guided panel's asks",
-  chat: "A chat in canopy (the runner's conversation)",
+  shell: "Every interactive start: the panel's own shell, a new agent shell, resume, the agent and herdr openers, the guided panel's asks. Where Settings opens agents in a chat, the chat route starts them instead",
+  chat: "A chat in canopy (the runner's conversation), and every agent started from the page where Settings opens agents in a chat",
   job: "A job handed over in canopy (ask, and the like)",
   flow: "A workflow step",
   suggest: "The commit-message suggestion",

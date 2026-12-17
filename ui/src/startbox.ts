@@ -125,6 +125,9 @@ export interface BoxAgent {
   loadout: string | null;
   /** the route's agent in words (`routeWords`) */
   route: string;
+  /** the harness or profile was picked for this start, so `route` is the
+   *  pick's agent and not the repo's (FR-091) */
+  picked?: boolean;
 }
 
 /** The route's agent as the chip says it: the model and effort, behind the
@@ -140,13 +143,14 @@ export function routeWords(a: { harness: string; model: string; effort: string }
  *  so with no loadout on offer the chip is plain text. */
 export function agentChip(a: BoxAgent): BoxChip {
   const text = a.loadout ?? a.route;
-  if (a.loadouts.length === 0) return { id: "agent", text, title: "The model this repo's route starts a run with. Settings and the kit change it.", menu: null };
+  const route = a.picked ? "The agent picked for this start" : "The repo's route";
+  if (a.loadouts.length === 0) return { id: "agent", text, title: a.picked ? "The model of the agent picked for this start" : "The model this repo's route starts a run with. Settings and the kit change it.", menu: null };
   // a pick that no longer fits the list reads as no pick, as the pre-flight's own select does
   const value = a.pick === "" || a.pick === "none" || a.loadouts.some((l) => l.name === a.pick) ? a.pick : "";
   return {
     id: "agent",
     text,
-    title: a.loadout === null ? "The repo's route starts this run. Pick a loadout to start with its model, effort, skills and servers." : "The loadout this run starts with: a named set of model, effort, skills and servers from kit.json",
+    title: a.loadout === null ? `${route} starts this run. Pick a loadout to start with its model, effort, skills and servers.` : "The loadout this run starts with: a named set of model, effort, skills and servers from kit.json",
     menu: {
       label: "Loadout",
       value,

@@ -8,7 +8,7 @@ import { harnessesOf, OFFLINE_PROFILE, profileNames, startHarnesses } from "../a
 import type { CtxItem } from "../ctxmenu";
 import { otherHarness } from "../handoff";
 import { backendOf } from "../registry";
-import { cardOf, connOf, routesOf, useStore } from "../store";
+import { agentsInChat, cardOf, connOf, routesOf, useStore } from "../store";
 import type { TermTab } from "../term";
 import { useLacks } from "../useLacks";
 import { useShellAgent } from "./AgentButtons";
@@ -27,6 +27,7 @@ export function sessionItems(
   has: readonly Harness[],
   targets: readonly string[],
   act: { handOff: () => unknown; move: (toRepoId: string) => unknown },
+  chats = false,
 ): CtxItem[] {
   const to = otherHarness(from);
   return [
@@ -35,7 +36,7 @@ export function sessionItems(
       id: "here:switch",
       label: `switch to ${HARNESS[to].label}`,
       glyph: HARNESS[to].glyph,
-      title: handoffTitle(from),
+      title: handoffTitle(from, chats),
       ...(has.includes(to) ? {} : { off: "not installed" }),
       run: act.handOff,
     },
@@ -55,12 +56,13 @@ export function sessionItems(
 /** The shells a repo can start: a plain one, one with a harness in it, or
  *  one on a named profile, each pick beating the repo's route for that one
  *  start. The profile named `offline` goes by its harness too, "claude
- *  offline", and labels the shell it starts (FR-090). */
-export function newShellItems(routes: AgentRoutes, has: readonly Harness[], start: (pick?: LaunchPick, label?: string) => unknown): CtxItem[] {
+ *  offline", and labels the shell it starts (FR-090). With `chats` the
+ *  agents open as chats and say so (FR-091); the plain shell stays one. */
+export function newShellItems(routes: AgentRoutes, has: readonly Harness[], start: (pick?: LaunchPick, label?: string) => unknown, chats = false): CtxItem[] {
   const off = (h: Harness) => (has.includes(h) ? {} : { off: "not installed" });
   return [
     { kind: "run", id: "new:plain", label: "plain shell", glyph: "▸", run: () => start() },
-    ...HARNESSES.map((h): CtxItem => ({ kind: "run", id: `new:${h}`, label: `${HARNESS[h].label} shell`, glyph: HARNESS[h].glyph, ...off(h), run: () => start({ harness: h }) })),
+    ...HARNESSES.map((h): CtxItem => ({ kind: "run", id: `new:${h}`, label: `${HARNESS[h].label} ${chats ? "chat" : "shell"}`, glyph: HARNESS[h].glyph, ...off(h), run: () => start({ harness: h }) })),
     ...profileNames(routes)
       .filter((name) => name !== "default")
       .map((name): CtxItem => {
@@ -96,6 +98,7 @@ function SessionDrop({ tab, newAt }: { tab: TermTab; newAt?: string }) {
   const card = useStore((s) => cardOf(s, tab.repoId));
   const backend = backendOf(tab.id);
   const has = useStore((s) => harnessesOf(connOf(s, backend).backend));
+  const chats = useStore((s) => repo !== undefined && agentsInChat(s, repo));
   const agent = useShellAgent(tab);
   // a viewer asks no agent (FR-074), and a seed's run through the incubator alone
   const reads = useLacks(tab.repoId, "operate");
@@ -109,7 +112,7 @@ function SessionDrop({ tab, newAt }: { tab: TermTab; newAt?: string }) {
       ? sessionItems(harness, has, moveTargets(card, tab.repoId), {
           handOff: () => handOff(tab.repoId, harness, transcript, tab.id),
           move: (toRepoId) => setMoving({ tab, toRepoId, harness, session }),
-        })
+        }, chats)
       : [];
   return (
     <>
@@ -127,16 +130,18 @@ function SessionDrop({ tab, newAt }: { tab: TermTab; newAt?: string }) {
   );
 }
 
-const specOf = (session: CtxItem[], fresh: CtxItem[]): CtxSpec => ({
+const specOf = (session: CtxItem[], fresh: CtxItem[], chats = false): CtxSpec => ({
   label: "Shell menu",
   blocks: [
     ...(session.length > 0 ? [{ kind: "items" as const, key: "here", label: "this session", items: session }] : []),
-    ...(fresh.length > 0 ? [{ kind: "items" as const, key: "new", label: "new shell", items: fresh }] : []),
+    ...(fresh.length > 0 ? [{ kind: "items" as const, key: "new", label: chats ? "new here" : "new shell", items: fresh }] : []),
   ],
 });
 
 function NewAtDrop({ repoId, session }: { repoId: string; session: CtxItem[] }) {
   const openTerm = useStore((s) => s.openTerm);
+  const openAgent = useStore((s) => s.openAgent);
+  const chats = useStore((s) => s.repos.some((r) => r.id === repoId && agentsInChat(s, r)));
   // a viewer opens no shell (FR-074)
   const noShell = useLacks(repoId, "shell");
   const backend = backendOf(repoId);
@@ -151,11 +156,10 @@ function NewAtDrop({ repoId, session }: { repoId: string; session: CtxItem[] }) 
   const held = useRef(false);
   // a seed's agents run through the incubator alone: its + is a plain shell
   const seed = isSeedId(repoId);
-  const start = (pick?: LaunchPick, label?: string) => {
-    if (pick) openTerm(repoId, "panel", "agent", undefined, pick, label);
-    else openTerm(repoId, "panel");
-  };
-  const spec = specOf(session, seed || noShell ? [] : newShellItems(routes, has, start));
+  // a chat that will not start says why: the menu shows what the promise
+  // rejects with
+  const start = (pick?: LaunchPick, label?: string) => (pick ? openAgent(repoId, { place: "panel", pick, ...(label ? { label } : {}) }) : openTerm(repoId, "panel"));
+  const spec = specOf(session, seed || noShell ? [] : newShellItems(routes, has, start, chats), chats);
   // a right click or a long press on the + opens the caret's menu
   const show = () => {
     if (caret.current && !isDropped(caret.current)) caret.current.click();
@@ -226,7 +230,7 @@ function DropButton({ spec, button }: { spec: CtxSpec; button?: RefObject<HTMLBu
       ref={ref}
       type="button"
       className="term-new drop"
-      title="More: an agent in a new shell, and what this one's agent can do"
+      title="More: a new agent here, and what this shell's agent can do"
       aria-label="Shell menu"
       aria-haspopup="menu"
       aria-expanded={open}

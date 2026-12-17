@@ -30,6 +30,8 @@
 // the start box, which opens on a new worktree where the checkout is in
 // use; at advanced the two rows, every step and the pre-flight;
 // the board grouped by state at both; and the bar's rows on a phone at each.
+// And agents opened as chats (FR-091): the setting, the shells menu's rows, a
+// chat started from one, and the guided panel's foot at 1400 px and on a phone.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -2115,6 +2117,96 @@ try {
     check(sectionOpened, `a Files section window opens the requested README viewer from its URL${sectionOpened ? "" : " (no viewer)"}`);
     await sectionWindow.close();
     await page.close();
+  }
+
+  // agents opened as chats (FR-091): the setting pressed in Settings, the
+  // shells menu's rows, a real chat started from one, and the guided panel's
+  // foot, which has a chat to offer in place of the shell
+  {
+    const starts: Record<string, unknown>[] = [];
+    const asChats = async (level: string, phone = false) => {
+      const p = await fresh(undefined, true, phone);
+      await p.addInitScript(
+        (saved) => {
+          if (!localStorage.getItem("canopy.settings")) localStorage.setItem("canopy.settings", JSON.stringify(saved));
+        },
+        { level, onboarded: true, ...(level === "intermediate" ? { agentIn: "chat" } : {}) },
+      );
+      p.on("request", (r) => {
+        if (r.method() === "POST" && new URL(r.url()).pathname === "/api/repos/run") starts.push(r.postDataJSON() as Record<string, unknown>);
+      });
+      return p;
+    };
+    const page = await asChats("advanced");
+    await page.goto(`${base}/?repo=demo`, { waitUntil: "load" });
+    await page.locator(".panel-shells .term-tab").first().waitFor({ timeout: 20_000 }).catch(() => undefined);
+    await page.waitForTimeout(1200);
+    const caret = page.getByRole("button", { name: "Shell menu" }).first();
+    await caret.click({ timeout: 10_000 }).catch(() => undefined);
+    const asShells = await menuRows(page);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Settings" }).first().click();
+    await page.getByRole("tab", { name: "opening" }).click({ timeout: 5000 });
+    const row = page.getByRole("radiogroup", { name: "What starting an agent opens" });
+    const was = await row.getByRole("radio", { checked: true }).innerText({ timeout: 5000 }).catch(() => "no row");
+    await row.getByRole("radio", { name: "chat" }).click({ timeout: 5000 });
+    await row.getByRole("radio", { name: "chat", checked: true }).waitFor({ timeout: 3000 }).catch(() => undefined);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${shots}/agents-in-chat-setting.png` });
+    await page.reload({ waitUntil: "load" });
+    await page.locator(".panel-shells .term-tab").first().waitFor({ timeout: 20_000 }).catch(() => undefined);
+    // the shell takes the focus as it lands, which closes an open menu
+    await page.waitForTimeout(1200);
+    await caret.click({ timeout: 10_000 }).catch(() => undefined);
+    const asChat = await menuRows(page);
+    await page.screenshot({ path: `${shots}/agents-in-chat-menu.png` });
+    check(
+      was === "shell" && asShells.some((r) => r.includes("codex shell")) && asChat[0]?.endsWith("plain shell") === true && asChat.some((r) => r.includes("codex chat")) && !asChat.some((r) => r.includes("codex shell")),
+      `Settings' "open agents in" starts on ${was}, and with chat pressed and the page reloaded the shells menu offers chats ("${asChat.join('", "') || "no menu"}")`,
+    );
+    const shellsBefore = await page.locator(".panel-shells .term-tab").count();
+    await page.locator('.ctx-menu [role="menuitem"]', { hasText: "codex chat" }).first().click({ timeout: 4000 }).catch(() => undefined);
+    const opened = await page.locator(".sheet-body.console").waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: `${shots}/agents-in-chat.png` });
+    const shellsAfter = await page.locator(".panel-shells .term-tab").count();
+    check(
+      opened && starts.length === 1 && starts[0]?.["action"] === "chat" && starts[0]["harness"] === "codex" && shellsAfter === shellsBefore,
+      `"codex chat" starts one chat on codex and shows it (${opened ? "its sheet" : "no sheet"}, ${JSON.stringify(starts[0] ?? null)}), with no new shell (${shellsBefore}, then ${shellsAfter})`,
+    );
+    await page.close();
+
+    for (const phone of [false, true]) {
+      const where = phone ? "on a phone " : "";
+      const p = await asChats("intermediate", phone);
+      await p.goto(`${base}/?repo=twin`, { waitUntil: "load" });
+      await p.waitForSelector(".panel .guided", { timeout: 20_000 }).catch(() => undefined);
+      await p.waitForTimeout(1500);
+      // a shell an earlier check left here holds the foot, so it is closed first
+      const left = p.locator(".panel-shells .term-x");
+      for (let i = 0; i < 5 && (await left.count()) > 0; i++) {
+        await left.first().click({ timeout: 4000 }).catch(() => undefined);
+        await p.waitForTimeout(600);
+      }
+      const foot = p.locator(".panel-shells.panel-chat button").first();
+      await foot.waitFor({ timeout: 10_000 }).catch(() => undefined);
+      await p.waitForTimeout(400);
+      const words = await foot.innerText({ timeout: 2000 }).catch(() => "no button");
+      const box = await foot.boundingBox().catch(() => null);
+      const screens = await p.locator(".panel-shells .xterm").count();
+      const wide = p.viewportSize()?.width ?? 0;
+      await p.screenshot({ path: `${shots}/agents-in-chat-guided${phone ? "-phone" : ""}.png` });
+      check(
+        words === (phone ? "Back to the chat" : "Chat with Claude Code") && screens === 0 && box !== null && box.x >= 0 && box.x + box.width <= wide && (!phone || box.height >= 43.5),
+        `${where}the guided panel's foot offers the chat ("${words}", ${box ? `${Math.round(box.height)}px tall` : "not on the screen"}) and opens no shell of its own (${screens} screens)`,
+      );
+      await foot.click({ timeout: 4000 }).catch(() => undefined);
+      const shown = await p.locator(".sheet-body.console").waitFor({ timeout: 10_000 }).then(() => true, () => false);
+      await p.waitForTimeout(400);
+      await p.screenshot({ path: `${shots}/agents-in-chat-guided-open${phone ? "-phone" : ""}.png` });
+      check(shown, `${where}a press on it shows the chat`);
+      await p.close();
+    }
   }
 } catch (err) {
   failures.push(`the check stopped: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);

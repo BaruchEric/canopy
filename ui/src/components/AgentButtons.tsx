@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { isSeedId, SEED_RUN_NOTE } from "../../../src/core/sprout";
-import { useStore } from "../store";
+import { agentsInChat, useStore } from "../store";
+import { say } from "../said";
 import { api } from "../api";
 import { cardOfShell } from "../handoff";
 import { backendOf, plainOf } from "../registry";
@@ -27,12 +28,22 @@ const asking = new Set<string>();
  *  would pick an answer, so the user reads it and presses Enter. A shell
  *  canopy just started with its agent is waited for rather than doubled.
  *  With neither, a new panel shell starts the agent the shell route names,
- *  with the prompt as its first message. */
+ *  with the prompt as its first message. Where agents open as chats
+ *  (FR-091) the shell showing is asked when it runs one; otherwise the
+ *  prompt goes as a review note does, to a chat between turns, an agent in
+ *  a shell or a new chat. A failure is said on the page. */
 export async function askAgent(repoId: string, text: string, showing: TermTab | null): Promise<void> {
   if (asking.has(repoId)) return;
   asking.add(repoId);
   try {
-    const { terms, openTerm } = useStore.getState();
+    const state = useStore.getState();
+    const repo = state.repos.find((r) => r.id === repoId);
+    if (repo && agentsInChat(state, repo)) {
+      if (showing && (await pasteIntoAgentShell(repoId, text, showing, [showing]))) return;
+      await state.sendToAgent(repoId, text);
+      return;
+    }
+    const { terms, openTerm } = state;
     if (await pasteIntoAgentShell(repoId, text, showing, terms)) return;
     const pending = pendingAgent(terms, repoId);
     if (pending) {
@@ -49,6 +60,8 @@ export async function askAgent(repoId: string, text: string, showing: TermTab | 
       return;
     }
     openTerm(repoId, "panel", "agent", text);
+  } catch (err) {
+    say(String(err instanceof Error ? err.message : err), true);
   } finally {
     asking.delete(repoId);
   }

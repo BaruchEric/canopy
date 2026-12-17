@@ -680,6 +680,14 @@ describe("a panel opens its own shell", () => {
     expect(useStore.getState().terms).toHaveLength(1);
   });
 
+  test("none at intermediate where agents open as chats, the plain one at advanced still (FR-091)", () => {
+    const settings = { ...pristine.settings, level: "intermediate" as const, agentIn: "chat" as const };
+    useStore.setState({ terms: [], settings, conns: online(), repos: ["q", "r"].map(repo), shells: [], panels: ["q"] });
+    expect(useStore.getState().terms).toEqual([]);
+    useStore.setState({ settings: { ...settings, level: "advanced" }, panels: ["q", "r"] });
+    expect(useStore.getState().terms.map((t) => [t.repoId, t.start])).toEqual([["r", undefined]]);
+  });
+
   test("a shell opened to take a prompt carries it for its first socket", () => {
     useStore.setState({ terms: [], conns: online(), repos: [repo("e")], panels: ["e"], shells: [held("e".repeat(32), "e")] });
     useStore.getState().openTerm("e", "panel", "agent", "fix it");

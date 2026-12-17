@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Loadout, Mention, ProviderView } from "../../src/core/types";
-import { equipFrom, equipTitle, fromWord, inheritedLabel, loadoutLabel, loadoutsFor, pluginLine, providersFor, serversHere, skillRows } from "./loadouts";
+import { equipFrom, equipTitle, fromWord, inheritedLabel, loadoutLabel, loadoutsFor, pickedWords, pluginLine, providersFor, serversHere, skillRows } from "./loadouts";
 
 const L = (over: Partial<Loadout>): Loadout => ({ name: "x", note: "", harness: "claude", model: "default", effort: "default", skills: [], mcp: [], canopyTools: false, ...over });
 
@@ -79,6 +79,11 @@ describe("inherited loadouts (FR-069)", () => {
     expect(inheritedLabel({ name: null, from: null }, list)).toBe("the repo's route");
     expect(inheritedLabel({ name: null, from: "repo", key: "dev-tools/canopy" }, list)).toBe("the repo's route (dev-tools/canopy says none)");
     expect(inheritedLabel({ name: null, from: "machine", key: "mini" }, list)).toBe("the repo's route (machine mini says none)");
+  });
+
+  test("a picked harness or profile stands where the inherited loadout would (FR-091)", () => {
+    expect(pickedWords({ profile: "offline" })).toBe("profile offline, as picked");
+    expect(pickedWords({ harness: "codex" })).toBe("codex, as picked");
   });
 
   test("a run's title names its provider and where its loadout came from", () => {

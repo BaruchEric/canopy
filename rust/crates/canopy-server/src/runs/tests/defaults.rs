@@ -263,6 +263,88 @@ async fn a_repos_own_route_beats_the_machines_default_and_kit_jsons() {
     k.stop().await;
 }
 
+// FR-091: a chat opened in place of an agent's shell names its harness or
+// profile, as the shell's own start does
+#[tokio::test]
+async fn a_starts_own_harness_or_profile_beats_the_route_and_the_default_loadout() {
+    let k = serve_defaults().await;
+    let chat = |extra: Value| {
+        let mut body = json!({ "action": "chat", "note": "", "branch": null });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    // app's default loadout runs codex
+    let (status, claude) = k
+        .try_start(chat(json!({ "harness": "claude" })), "app")
+        .await;
+    assert_eq!(status, 201, "{claude}");
+    assert_eq!(claude["harness"], "claude");
+    assert!(claude.get("equip").is_none());
+    let (_, codex) = k
+        .try_start(chat(json!({ "harness": "codex" })), "plain")
+        .await;
+    assert_eq!(codex["harness"], "codex", "{codex}");
+    assert!(codex.get("equip").is_none());
+    // a profile's own settings, its provider among them
+    k.set_config(json!({ "profiles": { "offline": { "harness": "claude", "model": "big", "effort": "default", "yolo": false, "extra": "", "provider": "gw" } } }));
+    let (status, offline) = k
+        .try_start(
+            chat(json!({ "profile": "offline", "name": "offline", "note": "hello" })),
+            "app",
+        )
+        .await;
+    assert_eq!(status, 201, "{offline}");
+    assert_eq!(offline["name"], "offline");
+    let (ctx, _) = k.driver_of(id_of(&offline)).await;
+    assert_eq!(ctx.agent["provider"], "gw");
+    // a loadout the start names as well is the one that runs
+    let (_, both) = k
+        .try_start(
+            chat(json!({ "harness": "codex", "loadout": "docs" })),
+            "app",
+        )
+        .await;
+    assert_eq!(both["harness"], "claude", "{both}");
+    assert_eq!(both["equip"]["loadout"], "docs");
+    k.stop().await;
+}
+
+#[tokio::test]
+async fn a_pick_the_backend_cannot_take_is_refused() {
+    let k = serve_defaults().await;
+    for (extra, why) in [
+        (json!({ "profile": "nope" }), "unknown agent profile nope"),
+        (json!({ "profile": 5 }), "profile must be a profile's name"),
+        (
+            json!({ "harness": "vim" }),
+            "harness must be claude, codex or antigravity",
+        ),
+        (
+            json!({ "harness": "claude", "profile": "default" }),
+            "name a profile or a harness, not both",
+        ),
+        (
+            json!({ "harness": "claude", "times": 2 }),
+            "a harness or a profile starts one run; a group names its own and a coordinator takes none",
+        ),
+        (
+            json!({ "harness": "claude", "action": "coordinate", "branch": null }),
+            "a harness or a profile starts one run; a group names its own and a coordinator takes none",
+        ),
+        (
+            json!({ "harness": "codex", "action": "propose" }),
+            "plan, then build needs Claude Code",
+        ),
+    ] {
+        let (status, got) = k.try_start(extra.clone(), "app").await;
+        assert_eq!(status, 400, "{extra}: {got}");
+        assert_eq!(got["error"], why, "{extra}");
+    }
+    k.stop().await;
+}
+
 #[tokio::test]
 async fn resolve_answers_what_a_start_would_take() {
     let k = serve_defaults().await;

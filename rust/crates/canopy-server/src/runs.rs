@@ -27,7 +27,9 @@
 //!   priority other than interactive asks the capacity hub's governor. It
 //!   answers 500 where the start needs a file that will not read: a kit.json
 //!   (`runstart.rs`). A group (`times`
-//!   over 1) starts through `branches.rs`. A start takes the loadout it
+//!   over 1) starts through `branches.rs`. One run may name the `harness`
+//!   or the `profile` it starts with, over the repo's route and the default
+//!   loadouts (FR-091). A start takes the loadout it
 //!   names, or the one kit.json's defaults hand it (`runstart.rs`,
 //!   `loadouts.rs`). A start that asks for canopy's tools, or whose route's
 //!   settings do, holds them (`runstart.rs`: a run token and its mcp.json,
@@ -84,7 +86,9 @@ use axum::{Extension, Router};
 use canopy_auth::rights::CallerKind;
 use canopy_core::driver::{AnswerError, BoxFut, RunDriver};
 use canopy_core::redact::redact_line;
-use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent, resolve_claude};
+use canopy_core::route::{
+    AgentScope, LaunchPick, Routing, launch_pick, resolve_agent, resolve_claude,
+};
 use canopy_core::runlog::{
     DiskRunLogger, DiskRunLoggerOpts, RunLogger, is_run_id, list_kept, prune_kept, read_kept_run,
     read_wire,
@@ -782,6 +786,22 @@ async fn route_for(
     })
 }
 
+/// The harness or the profile a start names for itself (FR-091), or the
+/// words that refuse it. A name that could be no profile's is refused here;
+/// one this backend has not got is refused once the config is read.
+fn start_pick(b: &serde_json::Map<String, Value>) -> Result<Option<LaunchPick>, &'static str> {
+    match (b.get("profile"), b.get("harness")) {
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err("name a profile or a harness, not both"),
+        (Some(p), None) => launch_pick(p.as_str(), None)
+            .map(Some)
+            .ok_or("profile must be a profile's name"),
+        (None, Some(h)) => launch_pick(None, h.as_str())
+            .map(Some)
+            .ok_or("harness must be claude, codex or antigravity"),
+    }
+}
+
 /// `POST /api/repos/run?id=`: a plain run in the repo's checkout.
 pub async fn start_run(
     State(s): State<Arc<AppState>>,
@@ -922,6 +942,16 @@ pub async fn start_run(
     if name.is_some() && (times > 1.0 || action == "coordinate") {
         return refuse(400, "a group or a coordinator takes no name");
     }
+    let pick = match start_pick(&b) {
+        Ok(p) => p,
+        Err(why) => return refuse(400, why),
+    };
+    if pick.is_some() && (times > 1.0 || action == "coordinate") {
+        return refuse(
+            400,
+            "a harness or a profile starts one run; a group names its own and a coordinator takes none",
+        );
+    }
     if times > 1.0 {
         let caller = caller_of(&caller);
         let by = device_name_of(&s, b.get("client"));
@@ -1016,6 +1046,11 @@ pub async fn start_run(
         Ok(raw) => raw,
         Err(e) => return e.into_response(),
     };
+    if let Some(LaunchPick::Profile(p)) = &pick
+        && !crate::flows::has_profile(&raw, p)
+    {
+        return refuse(400, format!("unknown agent profile {p}"));
+    }
     let caller = caller_of(&caller);
     let tools = b.get("canopyTools").and_then(Value::as_bool);
     let started = crate::runstart::start_repo_run(
@@ -1036,6 +1071,7 @@ pub async fn start_run(
                 dev_task,
                 loadout,
                 name,
+                pick,
                 ..Default::default()
             },
         },

@@ -12,7 +12,7 @@ import { AGENT_NAME, RUN_DOT, menuRun } from "../runs";
 import { describeLaunch } from "../../../src/core/launch";
 import { flowWord } from "../flows";
 import { useShallow } from "zustand/react/shallow";
-import { activeFlowFor, agentFor, capsFor, cardOf, connOf, coordinatorFor, isFavorite, isHarness, isOnline, launchFor, multi, ownBranchBeside, routesOf, runsFor, useStore } from "../store";
+import { activeFlowFor, agentFor, agentsInChat, capsFor, cardOf, connOf, coordinatorFor, isFavorite, isHarness, isOnline, launchFor, multi, ownBranchBeside, routesOf, runsFor, useStore } from "../store";
 import { coordCheckout } from "../coord";
 import { oneMenu } from "../menus";
 import { backendOf } from "../registry";
@@ -21,6 +21,7 @@ import {
   AGENT_OPENERS,
   HARNESSES,
   OPENER_IDS,
+  type LaunchPick,
   type OpenerId,
   type Repo,
   type RunAction,
@@ -38,8 +39,9 @@ const MENU_W = 296;
 
 /**
  * The card's ⋯ menu. Two groups: work handed to an agent (jobs open a
- * pre-flight dialog; a new claude or codex shell starts at once, beating
- * the repo's route for that one start), and openers, which launch at once. Rendered through a
+ * pre-flight dialog; a new claude or codex shell, or a chat where agents open
+ * as chats, starts at once, beating the repo's route for that one start), and
+ * openers, which launch at once. Rendered through a
  * portal so a card's hover transform cannot trap it, and closed by anything
  * that would leave it floating in the wrong place: outside clicks, Escape,
  * scrolling, a resize.
@@ -211,7 +213,9 @@ export function RepoMenuItems({
   const editLaunch = useStore((s) => s.editLaunch);
   const showLaunch = useStore((s) => s.showLaunch);
   const openTerm = useStore((s) => s.openTerm);
-  const agent = useStore((s) => agentFor(s, repo));
+  const openAgent = useStore((s) => s.openAgent);
+  const chats = useStore((s) => agentsInChat(s, repo));
+  const agent = useStore((s) => agentFor(s, repo, agentsInChat(s, repo) ? "chat" : "shell"));
   // a chat and a job start on whatever the repo's routes say for them
   const chatAgent = useStore((s) => agentFor(s, repo, "chat"));
   // each job by its task's route, as the server starts it: plan, then
@@ -283,9 +287,16 @@ export function RepoMenuItems({
   // FR-080: a chat that would start beside what is going in the checkout
   const ownBranch = useStore((s) => ownBranchBeside(s, repo));
 
-  const agentShell = (pick: { harness: (typeof HARNESSES)[number] } | { profile: string }) => {
+  // a shell with the agent in it, or a chat where agents open as chats (FR-091)
+  const newAgent = async (pick: LaunchPick) => {
     onDone();
-    openTerm(repo.id, undefined, "agent", undefined, pick);
+    try {
+      await openAgent(repo.id, { pick });
+    } catch (err) {
+      const msg = String(err instanceof Error ? err.message : err);
+      if (onError) onError(msg);
+      else console.error(msg);
+    }
   };
 
   const choose = (action: RunAction) => {
@@ -606,25 +617,25 @@ export function RepoMenuItems({
               tabIndex={here ? 0 : -1}
               title={
                 here
-                  ? `A shell at this repo with ${HARNESS[h].label} started in it${routed ? ", the way its route says" : ", in place of its route for this one start"}`
+                  ? `${chats ? `A chat at this repo with ${HARNESS[h].label}` : `A shell at this repo with ${HARNESS[h].label} started in it`}${routed ? ", the way its route says" : ", in place of its route for this one start"}`
                   : `${HARNESS[h].label} is not installed on ${backendOf(repo.id)}`
               }
               onClick={() => {
-                if (here) agentShell({ harness: h });
+                if (here) void newAgent({ harness: h });
               }}
             >
               <span className="menu-text">
                 <span className={`harness-glyph h-${h}`} aria-hidden="true">
                   {HARNESS[h].glyph}
                 </span>{" "}
-                new {HARNESS[h].label} shell
+                new {HARNESS[h].label} {chats ? "chat" : "shell"}
               </span>
               <span className="menu-fact">{here ? (routed ? describeAgent(agent, false) : "") : "not installed"}</span>
             </button>
           );
         })}
         {!seed && extraProfiles.length > 0 && (
-          <div className="menu-row" aria-label="A shell with a profile">
+          <div className="menu-row" aria-label={chats ? "A chat with a profile" : "A shell with a profile"}>
             {extraProfiles.map((name) => {
               const p = routes.profiles[name]!;
               const here = shellHas.includes(p.harness);
@@ -635,8 +646,8 @@ export function RepoMenuItems({
                   role="menuitem"
                   className="mini"
                   disabled={!here}
-                  title={here ? `A shell with profile ${name}: ${HARNESS[p.harness].label} · ${describeAgent(p, false)}` : `${HARNESS[p.harness].label} is not installed here`}
-                  onClick={() => agentShell({ profile: name })}
+                  title={here ? `A ${chats ? "chat" : "shell"} with profile ${name}: ${HARNESS[p.harness].label} · ${describeAgent(p, false)}` : `${HARNESS[p.harness].label} is not installed here`}
+                  onClick={() => void newAgent({ profile: name })}
                 >
                   {HARNESS[p.harness].glyph} {name}
                 </button>

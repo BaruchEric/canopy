@@ -3422,7 +3422,7 @@ export function RepoPanel({
         </>
       )}
       </div>
-      {!repo.error && <PanelShells repo={repo} />}
+      {!repo.error && <PanelShells repo={repo} guided={guided} />}
       {/* the tour shows how to ask an agent, run the app and save, none of which a viewer does (FR-074) */}
       {guided && isActive && !onboarded && !hidden && !reads && !dockless() && <Tour targets={tourTargets} onDone={finishTour} />}
     </section>

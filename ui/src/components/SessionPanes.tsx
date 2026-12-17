@@ -6,7 +6,7 @@ import { otherHarness } from "../handoff";
 import { backendOf } from "../registry";
 import { canMove, movableOf, movedId, movePage, type Spot } from "../panemove";
 import { atFrom, dropBox, edgeAt, leaveGroup, pruneGroups, setAt, seamsOf, splitIn, type Box, type Edge, type PaneTree, type Seam } from "../splitpanes";
-import { connOf, dockless, useStore } from "../store";
+import { agentsInChat, connOf, dockless, useStore } from "../store";
 import { seamTag, shareWord } from "../seamtag";
 import { openView } from "../clirun";
 import { openItemWindow, openSectionElsewhere, parseRoute, popShell } from "../routes";
@@ -404,12 +404,13 @@ export function PaneHead({
 }
 
 /** The hand-off button, there only while Claude Code or Codex runs in the
- *  pane: a new shell at the same repo and place with the other harness,
- *  told where this session's transcript is. */
+ *  pane: a new shell at the same repo and place with the other harness, or
+ *  a chat where agents open as chats (FR-091), told where this session's transcript is. */
 function PaneHandoff({ tab, onHandedOff }: { tab: TermTab; onHandedOff: (before: ReadonlySet<string>) => void }) {
   const agent = useShellAgent(tab);
   const backend = backendOf(tab.id);
   const has = useStore((s) => harnessesOf(connOf(s, backend).backend));
+  const chats = useStore((s) => s.repos.some((r) => r.id === tab.repoId && agentsInChat(s, r)));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const from = agent.harness;
@@ -421,7 +422,7 @@ function PaneHandoff({ tab, onHandedOff }: { tab: TermTab; onHandedOff: (before:
     <button
       type="button"
       aria-label={label}
-      title={err ?? (missing ? `${HARNESS[to].label} is not installed on ${backend}` : `${label}: a new pane with ${HARNESS[to].label}, told where this session's transcript is`)}
+      title={err ?? (missing ? `${HARNESS[to].label} is not installed on ${backend}` : `${label}: a new ${chats ? "chat" : "pane"} with ${HARNESS[to].label}, told where this session's transcript is`)}
       disabled={missing || busy}
       onClick={() => {
         const before = termIds();

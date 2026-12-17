@@ -240,3 +240,68 @@ describe("a run's name", () => {
     expect(useStore.getState().runs["n"]?.name).toBe("slow build");
   });
 });
+
+describe("an agent opened the way Settings says (FR-091)", () => {
+  const inChat = () => useStore.setState((s) => ({ settings: { ...s.settings, agentIn: "chat" as const } }));
+
+  test("as a shell it is openTerm's, with the pick, the words and the name", async () => {
+    await useStore.getState().openAgent("app", { place: "strip", prompt: "fix it", pick: { harness: "codex" }, label: "spare" });
+    expect(calls).toEqual([]);
+    expect(useStore.getState().terms.map((t) => [t.place, t.start, t.prompt, t.harness, t.label])).toEqual([["strip", "agent", "fix it", "codex", "spare"]]);
+  });
+
+  test("as a chat it starts one on the pick, with the words and the name, and shows it", async () => {
+    inChat();
+    await useStore.getState().openAgent("app", { place: "panel", prompt: "fix it", pick: { profile: "offline" }, label: "offline" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ path: "/api/repos/run", body: { action: "chat", note: "fix it", profile: "offline", name: "offline" } });
+    expect(useStore.getState().terms).toEqual([]);
+    expect(useStore.getState().sheet).toEqual({ kind: "run", runId: "new1" });
+  });
+
+  test("a start from the strip lands as a tab there", async () => {
+    inChat();
+    await useStore.getState().openAgent("app", { place: "strip", pick: { harness: "codex" } });
+    const s = useStore.getState();
+    expect(s.sheet).toBeNull();
+    expect(s.settings.itemTabs.map((t) => [t.place, t.kind, t.ref, t.repoId])).toEqual([["strip", "run", "new1", "app"]]);
+  });
+
+  test("with the checkout in use and nothing to say, the pre-flight opens with the pick", async () => {
+    inChat();
+    useStore.setState({ runs: byId(run("busy")) });
+    await useStore.getState().openAgent("app", { pick: { harness: "codex" } });
+    expect(calls).toEqual([]);
+    expect(useStore.getState().sheet).toEqual({ kind: "plan", repoId: "app", action: "chat", chat: { pick: { harness: "codex" } } });
+  });
+
+  test("a repo a chat cannot run in still gets a shell", async () => {
+    inChat();
+    useStore.setState((s) => ({ repos: [...s.repos, { ...repo("far"), host: "box" }] }));
+    await useStore.getState().openAgent("far", { place: "strip" });
+    await useStore.getState().openAgent("_incubator/seed", { place: "strip" });
+    expect(calls).toEqual([]);
+    expect(useStore.getState().terms.map((t) => [t.repoId, t.start])).toEqual([
+      ["far", "agent"],
+      ["_incubator/seed", "agent"],
+    ]);
+  });
+
+  test("a kept worktree's agent works in the tree's own card", async () => {
+    inChat();
+    const tree = { slug: "try-it", dir: "/trees/try-it", branch: "try/it" };
+    useStore.setState((s) => ({
+      repos: [...s.repos, { ...repo("trees/try-it"), path: tree.dir }],
+      trees: { [s.home]: { root: "/trees", ports: "", repos: [{ repoId: "app", trees: [tree] }] } } as unknown as typeof s.trees,
+    }));
+    await useStore.getState().openAgent("app", { label: tree.branch, tree: tree.slug });
+    expect(useStore.getState().runs["new1"]?.repoId).toBe("trees/try-it");
+    expect(calls[0]?.body["name"]).toBeUndefined();
+  });
+
+  test("a chat the backend refuses rejects with its words", async () => {
+    inChat();
+    globalThis.fetch = (async () => Response.json({ error: "codex is not installed here" }, { status: 409 })) as unknown as typeof fetch;
+    await expect(useStore.getState().openAgent("app", { pick: { harness: "codex" } })).rejects.toThrow("codex is not installed here");
+  });
+});

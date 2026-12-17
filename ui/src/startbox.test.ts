@@ -125,6 +125,12 @@ describe("the chip on the bottom edge", () => {
     expect(c.menu?.value).toBe("none");
   });
 
+  test("an agent picked for the start is not called the repo's route (FR-091)", () => {
+    expect(agentChip(agent({ picked: true })).title).toBe("The model of the agent picked for this start");
+    expect(agentChip(agent({ picked: true, loadouts: two })).title).toStartWith("The agent picked for this start starts this run");
+    expect(agentChip(agent({ loadouts: two })).title).toStartWith("The repo's route starts this run");
+  });
+
   test("a pick the list no longer has reads as no pick", () => {
     expect(agentChip(agent({ loadouts: two, pick: "gone" })).menu?.value).toBe("");
   });

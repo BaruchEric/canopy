@@ -16,6 +16,8 @@ import { groveUrl, nameShellHere, parseRoute, popShell } from "../routes";
 import {
   PANEL_TERM,
   TERM,
+  agentFor,
+  agentsInChat,
   connOf,
   helperFor,
   dockless,
@@ -23,6 +25,7 @@ import {
   idText,
   multi,
   panelTermHeightFor,
+  runsFor,
   useStore,
   type TermTab,
 } from "../store";
@@ -56,6 +59,9 @@ import { KEY_ONLY, freeToFocus, showKeyboard } from "../softkeys";
 import { takeSoftInput } from "../softinput";
 import { Wordmark } from "./TopBar";
 import { AgentButtons } from "./AgentButtons";
+import { harnessesOf } from "../agents";
+import { AGENT_NAME, chatToShow } from "../runs";
+import { useLacks } from "../useLacks";
 import { LIVE, canPaste, noteScreen, noteShellFocus } from "../liveTerms";
 import { TERM_GONE, type Repo } from "../../../src/core/types";
 import { ShellDrop } from "./ShellDrop";
@@ -1841,9 +1847,10 @@ export function TermDock() {
  * The shells living in one repo's panel: the panel's footer, tabs when there
  * are two or more, the newest showing, sized by a grip along its top edge
  * since the panel's bottom is where it sits. Nothing renders while the repo
- * has none there.
+ * has none there, but in a guided panel whose agent opens as a chat (FR-091),
+ * which has no shell to start in: the foot offers the chat.
  */
-export function PanelShells({ repo }: { repo: Repo }) {
+export function PanelShells({ repo, guided = false }: { repo: Repo; guided?: boolean }) {
   const terms = useStore((s) => s.terms);
   const openTerm = useStore((s) => s.openTerm);
   // the bench holds the shells open without touching the fold
@@ -1991,6 +1998,8 @@ export function PanelShells({ repo }: { repo: Repo }) {
           </button>
         </p>
       </section>
+    ) : guided ? (
+      <PanelChat repo={repo} />
     ) : null;
   return (
     <ShellSpotHere.Provider value={spot}>
@@ -2165,6 +2174,41 @@ export function PanelShells({ repo }: { repo: Repo }) {
         )}
       </section>
     </ShellSpotHere.Provider>
+  );
+}
+
+/** A guided panel's foot where agents open as chats (FR-091): the chat
+ *  going on the repo, or a new one. */
+function PanelChat({ repo }: { repo: Repo }) {
+  const chats = useStore((s) => agentsInChat(s, repo));
+  const agent = useStore((s) => agentFor(s, repo, "chat").harness);
+  const here = useStore((s) => harnessesOf(connOf(s, backendOf(repo.id)).backend).includes(agent));
+  const going = useStore((s) => chatToShow(runsFor(s, repo.id))?.id);
+  const showRun = useStore((s) => s.showRun);
+  const openAgent = useStore((s) => s.openAgent);
+  const [busy, setBusy] = useState(false);
+  // a viewer asks no agent (FR-074)
+  const reads = useLacks(repo.id, "operate");
+  if (!chats || reads) return null;
+  const name = AGENT_NAME[agent];
+  const start = () => {
+    setBusy(true);
+    openAgent(repo.id)
+      .catch((err: unknown) => void say(String(err instanceof Error ? err.message : err), true))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="panel-shells panel-chat" aria-label={`The agent at ${repo.name}`}>
+      {going ? (
+        <button type="button" className="guided-btn" onClick={() => showRun(going)}>
+          Back to the chat
+        </button>
+      ) : (
+        <button type="button" className="guided-btn primary" disabled={busy || !here} title={here ? `A chat at this repo with ${name}` : `${name} is not installed on ${backendOf(repo.id)}`} onClick={start}>
+          {busy ? "Starting…" : `Chat with ${name}`}
+        </button>
+      )}
+    </section>
   );
 }
 

@@ -37,7 +37,7 @@ use crate::loadouts::KIT_UNREAD;
 use canopy_auth::rights::CallerKind;
 use canopy_core::actions::{ActionSpec, action_spec};
 use canopy_core::loadout::{self, Loadout, LoadoutDefault, LoadoutStartOptions, LoadoutStartPlan};
-use canopy_core::route::{AgentScope, Routing, resolve_agent, resolve_claude};
+use canopy_core::route::{AgentScope, LaunchPick, Routing, resolve_agent, resolve_claude};
 use canopy_core::runner::{RunError, StartArgs, StartExtras};
 use canopy_core::runtypes::{Run, WorkspaceScope};
 use canopy_core::types::Repo;
@@ -65,6 +65,9 @@ pub struct How {
     pub loadout: Option<String>,
     /// the run's name, in place of one cut from its first message (FR-073)
     pub name: Option<String>,
+    /// the harness or the profile this one start runs, over the repo's
+    /// route and over the default loadouts (FR-091)
+    pub pick: Option<LaunchPick>,
 }
 
 /// `toolsRefusal`: why a run here cannot hold canopy's tools, or None. An
@@ -537,7 +540,7 @@ async fn start_repo_run_inner(
     let route = if let Some(why) = claude_only {
         resolve_claude(&routing, &repo.path, role, why, Some(&scope))
     } else {
-        resolve_agent(&routing, &repo.path, role, None, Some(&scope))
+        resolve_agent(&routing, &repo.path, role, how.pick.as_ref(), Some(&scope))
     };
     let from = route.from.clone();
     let routed = route.settings;

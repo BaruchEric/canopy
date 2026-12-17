@@ -10867,6 +10867,20 @@ body.ss-grabbing * {
 .panel.guided-panel > .panel-shells > .term-grip {
   display: none;
 }
+/* no shell at the foot where agents open as chats: the way to the chat,
+   in the middle of the room a shell would take */
+.panel-shells.panel-chat {
+  align-items: center;
+  justify-content: center;
+  padding: 16px var(--gutter);
+}
+/* the one way to the agent there, so a finger gets a whole target */
+@media (pointer: coarse) {
+  .panel-chat > .guided-btn {
+    min-height: 44px;
+    padding: 6px 18px;
+  }
+}
 .guided {
   display: flex;
   flex-direction: column;

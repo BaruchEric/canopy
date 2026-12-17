@@ -52,6 +52,11 @@ The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: 
 
 ## Shipped
 
+### FR-091 · Agents open as a chat instead of a shell
+P2 · added 2026-12-17 · source: Eric ("add setting option to open agents in pure GUI instead of shell") · shipped 2026-12-17
+Settings' opening tab has "open agents in", shell or chat, kept per browser and on shell until changed. On chat, every place on the page that starts an agent opens canopy's own page for the run with no terminal: the ⋯ menu, the `+` menu on a repo's shells, a new tab in the sessions view (the chat is a tab there), a hand-off, a worktree's agent button, the note picker and the guided panel, whose foot then has "Chat with Claude Code" where its shell was. A harness or a profile picked in a menu holds for the chat too: `POST /api/repos/run` takes `harness` or `profile`, which beats the routes and the default loadouts.
+Left out on purpose: a repo on another host, a forge repo and an incubator seed keep the shell, since a chat cannot run there; resuming a conversation and moving a session stay in shells, since both carry a terminal session on; and the desktop openers (kitty, herdr) are terminals by name. A chat ends when its canopy server restarts, with its record kept, where a shell's agent lives on in tmux, so shell stays the default.
+
 ### FR-090 · A button for the offline agent on the shells row
 P2 · added 2026-12-16 · source: Eric ("do it", on the recommendation made after he cut the internet and the chat on a cloud model could not answer) · shipped 2026-12-16
 A profile named `offline` gets a button beside the `+` on every repo's shells, "claude offline", that opens a shell with that profile's agent in it. The right-click menu on the `+` already listed named profiles (FR-052's `local` provider was one click further in), but an outage is no time to look for it. The name is the contract: no config field, no server change. Later that day the button went into the caret menu beside the `+`, with "switch to" and "move to" (Eric, on a picture of the row: "make it drop down"), so the row holds glyphs and one caret. On the Mac the profile is Claude Code on the `local` provider (llama-server, kept by the homelab plugin's `offline-llm` skill), asking before commands, with `--strict-mcp-config` since llama-server answers 400 to some MCP tool schemas.

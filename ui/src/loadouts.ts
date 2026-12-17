@@ -1,7 +1,8 @@
 // How the page words a loadout (FR-065): the plan sheet's pick and the
 // title of a run that started with one. Pure and browser-safe.
 import { baseCovers } from "../../src/core/loadout";
-import type { CardEquip, Harness, Loadout, LoadoutDefault, LoadoutFrom, Mention, ProviderView, RunAction, RunEquip } from "../../src/core/types";
+import { HARNESS } from "../../src/core/harness";
+import type { CardEquip, Harness, LaunchPick, Loadout, LoadoutDefault, LoadoutFrom, Mention, ProviderView, RunAction, RunEquip } from "../../src/core/types";
 
 /** The loadouts the plan sheet offers for an action: plan, then build needs
  *  Claude Code, so a propose is offered no codex loadout. */
@@ -33,6 +34,10 @@ export function inheritedLabel(d: LoadoutDefault | null, loadouts: readonly Load
   if (!d?.name || !l) return d?.from ? `the repo's route (${d.from === "repo" ? d.key ?? "the repo" : d.from === "machine" ? `machine ${d.key ?? ""}`.trim() : "the kit"} says none)` : "the repo's route";
   return `${loadoutLabel(l)}, ${fromWord(d)}`;
 }
+
+/** What a start on a picked harness or profile takes when it names no
+ *  loadout: the pick, which the defaults give way to (FR-091). */
+export const pickedWords = (pick: LaunchPick): string => ("profile" in pick ? `profile ${pick.profile}, as picked` : `${HARNESS[pick.harness].label}, as picked`);
 
 /** What a run started with, one line each, for a title. */
 export function equipTitle(e: RunEquip): string {
