@@ -34,7 +34,9 @@ async function keep(key: Request | string, response: Response): Promise<void> {
 async function shell(request: Request): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(request);
+    // The server names no freshness for the page, so a browser may reuse an old
+    // copy for a tenth of its age, hours after a deploy. Ask the server each time.
+    response = await fetch(request, { cache: "no-cache" });
   } catch (error) {
     const fallback = await cached(SHELL);
     if (fallback) return fallback;
