@@ -14770,9 +14770,15 @@ button.machine:hover {
   color: var(--ink-dim);
 }
 
-/* the shells row's + and its menu of agent shells */
+/* the shells row's +, the offline agent's button and the menu of agent
+   shells; flex: none, or a crowded row on a phone squeezes the span and the
+   button lies over the glyphs beside it */
 .new-shell {
   display: inline-flex;
+  flex: none;
+}
+.new-shell > button {
+  white-space: nowrap;
 }
 .new-shell-menu {
   max-width: calc(100vw - 16px);
