@@ -52,6 +52,11 @@ The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: 
 
 ## Shipped
 
+### FR-092 · Chat's + menu: files, photos, commands and skills
+P2 · added 2026-12-17 · source: Eric ("in chat add / commands, + for attachments, take photos etc, skills etc") · shipped 2026-12-17
+A chat's message box, and the box a chat starts from, have a `+`: photos and files, take a photo (a phone or tablet) or a screenshot (a desktop), commands, skills, a file in this repo. Pasted pictures and dropped files go the same way. Claude Code, Codex and Antigravity each get a picture as a picture. Commands work in a chat's first message, where `/` used to wait for the second, and Antigravity's `/` lists its commands and skills, which it did not at all. The design is under "Files, commands and skills in a chat" in docs/architecture.md.
+Left out on purpose: a goal's manager and an incubator stage take no files, since they run in containers that cannot read them; a desktop has no webcam row, since a screenshot is what a person at one wants to send; a job's note keeps to `@` and Codex's `$`, since it is folded into the job's prompt.
+
 ### FR-091 · Agents open as a chat instead of a shell
 P2 · added 2026-12-17 · source: Eric ("add setting option to open agents in pure GUI instead of shell") · shipped 2026-12-17
 Settings' opening tab has "open agents in", shell or chat, kept per browser and on shell until changed. On chat, every place on the page that starts an agent opens canopy's own page for the run with no terminal: the ⋯ menu, the `+` menu on a repo's shells, a new tab in the sessions view (the chat is a tab there), a hand-off, a worktree's agent button, the note picker and the guided panel, whose foot then has "Chat with Claude Code" where its shell was.

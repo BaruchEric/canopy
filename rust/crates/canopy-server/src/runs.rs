@@ -77,6 +77,8 @@
 //! live collisions hear the fresh status.
 //! The SSE channel holds 1,024 frames for a slow page, where it held 64.
 
+mod files;
+
 use crate::routes::BunJson;
 use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode, Uri};
@@ -1516,6 +1518,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/runs/interrupt", post(interrupt).fallback(not_found))
         .route("/api/runs/name", post(name).fallback(not_found))
         .route("/api/runs/model", post(model).fallback(not_found))
+        .route(
+            "/api/repos/file",
+            post(files::save_for_repo).fallback(not_found),
+        )
+        .route(
+            "/api/runs/file",
+            get(files::read).post(files::save).fallback(not_found),
+        )
         .route("/api/runs/side", post(side).fallback(not_found))
         .route("/api/runs/fork", post(fork).fallback(not_found))
         .route("/api/runs/child", post(child).fallback(not_found))

@@ -231,6 +231,11 @@ pub trait RunDriver: Send + Sync {
     fn check(&self) -> Option<String>;
     /// Spawns the process and sends the first message.
     fn start(&self, ctx: Arc<RunCtx>, message: String);
+    /// Takes canopy's framing apart from the first message, for one that must
+    /// go as it was typed: true when the next `start` will carry it.
+    fn frame(&self, _framing: String) -> bool {
+        false
+    }
     /// A chat's next message; only while the run is idle.
     fn say(&self, text: String);
     /// The stall watchdog's message into a job's turn: true when it went.

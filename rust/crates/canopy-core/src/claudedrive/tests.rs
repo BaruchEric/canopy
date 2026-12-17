@@ -36,6 +36,8 @@ struct Opts {
     servers: Option<Vec<String>>,
     env: Vec<(&'static str, String)>,
     emit: Option<crate::driver::RunHook>,
+    /// canopy's framing, taken apart from the first message
+    framing: Option<&'static str>,
 }
 
 struct Drive {
@@ -203,6 +205,9 @@ fn drive(mode: &str, message: &str, o: Opts) -> Drive {
         drained: None,
     });
     assert_eq!(driver.check(), None);
+    if let Some(f) = o.framing {
+        assert!(driver.frame(f.into()));
+    }
     driver.start(ctx.clone(), message.into());
     Drive {
         ctx,
@@ -914,6 +919,37 @@ async fn a_chat_goes_idle_after_each_reply_takes_the_next_message_on_the_same_pr
     let run = d.until(done, "the end").await;
     assert_eq!(run.status, RunStatus::Done);
     assert_eq!(users(&d.sent()), vec!["hello", "again"]);
+}
+
+#[tokio::test]
+async fn a_chat_opened_on_a_command_carries_the_framing_in_the_system_prompt() {
+    let d = drive(
+        "chat",
+        "/commit the docs",
+        Opts {
+            framing: Some("You are in canopy."),
+            ..Default::default()
+        },
+    );
+    d.until(|r| r.status == RunStatus::Idle, "the first reply")
+        .await;
+    let log = d.sent();
+    assert_eq!(users(&log), vec!["/commit the docs"]);
+    let argv = argv_of(&log);
+    assert_eq!(
+        argv[at(&argv, "--append-system-prompt") + 1],
+        "You are in canopy."
+    );
+    d.end_chat();
+    d.until(done, "the end").await;
+
+    // the agent settings' own words stay: the CLI keeps only the last flag
+    let mut own = vec!["--append-system-prompt".to_string(), "Be brief.".into()];
+    append_system(&mut own, "You are in canopy.");
+    assert_eq!(
+        own,
+        ["--append-system-prompt", "Be brief.\n\nYou are in canopy."]
+    );
 }
 
 #[tokio::test]
@@ -2219,6 +2255,7 @@ async fn init_slash_commands_feed_note_cli_commands() {
         .await;
     let names: Vec<String> = crate::mentions::builtin_mentions()
         .into_iter()
+        .filter(|m| m.harness == "claude")
         .map(|m| m.name)
         .collect();
     assert_eq!(

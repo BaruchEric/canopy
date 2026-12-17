@@ -35,6 +35,7 @@ import { elsewhereLines } from "./elsewhere";
 import { peerLines } from "./peers";
 import { sproutLines } from "./sprouts";
 import { taskLines } from "./tasks";
+import { sentWords } from "./attach";
 import { agentWord, harnessOf } from "./runs";
 import { outcomesOf, sweepSummary } from "./sweep";
 
@@ -283,7 +284,7 @@ function stepLine(run: Run, index: number): string | null {
   if (!st) return null;
   if (st.kind === "tool" && st.tool) return `${st.tool.name}: ${clip(st.tool.title, 100)}`;
   if (st.kind === "text" && st.text) return `${agentWord(harnessOf(run))}: ${clip(st.text)}`;
-  if (st.kind === "user" && st.text) return `you: ${clip(st.text)}`;
+  if (st.kind === "user" && st.text) return `you: ${clip(sentWords(st.text))}`;
   if (st.kind === "note" && st.text) return clip(st.text);
   return null;
 }

@@ -266,6 +266,7 @@ const GET: &[&str] = &["GET"];
 const POST_DEL: &[&str] = &["POST", "DELETE"];
 const REPO_OPERATE: &[&str] = &[
     "run",
+    "file",
     "flow",
     "resume",
     "stage",
@@ -353,6 +354,7 @@ fn rules() -> Vec<Rule> {
                 "runs/name",
                 "runs/side",
                 "runs/model",
+                "runs/file",
             ],
             r(Operate),
         ),

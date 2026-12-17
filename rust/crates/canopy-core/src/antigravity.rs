@@ -55,6 +55,45 @@ fn rpc_key(id: &Value) -> String {
     }
 }
 
+/// One message as ACP takes it: the text, canopy's framing when the text is
+/// a command that has to come first, then each picture sent with it, its
+/// bytes inline. One that is gone from the disk is left to its path.
+fn prompt_blocks(text: &str, framing: Option<&str>, pictures: &[(String, &str)]) -> Value {
+    use base64::Engine as _;
+    let mut blocks = vec![json!({ "type": "text", "text": text })];
+    if let Some(f) = framing {
+        // agy joins the blocks with nothing between them
+        blocks.push(json!({ "type": "text", "text": format!("\n\n{f}") }));
+    }
+    for (path, mime) in pictures {
+        if let Ok(bytes) = std::fs::read(path) {
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            blocks.push(json!({ "type": "image", "mimeType": mime, "data": data }));
+        }
+    }
+    Value::Array(blocks)
+}
+
+/// A line as the run's log keeps it: a picture's bytes go to agy inside the
+/// line, and a few of them would fill the log. Its path is in the text.
+fn without_pictures(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.len() < 4096 || !line.contains(r#""type":"image""#) {
+        return line.into();
+    }
+    let Ok(mut m) = serde_json::from_str::<Value>(line) else {
+        return line.into();
+    };
+    if let Some(blocks) = m
+        .pointer_mut("/params/prompt")
+        .and_then(Value::as_array_mut)
+    {
+        for b in blocks.iter_mut().filter(|b| b["type"] == "image") {
+            b["data"] = Value::String(String::new());
+        }
+    }
+    crate::js::stringify(&m).into()
+}
+
 /// `antigravityArgs()`: the flags `agy acp` itself takes. Models and
 /// thinking levels are session options, not flags; in ask mode agy sends
 /// every permission its rules do not cover as `session/request_permission`.
@@ -339,6 +378,8 @@ struct St {
     reasons: Vec<(String, String)>,
     /// reason messages sent since the last message from outside
     follow_ups: u32,
+    /// canopy's framing, when the first message is a command
+    framing: Option<String>,
     stop_called: bool,
 }
 
@@ -456,7 +497,7 @@ impl Shared {
         };
         let tap: WireTap = {
             let c = ctx.clone();
-            Arc::new(move |d, l| c.wire(d, l))
+            Arc::new(move |d, l| c.wire(d, &without_pictures(l)))
         };
         let rpc = RpcClient::new(
             proc,
@@ -806,9 +847,14 @@ impl Shared {
         st.tool_calls = 0;
         st.capped = None;
         st.turning = true;
+        let prompt = prompt_blocks(
+            &text,
+            st.framing.take().as_deref(),
+            &crate::attach::attached_images(&text),
+        );
         let asked = rpc.request(
             "session/prompt",
-            Some(json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })),
+            Some(json!({ "sessionId": session, "prompt": prompt })),
         );
         let me = self.clone();
         tokio::spawn(async move {
@@ -1068,6 +1114,13 @@ impl Shared {
         if kind == "tool_call_update" {
             self.count_tool(&mut st, &ctx, &update);
         }
+        if kind == "available_commands_update" {
+            crate::mentions::note_agent_commands(
+                "antigravity",
+                &ctx.cwd,
+                update.get("availableCommands"),
+            );
+        }
         fold_acp(
             &mut st.fold,
             method,
@@ -1200,6 +1253,11 @@ impl RunDriver for AntigravityDriver {
         crate::exec::which("agy")
             .is_none()
             .then(|| "the Antigravity CLI is not on PATH; install it and sign in first".into())
+    }
+
+    fn frame(&self, framing: String) -> bool {
+        self.me.lock().framing = Some(framing);
+        true
     }
 
     fn start(&self, ctx: Arc<RunCtx>, message: String) {

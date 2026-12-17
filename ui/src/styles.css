@@ -9476,6 +9476,188 @@ a.sweep-title:hover {
   color: var(--ink-faint);
 }
 
+/* what a message takes beside words (FR-092): the + at the box's left, the
+   files going with it on a row of their own, and the ones a sent message
+   carried under its words */
+.composer.over,
+.start-box.over {
+  background: color-mix(in srgb, var(--moss) 10%, transparent);
+  box-shadow: inset 0 0 0 2px var(--moss);
+}
+.attach-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--r);
+  font-size: calc(1.2 * var(--t-lg));
+  line-height: 1;
+  color: var(--ink-dim);
+}
+.attach-btn:hover,
+.attach-btn[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--wash);
+}
+/* Where a box is narrow (a phone, a split pane) it takes the whole width with
+   its buttons on a row under it: between them, a phone's held three words a
+   line and a menu that cut every command's name. */
+.composer:has(> .attach-btn) {
+  flex-wrap: wrap;
+  container: composer / inline-size;
+}
+@container composer (max-width: 560px) {
+  .composer > .side-hint {
+    order: -3;
+  }
+  .composer > .attach-chips {
+    order: -2;
+  }
+  .composer > .attach-btn ~ .mention-host {
+    order: -1;
+    flex: 0 0 100%;
+  }
+  .composer > .attach-btn {
+    margin-right: auto;
+  }
+  .composer > .attach-btn,
+  .composer > .attach-btn ~ :is(button, .dictate) {
+    align-self: center;
+  }
+}
+.composer > .attach-chips {
+  flex: 0 0 100%;
+}
+.start-box > .attach-chips {
+  padding: 0 10px 6px;
+}
+.plan-attach {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.attach-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 3px 3px 6px;
+  border-radius: var(--r);
+  font-size: var(--t-sm);
+  color: var(--ink-dim);
+  background: var(--wash);
+}
+.attach-chip.failed {
+  box-shadow: inset 2px 0 0 var(--rust);
+}
+.attach-chip.failed .attach-state {
+  color: var(--rust);
+}
+.attach-thumb {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.attach-chip.going .attach-thumb {
+  opacity: 0.5;
+}
+.attach-name {
+  min-width: 0;
+  max-width: 26ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.attach-state {
+  min-width: 0;
+  color: var(--ink-faint);
+}
+.attach-x {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--r);
+  color: var(--ink-faint);
+}
+.attach-x:hover {
+  color: var(--ink);
+  background: var(--float);
+}
+.sent-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 0 2px;
+}
+.sent-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: var(--r);
+  font-size: var(--t-sm);
+  color: var(--ink-dim);
+  background: var(--float);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.sent-file:hover {
+  color: var(--ink);
+}
+.sent-file.pic {
+  padding: 0;
+  overflow: hidden;
+  background: none;
+}
+.sent-file.pic img {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+}
+.mention-none {
+  color: var(--ink-dim);
+  font-size: var(--t-sm);
+  padding: 8px 12px;
+}
+@media (pointer: coarse) {
+  .mention-row {
+    min-height: 44px;
+    align-content: center;
+  }
+  .attach-btn {
+    width: 44px;
+    height: 44px;
+    margin-left: -8px;
+  }
+  .attach-x {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 /* a prompt box's menu at /, $ and @: commands, skills and files. It sits in
    the flow, over a chat's box (the timeline gives way) or under a
    pre-flight's note: a sheet clips what hangs past its edge, and a short

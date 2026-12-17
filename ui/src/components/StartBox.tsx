@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { PHONE, useMedia } from "../media";
 import { oneMenu } from "../menus";
 import type { BoxChip, BoxChipId, BoxMenu } from "../startbox";
 import { menuSpot } from "./Gear";
+import type { Attachments } from "./Attach";
 import type { useMentions } from "./Mentions";
 import { Caret } from "./PickMenu";
 import { PopGear } from "./PopGrip";
@@ -182,6 +183,8 @@ export function StartBox({
   setNote,
   noteBox,
   mentions,
+  plus,
+  attached,
   placeholder,
   notes,
   held,
@@ -205,6 +208,9 @@ export function StartBox({
   setNote: (text: string) => void;
   noteBox: RefObject<HTMLTextAreaElement | null>;
   mentions: ReturnType<typeof useMentions>;
+  /** a chat's + button, and the files going with its first message (FR-092) */
+  plus: ReactNode;
+  attached: Attachments;
   placeholder: string;
   /** what the pre-flight would tell a person before this start (`boxNotes`) */
   notes: readonly string[];
@@ -238,7 +244,7 @@ export function StartBox({
         </button>
       </header>
       <div className="sheet-body start">
-        <div className="start-box">
+        <div className={attached.over ? "start-box over" : "start-box"} {...attached.drop}>
           {/* no-autofocus: the sheet's focus goes to the words, not to a chip */}
           <div className="start-edge no-autofocus" role="group" aria-label="Where the run works">
             {top.map((chip) => (
@@ -253,6 +259,7 @@ export function StartBox({
               placeholder={placeholder}
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              onPaste={attached.onPaste}
               onKeyDown={(e) => {
                 if (mentions.onKeyDown(e)) return;
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) onSend();
@@ -261,7 +268,9 @@ export function StartBox({
             />
             {mentions.menu}
           </div>
+          {attached.chips}
           <div className="start-edge start-foot">
+            {plus && <span className="no-autofocus">{plus}</span>}
             <span className="start-with no-autofocus" role="group" aria-label="What the run starts with">
               <Chip chip={agent} onPick={onPick} />
             </span>

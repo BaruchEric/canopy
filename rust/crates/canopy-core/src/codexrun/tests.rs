@@ -305,6 +305,19 @@ fn canopys_own_variables_ride_in_the_threads_config_for_the_commands_codex_runs(
 }
 
 #[test]
+fn a_picture_sent_with_a_message_goes_as_an_input_of_its_own() {
+    let dir = crate::paste::paste_dir();
+    let text = format!("look\n\n@{dir}/r-1-a.png\n@{dir}/r-2-b.pdf\n@src/logo.png");
+    assert_eq!(
+        turn_params("t", &text, &agent())["input"],
+        json!([
+            { "type": "text", "text": text, "text_elements": [] },
+            { "type": "localImage", "path": format!("{dir}/r-1-a.png") },
+        ])
+    );
+}
+
+#[test]
 fn a_turn_carries_the_text_and_the_effort_unless_it_is_the_default() {
     assert_eq!(
         Value::Object(turn_params("t", "hi", &agent())),

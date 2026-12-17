@@ -6,6 +6,7 @@
  *  Pure; PromptRail.tsx holds the observers and does the scrolling. */
 
 import type { RunStep } from "../../src/core/types";
+import { sentWords } from "./attach";
 
 /** a rail shows from the second message on: one message is nowhere to go */
 export const RAIL_MIN = 2;
@@ -45,7 +46,7 @@ export function railItems(steps: readonly RunStep[]): RailItem[] {
   for (const step of steps) {
     if (step.parent) continue;
     if (step.kind === "user") {
-      open = { id: step.id, n: items.length + 1, label: firstWords(step.text ?? "", RAIL_LABEL), reply: "" };
+      open = { id: step.id, n: items.length + 1, label: firstWords(sentWords(step.text ?? ""), RAIL_LABEL), reply: "" };
       items.push(open);
     } else if (step.kind === "text" && open && !open.reply) {
       open.reply = firstWords(step.text ?? "", RAIL_REPLY);

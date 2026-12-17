@@ -151,6 +151,10 @@ describe("needs", () => {
     expect(needs("POST", "/api/runs/say")).toBe("plan");
     // a person's stop of a run's turn, and words or Escape typed into a shell
     expect(needs("POST", "/api/runs/interrupt")).toBe("operate");
+    // a person's file for a message (FR-092); a run's own token holds plan
+    expect(needs("POST", "/api/runs/file")).toBe("operate");
+    expect(needs("POST", "/api/repos/file")).toBe("operate");
+    expect(needs("GET", "/api/runs/file")).toBe("operate");
     expect(needs("POST", "/api/terms/say")).toBe("shell");
     expect(needs("POST", "/api/terms/keys")).toBe("shell");
     expect(needs("POST", "/api/runs/child")).toBe("plan");

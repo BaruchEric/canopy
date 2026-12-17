@@ -323,6 +323,9 @@ export interface Backend {
    *  so a shell's having none means the name was taken off; absent from a
    *  backend older than that, whose shells never carry one */
   labels?: true;
+  /** the backend takes files for a message to a run, and a chat's first
+   *  message may be a `/command` (FR-092) */
+  attach?: true;
 }
 
 /** A helper: `canopy helper` running on a client machine, dialled in to the

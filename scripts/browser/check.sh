@@ -68,6 +68,10 @@ for i in 1 2 3 4 5 6 7 8; do
 done
 printf 'changed\n' >>"$work/root/twin/README.md"
 
+# one skill of the user's own, for a message box's menu to list
+mkdir -p "$work/home/.claude/skills/tidy"
+printf -- '---\nname: tidy\ndescription: Tidy a file\n---\n\nTidy it.\n' >"$work/home/.claude/skills/tidy/SKILL.md"
+
 # a coordinator that ended, kept in the run log the way canopy keeps one
 # (core/runlog.ts: runs/<id>/run.json, the folder 0700, the file 0600). It
 # answers by its id and is gone from /api/runs, so the manager view's check

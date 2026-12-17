@@ -1273,6 +1273,22 @@ impl Runner {
 
     /// `firstMessage`: the prompt a run's first message is wrapped in.
     fn first_message(&self, live: &Live, note: &str) -> String {
+        // a CLI reads a command only as a message's first character, so a
+        // chat opened on one sends it as typed, the framing beside it
+        if live.ctx.chat()
+            && !live.stage
+            && !is_coordinate(&live.ctx.run().action)
+            && crate::attach::is_command(note)
+            && live.driver.frame(self.framed(live, ""))
+        {
+            return crate::pathx::js_trim(note).to_string();
+        }
+        self.framed(live, note)
+    }
+
+    /// The first message in canopy's framing: where the agent is, the rules
+    /// it works by, and the user's words.
+    fn framed(&self, live: &Live, note: &str) -> String {
         let branch = live.ctx.lock().run.branch.clone();
         if let Some(b) = branch {
             return branch_prompt(&live.repo, &live.spec, note, &b);
@@ -1300,7 +1316,9 @@ impl Runner {
     /// The words' name for a run, and the text a namer should be asked
     /// about once the run is held (`nameFrom`'s two halves).
     fn name_words(&self, run: &mut Run, text: &str, model: bool) -> Option<String> {
-        let words = name_from_words(text);
+        // a file's path is no name for a run
+        let text = crate::attach::words_of(text);
+        let words = name_from_words(&text);
         if words.is_empty() {
             return None;
         }
@@ -1315,7 +1333,7 @@ impl Runner {
         {
             return None;
         }
-        Some(text.to_string())
+        Some(text)
     }
 
     /// Asks the namer, and takes its name while the run is going and nobody
@@ -1574,6 +1592,25 @@ impl Runner {
         let run = live.ctx.run();
         (self.me.hooks.on_change)(&run);
         Ok(run)
+    }
+
+    /// Whether a file can go with a message to a run (FR-092): one that is
+    /// going, and whose agent can read this server's folder, which a stage
+    /// and a coordinator in their containers cannot.
+    pub fn takes_files(&self, id: &str) -> Result<(), RunError> {
+        let live = self
+            .live(id)
+            .ok_or_else(|| RunError::UnknownRun(id.to_string()))?;
+        let run = live.ctx.run();
+        if !run.active() {
+            return Err(RunError::Steer("the run has ended".into()));
+        }
+        if live.stage || is_coordinate(&run.action) {
+            return Err(RunError::Steer(
+                "this agent works where it cannot read a file sent from here".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// `interrupt`: stops the turn a run is on and keeps the run; with

@@ -80,6 +80,8 @@ struct Fake {
     on_start: Option<OnStart>,
     /// a stop ends the process: at once (true), or a moment later
     stop_exits: Option<bool>,
+    /// canopy's framing, when it came apart from the first message
+    framings: StdMutex<Vec<String>>,
 }
 
 impl Fake {
@@ -95,6 +97,7 @@ impl Fake {
             caps: DriverCaps::default(),
             ctx: StdMutex::new(None),
             started: StdMutex::new(vec![]),
+            framings: StdMutex::new(vec![]),
             said: StdMutex::new(vec![]),
             steered: StdMutex::new(vec![]),
             nudged: StdMutex::new(vec![]),
@@ -146,6 +149,13 @@ impl RunDriver for Fake {
         if let Some(f) = &self.on_start {
             f(&ctx);
         }
+    }
+    fn frame(&self, framing: String) -> bool {
+        // as the real ones: Claude Code takes it, Codex does not
+        if self.harness == "claude" {
+            self.framings.lock().unwrap().push(framing);
+        }
+        self.harness == "claude"
     }
     fn say(&self, text: String) {
         self.said.lock().unwrap().push(text);
@@ -476,6 +486,57 @@ async fn only_a_run_that_starts_beside_others_gets_the_rule_and_the_note() {
     assert_eq!(
         first_text(&second),
         "sharing the checkout with another run: tidy the imports"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_opened_on_a_command_sends_it_as_typed_with_the_framing_beside_it() {
+    let s = setup(Default::default());
+    let idle = s.chat("r", "");
+    let said = s.runner.say(&idle.id, " /commit the docs ", false).unwrap();
+    assert_eq!(s.driver(0).started(), ["/commit the docs"]);
+    let framing = s.driver(0).framings.lock().unwrap().clone();
+    assert_eq!(framing.len(), 1);
+    assert!(framing[0].starts_with("You are in the git repository r at"));
+    assert!(!framing[0].contains("First message from the user:"));
+    assert_eq!(
+        said.steps.last().and_then(|x| x.text.as_deref()),
+        Some("/commit the docs")
+    );
+    // the pre-flight's first message is one too; a path is not a command
+    s.chat("r", "/review");
+    assert_eq!(s.driver(1).started(), ["/review"]);
+    s.chat("r", "/etc/hosts looks wrong");
+    assert!(
+        s.driver(2).started()[0].ends_with("First message from the user:\n/etc/hosts looks wrong")
+    );
+    assert!(s.driver(2).framings.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_chats_files_go_to_a_run_that_can_read_them_and_never_name_it() {
+    let s = setup(Default::default());
+    let idle = s.chat("r", "");
+    assert_eq!(s.runner.takes_files(&idle.id), Ok(()));
+    assert_eq!(
+        s.runner.takes_files("nope"),
+        Err(RunError::UnknownRun("nope".into()))
+    );
+    let photo = crate::attach::attach_text(&format!(
+        "{}/{}-17-image.jpg",
+        crate::paste::paste_dir(),
+        idle.id
+    ));
+    let said = s.runner.say(&idle.id, &photo, false).unwrap();
+    assert_eq!(said.name, None, "a photo alone names nothing");
+    assert!(s.driver(0).started()[0].ends_with(&photo));
+    let named = s.chat("r", &format!("align the header\n\n{photo}"));
+    assert_eq!(named.name.as_deref(), Some("align the header"));
+    s.runner.stop(&idle.id, None).unwrap();
+    s.driver(0).ctx().exited(Default::default());
+    assert_eq!(
+        s.runner.takes_files(&idle.id),
+        Err(RunError::Steer("the run has ended".into()))
     );
 }
 

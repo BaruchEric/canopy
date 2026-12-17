@@ -6,6 +6,7 @@ import { HARNESS } from "../../src/core/harness";
 import { runTitle } from "../../src/core/runname";
 import { sideQuestion, sideRefusal, type SideParent } from "../../src/core/sidequestion";
 import type { Harness, Run } from "../../src/core/types";
+import { sentWords } from "./attach";
 
 /** Where a run's box sends its text: to the run, as any message goes;
  *  beside it, as a side question; or nowhere yet, held back as a side
@@ -35,7 +36,7 @@ export const sideModel = (run: Pick<Run, "agentSettings">): string => run.agentS
 /** The question a side thread opened with: its first message, else the
  *  name it goes by (a record whose steps were trimmed). */
 export function sideAsked(run: Pick<Run, "steps" | "name" | "note" | "verb">): string {
-  const first = run.steps.find((s) => s.kind === "user")?.text?.trim();
+  const first = sentWords(run.steps.find((s) => s.kind === "user")?.text ?? "").trim();
   return first ? (first.split("\n", 1)[0] ?? first) : runTitle(run);
 }
 

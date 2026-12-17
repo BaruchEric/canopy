@@ -346,12 +346,18 @@ pub fn thread_params(cwd: &str, agent: &Value, opts: &ThreadOptions) -> Map<Stri
     out
 }
 
+/// One message as Codex takes it: the text, then each picture sent with it.
+fn message_input(text: &str) -> Value {
+    let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
+    for (path, _) in crate::attach::attached_images(text) {
+        input.push(json!({ "type": "localImage", "path": path }));
+    }
+    Value::Array(input)
+}
+
 /// `turnParams()`: `turn/start`'s params for one message.
 pub fn turn_params(thread: &str, text: &str, agent: &Value) -> Map<String, Value> {
-    let mut out = obj(json!({
-        "threadId": thread,
-        "input": [{ "type": "text", "text": text, "text_elements": [] }],
-    }));
+    let mut out = obj(json!({ "threadId": thread, "input": message_input(text) }));
     if let Some(e) = codex_effort(agent_str(agent, "effort")) {
         out.insert("effort".into(), Value::String(e.into()));
     }
@@ -1694,7 +1700,7 @@ impl RunDriver for CodexDriver {
             "turn/steer",
             Some(json!({
                 "threadId": thread,
-                "input": [{ "type": "text", "text": text, "text_elements": [] }],
+                "input": message_input(text),
                 "expectedTurnId": turn,
             })),
         );

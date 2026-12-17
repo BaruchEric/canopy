@@ -284,6 +284,16 @@ pub fn cli_args(spec: &DriveSpec, agent: &Value, stage: bool) -> Vec<String> {
 pub const PLAN_TURNED_DOWN: &str =
     "The user turned the plan down. Stop here and summarize what you found.";
 
+/// Adds `text` to what the CLI appends to its system prompt: to the agent
+/// settings' own flag when they have one, since the CLI keeps only the last.
+fn append_system(argv: &mut Vec<String>, text: &str) {
+    const FLAG: &str = "--append-system-prompt";
+    match argv.iter().position(|a| a == FLAG) {
+        Some(i) if i + 1 < argv.len() => argv[i + 1] = format!("{}\n\n{text}", argv[i + 1]),
+        _ => argv.extend([FLAG.to_string(), text.to_string()]),
+    }
+}
+
 /// A user message as the CLI reads it on stdin.
 fn user_message(content: &str) -> Value {
     json!({
@@ -344,6 +354,8 @@ enum WriteOp {
 #[derive(Default)]
 struct St {
     ctx: Option<Arc<RunCtx>>,
+    /// canopy's framing, when the first message goes as it was typed
+    framing: Option<String>,
     /// the stdin writer; set while the process is held
     tx: Option<mpsc::UnboundedSender<WriteOp>>,
     kill: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -979,6 +991,9 @@ impl Shared {
         let agent = normalize_agent(&agent);
         let mut argv = command;
         argv.extend(cli_args(&ctx.spec, &agent, ctx.stage));
+        if let Some(f) = self.lock().framing.clone() {
+            append_system(&mut argv, &f);
+        }
         let base: Env = self
             .opts
             .base_env
@@ -1257,6 +1272,11 @@ impl RunDriver for ClaudeDriver {
             st.ctx = Some(ctx);
         }
         tokio::spawn(self.me.clone().drive(message));
+    }
+
+    fn frame(&self, framing: String) -> bool {
+        self.me.lock().framing = Some(framing);
+        true
     }
 
     fn say(&self, text: String) {

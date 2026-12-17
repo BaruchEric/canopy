@@ -8,6 +8,9 @@ import type { Harness, Mention } from "../../src/core/types";
 
 export type Sigil = "/" | "$" | "@";
 
+/** what a box's `+` menu opens the mention menu on */
+export type MentionKind = "command" | "skill" | "file";
+
 /** the word the caret is in, from its sigil to the next space */
 export interface MentionAt {
   sigil: Sigil;
@@ -17,22 +20,22 @@ export interface MentionAt {
   query: string;
 }
 
-/** how many rows a menu shows */
+/** how many files a menu shows; commands and skills all show, and scroll */
 export const MENU_CAP = 12;
 
 const blank = (c: string | undefined): boolean => c === undefined || /\s/.test(c);
 
 /** Which sigils a box offers. `@` names a file at the start of any word,
- *  for either agent; `$` a Codex skill, at the start of any word too; `/`
+ *  for any agent; `$` a Codex skill, at the start of any word too; `/`
  *  opens Codex's skills as well, with picks inserted as `$skill`. For
- *  Claude Code, `/` is a command the CLI reads only as a message's first
- *  character, so only a box whose text goes to the agent as a message of
- *  its own (`bare`) offers it. A note is folded into canopy's prompt, and
- *  a chat's first message too, so neither does. */
+ *  Claude Code and Antigravity, `/` is a command the agent reads only as a
+ *  message's first character, so only a box whose text goes to it as a
+ *  message of its own (`bare`) offers it. A note is folded into canopy's
+ *  prompt, so it does not. */
 export function sigilsFor(harness: Harness | null, bare = false): Sigil[] {
   const out: Sigil[] = ["@"];
   if (harness === "codex") out.push("$", "/");
-  if (harness === "claude" && bare) out.push("/");
+  if ((harness === "claude" || harness === "antigravity") && bare) out.push("/");
   return out;
 }
 
@@ -71,7 +74,7 @@ const FROM_RANK = (from: string): number => (from.startsWith("project") ? 0 : fr
  *  then a part's after a plugin's colon, then anywhere in the name, its
  *  alias or its description, then the letters in order. With no query, the
  *  repo's own first, then the user's, the CLI's, the plugins'. */
-export function rankWords(words: readonly Mention[], query: string, cap = MENU_CAP): Mention[] {
+export function rankWords(words: readonly Mention[], query: string, cap = Infinity): Mention[] {
   const q = query.toLowerCase();
   const scored: { w: Mention; s: number }[] = [];
   for (const w of words) {
@@ -140,6 +143,23 @@ export function rankFiles(paths: readonly string[], query: string, cap = MENU_CA
   }
   scored.sort((a, b) => b.s - a.s || a.p.length - b.p.length || a.p.localeCompare(b.p));
   return scored.slice(0, cap).map((x) => x.p);
+}
+
+/** The text with a sigil put in for the menu to open on, and where the caret
+ *  goes: `/` at the very front, the one place a command is read, and `$` and
+ *  `@` as a word of their own at the caret. One already there is used. */
+export function withSigil(text: string, caret: number, sigil: Sigil): { text: string; caret: number } {
+  if (sigil === "/") {
+    if (/^\/(\s|$)/.test(text)) return { text, caret: 1 };
+    const rest = text.replace(/^\s+/, "");
+    return { text: rest ? `/ ${rest}` : "/", caret: 1 };
+  }
+  const at = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, at);
+  const after = text.slice(at);
+  if (before.endsWith(sigil) && blank(before[before.length - 2]) && blank(after[0])) return { text, caret: at };
+  const lead = blank(before[before.length - 1]) ? "" : " ";
+  return { text: `${before}${lead}${sigil}${blank(after[0]) ? "" : " "}${after}`, caret: at + lead.length + 1 };
 }
 
 /** The text with the word at `at` replaced by the sigil and `value`, and a

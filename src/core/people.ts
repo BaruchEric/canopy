@@ -381,6 +381,7 @@ export interface ActivityLine {
  *  work. Keyed by method and exact path. */
 export const ACTIVITY: Readonly<Record<string, string>> = {
   "POST /api/repos/run": "started a run",
+  "POST /api/repos/file": "sent a run a file",
   "POST /api/repos/flow": "started a workflow",
   "POST /api/repos/resume": "resumed a session",
   "POST /api/repos/agent": "started an agent in a shell",
@@ -395,6 +396,7 @@ export const ACTIVITY: Readonly<Record<string, string>> = {
   "POST /api/runs/interrupt": "stopped a run's turn",
   "POST /api/runs/fork": "forked a run",
   "POST /api/runs/say": "sent a run a message",
+  "POST /api/runs/file": "sent a run a file",
   "DELETE /api/runs": "dismissed a run",
   "POST /api/flows/stop": "stopped a workflow",
   "POST /api/flows/resume": "continued a workflow",

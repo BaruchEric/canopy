@@ -71,6 +71,7 @@ const PATHS = {
       <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5" />
     </>
   ),
+  file: <path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5zM13.5 3.5v5h5" />,
   down: <path d="M12 4.5v12M7 12l5 5 5-5M6 20.5h12" />,
   up: <path d="M12 17V5M7 9.5 12 4.5l5 5M6 20.5h12" />,
 } satisfies Record<string, ReactNode>;

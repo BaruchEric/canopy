@@ -84,7 +84,7 @@ export const SCOPED_REPO_READS: readonly string[] = ["commit", "diff", "dir", "g
  *  and launching, opening anything on the backend's own desktop (a file, a
  *  session's note), the map section's agents and a coordinator, which reach
  *  past the one repo or spend the backend's own tools. */
-export const SCOPED_REPO_WRITES: readonly string[] = ["agent", "commit", "dropstale", "favorite", "flow", "harness", "pull", "push", "refresh", "resume", "run", "stage", "unlock"];
+export const SCOPED_REPO_WRITES: readonly string[] = ["agent", "commit", "dropstale", "favorite", "file", "flow", "harness", "pull", "push", "refresh", "resume", "run", "stage", "unlock"];
 
 /** What a filed write's body may not ask for: a run that coordinates others
  *  starts cards of its own, which is the coordinator's and closed. */
@@ -148,6 +148,9 @@ const EXACT: Readonly<Record<string, ScopeRule>> = {
   // a side question beside a run, and another model for its later messages (FR-077)
   "POST /api/runs/side": body("id"),
   "POST /api/runs/model": body("id"),
+  // a file for a message to a run, and the same file read back (FR-092)
+  "POST /api/runs/file": query("id"),
+  "GET /api/runs/file": query("id"),
   "POST /api/runs/say": ids("body", ["id"], { self: true }),
   "POST /api/runs/child": ids("body", ["parent"], { maybe: ["repo"], self: true }),
   // a run's own: its work item's note, and a wake for itself, which may

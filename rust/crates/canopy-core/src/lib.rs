@@ -13,6 +13,7 @@ pub mod antigravity;
 pub mod applied;
 pub mod archify;
 pub mod archifyvendor;
+pub mod attach;
 pub mod awake;
 pub mod backendid;
 pub mod backends;

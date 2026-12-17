@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { isGoalAnchor } from "../../../src/core/coordinator";
 import type { Harness, Mention } from "../../../src/core/types";
 import { api } from "../api";
-import { applyPick, mentionAt, rankFiles, rankWords, sigilsFor, withFolders, type MentionAt } from "../mentions";
+import { applyPick, mentionAt, rankFiles, rankWords, sigilsFor, withFolders, withSigil, type MentionAt, type MentionKind, type Sigil } from "../mentions";
 
 /** how long one repo's lists are good for before the next open reads again */
 const WORDS_TTL = 30_000;
@@ -40,13 +40,19 @@ interface Row {
   tag: string;
 }
 
+const NONE: Record<MentionKind, string> = {
+  command: "No commands here.",
+  skill: "No skills here.",
+  file: "No files here.",
+};
+
 const tagOf = (w: Mention): string => w.from.replace(":", " ");
 
-const rowsOf = (at: MentionAt, list: readonly Mention[], paths: readonly string[], harness: Harness | null): Row[] =>
+const rowsOf = (at: MentionAt, list: readonly Mention[], paths: readonly string[], harness: Harness | null, only: MentionKind | null): Row[] =>
   at.sigil === "@"
     ? rankFiles(paths, at.query).map((p) => ({ value: p, hint: "", tag: p.endsWith("/") ? "folder" : "" }))
     : rankWords(
-        list.filter((w) => w.harness === harness),
+        list.filter((w) => w.harness === harness && (only === null || (w.kind === "skill") === (only === "skill"))),
         at.query,
       ).map((w) => ({ value: w.name, hint: w.alias ? `${w.alias} · ${w.description}` : w.description, tag: tagOf(w) }));
 
@@ -82,7 +88,14 @@ export function useMentions({
   /** where the menu sits: over the box (a chat's, at the bottom) or under
    *  it (a note's); the caller places it in the DOM on that side */
   side?: "above" | "below";
-}): { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean } {
+}): {
+  menu: ReactNode;
+  onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  /** puts the sigil in and opens the menu on one kind, for a `+` button */
+  start: (kind: MentionKind) => void;
+  /** which of them this box has anything for */
+  offers: { commands: boolean; files: boolean };
+} {
   // a goal from the top sits at the anchor, which is no repo: there are no
   // commands or files of its own to ask for
   const listed = repoId !== undefined && !isGoalAnchor(repoId) ? repoId : undefined;
@@ -92,6 +105,8 @@ export function useMentions({
   const [fileList, setFileList] = useState<string[] | null>(null);
   const [pick, setPick] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
+  // the one kind the `+` menu asked for, while the caret stays in its word
+  const [only, setOnly] = useState<MentionKind | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const sigils = useMemo(() => sigilsFor(harness ?? null, bare), [harness, bare]);
 
@@ -154,12 +169,20 @@ export function useMentions({
     };
   }, [sigil, listed]);
 
-  const rows = useMemo(() => (at ? rowsOf(at, wordList ?? [], fileList ?? [], harness ?? null) : []), [at, wordList, fileList, harness]);
+  const rows = useMemo(() => (at ? rowsOf(at, wordList ?? [], fileList ?? [], harness ?? null, only) : []), [at, wordList, fileList, harness, only]);
+  const inWord = at !== null;
+  useEffect(() => {
+    if (!inWord) setOnly(null);
+  }, [inWord, only]);
   // back to the first row when the rows change, not when they are recomputed
   const rowsKey = rows.map((r) => r.value).join("\n");
   useEffect(() => setPick(0), [rowsKey]);
   const sel = Math.min(pick, Math.max(0, rows.length - 1));
-  const open = at !== null && focused && rows.length > 0 && dismissed !== keyOf(at);
+  const shown = at !== null && focused && dismissed !== keyOf(at);
+  const open = shown && rows.length > 0;
+  // asked for by name, so it says why there is nothing; a sigil typed by
+  // hand may be no mention at all and says nothing
+  const none = shown && only !== null && rows.length === 0 ? ((only === "file" ? fileList : wordList) === null ? "reading the list…" : at.query ? null : NONE[only]) : null;
   useEffect(() => {
     if (open) listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [open, sel]);
@@ -173,6 +196,22 @@ export function useMentions({
       el?.focus();
       el?.setSelectionRange(next.caret, next.caret);
       place();
+    });
+  };
+
+  const start = (kind: MentionKind) => {
+    const el = box.current;
+    if (!el) return;
+    const want: Sigil = kind === "file" ? "@" : harness === "codex" ? "$" : "/";
+    // the browser's own caret, and the end of the text in a box never entered
+    const next = withSigil(text, document.activeElement === el || el.selectionStart > 0 ? el.selectionStart : text.length, want);
+    setText(next.text);
+    setDismissed(null);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(next.caret, next.caret);
+      place();
+      setOnly(kind);
     });
   };
 
@@ -229,7 +268,11 @@ export function useMentions({
         </li>
       ))}
     </ul>
+  ) : none ? (
+    <p className={`mention-menu mention-none ${side}`} role="status">
+      {none}
+    </p>
   ) : null;
 
-  return { menu, onKeyDown };
+  return { menu, onKeyDown, start, offers: { commands: listed !== undefined && sigils.length > 1, files: listed !== undefined } };
 }

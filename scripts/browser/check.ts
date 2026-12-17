@@ -33,7 +33,9 @@
 // And agents opened as chats (FR-091): the setting, the shells menu's rows, a
 // chat started from one as a tab beside the shells, one from the pre-flight in
 // the strip, a tab and a window of its own, and the guided panel's foot at
-// 1400 px and on a phone.
+// 1400 px and on a phone. And what a chat's message takes beside words
+// (FR-092): the + menu, commands and skills in a first message, files picked,
+// pasted and dropped, and the message they went with, at both sizes.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -2094,6 +2096,19 @@ try {
     await openSection("twin", "changes");
     const work = '[data-repo="twin"] .file[data-git-path="README.md"] .file-name';
     await page.locator(work).waitFor({ timeout: 15_000 });
+    // the dock is still bringing twin's panel into view, and a menu closes
+    // when what it was opened on moves from under it
+    await page.waitForFunction(
+      (sel) => {
+        const w = window as unknown as { __at?: { top: number; left: number; since: number } };
+        const r = document.querySelector(sel)?.getBoundingClientRect();
+        if (!r) return false;
+        if (!w.__at || w.__at.top !== r.top || w.__at.left !== r.left) w.__at = { top: r.top, left: r.left, since: performance.now() };
+        return performance.now() - w.__at.since > 400;
+      },
+      work,
+      { timeout: 10_000, polling: 50 },
+    );
     const workMenu = await menuAt(work);
     need((await workMenu.getByText("show commit details", { exact: true }).count()) === 0, "a dirty working file does not show commit actions");
     need((await workMenu.getByText("show in Files viewer", { exact: true }).count()) === 1, "a working-tree file menu offers the exact show in Files viewer row");
@@ -2262,6 +2277,162 @@ try {
       check(shown, `${where}a press on it shows the chat`);
       await p.close();
     }
+  }
+  // what a message takes beside words (FR-092): the + menu in a chat with
+  // nothing said yet, a command and a skill offered for its first message, a
+  // picture picked, pasted and dropped, its chip, and the message as the
+  // timeline shows it, at 1400 px and on a phone
+  for (const phone of [false, true]) {
+    const where = phone ? "on a phone " : "";
+    const tail = phone ? "-phone" : "";
+    const p = await fresh(undefined, true, phone);
+    await p.addInitScript((saved) => localStorage.setItem("canopy.settings", JSON.stringify(saved)), { level: "advanced", onboarded: true });
+    await p.goto(`${base}/?repo=demo`, { waitUntil: "load" });
+    await p.waitForSelector(".panel", { timeout: 20_000 }).catch(() => undefined);
+    // a chat by the route the page itself calls, so no other check's shell or
+    // run decides where it opens
+    const id = await p.evaluate(async () => {
+      const r = await fetch("/api/repos/run?id=demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "chat", harness: "claude", note: "" }) });
+      const got = (await r.json()) as { id?: string; error?: string };
+      return got.id ?? `refused: ${got.error ?? r.status}`;
+    });
+    await p.goto(`${base}/?view=run&run=${encodeURIComponent(id)}`, { waitUntil: "load" });
+    const field = p.locator(".composer textarea").first();
+    const seen = await field.waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    await p.waitForTimeout(800);
+    const plus = p.getByRole("button", { name: "Add to the message" }).first();
+    const row = (words: string) => p.locator('.ctx-menu [role="menuitem"]', { hasText: words }).first();
+    await plus.click({ timeout: 5000 }).catch(() => undefined);
+    const rows = await menuRows(p);
+    await p.screenshot({ path: `${shots}/attach-menu${tail}.png` });
+    const wanted = ["photos and files…", phone ? "take a photo" : "take a screenshot", "commands", "skills", "a file in this repo"];
+    const box = await plus.boundingBox().catch(() => null);
+    check(
+      seen && wanted.every((w) => rows.some((r) => r.includes(w))) && rows.length === wanted.length && (!phone || (box?.height ?? 0) >= 43.5),
+      `${where}a new chat's + offers "${rows.join('", "') || `no menu (${id})`}"`,
+    );
+
+    await row("commands").click({ timeout: 4000 }).catch(() => undefined);
+    const menu = p.locator(".composer .mention-menu");
+    await menu.waitFor({ timeout: 5000 }).catch(() => undefined);
+    const commands = await menu.locator(".mention-name").allInnerTexts().catch(() => []);
+    const typed = await field.inputValue().catch(() => "gone");
+    const cut = await menu.locator(".mention-name").evaluateAll((all) => all.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent ?? "")).catch(() => []);
+    await p.screenshot({ path: `${shots}/attach-commands${tail}.png` });
+    check(
+      typed === "/" && commands.includes("compact") && !commands.includes("tidy") && cut.length === 0,
+      `${where}its commands row puts a / in and lists ${commands.length} of them${commands.includes("tidy") ? ", a skill among them" : ""}${cut.length ? `, cut short: ${cut.join(", ")}` : ", each name whole"}`,
+    );
+    await field.fill("");
+    await plus.click({ timeout: 4000 }).catch(() => undefined);
+    await row("skills").click({ timeout: 4000 }).catch(() => undefined);
+    await menu.waitFor({ timeout: 5000 }).catch(() => undefined);
+    const skills = await menu.locator(".mention-name").allInnerTexts().catch(() => []);
+    await field.press("Enter");
+    await p.waitForTimeout(300);
+    const picked = await field.inputValue().catch(() => "gone");
+    check(skills.length === 1 && picked === "/tidy ", `${where}its skills row lists the skills alone (${skills.join(", ") || "none"}), and Enter puts one in ("${picked}")`);
+
+    // a real picture, drawn here: 2600 px wide, so it goes smaller
+    const png = await p.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = 2600;
+      c.height = 1300;
+      const g = c.getContext("2d")!;
+      g.fillStyle = "#2f6f4f";
+      g.fillRect(0, 0, 2600, 1300);
+      g.fillStyle = "#f4e9c9";
+      g.fillRect(300, 300, 900, 700);
+      return c.toDataURL("image/png").split(",")[1] ?? "";
+    });
+    const picture = { name: "the header.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
+    const sentFiles: string[] = [];
+    p.on("response", (r) => {
+      if (r.request().method() === "POST" && new URL(r.url()).pathname === "/api/runs/file") sentFiles.push(`${r.status()}`);
+    });
+    await field.fill("what is wrong with this header?");
+    await p.locator('input[aria-label="Files for the message"]').setInputFiles([picture, { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("some notes") }]);
+    const chips = p.locator(".attach-chip:not(.going):not(.failed)");
+    await chips.nth(1).waitFor({ timeout: 10_000 }).catch(() => undefined);
+    await p.evaluate(
+      async ({ b64 }) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const carry = (name: string) => {
+          const d = new DataTransfer();
+          d.items.add(new File([bytes], name, { type: "image/png" }));
+          return d;
+        };
+        const area = document.querySelector(".composer textarea")!;
+        area.dispatchEvent(new ClipboardEvent("paste", { clipboardData: carry("pasted.png"), bubbles: true, cancelable: true }));
+        const composer = document.querySelector(".composer")!;
+        composer.dispatchEvent(new DragEvent("dragover", { dataTransfer: carry("dropped.png"), bubbles: true, cancelable: true }));
+        composer.dispatchEvent(new DragEvent("drop", { dataTransfer: carry("dropped.png"), bubbles: true, cancelable: true }));
+      },
+      { b64: png },
+    );
+    await chips.nth(3).waitFor({ timeout: 10_000 }).catch(() => undefined);
+    await p.waitForTimeout(300);
+    const names = await p.locator(".attach-chip .attach-name").allInnerTexts();
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    await p.screenshot({ path: `${shots}/attach-chips${tail}.png` });
+    check(names.join() === "the header.png,notes.txt,pasted.png,dropped.png" && (await chips.count()) === 4 && sentFiles.every((s) => s === "201") && wide <= 0, `${where}files picked, pasted and dropped stand as chips (${names.join(", ") || "none"}), each taken by the server (${sentFiles.join(", ")})`);
+    await p.getByRole("button", { name: "Take dropped.png off" }).click({ timeout: 4000 }).catch(() => undefined);
+    await p.getByRole("button", { name: "Take pasted.png off" }).click({ timeout: 4000 }).catch(() => undefined);
+    await p.locator(".composer").getByRole("button", { name: "send" }).click({ timeout: 4000 }).catch(() => undefined);
+    const mine = p.locator(".k-user").last();
+    await mine.locator(".sent-file.pic img").waitFor({ timeout: 10_000 }).catch(() => undefined);
+    await p.waitForTimeout(400);
+    const words = await mine.innerText({ timeout: 3000 }).catch(() => "no message");
+    const natural = await mine.locator(".sent-file.pic img").evaluate((el) => (el as HTMLImageElement).naturalWidth).catch(() => 0);
+    await p.screenshot({ path: `${shots}/attach-sent${tail}.png` });
+    check(
+      words.includes("what is wrong with this header?") && words.includes("notes.txt") && !words.includes("/pastes/") && natural === 2000 && (await p.locator(".attach-chip").count()) === 0,
+      `${where}the message shows its words, the picture (${natural}px wide) and the other file by name, with no path in it ("${words.replace(/\s+/g, " ")}")`,
+    );
+    await p.close();
+  }
+  // and the first message of a chat that starts on its words: the start box
+  // and the pre-flight, while another chat holds the checkout
+  for (const at of ["box", "box on a phone", "pre-flight"] as const) {
+    const phone = at === "box on a phone";
+    const p = await fresh(undefined, true, phone);
+    await p.addInitScript((saved) => localStorage.setItem("canopy.settings", JSON.stringify(saved)), { level: at === "pre-flight" ? "advanced" : "intermediate", onboarded: true });
+    const starts: Record<string, unknown>[] = [];
+    // held here: a start would make a worktree for an agent that cannot run
+    await p.route("**/api/repos/run?*", async (r) => {
+      const body = r.request().postDataJSON() as Record<string, unknown>;
+      if (body["note"] === "") return r.continue();
+      starts.push(body);
+      return r.fulfill({ status: 409, contentType: "application/json", body: '{"error":"held by the check"}' });
+    });
+    await p.goto(base, { waitUntil: "load" });
+    await p.evaluate(() => fetch("/api/repos/run?id=demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "chat", harness: "antigravity", note: "" }) }));
+    const card = p.locator(".card", { has: p.locator(".card-name", { hasText: /^demo$/ }) }).first();
+    await card.waitFor({ timeout: 20_000 }).catch(() => undefined);
+    await p.waitForTimeout(800);
+    await card.locator(".card-more button").first().click({ timeout: 4000 }).catch(() => undefined);
+    await p.locator('.menu [role="menuitem"]', { hasText: /chat…\s*(in canopy|own branch)/ }).first().click({ timeout: 4000 }).catch(() => undefined);
+    const words = p.locator(".sheet-back textarea").first();
+    const opened = await words.waitFor({ timeout: 8000 }).then(() => true, () => false);
+    await p.locator('input[aria-label="Files for the message"]').setInputFiles([{ name: "header.txt", mimeType: "text/plain", buffer: Buffer.from("the header") }], { timeout: 4000 }).catch(() => undefined);
+    await p.locator(".attach-chip:not(.going):not(.failed)").first().waitFor({ timeout: 8000 }).catch(() => undefined);
+    await p.locator(".sheet-back").getByRole("button", { name: "Add to the message" }).click({ timeout: 4000 }).catch(() => undefined);
+    const rows = await menuRows(p);
+    await p.locator('.ctx-menu [role="menuitem"]', { hasText: "commands" }).first().click({ timeout: 4000 }).catch(() => undefined);
+    const menu = p.locator(".sheet-back .mention-menu");
+    const offered = await menu.waitFor({ timeout: 5000 }).then(() => true, () => false);
+    await p.waitForTimeout(300);
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    await p.screenshot({ path: `${shots}/attach-${at.replaceAll(" ", "-")}.png` });
+    await words.fill("align the header");
+    await p.locator(at === "pre-flight" ? ".sheet-back .sheet-foot .mini.strong" : ".start-send").click({ timeout: 4000 }).catch(() => undefined);
+    await p.locator(".sheet-back .note.err").waitFor({ timeout: 5000 }).catch(() => undefined);
+    const sent = String(starts[0]?.["note"] ?? "");
+    check(
+      opened && rows.length === 5 && offered && wide <= 0 && /^align the header\n\n@\S+\/pastes\/new-\d+-header\.txt$/.test(sent) && (await p.locator(".attach-chip").count()) === 1,
+      `a chat's ${at === "pre-flight" ? "pre-flight" : `start ${at}`} has the + too (${rows.length} rows, ${offered ? "its commands listed" : "no command listed"}), starts with the file named after the words, and keeps its chip when the start is refused`,
+    );
+    await p.close();
   }
 } catch (err) {
   failures.push(`the check stopped: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);

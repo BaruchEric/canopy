@@ -347,7 +347,12 @@ impl<'a> WireFold<'a> {
             let first = text
                 .rfind(&marker)
                 .map(|at| &text[at + marker.len()..])
-                .unwrap_or_else(|| if self.run.chat { &self.run.note } else { "" });
+                .unwrap_or_else(|| match self.run.chat {
+                    // a command goes first as it was typed, with no framing
+                    true if crate::attach::is_command(text) => text,
+                    true => &self.run.note,
+                    false => "",
+                });
             let first = crate::pathx::js_trim(first);
             if !first.is_empty() {
                 self.out.add(NewStep::user(first));
@@ -504,7 +509,7 @@ impl<'a> WireFold<'a> {
                 }
                 if method == "session/prompt" {
                     acp_turn(&mut state, this.out.now);
-                    let text = params
+                    let texts = params
                         .get("prompt")
                         .and_then(Value::as_array)
                         .into_iter()
@@ -512,9 +517,12 @@ impl<'a> WireFold<'a> {
                         .filter_map(Value::as_object)
                         .filter(|block| str_at(block, "type") == "text")
                         .map(|block| str_at(block, "text"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    this.said(&text);
+                        .collect::<Vec<_>>();
+                    match texts.first() {
+                        // canopy's framing goes after a command, in a block of its own
+                        Some(first) if crate::attach::is_command(first) => this.said(first),
+                        _ => this.said(&texts.join("\n")),
+                    }
                 }
                 return;
             }
@@ -1174,6 +1182,51 @@ mod tests {
                 .iter()
                 .filter_map(|step| step.text.as_deref())
                 .any(|text| text == "done with bun")
+        );
+    }
+
+    #[test]
+    fn a_chat_opened_on_a_command_replays_it_as_typed() {
+        let mut run = test_run();
+        run.chat = true;
+        let sent =
+            line(json!({"type":"user","message":{"role":"user","content":"/commit the docs"}}));
+        let lines = vec![
+            start("claude"),
+            line(json!({"canopy":"in","at":1100,"line":sent})),
+            say("committed"),
+        ];
+        let replay = replay_wire(&lines, &run, opts());
+        assert_eq!(
+            replay.steps.first().and_then(|s| s.text.as_deref()),
+            Some("/commit the docs")
+        );
+    }
+
+    #[test]
+    fn antigravitys_framing_after_a_command_is_no_part_of_the_message() {
+        let mut run = test_run();
+        run.chat = true;
+        let sent = line(
+            json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[
+                {"type":"text","text":"/plan the docs"}, {"type":"text","text":"\n\nYou are in canopy."}
+            ]}}),
+        );
+        let lines = vec![
+            start("antigravity"),
+            line(
+                json!({"canopy":"in","at":1001,"line":line(json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/repo"}}))}),
+            ),
+            line(json!({"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}})),
+            line(json!({"canopy":"in","at":1100,"line":sent})),
+            line(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"planned"}}}}),
+            ),
+        ];
+        let replay = replay_wire(&lines, &run, opts());
+        assert_eq!(
+            replay.steps.first().and_then(|s| s.text.as_deref()),
+            Some("/plan the docs")
         );
     }
 

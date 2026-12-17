@@ -81,6 +81,8 @@ struct Opts {
     unattended: Option<&'static str>,
     /// the driver's `drained`, and the wire's count of agy's lines
     probe: Option<DrainProbe>,
+    /// canopy's framing, taken apart from the first message
+    framing: Option<&'static str>,
 }
 
 struct Drive {
@@ -198,6 +200,9 @@ fn drive(scenario: Value, o: Opts) -> Drive {
         drained: o.probe.as_ref().map(DrainProbe::drained),
         ..Default::default()
     });
+    if let Some(f) = o.framing {
+        assert!(driver.frame(f.into()));
+    }
     driver.start(ctx.clone(), "do the thing".into());
     Drive {
         ctx,
@@ -247,6 +252,61 @@ fn prompt_text(m: &Map<String, Value>) -> String {
 
 fn usage(total: i64) -> Value {
     json!({"inputTokens": total - 10, "outputTokens": 10, "totalTokens": total})
+}
+
+#[tokio::test]
+async fn a_first_message_that_is_a_command_comes_first_with_the_framing_after_it() {
+    let d = drive(
+        json!({"turns": [[text("one"), {"stop": "end_turn"}], [text("two"), {"stop": "end_turn"}]]}),
+        Opts {
+            chat: true,
+            framing: Some("You are in canopy."),
+            ..Default::default()
+        },
+    );
+    let replied = |what: &'static str| {
+        move |r: &Run| {
+            r.status == RunStatus::Idle && r.result.as_ref().is_some_and(|x| x.text == what)
+        }
+    };
+    d.until(replied("one"), "the first reply").await;
+    d.ctx.lock().run.status = RunStatus::Working;
+    d.driver.say("go on".into());
+    d.until(replied("two"), "the second").await;
+    let prompts = requests(&d.sent(), "session/prompt");
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([
+            { "type": "text", "text": "do the thing" },
+            { "type": "text", "text": "\n\nYou are in canopy." },
+        ])
+    );
+    assert_eq!(
+        prompts[1]["params"]["prompt"],
+        json!([{ "type": "text", "text": "go on" }])
+    );
+}
+
+#[test]
+fn a_picture_goes_inside_the_message_and_its_bytes_stay_out_of_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r-1-a.png").to_string_lossy().into_owned();
+    let gone = dir.path().join("r-2-b.png").to_string_lossy().into_owned();
+    std::fs::write(&path, vec![7u8; 6000]).unwrap();
+    let sent = format!("look\n\n@{path}\n@{gone}");
+    let blocks = prompt_blocks(&sent, None, &[(path, "image/png"), (gone, "image/png")]);
+    assert_eq!(blocks.as_array().unwrap().len(), 2, "one is gone");
+    assert_eq!(blocks[0], json!({ "type": "text", "text": sent }));
+    assert_eq!(blocks[1]["mimeType"], "image/png");
+    assert!(blocks[1]["data"].as_str().unwrap().starts_with("BwcH"));
+
+    let line = crate::js::stringify(&json!({
+        "id": 3, "method": "session/prompt", "params": { "sessionId": "s", "prompt": blocks }
+    }));
+    let kept: Value = serde_json::from_str(&without_pictures(&line)).unwrap();
+    assert_eq!(kept["params"]["prompt"][0]["text"], json!(sent));
+    assert_eq!(kept["params"]["prompt"][1]["data"], "");
+    assert_eq!(without_pictures(r#"{"id":1}"#), r#"{"id":1}"#);
 }
 
 #[tokio::test]

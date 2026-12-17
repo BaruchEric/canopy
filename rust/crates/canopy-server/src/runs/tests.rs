@@ -592,6 +592,121 @@ async fn the_steering_routes_refuse_as_the_bun_server_does() {
     );
 }
 
+/// One request whose body is a file; the status, the head and the body.
+async fn send_file(addr: &str, path: &str, body: &[u8]) -> (u16, String) {
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).await.unwrap();
+    let body = answer.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    (answer[9..12].parse().unwrap(), body)
+}
+
+#[tokio::test]
+async fn a_file_for_a_message_is_kept_named_and_read_back_by_its_own_run() {
+    let s = serve().await;
+    holding(&s);
+    let run = start(&s, "app", json!({"action": "chat", "note": "hello"})).await;
+    let id = run["id"].as_str().unwrap().to_string();
+    let path = format!("/api/runs/file?id={id}&name=IMG%202041.png");
+    let (status, text) = send_file(&s.addr, &path, b"a picture").await;
+    assert_eq!(status, 201, "{text}");
+    let saved = json_of(&text);
+    let name = saved["name"].as_str().unwrap();
+    assert!(name.starts_with(&format!("{id}-")) && name.ends_with("-IMG-2041.png"));
+    let at = canopy_core::attach::attach_path_in(&s.state.config_dir, name);
+    assert_eq!(
+        saved["text"],
+        json!(canopy_core::attach::attach_text(&at)),
+        "a message names it as a person would at the terminal"
+    );
+    assert_eq!(std::fs::read(&at).unwrap(), b"a picture");
+    let back = format!("/api/runs/file?id={id}&name={name}");
+    assert_eq!(
+        call(&s.addr, "GET", &back, "").await,
+        (200, "a picture".into())
+    );
+
+    let refusals = [
+        (
+            "POST",
+            "id=nope&name=a.png".to_string(),
+            "x",
+            404,
+            "no such run",
+        ),
+        (
+            "POST",
+            format!("id={id}&name=a.png"),
+            "",
+            400,
+            "the file is empty",
+        ),
+        (
+            "GET",
+            format!("id=other&name={name}"),
+            "",
+            404,
+            "no file by that name",
+        ),
+        (
+            "GET",
+            format!("id={id}&name=../config.json"),
+            "",
+            404,
+            "no file by that name",
+        ),
+        (
+            "GET",
+            format!("id={id}&name={id}-17-gone.png"),
+            "",
+            404,
+            "that file is gone: canopy keeps one for a week",
+        ),
+    ];
+    for (method, query, body, status, error) in refusals {
+        let (got, text) = call(&s.addr, method, &format!("/api/runs/file?{query}"), body).await;
+        assert_eq!(
+            (got, json_of(&text)["error"].as_str()),
+            (status, Some(error)),
+            "{method} {query}"
+        );
+    }
+    stop_all(&s).await;
+}
+
+#[tokio::test]
+async fn a_file_for_a_chats_first_message_is_kept_before_there_is_a_run() {
+    let s = serve().await;
+    let (status, text) = send_file(&s.addr, "/api/repos/file?id=app&name=a.png", b"one").await;
+    assert_eq!(status, 201, "{text}");
+    let name = json_of(&text)["name"].as_str().unwrap().to_string();
+    assert!(
+        name.starts_with("new-") && name.ends_with("-a.png"),
+        "{name}"
+    );
+    assert_eq!(
+        call(
+            &s.addr,
+            "GET",
+            &format!("/api/runs/file?id=new&name={name}"),
+            ""
+        )
+        .await,
+        (200, "one".into())
+    );
+    let (status, text) = send_file(&s.addr, "/api/repos/file?id=nope&name=a.png", b"one").await;
+    assert_eq!(
+        (status, json_of(&text)["error"].as_str()),
+        (404, Some("unknown repo: nope"))
+    );
+}
+
 /// The claude driver against the stand-in, the way the server makes it.
 fn fake_claude(s: &Served, mode: &'static str, log: String) {
     let fake = format!(

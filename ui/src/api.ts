@@ -1345,6 +1345,25 @@ export const api = {
     const [b, plain] = on(id);
     return from(b, await req<Run>(b, "/api/runs/say", { method: "POST", body: JSON.stringify({ id: plain, text }) }), qRun);
   },
+  /** A file for a message to a run (FR-092), saved on its backend; `text` is
+   *  what the message names it by. */
+  sendRunFile: async (id: string, file: File) => {
+    const [b, plain] = on(id);
+    return req<{ name: string; text: string }>(b, `/api/runs/file?${new URLSearchParams({ id: plain, name: file.name })}`, {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+  },
+  /** one for the message a chat in this repo starts with, before it has a run */
+  sendRepoFile: async (repoId: string, file: File) =>
+    repoReq<{ name: string; text: string }>(repoId, (plain) => `/api/repos/file?${new URLSearchParams({ id: plain, name: file.name })}`, {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    }),
+  /** a file a message carried, by the run it was sent to and its saved name */
+  runFile: (b: string, run: string, name: string): Promise<Blob> => blobReq(b, `/api/runs/file?${new URLSearchParams({ id: run, name })}`),
   /** stops the turn a run is on and keeps the run; `text` goes next */
   interruptRun: async (id: string, text?: string) => {
     const [b, plain] = on(id);

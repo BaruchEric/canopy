@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { Mention } from "../../src/core/types";
-import { applyPick, mentionAt, rankFiles, rankWords, sigilsFor, subsequence, withFolders } from "./mentions";
+import { applyPick, mentionAt, rankFiles, rankWords, sigilsFor, subsequence, withFolders, withSigil } from "./mentions";
 
 describe("sigilsFor", () => {
   test("@ for any box, / and $ for Codex skills, / for Claude Code messages of their own", () => {
     expect(sigilsFor("claude", true)).toEqual(["@", "/"]);
     expect(sigilsFor("claude")).toEqual(["@"]);
+    expect(sigilsFor("antigravity", true)).toEqual(["@", "/"]);
+    expect(sigilsFor("antigravity")).toEqual(["@"]);
     expect(sigilsFor("codex", true)).toEqual(["@", "$", "/"]);
     expect(sigilsFor("codex")).toEqual(["@", "$", "/"]);
     expect(sigilsFor(null, true)).toEqual(["@"]);
@@ -68,6 +70,26 @@ const WORDS = [
   word("ripe", "user", "Drive ripe", "cli-anything-ripe"),
   word("commit", "user", "Commit the changes"),
 ];
+
+describe("withSigil", () => {
+  test("a command goes to the very front, what was typed after it", () => {
+    expect(withSigil("", 0, "/")).toEqual({ text: "/", caret: 1 });
+    expect(withSigil("  fix the header", 5, "/")).toEqual({ text: "/ fix the header", caret: 1 });
+    expect(withSigil("/ fix", 5, "/")).toEqual({ text: "/ fix", caret: 1 });
+  });
+  test("a skill or a file goes in at the caret as a word of its own", () => {
+    expect(withSigil("", 0, "@")).toEqual({ text: "@", caret: 1 });
+    expect(withSigil("look at", 7, "@")).toEqual({ text: "look at @", caret: 9 });
+    expect(withSigil("look at it", 8, "@")).toEqual({ text: "look at @ it", caret: 9 });
+    expect(withSigil("use $ ", 5, "$")).toEqual({ text: "use $ ", caret: 5 });
+  });
+  test("opens the menu where it put the caret", () => {
+    for (const [text, at, sigil, harness] of [["fix it", 6, "/", "claude"], ["a b", 1, "@", "claude"], ["a", 1, "$", "codex"]] as const) {
+      const put = withSigil(text, at, sigil);
+      expect(mentionAt(put.text, put.caret, sigilsFor(harness, true))).toMatchObject({ sigil, query: "" });
+    }
+  });
+});
 
 describe("rankWords", () => {
   test("with no query, the repo's own, the user's, the CLI's, then the plugins', by name", () => {

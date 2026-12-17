@@ -8,6 +8,7 @@
  *  Pure; the bar in RunSheet.tsx holds the cursor and the timer. */
 
 import type { Run, RunReplay, RunStep } from "../../src/core/types";
+import { sentWords } from "./attach";
 
 /** the longest wait between two entries at 1× */
 export const REPLAY_GAP = 3_000;
@@ -57,7 +58,7 @@ export function replayTimeline(replay: Pick<RunReplay, "steps" | "asks">, run: P
   steps.forEach((step, i) => {
     const cursor = i + 1;
     if (asks.has(step.id)) jumps.push({ kind: "prompt", label: clip((step.text ?? "").replace(/^asked: /, "")), cursor });
-    else if (step.kind === "user") jumps.push({ kind: "message", label: clip(step.text ?? ""), cursor });
+    else if (step.kind === "user") jumps.push({ kind: "message", label: clip(sentWords(step.text ?? "")), cursor });
     else if (parents.has(step.id)) jumps.push({ kind: "subagent", label: clip(step.tool?.title ?? "a subagent"), cursor });
   });
   jumps.push({ kind: "result", label: run.result ? "the result" : `the end (${run.status})`, cursor: gaps.length });

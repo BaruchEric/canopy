@@ -177,6 +177,12 @@ describe("the routes a scoped caller reaches", () => {
     }
   });
 
+  test("a message's file names its run in the query, sent and read (FR-092)", () => {
+    for (const m of ["POST", "GET"]) {
+      expect(scopeRule(m, "/api/runs/file")).toEqual({ hold: "ids", from: "query", keys: ["id"], maybe: [], self: false, fresh: false });
+    }
+  });
+
   test("a run's token names its own run without saying it", () => {
     expect(scopeRule("POST", "/api/runs/say")).toEqual({ hold: "ids", from: "body", keys: ["id"], maybe: [], self: true, fresh: false });
     expect(scopeRule("POST", "/api/runs/child")).toEqual({ hold: "ids", from: "body", keys: ["parent"], maybe: ["repo"], self: true, fresh: false });

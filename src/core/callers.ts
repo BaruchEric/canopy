@@ -86,7 +86,7 @@ type Rule = { methods: readonly string[]; paths: readonly string[]; right: Right
 const POST = ["POST"];
 const DEL = ["DELETE"];
 const POST_DEL = ["POST", "DELETE"];
-const REPO_OPERATE = ["run", "flow", "resume", "stage", "commit", "push", "dropstale", "pull", "unlock", "note", "favorite", "harness", "spec", "suggest", "refresh", "floorplan", "archify", "diagnosis", "understand"];
+const REPO_OPERATE = ["run", "file", "flow", "resume", "stage", "commit", "push", "dropstale", "pull", "unlock", "note", "favorite", "harness", "spec", "suggest", "refresh", "floorplan", "archify", "diagnosis", "understand"];
 
 /** The GETs a caller with no token gets, each for a reason. `about` is the
  *  build and the machine's name, which a deploy checks came up. `auth` says
@@ -142,7 +142,7 @@ const RULES: readonly Rule[] = [
   // run's token, which holds plan alone, never interrupts another run. A
   // side question starts a chat beside a run and sets that chat's model
   // (FR-077), which is a hand's to do as a chat's start is
-  { methods: POST, paths: ["runs/answer", "runs/stop", "runs/fork", "runs/interrupt", "runs/name", "runs/side", "runs/model"], right: "operate" },
+  { methods: POST, paths: ["runs/answer", "runs/stop", "runs/fork", "runs/interrupt", "runs/name", "runs/side", "runs/model", "runs/file"], right: "operate" },
   // a coordinator's token holds plan alone: it proposes cards, and editing
   // them, starting them or holding the goal is the user's
   { methods: POST, paths: ["coordinator/plan"], right: "plan" },

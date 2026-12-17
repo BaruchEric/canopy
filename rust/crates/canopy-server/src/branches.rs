@@ -67,6 +67,7 @@ use crate::routes::BunJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use canopy_core::actions::{ActionSpec, action_spec, branch_line, branch_prompt_with_notes};
+use canopy_core::attach::words_of;
 use canopy_core::driver::BoxFut;
 use canopy_core::flow::{BoxFuture, BranchStart as FlowBranch, Prepare};
 use canopy_core::js::{field, str_at, truthy_at};
@@ -571,7 +572,7 @@ impl WorkStart {
     /// `{ title: titleOf(note), from: { kind: "note" } }`
     pub fn of_note(note: &str) -> WorkStart {
         WorkStart {
-            title: title_of(note),
+            title: title_of(&words_of(note)),
             from: json!({ "kind": "note" }),
         }
     }
@@ -642,7 +643,7 @@ async fn cut(
         })?,
     };
     let id = mint_run_id();
-    let name = work_branch_name(work, note);
+    let name = work_branch_name(work, &words_of(note));
     let dir = run_tree_dir(&repo.path, &id, &worktrees_root(&s.config_dir));
     if std::path::Path::new(&dir).exists()
         || rev_of(&repo.path, &format!("refs/heads/{name}"))

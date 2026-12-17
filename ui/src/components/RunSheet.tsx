@@ -30,6 +30,9 @@ import { WorkBlock } from "./WorkBlock";
 import { SproutSheet } from "./IncubatorSheets";
 import { RunPromptForm } from "./Prompts";
 import { DictateButton } from "./Dictate";
+import { splitSent, withSent } from "../attach";
+import { isSeedId } from "../../../src/core/sprout";
+import { AttachButton, SentFiles, useAttachments } from "./Attach";
 import { useMentions } from "./Mentions";
 import { CoordTasks, ParentLine } from "./CoordTasks";
 import { coordView, isCoordinator, type CoordView } from "../coord";
@@ -344,7 +347,13 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
   const name = AGENT_NAME[harness];
   const [note, setNote] = useState("");
   const noteBox = useRef<HTMLTextAreaElement>(null);
-  const mentions = useMentions({ box: noteBox, text: note, setText: setNote, repoId: repo.id, harness, side: "below" });
+  // a chat starts on this note as its first message, so it takes what a
+  // chat's box takes (FR-092); a job's goes inside the job's own prompt
+  const newer = useStore((s) => connOf(s, backendOf(repo.id)).backend?.attach === true);
+  const says = action === "chat" && newer && !repo.host && !repo.forge && !isSeedId(repo.id);
+  const attached = useAttachments(says ? (file) => api.sendRepoFile(repo.id, file) : undefined);
+  const mentions = useMentions({ box: noteBox, text: note, setText: setNote, repoId: repo.id, harness, side: "below", bare: says });
+  const plus = says ? <AttachButton add={attached.add} harness={harness} offers={mentions.offers} start={mentions.start} box={noteBox} /> : null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // null follows the route's setting, which may arrive after this sheet opens
@@ -365,7 +374,7 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
   // a chat's branch and work item are named from its first message, so a
   // chat on a branch does not start with nothing said
   const chatOnBranch = action === "chat" && branchable && onBranch;
-  const noteReady = !busy && ((!spec.noteRequired && !chatOnBranch) || note.trim().length > 0);
+  const noteReady = !busy && !attached.held && ((!spec.noteRequired && !chatOnBranch) || note.trim().length > 0);
   // FR-011: a PR in place of the landing queue, so only on a branch
   const [asPr, setAsPr] = useState(false);
   const pr = branchable && onBranch && asPr;
@@ -412,10 +421,11 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
     if (!ready) return;
     setBusy(true);
     setError(null);
+    const said = withSent(note, attached.files);
     try {
       // the default is the backend's to apply, so a repo with no main yet keeps its propose in the checkout
-      if (branchable && onBranch && times > 1) await startGroup(repo.id, action, note, times, groupProfiles(picks, times), autoLand, pr, reviewers === 2 ? 2 : undefined, raised ? "interactive" : undefined);
-      else await (workspace ? startWsRun(workspace, action, note) : startRun(repo.id, action, note, pr || startDev ? true : branchable && onBranch !== backendDefault ? onBranch : undefined, pr ? true : undefined, startDev ? true : undefined, toolsPick ?? undefined, sentLoadout, chat));
+      if (branchable && onBranch && times > 1) await startGroup(repo.id, action, said, times, groupProfiles(picks, times), autoLand, pr, reviewers === 2 ? 2 : undefined, raised ? "interactive" : undefined);
+      else await (workspace ? startWsRun(workspace, action, said) : startRun(repo.id, action, said, pr || startDev ? true : branchable && onBranch !== backendDefault ? onBranch : undefined, pr ? true : undefined, startDev ? true : undefined, toolsPick ?? undefined, sentLoadout, chat));
     } catch (err) {
       setError(errText(err));
       setBusy(false);
@@ -447,6 +457,8 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
         setNote={setNote}
         noteBox={noteBox}
         mentions={mentions}
+        plus={plus}
+        attached={attached}
         placeholder={words.notePlaceholder}
         notes={boxNotes({ besideFlow, memberFlows: besideMemberFlows, ownBranch: ownBeside && onBranch, branch: repo.status?.branch ?? null, chatHint: chatOnBranch && !note.trim() ? CHAT_BRANCH_HINT : null })}
         held={boxHeld({ branchable, onBranch, free, slots: GROUP_MAX })}
@@ -477,7 +489,7 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
           ✕
         </button>
       </header>
-      <div className="sheet-body plan">
+      <div className="sheet-body plan" {...attached.drop}>
         <div className="facts">
           {repoFacts(repo).map((f) => (
             <span key={f} className="branch">
@@ -513,10 +525,17 @@ function Plan({ repo, action, workspace, chat }: { repo: Repo; action: RunAction
               if (mentions.onKeyDown(e)) return;
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void go();
             }}
+            onPaste={attached.onPaste}
             aria-label={spec.noteRequired ? `What ${name} should do` : `Note for ${name}`}
           />
           {mentions.menu}
         </div>
+        {plus && (
+          <div className="plan-attach">
+            {plus}
+            {attached.chips}
+          </div>
+        )}
         {branchable && onBranch && (
           <p className="plan-issue">
             {issue && (
@@ -687,12 +706,12 @@ export function Timeline({
         {quiet
           ? foldTurns(nodes, { live: run.status === "working", end: run.status === "working" ? Date.now() : (run.endedAt ?? null) }).map((item) =>
               item.kind === "fold" ? (
-                <TurnFold key={`fold ${item.id}`} runId={run.id} fold={item} renderStep={(n) => <Step key={n.step.id} step={n.step} kids={n.kids} />} />
+                <TurnFold key={`fold ${item.id}`} runId={run.id} fold={item} renderStep={(n) => <Step key={n.step.id} runId={run.id} step={n.step} kids={n.kids} />} />
               ) : (
-                <Step key={item.node.step.id} step={item.node.step} kids={item.node.kids} />
+                <Step key={item.node.step.id} runId={run.id} step={item.node.step} kids={item.node.kids} />
               ),
             )
-          : nodes.map((n) => <Step key={n.step.id} step={n.step} kids={n.kids} />)}
+          : nodes.map((n) => <Step key={n.step.id} runId={run.id} step={n.step} kids={n.kids} />)}
         {run.status === "working" && run.steps.length === 0 && (
           <li className="step k-note thinking">
             <span className="node" />
@@ -918,6 +937,7 @@ export function Console({ run, repo, onClose, go }: { run: Run; repo: Repo | und
           harness={harness}
           mode={composerMode(run, (text) => act(() => interruptRun(run.id, text || undefined), true))}
           first={chat && run.steps.length === 0}
+          extras={run}
           onSend={(text) => act(() => sayRun(run.id, text), true)}
           hidden={cardsOnly}
           {...(draft ? { draft } : {})}
@@ -1506,6 +1526,7 @@ export function RunPane({ run, repo, onSend, hint }: {
           harness={harnessOf(run)}
           mode={onSend ? { kind: "relay", hint: hint ?? "say something…" } : composerMode(run, (text) => act(() => interruptRun(run.id, text || undefined), true))}
           first={run.chat && run.steps.length === 0}
+          {...(onSend ? {} : { extras: run })}
           onSend={(text) => act(() => (onSend ? onSend(text) : sayRun(run.id, text)), true)}
           quiet
           {...(draft ? { draft } : {})}
@@ -1553,6 +1574,7 @@ function Composer({
   quiet = false,
   hidden = false,
   first = false,
+  extras,
   side,
 }: {
   /** the agent's name, for the box's placeholder while it works */
@@ -1569,9 +1591,13 @@ function Composer({
   quiet?: boolean;
   /** out of sight but kept, with what was typed (a coordinator's cards view) */
   hidden?: boolean;
-  /** nothing has been said yet: this message starts the agent inside
-   *  canopy's prompt, where the CLI reads no slash command */
+  /** nothing has been said yet: this message starts the agent, with
+   *  canopy's prompt around it. A backend older than FR-092 puts it around a
+   *  `/command` too, which is then no command. */
   first?: boolean;
+  /** the run the box writes to, for its `+`; none where a message goes to
+   *  another run than the one shown */
+  extras?: Run;
   /** the run a side question from this box is asked beside (FR-077) */
   side?: SideFrom;
 }) {
@@ -1579,12 +1605,18 @@ function Composer({
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const ready = mode.kind === "turn";
-  const typed = text.trim().length > 0;
-  const mentions = useMentions({ box, text, setText, repoId, harness, bare: !first });
+  // a backend older than FR-092 takes no files and no command first
+  const newer = useStore((s) => extras !== undefined && connOf(s, backendOf(extras.id)).backend?.attach === true);
+  // a goal's manager and a seed's stage work in a container of their own,
+  // where nothing sent here can be read
+  const outside = extras === undefined || isCoordinator(extras) || isSeedId(extras.repoId);
+  const attached = useAttachments(newer && !outside ? (file) => api.sendRunFile(extras.id, file) : undefined);
+  const typed = text.trim().length > 0 || attached.count > 0;
+  const mentions = useMentions({ box, text, setText, repoId, harness, bare: !first || (newer && !outside) });
   const beside = useSideBox({ from: side, text, setText, box });
-  const can = !busy && typed && beside.to !== "held";
+  const can = !busy && typed && !attached.held && beside.to !== "held";
   // a job stops its turn only for words to go on with: Stop ends the run
-  const canStop = mode.kind === "steer" && !busy && (typed || mode.chat);
+  const canStop = mode.kind === "steer" && !busy && !attached.held && (typed || mode.chat);
 
   // Back to the box as soon as the agent has answered, unless it is out of
   // sight. Coming back into sight is no answer, so it takes no focus: on a
@@ -1599,13 +1631,15 @@ function Composer({
 
   const deliver = async (go: (message: string) => Promise<void>) => {
     const message = text;
+    const { files, back } = attached.take();
     setBusy(true);
     setText("");
     try {
-      await go(message);
+      await go(withSent(message, files));
     } catch {
       // the box stays live while a send is out, so keep what was typed since
       if (message.trim()) setText((now) => (now.trim() ? `${message}\n${now}` : message));
+      back();
     } finally {
       setBusy(false);
     }
@@ -1618,8 +1652,10 @@ function Composer({
   };
 
   return (
-    <div className="composer" hidden={hidden}>
+    <div className={attached.over ? "composer over" : "composer"} hidden={hidden} {...attached.drop}>
       {beside.hint}
+      {attached.chips}
+      {newer && <AttachButton add={outside ? undefined : attached.add} harness={harness} offers={mentions.offers} start={mentions.start} box={box} />}
       <div className="mention-host">
         {/* first, so it opens over the box; the timeline gives it room */}
         {mentions.menu}
@@ -1631,6 +1667,7 @@ function Composer({
           placeholder={mode.kind === "relay" ? mode.hint : ready ? "say something…" : `${who} is at work: steer it…`}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onPaste={attached.onPaste}
           onKeyDown={(e) => {
             if (mentions.onKeyDown(e)) return;
             if (e.key === "Enter" && !e.shiftKey) {
@@ -1667,7 +1704,9 @@ function Composer({
         className="mini strong"
         disabled={!can}
         title={
-          beside.to !== "run"
+          attached.held
+            ? attached.held
+            : beside.to !== "run"
             ? "↩ asks it beside the run, which gets no message and works on"
             : mode.kind === "relay"
             ? `↩ sends: ${mode.hint}`
@@ -1698,7 +1737,7 @@ const PROPOSAL_SUMMARY: Record<SettledProposal, string> = {
  *  says nothing, since an async one is done the moment it launches), and
  *  otherwise stays as the user left it: a fold they opened never closes on
  *  them when the last one finishes. */
-function KidSteps({ kids }: { kids: readonly RunStep[] }) {
+function KidSteps({ runId, kids }: { runId: string; kids: readonly RunStep[] }) {
   const running = kids.some((k) => k.tool?.status === "running");
   const [open, setOpen] = useState(running);
   useEffect(() => {
@@ -1711,7 +1750,7 @@ function KidSteps({ kids }: { kids: readonly RunStep[] }) {
       </summary>
       <ol>
         {kids.map((k) => (
-          <Step key={k.id} step={k} />
+          <Step key={k.id} runId={runId} step={k} />
         ))}
       </ol>
     </details>
@@ -1719,7 +1758,7 @@ function KidSteps({ kids }: { kids: readonly RunStep[] }) {
 }
 
 /** One step, and a subagent's steps under the Agent call that started them. */
-function Step({ step, kids = [] }: { step: RunStep; kids?: readonly RunStep[] }) {
+function Step({ runId, step, kids = [] }: { runId: string; step: RunStep; kids?: readonly RunStep[] }) {
   if (step.kind === "tool" && step.tool) {
     const t = step.tool;
     return (
@@ -1733,18 +1772,20 @@ function Step({ step, kids = [] }: { step: RunStep; kids?: readonly RunStep[] })
               <pre>{t.output}</pre>
             </details>
           )}
-          {kids.length > 0 && <KidSteps kids={kids} />}
+          {kids.length > 0 && <KidSteps runId={runId} kids={kids} />}
         </div>
       </li>
     );
   }
   if (step.kind === "user") {
+    const { words, files } = splitSent(step.text ?? "");
     return (
       <li className="step k-user" data-prompt={step.id}>
         <span className="node" />
         <div className="step-body">
           <span className="eyebrow">you</span>
-          <span className="step-text">{step.text}</span>
+          {words && <span className="step-text">{words}</span>}
+          {files.length > 0 && <SentFiles runId={runId} files={files} />}
         </div>
       </li>
     );

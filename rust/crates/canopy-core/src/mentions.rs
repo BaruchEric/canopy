@@ -10,6 +10,7 @@ use crate::pathx::{js_len, js_squash_ws, js_trim, js_ws, locale_cmp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -113,9 +114,9 @@ pub fn scan_command(root: &str, home: &str) -> Vec<String> {
         "cmds \"$R/.claude/commands\" project".into(),
         "skills \"$R/.claude/skills\" project".into(),
         "skills \"$H/.codex/skills\" codex-user".into(),
-        "skills \"$H/.agents/skills\" codex-user".into(),
+        "skills \"$H/.agents/skills\" agents-user".into(),
         "skills \"$R/.codex/skills\" codex-project".into(),
-        "skills \"$R/.agents/skills\" codex-project".into(),
+        "skills \"$R/.agents/skills\" agents-project".into(),
         "m=\"$H/.claude/plugins/installed_plugins.json\"".into(),
         "[ -f \"$m\" ] && { printf 'plugins\\n-\\n-\\n'; cat \"$m\"; printf '\\0'; }".into(),
         "s=\"$H/.claude/settings.json\"".into(),
@@ -288,10 +289,24 @@ pub fn first_line(head: &str) -> String {
     }
 }
 
-/// The mentions the records name, in the scan's order.
+/// The mentions the records name, in the scan's order. `.agents/skills` is
+/// read by Codex and by Antigravity, so each of its skills is both's.
 pub fn mentions_of(records: &[ScanRecord]) -> Vec<Mention> {
     let mut out = Vec::new();
     for r in records {
+        if let Some(whose) = r.from.strip_prefix("agents-") {
+            for harness in ["codex", "antigravity"] {
+                let own = ScanRecord {
+                    from: format!("codex-{whose}"),
+                    ..r.clone()
+                };
+                out.extend(mentions_of(&[own]).into_iter().map(|m| Mention {
+                    harness: harness.into(),
+                    ..m
+                }));
+            }
+            continue;
+        }
         if r.kind != "command" && r.kind != "skill" {
             continue;
         }
@@ -433,15 +448,50 @@ const BUILTIN_SPECS: &[(&str, &str)] = &[
     ),
 ];
 
-/// All of the CLI's own commands a headless run takes as a message
+/// The commands `agy` 1.6 lists for a session, to offer until one has said
+/// its own.
+const AGY_SPECS: &[(&str, &str)] = &[
+    (
+        "goal",
+        "Run until the specified goal is completely finished.",
+    ),
+    ("plan", "Plan carefully before executing a task."),
+    (
+        "compact",
+        "Compact the conversation now (summarize history to free up the context window).",
+    ),
+    (
+        "schedule",
+        "Run an instruction on a recurring schedule or as a one-time timer.",
+    ),
+    ("browser", "Invoke a browser agent for web tasks."),
+    ("grill-me", "Interview me to align on a plan."),
+    (
+        "teamwork",
+        "Invoke a team of agents to autonomously tackle large projects.",
+    ),
+    (
+        "learn",
+        "Reflect on recent successes or corrections to capture reusable skills or rules.",
+    ),
+    (
+        "boost",
+        "Invoke the Boost multi-agent orchestrator for complex tasks.",
+    ),
+    ("usage", "Show session token usage and account quota"),
+];
+
+/// All of the CLIs' own commands a headless run takes as a message
 /// (`BUILTIN_MENTIONS` in `src/core/mentions.ts`).
 pub fn all_builtin_mentions() -> Vec<Mention> {
     BUILTIN_SPECS
         .iter()
-        .map(|&(name, description)| Mention {
+        .map(|spec| ("claude", spec))
+        .chain(AGY_SPECS.iter().map(|spec| ("antigravity", spec)))
+        .map(|(harness, &(name, description))| Mention {
             name: name.into(),
             kind: "builtin".into(),
-            harness: "claude".into(),
+            harness: harness.into(),
             from: "builtin".into(),
             description: description.into(),
             alias: None,
@@ -509,6 +559,9 @@ struct CacheEntry {
 #[derive(Default)]
 pub struct MentionsRegistry {
     cli_commands: Mutex<HashMap<String, HashSet<String>>>,
+    /// the commands an agent lists for itself once a session is open, by
+    /// harness (Antigravity's, over ACP)
+    agent_commands: Mutex<HashMap<String, Vec<Mention>>>,
     cache: Mutex<HashMap<String, CacheEntry>>,
 }
 
@@ -531,13 +584,62 @@ impl MentionsRegistry {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
+    /// Records the commands an ACP agent listed for its session in `cwd`
+    /// (`availableCommands`): its own, which its `/` menu offers from then
+    /// on. It lists the folder's skills among them; those are read off the
+    /// disk, and would not be there in another repo.
+    pub fn note_agent_commands(
+        &self,
+        harness: &str,
+        cwd: &str,
+        listed: Option<&serde_json::Value>,
+    ) {
+        let skills = Path::new(cwd).join(".agents/skills");
+        let next: Vec<Mention> = listed
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let name = c.get("name")?.as_str()?.trim_start_matches('/');
+                let about = c.get("description").and_then(|d| d.as_str()).unwrap_or("");
+                let own = !name.is_empty() && !skills.join(name).join("SKILL.md").is_file();
+                own.then(|| Mention {
+                    name: name.into(),
+                    kind: "builtin".into(),
+                    harness: harness.into(),
+                    from: "builtin".into(),
+                    description: first_line(about),
+                    alias: None,
+                    plugin: None,
+                })
+            })
+            .collect();
+        let mut held = self
+            .agent_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if held.get(harness) == Some(&next) {
+            return;
+        }
+        held.insert(harness.to_string(), next);
+        drop(held);
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// The built-ins to offer: all of them until a run's init has said which
-    /// the CLI has, then those it named.
+    /// the CLI has, then those it named; for an agent that lists its own,
+    /// that list in their place.
     pub fn builtin_mentions(&self) -> Vec<Mention> {
         let cmds = self.cli_commands.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = self
+            .agent_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         all_builtin_mentions()
             .into_iter()
+            .filter(|w| !listed.contains_key(&w.harness))
             .filter(|w| cmds.get(&w.harness).is_none_or(|set| set.contains(&w.name)))
+            .chain(listed.values().flatten().cloned())
             .collect()
     }
 
@@ -653,8 +755,13 @@ pub fn note_cli_commands<S: AsRef<str>>(harness: &str, names: &[S]) {
     global_registry().note_cli_commands(harness, names);
 }
 
+/// What an ACP agent listed as its session's commands.
+pub fn note_agent_commands(harness: &str, cwd: &str, listed: Option<&serde_json::Value>) {
+    global_registry().note_agent_commands(harness, cwd, listed);
+}
+
 /// The built-ins to offer: all of them until a run's init has said which the
-/// CLI has, then those it named.
+/// CLI has, then those it named, or what an agent listed for itself.
 pub fn builtin_mentions() -> Vec<Mention> {
     global_registry().builtin_mentions()
 }
@@ -679,6 +786,42 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
     use tempfile::TempDir;
+
+    #[test]
+    fn an_agents_own_list_of_commands_is_offered_once_it_has_said_it() {
+        let reg = MentionsRegistry::new();
+        let of = |reg: &MentionsRegistry| -> Vec<(String, String)> {
+            reg.builtin_mentions()
+                .into_iter()
+                .filter(|w| w.harness == "antigravity")
+                .map(|w| (w.name, w.description))
+                .collect()
+        };
+        // until then, the ones it is known to have
+        assert!(of(&reg).iter().any(|(name, _)| name == "goal"));
+        assert!(of(&reg).iter().any(|(name, _)| name == "usage"));
+        let repo = TempDir::new().unwrap();
+        let skill = repo.path().join(".agents/skills/tidy");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: tidy\n---\n").unwrap();
+        let cwd = repo.path().to_string_lossy();
+        let listed = json!([
+            { "name": "goal", "description": "Run until done.\nMore." },
+            { "name": "/plan" },
+            { "name": "tidy", "description": "this repo's, read off its disk" },
+            { "description": "no name" },
+        ]);
+        reg.note_agent_commands("antigravity", &cwd, Some(&listed));
+        assert_eq!(
+            of(&reg),
+            [
+                ("goal".to_string(), "Run until done.".to_string()),
+                ("plan".to_string(), String::new())
+            ]
+        );
+        reg.note_agent_commands("antigravity", &cwd, None);
+        assert!(of(&reg).is_empty());
+    }
 
     #[test]
     fn frontmatter_plain_quoted_and_folded_values() {
@@ -1107,6 +1250,7 @@ mod tests {
         assert_eq!(
             reg.builtin_mentions()
                 .into_iter()
+                .filter(|w| w.harness == "claude")
                 .map(|w| w.name)
                 .collect::<Vec<_>>(),
             vec!["compact", "clear"]
@@ -1117,7 +1261,7 @@ mod tests {
         assert_eq!(
             words
                 .iter()
-                .filter(|w| w.kind == "builtin")
+                .filter(|w| w.kind == "builtin" && w.harness == "claude")
                 .map(|w| w.name.as_str())
                 .collect::<Vec<_>>(),
             vec!["clear", "compact"]

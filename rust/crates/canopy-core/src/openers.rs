@@ -60,7 +60,7 @@ pub fn backend_caps(harnesses: &[&str]) -> Value {
     let ssh = std::env::var("CANOPY_SSH_HOST")
         .ok()
         .filter(|s| !s.is_empty());
-    json!({ "openers": host_openers(), "sshHost": ssh, "harnesses": harnesses, "labels": true })
+    json!({ "openers": host_openers(), "sshHost": ssh, "harnesses": harnesses, "labels": true, "attach": true })
 }
 
 /// how long one opener's command may take

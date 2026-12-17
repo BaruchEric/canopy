@@ -1,5 +1,6 @@
 import type { Run } from "../../src/core/types";
 import { VOICE_CONTEXT_MESSAGES, VOICE_CONTEXT_TEXT, type VoiceChat, type VoiceContext } from "../../src/core/voicewire";
+import { sentWords } from "./attach";
 import type { CanopyState } from "./store";
 
 type Page = Pick<CanopyState, "repos" | "runs" | "sheet" | "front" | "activePanel"> & Partial<Pick<CanopyState, "activeTerm" | "terms" | "flows">>;
@@ -7,7 +8,7 @@ type Page = Pick<CanopyState, "repos" | "runs" | "sheet" | "front" | "activePane
 export function voiceChat(run: Run): VoiceChat {
   return {
     id: run.id, verb: run.verb, status: run.status, note: run.note.slice(0, VOICE_CONTEXT_TEXT),
-    messages: run.steps.filter((s) => (s.kind === "user" || s.kind === "text") && s.text?.trim()).slice(-VOICE_CONTEXT_MESSAGES).map((s) => ({ who: s.kind === "user" ? "user" : "assistant", text: (s.text ?? "").slice(-VOICE_CONTEXT_TEXT) })),
+    messages: run.steps.filter((s) => (s.kind === "user" || s.kind === "text") && s.text?.trim()).slice(-VOICE_CONTEXT_MESSAGES).map((s) => ({ who: s.kind === "user" ? "user" : "assistant", text: (s.kind === "user" ? sentWords(s.text ?? "") : (s.text ?? "")).slice(-VOICE_CONTEXT_TEXT) })),
   };
 }
 

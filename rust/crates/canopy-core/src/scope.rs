@@ -118,6 +118,7 @@ pub const SCOPED_REPO_WRITES: &[&str] = &[
     "commit",
     "dropstale",
     "favorite",
+    "file",
     "flow",
     "harness",
     "pull",
@@ -186,6 +187,8 @@ const EXACT: &[(&str, ScopeRule)] = &[
     ("POST /api/runs/name", body_rule(&["id"])),
     ("POST /api/runs/side", body_rule(&["id"])),
     ("POST /api/runs/model", body_rule(&["id"])),
+    ("POST /api/runs/file", query_rule(&["id"])),
+    ("GET /api/runs/file", query_rule(&["id"])),
     (
         "POST /api/runs/say",
         ScopeRule::Ids {
