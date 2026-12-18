@@ -171,6 +171,29 @@ describe("a harness picked at launch", () => {
     expect(resolveAgent(r, P, "shell", { harness: "codex" })).toMatchObject({ profile: "default" });
   });
 
+  test("the profile hunt passes over offline and any profile with a provider", () => {
+    // the Mac's profiles on 2026-12-18: a default on another harness, so
+    // "Claude shell" hunts the profiles, and `offline` sorts first
+    const ranger = claude();
+    const r: AgentRoutes = {
+      profiles: { default: { ...DEFAULT_AGENT, harness: "antigravity" }, offline: claude({ provider: "local", yolo: false }), ranger },
+      roles: {},
+      repos: {},
+    };
+    expect(resolveAgent(r, P, "shell", { harness: "claude" })).toEqual({ settings: ranger, from: "explicit", profile: "ranger" });
+    // a provider under any other name answers from another model too
+    r.profiles["alpha"] = claude({ provider: "team_1" });
+    expect(resolveAgent(r, P, "shell", { harness: "claude" })).toMatchObject({ profile: "ranger" });
+    // and `offline` is passed over by its name alone
+    r.profiles["offline"] = codex({ extra: "--oss" });
+    expect(resolveAgent(r, P, "shell", { harness: "codex" })).toEqual({ settings: codex(), from: "explicit" });
+    // a route that names it is still taken: the user sent the role there
+    r.roles.shell = { profile: "offline" };
+    expect(resolveAgent(r, P, "shell", { harness: "codex" })).toMatchObject({ profile: "offline" });
+    // and so is the profile picked by name
+    expect(resolveAgent(r, P, "shell", { profile: "offline" })).toMatchObject({ from: "explicit", profile: "offline" });
+  });
+
   test("else the harness's own defaults", () => {
     expect(resolveAgent(normalizeRoutes({}), P, "shell", { harness: "codex" })).toEqual({ settings: codex(), from: "explicit" });
     expect(resolveAgent(normalizeRoutes({}), P, "shell", { harness: "claude" })).toEqual({ settings: DEFAULT_AGENT, from: "explicit", profile: "default" });

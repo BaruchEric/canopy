@@ -20,6 +20,10 @@ pub fn is_agent_role(v: &str) -> bool {
 /// the profile that is always there
 pub const DEFAULT_PROFILE: &str = "default";
 
+/// the profile that stands in when the cloud is out (FR-090): started by
+/// its name or by a route that names it, never found by a harness pick
+pub const OFFLINE_PROFILE: &str = "offline";
+
 static PROFILE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9_-]{0,31}$").unwrap());
 static SCOPE_RE: LazyLock<Regex> =
@@ -429,6 +433,20 @@ fn routed(
     }
 }
 
+/// Whether a harness pick's hunt through the profiles may land on this one.
+/// A pick of "claude" asks for Claude Code as it is signed in, so a profile
+/// that sends it to another provider is passed over, and so is `offline`
+/// whatever it holds. Before this a Mac whose default profile was another
+/// harness started every Claude shell on the local model, `offline` being
+/// the first Claude profile by name.
+fn hunted(name: &str, settings: &Value) -> bool {
+    name != OFFLINE_PROFILE
+        && settings
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_none_or(|p| p == "default")
+}
+
 /// `claudeOnlyTask`: why a task's job runs on Claude Code whatever its route.
 pub fn claude_only_task(role: &str, scope: Option<&AgentScope>) -> Option<&'static str> {
     (role == "job" && scope.is_some_and(|s| s.kind == "task" && s.name == "propose"))
@@ -504,7 +522,7 @@ pub fn resolve_agent(
                 }
                 let mut first: Vec<(&String, &Value)> = profiles
                     .iter()
-                    .filter(|(_, s)| harness_of(s) == h)
+                    .filter(|(name, s)| harness_of(s) == h && hunted(name, s))
                     .collect();
                 first.sort_by(|(a, _), (b, _)| {
                     if a.as_str() == DEFAULT_PROFILE {
@@ -893,6 +911,59 @@ mod tests {
                 .profile
                 .as_deref(),
             Some("default")
+        );
+    }
+
+    #[test]
+    fn the_profile_hunt_passes_over_offline_and_any_profile_with_a_provider() {
+        // the Mac's profiles on 2026-12-18: a default on another harness, so
+        // "Claude shell" hunts the profiles, and `offline` sorts first
+        let pick = LaunchPick::Harness("claude".into());
+        let mut r = Routing {
+            profiles: obj(json!({
+                "default": {"harness": "antigravity", "model": "default", "effort": "default", "yolo": true, "extra": ""},
+                "offline": claude(json!({"provider": "local", "yolo": false})),
+                "ranger": claude(json!({})),
+            })),
+            ..Default::default()
+        };
+        let res = resolve_agent(&r, P, "shell", Some(&pick), None);
+        assert_eq!(res.profile.as_deref(), Some("ranger"));
+        let line = crate::openers::agent_line(&res.settings, None, &[], Some("/cfg/providers"));
+        assert!(!line.contains("--settings"), "{line}");
+        // a provider under any other name answers from another model too
+        r.profiles
+            .insert("alpha".into(), claude(json!({"provider": "team_1"})));
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&pick), None)
+                .profile
+                .as_deref(),
+            Some("ranger")
+        );
+        // and `offline` is passed over by its name alone
+        let codex_pick = LaunchPick::Harness("codex".into());
+        r.profiles
+            .insert("offline".into(), codex(json!({"extra": "--oss"})));
+        assert_eq!(
+            got(&resolve_agent(&r, P, "shell", Some(&codex_pick), None)),
+            (codex(json!({})), "explicit", None)
+        );
+        // a route that names it is still taken: the user sent the role there
+        r.roles
+            .insert("shell".into(), json!({"profile": "offline"}));
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&codex_pick), None)
+                .profile
+                .as_deref(),
+            Some("offline")
+        );
+        // and so is the profile picked by name
+        let by_name = LaunchPick::Profile("offline".into());
+        assert_eq!(
+            resolve_agent(&r, P, "shell", Some(&by_name), None)
+                .profile
+                .as_deref(),
+            Some("offline")
         );
     }
 

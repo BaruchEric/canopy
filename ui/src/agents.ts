@@ -78,10 +78,7 @@ export function profileNames(routes: AgentRoutes): string[] {
   return Object.keys(routes.profiles).sort((a, b) => (a === DEFAULT_PROFILE ? -1 : b === DEFAULT_PROFILE ? 1 : a.localeCompare(b)));
 }
 
-/** The profile that stands in when the cloud is out (FR-090). One by this
- *  name goes by its harness too in the menu on a repo's shells row, "claude
- *  offline", and labels the shell it starts. */
-export const OFFLINE_PROFILE = "offline";
+export { OFFLINE_PROFILE } from "../../src/core/route";
 
 /* ---------- a pick in a select ---------- */
 

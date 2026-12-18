@@ -77,6 +77,12 @@ export function normalizeScopes(v: Record<string, unknown>): Pick<RepoAgent, "wo
 /** the profile that is always there: the backend's default */
 export const DEFAULT_PROFILE = "default";
 
+/** The profile that stands in when the cloud is out (FR-090). One by this
+ *  name goes by its harness too in the menu on a repo's shells row, "claude
+ *  offline", and labels the shell it starts. It starts by its name or by a
+ *  route that names it, and a harness pick never finds it. */
+export const OFFLINE_PROFILE = "offline";
+
 /**
  * Which harnesses each role can run. Every role but the coordinator's runs
  * both: a shell starts either CLI, the runner drives Claude Code's
@@ -295,10 +301,14 @@ export const claudeOnlyTask = (role: AgentRole, scope?: AgentScope): string | nu
   role === "job" && scope?.kind === "task" && Object.hasOwn(CLAUDE_TASKS, scope.name) ? (CLAUDE_TASKS[scope.name] ?? null) : null;
 
 /** The profiles of one harness in the order a harness pick tries them:
- *  `default`, then the rest by name. */
+ *  `default`, then the rest by name. A pick of "claude" asks for Claude Code
+ *  as it is signed in, so a profile that sends it to another provider is
+ *  passed over, and so is `offline` whatever it holds. Before this a Mac
+ *  whose default profile was another harness started every Claude shell on
+ *  the local model, `offline` being the first Claude profile by name. */
 function profilesOf(routes: AgentRoutes, h: Harness): [string, AgentSettings][] {
   return Object.entries(routes.profiles)
-    .filter(([, s]) => s.harness === h)
+    .filter(([name, s]) => s.harness === h && name !== OFFLINE_PROFILE && (s.provider === undefined || s.provider === "default"))
     .sort(([a], [b]) => (a === DEFAULT_PROFILE ? -1 : b === DEFAULT_PROFILE ? 1 : a.localeCompare(b)));
 }
 
@@ -306,9 +316,9 @@ function profilesOf(routes: AgentRoutes, h: Harness): [string, AgentSettings][] 
  * The settings a repo gets for a role, where they came from, and what was
  * passed over on the way. `explicit` beats every route: a profile by name,
  * or a harness, which takes the first route layer of that harness (so a
- * repo's own codex settings win), else the first profile of it, else the
- * harness's defaults, and a harness the role cannot run is ignored with a
- * note.
+ * repo's own codex settings win), else the first profile of it that names
+ * no provider and is not `offline`, else the harness's defaults, and a
+ * harness the role cannot run is ignored with a note.
  */
 export function resolveAgent(routes: AgentRoutes, path: string, role: AgentRole, explicit?: LaunchPick, scope?: AgentScope): ResolvedAgent {
   const skipped: AgentSkip[] = [];
