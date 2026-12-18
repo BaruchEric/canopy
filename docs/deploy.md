@@ -962,6 +962,9 @@ again. Then codex:
 docker compose exec -u bun -it stages codex login --device-auth
 ```
 
+If OpenAI's page refuses the device code, the account has device code sign-in
+off: see "Codex" below for the way that needs no setting.
+
 **After a reboot**, check that the fence came up before docker. The unit is
 only ordered ahead of `docker.service`, so if its `--apply` fails, docker
 still starts stages, unfenced:
@@ -1468,6 +1471,23 @@ name is wrong for your setup, install codex your own way in the final image (a
 runs inside the in-browser shell on your Codex subscription, using the mounted
 `~/.codex`; canopy does not shell out to it directly, so a missing codex does
 not stop canopy from starting.
+
+To sign codex in on a backend that has no browser, `codex login --device-auth`
+works only when the ChatGPT account allows device code sign-in (ChatGPT's
+security settings); with that off, OpenAI's page refuses the code and names the
+setting. The other way leaves the setting off. `codex login` in the container
+waits for the browser's callback on the container's own `127.0.0.1:1455`, a
+port the container does not publish, so an `ssh -L` to the host never reaches
+it. Carry it from a machine with a browser instead: a listener on that
+machine's `127.0.0.1:1455` that pipes each connection through
+`ssh <host> 'cd ~/dev/dev-tools/canopy && docker compose exec -T -u bun canopy bun <relay.ts>'`,
+where the relay is a few lines of bun that join stdin and stdout to
+`127.0.0.1:1455` in the container. Open the address `codex login` printed in
+that machine's browser and pick the account, and `codex login status` in the
+container reads "Logged in using ChatGPT". De Soto's canopy container was
+signed in this way on 2026-12-17. Sign each machine in on its own and never
+copy `auth.json` between them: the refresh token in it rotates, so a copy stops
+working on one machine once the other has refreshed.
 
 ## Try it on a Mac first
 
