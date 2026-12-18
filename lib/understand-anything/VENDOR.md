@@ -1,6 +1,6 @@
 # canopy's copy of Understand-Anything
 
-This folder is [Understand-Anything](https://github.com/Egonex-AI/Understand-Anything) by Yuxiang Lin and Infinite Universe, Inc., MIT (see `LICENSE`), at **2.9.8**, commit `b861852dda79273bd9d2e01c3160d42e2df510d2` (2026-11-15). canopy uses it for the knowledge graph in the repo panel's map section and for `canopy understand` (FR-072). `docs/architecture.md`, "The map's knowledge graph (Understand-Anything)", says how the pieces fit.
+This folder is [Understand-Anything](https://github.com/KnowifyLab/Understand-Anything) by Yuxiang Lin and Infinite Universe, Inc., MIT (see `LICENSE`), at **2.10.6**, commit `526d0b2a29bb4d63855e4f11e1bb2d9f6d219370` (2026-12-17). canopy uses it for the knowledge graph in the repo panel's map section and for `canopy understand` (FR-072). `docs/architecture.md`, "The map's knowledge graph (Understand-Anything)", says how the pieces fit.
 
 ## What is here
 
@@ -10,6 +10,7 @@ Left out:
 
 - `hooks/`. Its PostToolUse hook would start node on every Bash call of a graph run, and its SessionStart hook says the graph is stale, which canopy's section already says. canopy makes a graph when someone asks for one, never on a commit.
 - `packages/mcp/`. canopy does not serve the plugin's MCP server, and bun cannot install its link back to the plugin's root.
+- `skills/understand-publish/`, new in 2.10. Its `publish.mjs` sends a checkout's graph files to upstream's cloud at `https://understand-anything.com` and keeps a sign-in under `~/.understand-anything/`. It is the release's only code that sends anything off the machine, and canopy serves a graph from the backend itself.
 - `pnpm-lock.yaml` and `pnpm-workspace.yaml`. canopy installs with bun, from its own `bun.lock`.
 
 Everything else in upstream's repo stays out too: the homepage, the tests, the translated READMEs, `.github/`, the install scripts and the other editors' plugin manifests.
@@ -19,6 +20,19 @@ Everything else in upstream's repo stays out too: the homepage, the tests, the t
 - `bun.lock` is canopy's own. `bun install --lockfile-only` made it from upstream's `package.json` ranges, so the versions come from npm at the time it was made, not from upstream's pnpm lockfile.
 - `package.json` gains `"workspaces": ["packages/*"]`. pnpm reads its workspace file, and bun reads this field.
 - `packages/viewer/bin/viewer.mjs` stops itself once nothing has asked it for anything in `UNDERSTAND_IDLE_MS`, two hours unless set, as Floorplan's map server does. Upstream's runs until someone stops it. The edit is one block and one line, and each part carries a comment naming canopy.
+
+## Web addresses 2.10 added
+
+Read on 2026-12-17, at 2.10.6:
+
+- `https://understand-anything.com` in `skills/understand-publish/publish.mjs`: left out, as above.
+- The same site in `packages/dashboard/src/components/CloudBar.tsx` and `cloud.ts`. They are links, shown only when upstream's own cloud serves the dashboard and sets `window.__UA_CLOUD__`. canopy's viewer never sets it, so the bar is never drawn and nothing is fetched.
+- `https://understand-anything.com/pricing` in the last line of the `understand` skill's report, beside a pointer to the publish skill, and a line that runs `hooks/update-check.mjs`. canopy's task tells a graph run to leave both lines out and to run neither (`understandTask`).
+- `github.com/KnowifyLab/Understand-Anything`, where upstream's repository now lives (GitHub forwards the old `Egonex-AI` address), and its release download of the viewer in `skills/understand-dashboard/SKILL.md` and the viewer's README. canopy's task never runs the dashboard skill.
+
+## What 2.10 changed for canopy
+
+The skill's finalizers now save a graph only when no file the graph covers has uncommitted changes, and a full analysis checks that at its end. canopy asks the same question before it starts a graph run and refuses with the files named (`unsaved` in canopy-server's `understand.rs`), so no analysis is spent on a graph that could not be saved.
 
 ## How canopy runs it
 

@@ -19,6 +19,7 @@ describe("where upstream's files land", () => {
     expect(localPath("homepage/index.html")).toBeNull();
     expect(localPath("understand-anything-plugin/hooks/hooks.json")).toBeNull();
     expect(localPath("understand-anything-plugin/packages/mcp/package.json")).toBeNull();
+    expect(localPath("understand-anything-plugin/skills/understand-publish/publish.mjs")).toBeNull();
     expect(localPath("understand-anything-plugin/pnpm-lock.yaml")).toBeNull();
     expect(localPath("understand-anything-plugin/pnpm-workspace.yaml")).toBeNull();
     // canopy's own files are never upstream's

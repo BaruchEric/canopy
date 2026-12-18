@@ -1,6 +1,6 @@
 /**
  * A repo's knowledge graph (FR-072): canopy's copy of Understand-Anything
- * (Egonex-AI/Understand-Anything, MIT, in lib/understand-anything) turns a
+ * (KnowifyLab/Understand-Anything, MIT, in lib/understand-anything) turns a
  * checkout into a graph of its files, functions, classes and how they
  * connect, sorted into layers, with a guided tour and a plain-English
  * summary on every node. Its scripts do the mechanical half (scan,
@@ -20,7 +20,7 @@
 import { TOOL_SETS, type ActionSpec } from "./actions";
 
 /** the upstream release lib/understand-anything holds (VENDOR.md says how to move it) */
-export const UNDERSTAND_VERSION = "2.9.8";
+export const UNDERSTAND_VERSION = "2.10.6";
 
 /** a graph run's action name, which the page and the CLI find it by */
 export const UNDERSTAND_ACTION = "understand";
@@ -203,6 +203,7 @@ export function understandTask(s: UnderstandStart): string {
     `The project root is ${s.root}. The plugin root (PLUGIN_ROOT) is ${s.pluginDir}; canopy installed and built it, so never install or build it, and skip step 1.5's build.`,
     "Where canopy differs from the skill's own steps:",
     "- Stop once the graph is saved and reported. Do not run /understand-dashboard or anything that serves or opens the graph (no npx, no vite, no browser): canopy serves it in this repository's map section, so end with the skill's report, without a URL.",
+    "- Leave two lines out of that report: the closing line about sharing the graph, and the update notice. canopy's copy has no understand-publish skill and no hooks/update-check.mjs, so never run either, and canopy keeps the plugin up to date itself.",
     "- Phase 0.5: use the .understandignore the script writes as it is and go on without waiting for a confirmation.",
     "- Never turn auto-update on: no --auto-update, and leave config.json's autoUpdate as it is.",
     `- Write only inside ${s.folder}/, and commit nothing: canopy keeps the folder out of git.`,

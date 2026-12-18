@@ -117,6 +117,7 @@ test("understandTask names the skill, the root and where canopy differs", () => 
   expect(task).toContain("There is no graph yet");
   expect(task).toContain("never install or build it");
   expect(task).toContain("Do not run /understand-dashboard");
+  expect(task).toContain("no understand-publish skill and no hooks/update-check.mjs");
   expect(task).toContain("Phase 0.5");
   expect(task).toContain("--auto-update");
   expect(task).toContain("Write only inside .ua/");

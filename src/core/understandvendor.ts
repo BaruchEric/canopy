@@ -9,7 +9,7 @@
  */
 
 /** where canopy's copy of Understand-Anything comes from */
-export const UNDERSTAND_UPSTREAM = "https://github.com/Egonex-AI/Understand-Anything";
+export const UNDERSTAND_UPSTREAM = "https://github.com/KnowifyLab/Understand-Anything";
 
 /** the plugin's folder upstream, which canopy's copy holds the inside of */
 export const UNDERSTAND_PLUGIN_DIR = "understand-anything-plugin";
@@ -20,9 +20,10 @@ export const UNDERSTAND_TOP = ["LICENSE"] as const;
 /** Paths inside the plugin's folder that canopy leaves out (VENDOR.md,
  *  "What is here"): the hooks, which would run on every Bash call of a
  *  graph run; the MCP server, which canopy does not serve and whose link
- *  back to the plugin bun cannot install; and pnpm's lockfile and
- *  workspace, since canopy installs with bun from its own bun.lock. */
-export const UNDERSTAND_LEFT_OUT = ["hooks/", "packages/mcp/", "pnpm-lock.yaml", "pnpm-workspace.yaml"] as const;
+ *  back to the plugin bun cannot install; the publish skill, which sends a
+ *  graph to upstream's cloud; and pnpm's lockfile and workspace, since
+ *  canopy installs with bun from its own bun.lock. */
+export const UNDERSTAND_LEFT_OUT = ["hooks/", "packages/mcp/", "skills/understand-publish/", "pnpm-lock.yaml", "pnpm-workspace.yaml"] as const;
 
 /** canopy's own files inside lib/understand-anything, which a merge never touches */
 export const UNDERSTAND_OWN = ["VENDOR.md", "bun.lock"] as const;

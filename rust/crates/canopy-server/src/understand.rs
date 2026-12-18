@@ -519,6 +519,39 @@ impl UnderstandHub {
         true
     }
 
+    /// The files `UNSAVED_CHECK` finds under `real`. Empty when the check
+    /// cannot run (no node, a copy without its built core, a folder that is
+    /// no repository): the skill's own finalizer then decides, as it did
+    /// before canopy asked first.
+    pub async fn unsaved(&self, real: &Path) -> Vec<String> {
+        let core = self.plugin_dir().join("packages/core/dist/index.js");
+        if !core.is_file() {
+            return vec![];
+        }
+        let node = floorplan::node(&self.config_dir);
+        let (core, root) = (core.to_string_lossy(), real.to_string_lossy());
+        let ran = exec(
+            &[
+                node.as_str(),
+                "--input-type=module",
+                "-e",
+                UNSAVED_CHECK,
+                core.as_ref(),
+                root.as_ref(),
+            ],
+            &ExecOptions {
+                cwd: Some(root.to_string()),
+                timeout_ms: Some(20_000),
+                ..Default::default()
+            },
+        )
+        .await;
+        if ran.code != 0 {
+            return vec![];
+        }
+        serde_json::from_str(ran.stdout.trim()).unwrap_or_default()
+    }
+
     pub async fn info(&self, root: &str, run: Option<String>) -> Value {
         let real = real_root(root);
         let folder = folder_of(&real);
@@ -572,6 +605,58 @@ impl UnderstandHub {
         info.insert("run".into(), run.map_or(Value::Null, Value::String));
         Value::Object(info)
     }
+}
+
+/// What a graph run could not be saved over. From 2.10 the skill's
+/// finalizers save a graph only when no file the graph covers has
+/// uncommitted changes (`verifySourceSnapshot` in the skill's
+/// `full-analysis-contract.mjs`), and a full analysis learns that at its
+/// end, with the whole analysis spent. This asks git for the changed and
+/// the untracked files and upstream's own ignore filter which of them the
+/// graph covers, the way that function does, and prints them as JSON. A
+/// repository with no commit yet has none: upstream checks only at a commit.
+const UNSAVED_CHECK: &str = r#"
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+const [core, root] = process.argv.slice(-2);
+const { createIgnoreFilter } = await import(pathToFileURL(core).href);
+const git = (args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
+let unsaved = [];
+let head = true;
+try { git(["rev-parse", "--verify", "HEAD"]); } catch { head = false; }
+if (head) {
+  const ignore = createIgnoreFilter(root, []);
+  const graph = new Set([".ua", ".understand-anything"]);
+  const rules = new Set([".gitignore", ".understandignore"]);
+  unsaved = [...new Set([
+    ...git(["diff", "HEAD", "--name-only", "-z", "--relative", "--", "."]).split("\0"),
+    ...git(["ls-files", "--others", "--exclude-standard", "-z", "--", "."]).split("\0"),
+  ])].filter((p) => p && !graph.has(p.split("/")[0]) && (rules.has(p.split("/").at(-1)) || !ignore.isIgnored(p)));
+}
+process.stdout.write(JSON.stringify(unsaved.sort()));
+"#;
+
+/// how many files a refusal names before it counts the rest
+const UNSAVED_NAMED: usize = 5;
+
+/// The refusal for a graph run on a checkout with `files` uncommitted, or
+/// None when there are none.
+pub fn unsaved_refusal(files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut named = files
+        .iter()
+        .take(UNSAVED_NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > UNSAVED_NAMED {
+        named.push_str(&format!(" and {} more", files.len() - UNSAVED_NAMED));
+    }
+    Some(format!(
+        "this checkout has uncommitted changes the graph would cover ({named}). Understand-Anything saves a graph only when they are committed, so commit or stash them first"
+    ))
 }
 
 /// Every file under `dir`, relative to it, sorted; `node_modules`, `dist` and
@@ -1048,6 +1133,9 @@ pub async fn route(
     }
     let real = real_root(&repo.path);
     let real_str = real.to_string_lossy().into_owned();
+    if let Some(refusal) = unsaved_refusal(&s.understand.unsaved(&real).await) {
+        return error(StatusCode::CONFLICT, &refusal);
+    }
     let folder = folder_of(&real);
     let info = s.understand.info(&real_str, None).await;
     if let Err(err) = keep_out_of_git(&real, folder).await {
@@ -1276,6 +1364,67 @@ mod tests {
         )
         .await;
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn a_graph_run_is_refused_in_words_that_name_the_uncommitted_files() {
+        assert_eq!(unsaved_refusal(&[]), None);
+        let two = unsaved_refusal(&["src/a.ts".into(), "notes.txt".into()]).unwrap();
+        assert!(two.contains("(src/a.ts, notes.txt)"), "{two}");
+        assert!(two.contains("commit or stash them first"), "{two}");
+        let many: Vec<String> = (1..=8).map(|n| format!("f{n}.ts")).collect();
+        let named = unsaved_refusal(&many).unwrap();
+        assert!(
+            named.contains("(f1.ts, f2.ts, f3.ts, f4.ts, f5.ts and 3 more)"),
+            "{named}"
+        );
+    }
+
+    /// The check asks the copy's own ignore filter, so the stand-in here is
+    /// a core that ignores pictures, as upstream's defaults do.
+    #[tokio::test]
+    async fn the_files_a_graph_could_not_be_saved_over_are_the_uncommitted_ones_it_covers() {
+        let dir = tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let repo = std::fs::canonicalize(dir.path()).unwrap().join("shop");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let hub = UnderstandHub::new(cfg.to_str().unwrap());
+        // a copy without its built core: nothing to ask, so nothing refused
+        std::fs::write(repo.join("src/a.ts"), "export const a = 1;\n").unwrap();
+        assert!(hub.unsaved(&repo).await.is_empty());
+
+        let core = hub.plugin_dir().join("packages/core");
+        std::fs::create_dir_all(core.join("dist")).unwrap();
+        std::fs::write(core.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+        std::fs::write(
+            core.join("dist/index.js"),
+            "export function createIgnoreFilter() { return { isIgnored: (p) => p.endsWith('.png') }; }\n",
+        )
+        .unwrap();
+        // no repository, then one with no commit: upstream checks at a commit
+        assert!(hub.unsaved(&repo).await.is_empty());
+        git(&repo, &["init", "-q"]).await;
+        assert!(hub.unsaved(&repo).await.is_empty());
+        std::fs::write(repo.join(".gitignore"), "out/\n").unwrap();
+        git(&repo, &["add", "-A"]).await;
+        git(&repo, &["commit", "-qm", "init"]).await;
+        assert!(hub.unsaved(&repo).await.is_empty());
+
+        // a changed file, a new one and a changed ignore file count; a
+        // picture, a git-ignored folder and the graph's own folder do not
+        std::fs::write(repo.join("src/a.ts"), "export const a = 2;\n").unwrap();
+        std::fs::write(repo.join("notes.txt"), "x").unwrap();
+        std::fs::write(repo.join(".gitignore"), "out/\ntmp/\n").unwrap();
+        std::fs::write(repo.join("shot.png"), "x").unwrap();
+        std::fs::create_dir_all(repo.join("out")).unwrap();
+        std::fs::write(repo.join("out/b.js"), "x").unwrap();
+        std::fs::create_dir_all(repo.join(".ua")).unwrap();
+        std::fs::write(repo.join(".ua/knowledge-graph.json"), "{}").unwrap();
+        assert_eq!(
+            hub.unsaved(&repo).await,
+            [".gitignore", "notes.txt", "src/a.ts"]
+        );
     }
 
     #[tokio::test]

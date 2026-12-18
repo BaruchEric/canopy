@@ -8,7 +8,7 @@ use crate::js::{template, truthy};
 use serde_json::{Map, Value, json};
 
 /// The vendored Understand-Anything release canopy prepares.
-pub const UNDERSTAND_VERSION: &str = "2.9.8";
+pub const UNDERSTAND_VERSION: &str = "2.10.6";
 
 /// The graph run's action name.
 pub const UNDERSTAND_ACTION: &str = "understand";
@@ -211,6 +211,7 @@ pub fn understand_task(start: &UnderstandStart<'_>) -> String {
         format!("The project root is {}. The plugin root (PLUGIN_ROOT) is {}; canopy installed and built it, so never install or build it, and skip step 1.5's build.", start.root, start.plugin_dir),
         "Where canopy differs from the skill's own steps:".into(),
         "- Stop once the graph is saved and reported. Do not run /understand-dashboard or anything that serves or opens the graph (no npx, no vite, no browser): canopy serves it in this repository's map section, so end with the skill's report, without a URL.".into(),
+        "- Leave two lines out of that report: the closing line about sharing the graph, and the update notice. canopy's copy has no understand-publish skill and no hooks/update-check.mjs, so never run either, and canopy keeps the plugin up to date itself.".into(),
         "- Phase 0.5: use the .understandignore the script writes as it is and go on without waiting for a confirmation.".into(),
         "- Never turn auto-update on: no --auto-update, and leave config.json's autoUpdate as it is.".into(),
         format!("- Write only inside {}/, and commit nothing: canopy keeps the folder out of git.", start.folder),
@@ -529,11 +530,12 @@ mod tests {
         assert!(task.contains(
             "make a knowledge graph of this repository with the understand-anything:understand skill"
         ));
-        assert!(task.contains("Understand-Anything 2.9.8"));
+        assert!(task.contains(&format!("Understand-Anything {UNDERSTAND_VERSION}")));
         assert!(task.contains("Invoke the skill first with the arguments \"/r/shop\""));
         assert!(task.contains("There is no graph yet"));
         assert!(task.contains("never install or build it"));
         assert!(task.contains("Do not run /understand-dashboard"));
+        assert!(task.contains("no understand-publish skill and no hooks/update-check.mjs"));
         assert!(task.contains("Phase 0.5"));
         assert!(task.contains("--auto-update"));
         assert!(task.contains("Write only inside .ua/"));

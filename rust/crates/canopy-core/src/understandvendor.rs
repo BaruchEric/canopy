@@ -4,7 +4,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// Where canopy's copy of Understand-Anything comes from.
-pub const UNDERSTAND_UPSTREAM: &str = "https://github.com/Egonex-AI/Understand-Anything";
+pub const UNDERSTAND_UPSTREAM: &str = "https://github.com/KnowifyLab/Understand-Anything";
 
 /// The plugin's folder upstream, which canopy's copy holds the inside of.
 pub const UNDERSTAND_PLUGIN_DIR: &str = "understand-anything-plugin";
@@ -14,9 +14,10 @@ pub const UNDERSTAND_PLUGIN_DIR: &str = "understand-anything-plugin";
 pub const UNDERSTAND_TOP: [&str; 1] = ["LICENSE"];
 
 /// Paths inside the plugin's folder that canopy leaves out.
-pub const UNDERSTAND_LEFT_OUT: [&str; 4] = [
+pub const UNDERSTAND_LEFT_OUT: [&str; 5] = [
     "hooks/",
     "packages/mcp/",
+    "skills/understand-publish/",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
 ];
@@ -104,6 +105,10 @@ mod tests {
         );
         assert_eq!(
             local_path("understand-anything-plugin/packages/mcp/package.json"),
+            None
+        );
+        assert_eq!(
+            local_path("understand-anything-plugin/skills/understand-publish/publish.mjs"),
             None
         );
         assert_eq!(
