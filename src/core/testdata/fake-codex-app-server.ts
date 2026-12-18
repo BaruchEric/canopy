@@ -1,7 +1,9 @@
 /** A stand-in for `codex app-server`, for the CodexDriver tests.
  *
  *  It speaks the subset of the protocol canopy uses, the way codex-cli
- *  0.158.0 was measured to: JSON-RPC lines without the `jsonrpc` field,
+ *  0.158.0 was measured to (a test plays what 0.166.0 and 0.178.0 send
+ *  differently, such as a question as an agent message, with `notify` and
+ *  `waitSteer`): JSON-RPC lines without the `jsonrpc` field,
  *  server request ids from 0, `thread/start` answered and then
  *  `thread/started`, one scripted sequence of events per `turn/start`, exit
  *  at stdin EOF. What it plays comes from a scenario file named by

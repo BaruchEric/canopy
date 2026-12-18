@@ -34,7 +34,14 @@
  *    `serverRequest/resolved`, which also comes for a request the server
  *    cleared on its own when the turn ended or was interrupted.
  *  - `turn/interrupt {threadId, turnId}` ends a running turn, which then
- *    completes as interrupted. The server exits on its own at stdin EOF. */
+ *    completes as interrupted. The server exits on its own at stdin EOF.
+ *
+ *  Measured again against 0.166.0 and 0.178.0 on 2026-12-17. A command
+ *  approval carries `availableDecisions`, which no schema lists. From 0.178
+ *  a `request_user_input` call is an agent message with `delivery: "async"`
+ *  and `questions`, not a server request; canopy-core's `codexrun.rs` parks
+ *  the run on it and steers the answer into the turn. This file's driver
+ *  runs nowhere and does not read that message. */
 
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -58,9 +65,10 @@ const DETAIL_CAP = 4_000;
 const GRACE_MS = 5_000;
 
 /** The versions this driver was measured against: from 0.158.0, below
- *  0.159.0. The app-server is marked experimental and codex moves quickly,
- *  so anything outside gets a note rather than a refusal. */
-export const CODEX_TESTED = { from: "0.158.0", below: "0.159.0" } as const;
+ *  0.179.0 (0.158.0 when it was written, 0.166.0 and 0.178.0 on 2026-12-17).
+ *  The app-server is marked experimental and codex moves quickly, so
+ *  anything outside gets a note rather than a refusal. */
+export const CODEX_TESTED = { from: "0.158.0", below: "0.179.0" } as const;
 
 /** Claude's model aliases. A setting carried over from a Claude run cannot
  *  name a Codex model, so it is left to Codex's own default. */
@@ -371,6 +379,23 @@ const PLAIN_FIELDS: Record<string, ReadonlySet<string>> = {
   "item/fileChange/requestApproval": new Set(["threadId", "turnId", "itemId", "startedAtMs"]),
 };
 
+/** The answers a plain request offers. Codex names one as a string, and the
+ *  one that carries a value as an object with that one key. */
+const PLAIN_DECISIONS: ReadonlySet<string> = new Set(["accept", "acceptForSession", "acceptWithExecpolicyAmendment", "decline", "cancel"]);
+
+/** Whether `availableDecisions` offers only answers canopy knows. Every
+ *  live command approval carries the field (0.166 and 0.178 send accept,
+ *  acceptWithExecpolicyAmendment and cancel) though no schema lists it. */
+function plainDecisions(offered: unknown): boolean {
+  if (!Array.isArray(offered)) return false;
+  return offered.every((d: unknown) => {
+    if (typeof d === "string") return PLAIN_DECISIONS.has(d);
+    if (typeof d !== "object" || d === null) return false;
+    const keys = Object.keys(d);
+    return keys.length === 1 && keys.every((k) => PLAIN_DECISIONS.has(k));
+  });
+}
+
 /** Whether an approval is one canopy recognises as a plain request inside
  *  Codex's sandbox: only known fields set, and a command's `kind` a
  *  command. Anything else is not. */
@@ -378,7 +403,7 @@ function plainInSandbox(method: string, params: Record<string, unknown>): boolea
   const known = PLAIN_FIELDS[method];
   if (!known) return false;
   const set = (v: unknown): boolean => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
-  if (Object.entries(params).some(([k, v]) => set(v) && !known.has(k))) return false;
+  if (Object.entries(params).some(([k, v]) => set(v) && !known.has(k) && !(k === "availableDecisions" && plainDecisions(v)))) return false;
   const kind = str(params, "kind");
   return kind === "" || kind === "command";
 }

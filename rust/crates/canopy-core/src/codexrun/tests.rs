@@ -79,13 +79,16 @@ fn reads_codex_version_and_the_app_servers_user_agent() {
 fn a_note_only_outside_the_tested_range() {
     assert_eq!(version_note(Some("0.158.0")), None);
     assert_eq!(version_note(Some("0.158.12")), None);
+    // the shared backends' image and the Mac, both measured 2026-12-17
+    assert_eq!(version_note(Some("0.166.0")), None);
+    assert_eq!(version_note(Some("0.178.0")), None);
     assert!(
         version_note(Some("0.157.4"))
             .unwrap()
-            .contains("older than canopy is tested with")
+            .contains("older than canopy is tested with (0.158.0 up to 0.179.0)")
     );
     assert!(
-        version_note(Some("0.159.0"))
+        version_note(Some("0.179.0"))
             .unwrap()
             .contains("newer than canopy is tested with")
     );
@@ -1080,6 +1083,52 @@ fn a_remembered_rule_answers_only_what_codex_plainly_asks_inside_its_sandbox_any
         ),
         None
     );
+    // the request as 0.166 and 0.178 send it: the answers on offer come
+    // with it, and they are the ones canopy knows
+    assert_eq!(
+        no_rule(
+            m,
+            json!({"kind": "command", "threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "environmentId": "local",
+                "command": "/bin/zsh -lc 'touch a.txt'", "cwd": "/r", "commandActions": [{"type": "unknown", "command": "touch a.txt"}],
+                "proposedExecpolicyAmendment": ["touch", "a.txt"],
+                "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a.txt"]}}, "cancel"]}),
+            None
+        ),
+        None
+    );
+    assert_eq!(
+        no_rule(
+            m,
+            json!({"command": "ls", "availableDecisions": ["accept", "acceptForSession", "decline", "cancel"]}),
+            None
+        ),
+        None
+    );
+    // an answer canopy has never seen, by name or by shape
+    assert_eq!(
+        no_rule(
+            m,
+            json!({"command": "ls", "availableDecisions": ["accept", {"applyNetworkPolicyAmendment": {"host": "a.com"}}]}),
+            None
+        ),
+        np
+    );
+    assert_eq!(
+        no_rule(
+            m,
+            json!({"command": "ls", "availableDecisions": ["accept", "acceptOutsideSandbox"]}),
+            None
+        ),
+        np
+    );
+    assert_eq!(
+        no_rule(
+            m,
+            json!({"command": "ls", "availableDecisions": {"accept": true}}),
+            None
+        ),
+        np
+    );
     let item = || {
         Some(o(
             json!({"changes": [{"path": "/r/a.ts", "kind": {"type": "update", "move_path": null}, "diff": ""}]}),
@@ -1245,6 +1294,48 @@ fn a_deny_with_its_own_message_says_it_to_a_question_and_to_an_approval() {
 }
 
 /* ---------- the result ---------- */
+
+#[test]
+fn a_messages_questions_become_a_prompt_and_their_answer_one_text() {
+    let raw = [
+        json!({"title": " Which fruit? ", "options": ["Apple", "Pear", ""]}),
+        json!({"title": "Why?", "options": null}),
+        json!({"title": "Which fruit?"}),
+        json!({"title": ""}),
+        json!("not a question"),
+    ];
+    let questions = message_questions(&raw);
+    assert_eq!(
+        serde_json::to_value(&questions).unwrap(),
+        json!([
+            {"question": "Which fruit?", "header": "", "multiSelect": false,
+                "options": [{"label": "Apple", "description": ""}, {"label": "Pear", "description": ""}]},
+            {"question": "Why?", "header": "", "options": [], "multiSelect": false},
+            {"question": "Which fruit? (2)", "header": "", "options": [], "multiSelect": false},
+        ])
+    );
+    let answers = |v: Value| RunAnswer::Answers { answers: o(v) };
+    // one question is answered with the answer alone
+    assert_eq!(
+        message_answer(&questions[..1], &answers(json!({"Which fruit?": " Pear "}))),
+        "Pear"
+    );
+    // several say which answer is whose, and leave out the ones not given
+    assert_eq!(
+        message_answer(
+            &questions,
+            &answers(json!({"Which fruit?": "Pear", "Why?": "", "Which fruit? (2)": "Apple"}))
+        ),
+        "Which fruit?: Pear\nWhich fruit? (2): Apple"
+    );
+    // nothing answered is a closed question, and a deny's own words go as they are
+    assert_eq!(message_answer(&questions, &answers(json!({}))), DISMISSED);
+    assert_eq!(message_answer(&questions, &RunAnswer::deny()), DISMISSED);
+    assert_eq!(
+        message_answer(&questions, &RunAnswer::deny_with("no one is here")),
+        "no one is here"
+    );
+}
 
 #[test]
 fn a_completed_turn_a_failed_one_and_an_interrupted_one() {
@@ -2036,6 +2127,175 @@ async fn a_question_from_request_user_input_is_answered_under_its_ids() {
     );
 }
 
+/// A `request_user_input` call as 0.178 sends it: a message with the
+/// questions, then the sleep Codex waits in.
+fn asking_message(id: &str, title: &str, options: &[&str]) -> [Value; 2] {
+    let text = format!(
+        "{title}\n{}",
+        options
+            .iter()
+            .map(|o| format!("- {o}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    [
+        json!({"notify": "item/completed", "params": {"threadId": "$THREAD", "turnId": "$TURN", "contentTokenCount": null, "item": {
+            "type": "agentMessage", "id": id, "text": text, "phase": "final_answer", "moderation": null, "memoryCitation": null,
+            "delivery": "async", "questions": [{"title": title, "options": options}],
+        }}}),
+        json!({"notify": "item/started", "params": {"threadId": "$THREAD", "turnId": "$TURN", "item": {"type": "sleep", "id": "sleep-1", "durationMs": 60000}}}),
+    ]
+}
+
+#[tokio::test]
+async fn a_question_sent_as_a_message_parks_the_run_and_its_answer_is_steered_into_the_turn() {
+    let d = drive(
+        |_| {
+            let [asks, sleeps] = asking_message("call1", "Which fruit?", &["Apple", "Pear"]);
+            json!({"turns": [[
+                asks, sleeps,
+                {"waitSteer": true},
+                final_message("m", "Pear"),
+                completed(),
+            ]]})
+        },
+        Opts::default(),
+    );
+    let run = d
+        .until(|r| r.status == RunStatus::Waiting, "the question")
+        .await;
+    assert_eq!(
+        serde_json::to_value(run.prompt.clone().unwrap()).unwrap(),
+        json!({
+            "id": "p1", "kind": "question",
+            "questions": [{"question": "Which fruit?", "header": "", "multiSelect": false,
+                "options": [{"label": "Apple", "description": ""}, {"label": "Pear", "description": ""}]}],
+        })
+    );
+    // what was asked stays in the timeline
+    assert_eq!(texts(&run), ["Which fruit?\n- Apple\n- Pear"]);
+    d.answer(
+        "p1",
+        RunAnswer::Answers {
+            answers: o(json!({"Which fruit?": "Pear"})),
+        },
+    );
+    let run = d.until(ended, "the end").await;
+    assert_eq!(run.status, RunStatus::Done);
+    assert_eq!(notes(&run), ["answered: Pear"]);
+    assert_eq!(run.result.unwrap().text, "Pear");
+    let sent = d.sent();
+    let steers = requests(&sent, "turn/steer");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(
+        steers[0]["params"],
+        json!({"threadId": "thr-1", "input": [{"type": "text", "text": "Pear", "text_elements": []}], "expectedTurnId": "turn-1"})
+    );
+    assert_eq!(requests(&sent, "turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_closed_message_question_tells_codex_so_and_a_typed_message_answers_it_instead() {
+    let scenario = |_: &str| {
+        let [asks, sleeps] = asking_message("call1", "Which fruit?", &["Apple", "Pear"]);
+        json!({"turns": [[
+            asks, sleeps,
+            {"waitSteer": true},
+            final_message("m", "noted"),
+            completed(),
+        ]]})
+    };
+    // closed without an answer
+    let d = drive(scenario, Opts::default());
+    d.until(|r| r.status == RunStatus::Waiting, "the question")
+        .await;
+    d.answer("p1", RunAnswer::deny());
+    let run = d.until(ended, "the end").await;
+    assert_eq!(notes(&run), ["question dismissed"]);
+    let steers = requests(&d.sent(), "turn/steer");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["params"]["input"][0]["text"], DISMISSED);
+
+    // the person types their own message while the question waits: it is
+    // the answer, the prompt goes, and nothing else is steered in
+    let d = drive(scenario, Opts::default());
+    d.until(|r| r.status == RunStatus::Waiting, "the question")
+        .await;
+    assert!(d.driver.steer("the green one"));
+    let run = d.until(ended, "the end").await;
+    assert_eq!(run.status, RunStatus::Done);
+    assert!(run.prompt.is_none());
+    let steers = requests(&d.sent(), "turn/steer");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["params"]["input"][0]["text"], "the green one");
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_with_its_message_question_unanswered_takes_the_prompt_back() {
+    let d = drive(
+        |_| {
+            let [asks, sleeps] = asking_message("call1", "Which fruit?", &["Apple", "Pear"]);
+            json!({"turns": [[
+                asks, sleeps,
+                {"sleep": 150},
+                final_message("m", "I will pick one myself"),
+                completed(),
+            ]]})
+        },
+        Opts {
+            chat: true,
+            message: Some("hi"),
+            ..Default::default()
+        },
+    );
+    d.until(|r| r.status == RunStatus::Waiting, "the question")
+        .await;
+    let run = d.until(|r| r.status == RunStatus::Idle, "the reply").await;
+    assert!(run.prompt.is_none());
+    assert_eq!(
+        texts(&run),
+        ["Which fruit?\n- Apple\n- Pear", "I will pick one myself"]
+    );
+    let late = d
+        .ctx
+        .answer(
+            "p1",
+            RunAnswer::Answers {
+                answers: o(json!({"Which fruit?": "Pear"})),
+            },
+        )
+        .unwrap_err();
+    assert!(late.to_string().contains("no longer waiting"));
+    // nothing was steered, and nothing waits to go with the next message
+    assert!(requests(&d.sent(), "turn/steer").is_empty());
+    d.stop();
+    assert_eq!(d.until(ended, "the end").await.status, RunStatus::Done);
+    assert_eq!(requests(&d.sent_eof().await, "turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_while_a_message_question_waits_interrupts_and_steers_nothing() {
+    let d = drive(
+        |_| {
+            let [asks, sleeps] = asking_message("call1", "Which fruit?", &["Apple", "Pear"]);
+            json!({"turns": [[
+                asks, sleeps,
+                {"waitInterrupt": true},
+                {"complete": "interrupted"},
+            ]]})
+        },
+        Opts::default(),
+    );
+    d.until(|r| r.status == RunStatus::Waiting, "the question")
+        .await;
+    d.stop();
+    let run = d.until(ended, "the end").await;
+    assert_eq!(run.status, RunStatus::Stopped);
+    let sent = d.sent_eof().await;
+    assert!(requests(&sent, "turn/steer").is_empty());
+    assert_eq!(requests(&sent, "turn/interrupt").len(), 1);
+}
+
 #[tokio::test]
 async fn a_chat_takes_its_next_message_as_another_turn_on_the_same_thread_and_ends_politely() {
     let d = drive(
@@ -2317,7 +2577,7 @@ async fn a_failed_turn_whose_error_is_the_plans_usage_limit_ends_the_job_limited
 #[tokio::test]
 async fn a_codex_outside_the_tested_range_says_so_in_the_runs_first_note() {
     let d = drive(
-        |_| json!({"userAgent": "canopy/0.170.2 (Fake; x86_64) fake (canopy; 0)"}),
+        |_| json!({"userAgent": "canopy/0.180.2 (Fake; x86_64) fake (canopy; 0)"}),
         Opts::default(),
     );
     let run = d.until(ended, "the end").await;
@@ -2328,7 +2588,7 @@ async fn a_codex_outside_the_tested_range_says_so_in_the_runs_first_note() {
             .text
             .as_deref()
             .unwrap()
-            .contains("codex 0.170.2 is newer than canopy is tested with")
+            .contains("codex 0.180.2 is newer than canopy is tested with")
     );
 }
 

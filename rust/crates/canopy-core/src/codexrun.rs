@@ -17,6 +17,14 @@
 //! for approvals and questions, each followed by `serverRequest/resolved`;
 //! `turn/interrupt` to end a running turn; exit at stdin EOF.
 //!
+//! Measured again against 0.166.0 and 0.178.0 (2026-12-17), which differ
+//! in two things this driver reads. A command approval carries
+//! `availableDecisions`, which the generated schema does not list. And
+//! from 0.178 a `request_user_input` call is no server request: it comes
+//! as an agent message with `delivery: "async"` and `questions`, Codex
+//! sleeps (a `sleep` item) for the answer, and a `turn/steer` with the
+//! answer's text wakes it. 0.166 still sends the request, so both are read.
+//!
 //! In Rust the driver's state sits behind one mutex, always taken before
 //! the run's own (`RunCtx`), never the other way round. What the
 //! TypeScript does synchronously before its first await (spawning the
@@ -58,8 +66,10 @@ const DETAIL_CAP: usize = 4_000;
 pub const GRACE_MS: u64 = 5_000;
 
 /// `CODEX_TESTED`: the versions this driver was measured against, from
-/// 0.158.0, below 0.159.0. Anything outside gets a note, not a refusal.
-pub const CODEX_TESTED: (&str, &str) = ("0.158.0", "0.159.0");
+/// 0.158.0, below 0.179.0: 0.158.0 when it was written, then 0.166.0 (the
+/// shared backends' image) and 0.178.0 on 2026-12-17. Anything outside
+/// gets a note, not a refusal.
+pub const CODEX_TESTED: (&str, &str) = ("0.158.0", "0.179.0");
 
 /// Claude's model aliases: a setting carried over from a Claude run cannot
 /// name a Codex model, so it is left to Codex's own default.
@@ -450,7 +460,36 @@ static ESCALATION: LazyLock<Regex> =
 pub const NOT_PLAIN: &str =
     "codex did not ask it as a plain request inside its sandbox, so no remembered rule answers it";
 
-/// The fields a plain request carries, from Codex 0.159's schema.
+/// The answers a plain request offers. Codex names one as a string, and
+/// the one that carries a value as an object with that one key.
+const PLAIN_DECISIONS: [&str; 5] = [
+    "accept",
+    "acceptForSession",
+    "acceptWithExecpolicyAmendment",
+    "decline",
+    "cancel",
+];
+
+/// Whether `availableDecisions` offers only answers canopy knows. The
+/// field is on every live command approval (0.166 and 0.178 send accept,
+/// acceptWithExecpolicyAmendment and cancel) though no schema lists it; an
+/// answer canopy has never seen may be how a later Codex says more.
+fn plain_decisions(offered: &Value) -> bool {
+    let Value::Array(offered) = offered else {
+        return false;
+    };
+    offered.iter().all(|d| {
+        let name = match d {
+            Value::String(s) => Some(s.as_str()),
+            Value::Object(o) if o.len() == 1 => o.keys().next().map(String::as_str),
+            _ => None,
+        };
+        name.is_some_and(|n| PLAIN_DECISIONS.contains(&n))
+    })
+}
+
+/// The fields a plain request carries, from Codex 0.159's schema (0.178's
+/// lists the same ones).
 fn plain_fields(method: &str) -> Option<&'static [&'static str]> {
     match method {
         "item/commandExecution/requestApproval" => Some(&[
@@ -482,10 +521,9 @@ fn plain_in_sandbox(method: &str, params: &Map<String, Value>) -> bool {
         Value::Array(a) => !a.is_empty(),
         _ => true,
     };
-    if params
-        .iter()
-        .any(|(k, v)| set(v) && !known.contains(&k.as_str()))
-    {
+    if params.iter().any(|(k, v)| {
+        set(v) && !known.contains(&k.as_str()) && !(k == "availableDecisions" && plain_decisions(v))
+    }) {
         return false;
     }
     matches!(str_at(params, "kind"), "" | "command")
@@ -886,6 +924,77 @@ pub fn question_prompt(params: &Map<String, Value>) -> (Vec<RunQuestion>, Vec<St
     (questions, ids)
 }
 
+/// The questions an agent message carries (`AsyncUserInputQuestion`: a
+/// `title` and, when Codex offers choices, `options` as plain strings), as
+/// a question prompt. A repeated title gets a counter, since answers come
+/// back under the question's text.
+pub fn message_questions(raw: &[Value]) -> Vec<RunQuestion> {
+    let mut questions = vec![];
+    let mut seen: Vec<&str> = vec![];
+    for q in raw.iter().filter_map(Value::as_object) {
+        let title = crate::pathx::js_trim(str_at(q, "title"));
+        if title.is_empty() {
+            continue;
+        }
+        seen.push(title);
+        let n = seen.iter().filter(|t| **t == title).count();
+        let options = q
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|label| !label.is_empty())
+                    .map(|label| RunQuestionOption {
+                        label: label.to_string(),
+                        description: String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        questions.push(RunQuestion {
+            question: if n > 1 {
+                format!("{title} ({n})")
+            } else {
+                title.to_string()
+            },
+            header: String::new(),
+            options,
+            multi_select: false,
+        });
+    }
+    questions
+}
+
+/// The text a message's questions are answered with, steered into the
+/// turn: the answer alone for one question, a line a question for several.
+/// A closed set says so, in the words a closed request gets.
+pub fn message_answer(questions: &[RunQuestion], a: &RunAnswer) -> String {
+    let answers = match a {
+        RunAnswer::Answers { answers } => answers,
+        RunAnswer::Deny { message: Some(m) } if !crate::pathx::js_trim(m).is_empty() => {
+            return m.clone();
+        }
+        _ => return DISMISSED.into(),
+    };
+    let given: Vec<(&str, &str)> = questions
+        .iter()
+        .filter_map(|q| {
+            let said = crate::pathx::js_trim(answers.get(&q.question)?.as_str()?);
+            (!said.is_empty()).then_some((q.question.as_str(), said))
+        })
+        .collect();
+    match (questions.len(), given.as_slice()) {
+        (_, []) => DISMISSED.into(),
+        (1, [(_, said)]) => (*said).to_string(),
+        _ => given
+            .iter()
+            .map(|(q, said)| format!("{q}: {said}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
 /// `questionReply()`: each question's answer under its id; a dismissed set
 /// tells Codex so in every answer.
 pub fn question_reply(questions: &[RunQuestion], ids: &[String], a: &RunAnswer) -> Value {
@@ -1000,6 +1109,8 @@ struct St {
     resolved: HashSet<String>,
     /// requests canopy is still deciding
     asking: HashSet<String>,
+    /// questions that came as a message and still wait, by their key
+    questions: HashSet<String>,
     /// the last turn that completed
     ended: Option<String>,
     /// a stop came while a turn ran or the thread was being set up
@@ -1429,6 +1540,9 @@ impl Shared {
         );
         match folded {
             Some(CodexFolded::Counted) => self.counted(&mut st, &ctx),
+            Some(CodexFolded::Asked { item, questions }) => {
+                self.asked(&mut st, &ctx, &item, &questions);
+            }
             Some(CodexFolded::Completed {
                 turn,
                 result,
@@ -1466,6 +1580,9 @@ impl Shared {
         let (turn, result, problem) = done;
         st.ended = turn.clone();
         st.turn = None;
+        // a question the turn ended without hearing: its message stays in
+        // the timeline, and an answer now is the chat's next message
+        Self::drop_questions(st, &ctx);
         if st.interrupting {
             // the stop's own interrupt: the process goes, and its exit is the stop
             self.close(st);
@@ -1500,6 +1617,92 @@ impl Shared {
         if !chat {
             self.close(st);
         }
+    }
+
+    /// A question that came as a message: the run parks on it as it does
+    /// on `item/tool/requestUserInput`, and the answer goes into the turn
+    /// as a steer, which wakes Codex from the sleep it waits in.
+    fn asked(self: &Arc<Self>, st: &mut St, ctx: &Arc<RunCtx>, item: &str, raw: &[Value]) {
+        let questions = message_questions(raw);
+        let key = format!("message:{item}");
+        if questions.is_empty() || st.interrupting || !st.questions.insert(key.clone()) {
+            return;
+        }
+        let me = self.clone();
+        let mine = key.clone();
+        let shown = PromptInput::Question {
+            questions: questions.clone(),
+        };
+        self.ask(
+            st,
+            ctx,
+            shown,
+            key,
+            None,
+            Box::new(move |st: &mut St, a: RunAnswer| {
+                st.questions.remove(&mine);
+                // a stop answers every prompt; its interrupt is what Codex hears
+                if st.interrupting || st.turn.is_none() {
+                    return;
+                }
+                me.steer_in(st, &message_answer(&questions, &a));
+            }),
+        );
+    }
+
+    /// Takes back the questions still waiting: their turn has ended, or the
+    /// person's own message has answered them.
+    fn drop_questions(st: &mut St, ctx: &RunCtx) {
+        for key in std::mem::take(&mut st.questions) {
+            st.resolved.insert(key.clone());
+            ctx.withdraw(&key);
+        }
+    }
+
+    /// `text` into the running turn: `turn/steer`. When the turn has ended
+    /// first, or takes no steer, or the person has just stopped it, the
+    /// text is the next turn instead.
+    fn steer_in(self: &Arc<Self>, st: &mut St, text: &str) -> bool {
+        let (Some(ctx), Some(rpc), Some(thread)) =
+            (st.ctx.clone(), st.rpc.clone(), st.fold.thread.clone())
+        else {
+            return false;
+        };
+        if rpc.closed() || st.interrupting || !ctx.status().active() {
+            return false;
+        }
+        let turn = match st.turn.clone() {
+            Some(t) if !st.cut => t,
+            _ => {
+                st.next.push(text.to_string());
+                return true;
+            }
+        };
+        st.steering += 1;
+        let asked = rpc.request(
+            "turn/steer",
+            Some(json!({
+                "threadId": thread,
+                "input": message_input(text),
+                "expectedTurnId": turn,
+            })),
+        );
+        let me = self.clone();
+        let text = text.to_string();
+        tokio::spawn(async move {
+            let r = asked.await;
+            let mut st = me.lock();
+            if r.is_err() {
+                st.next.push(text);
+            }
+            st.steering -= 1;
+            if st.steering == 0
+                && let Some(parked) = st.parked.take()
+            {
+                me.completed(&mut st, parked);
+            }
+        });
+        true
     }
 
     fn requested(self: &Arc<Self>, req: RpcRequest) {
@@ -1675,51 +1878,15 @@ impl RunDriver for CodexDriver {
         self.me.send(&mut st, text, false);
     }
 
-    /// A person's message into the running turn: `turn/steer`. When the
-    /// turn has ended first, or takes no steer, or the person has just
-    /// stopped it, the message is the next turn instead.
+    /// A person's message into the running turn (`steer_in`). It is also
+    /// their answer to a question still waiting, so that prompt goes.
     fn steer(&self, text: &str) -> bool {
         let mut st = self.me.lock();
-        let (Some(ctx), Some(rpc), Some(thread)) =
-            (st.ctx.clone(), st.rpc.clone(), st.fold.thread.clone())
-        else {
-            return false;
-        };
-        if rpc.closed() || st.interrupting || !ctx.status().active() {
-            return false;
+        let sent = self.me.steer_in(&mut st, text);
+        if sent && let Some(ctx) = st.ctx.clone() {
+            Shared::drop_questions(&mut st, &ctx);
         }
-        let turn = match st.turn.clone() {
-            Some(t) if !st.cut => t,
-            _ => {
-                st.next.push(text.to_string());
-                return true;
-            }
-        };
-        st.steering += 1;
-        let asked = rpc.request(
-            "turn/steer",
-            Some(json!({
-                "threadId": thread,
-                "input": message_input(text),
-                "expectedTurnId": turn,
-            })),
-        );
-        let me = self.me.clone();
-        let text = text.to_string();
-        tokio::spawn(async move {
-            let r = asked.await;
-            let mut st = me.lock();
-            if r.is_err() {
-                st.next.push(text);
-            }
-            st.steering -= 1;
-            if st.steering == 0
-                && let Some(parked) = st.parked.take()
-            {
-                me.completed(&mut st, parked);
-            }
-        });
-        true
+        sent
     }
 
     /// Stops the running turn and keeps the thread (`turn/interrupt`).

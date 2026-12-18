@@ -455,6 +455,9 @@ pub fn own_thread(state: &CodexFold, params: &Map<String, Value>) -> bool {
 pub enum CodexFolded {
     /// a command or file change finished (the turn limit counts it)
     Counted,
+    /// a message that asks: from 0.178 a `request_user_input` call comes as
+    /// an agent message with `questions`, and Codex sleeps for the answer
+    Asked { item: String, questions: Vec<Value> },
     /// the turn completed with its result
     Completed {
         turn: Option<String>,
@@ -572,17 +575,32 @@ fn fold_item(
     state.items.insert(id.clone(), item.clone());
     let kind = str_at(item, "type");
     if kind == "agentMessage" {
-        let text = crate::pathx::js_trim(str_at(item, "text")).to_string();
-        if phase != Phase::Completed || text.is_empty() {
+        if phase != Phase::Completed {
             return None;
         }
-        state.last_text = text.clone();
-        if str_at(item, "phase") == "final_answer" {
-            state.final_text = text.clone();
+        let text = crate::pathx::js_trim(str_at(item, "text")).to_string();
+        if !text.is_empty() {
+            state.last_text = text.clone();
+            if str_at(item, "phase") == "final_answer" {
+                state.final_text = text.clone();
+            }
+            out.step(NewStep::text(text, None));
+            out.changed();
         }
-        out.step(NewStep::text(text, None));
-        out.changed();
-        return None;
+        // the questions stay in the timeline as the message's text, so a
+        // prompt that is taken back leaves what was asked
+        let questions = item
+            .get("questions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if questions.is_empty() {
+            return None;
+        }
+        return Some(CodexFolded::Asked {
+            item: id,
+            questions,
+        });
     }
     if kind == "contextCompaction" {
         if phase == Phase::Completed {
