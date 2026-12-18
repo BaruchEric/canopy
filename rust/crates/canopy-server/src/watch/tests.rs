@@ -503,6 +503,85 @@ fn a_path_routes_to_the_deepest_repo_that_holds_it() {
     assert_eq!(route("n/.git/objects/1", &ignore, repos), Route::Nothing);
 }
 
+/// A `git init` that writes on while the walk of its folder is on its way
+/// to a watch: what it made in that gap is found by the listing after the
+/// watch, and its `refs` are watched.
+#[test]
+fn what_is_made_between_a_folders_listing_and_its_watch_is_found_and_watched() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(lib.join(".git")).expect("a folder");
+    let mut passes: Vec<Vec<PathBuf>> = vec![];
+    let mut found = vec![];
+    watch_walked(
+        vec![(lib.clone(), Place::Tree)],
+        &[],
+        HashSet::new(),
+        Some(&mut found),
+        |dirs| {
+            // git finishes after the walk listed an empty `.git`, before
+            // the first watches are in
+            if passes.is_empty() {
+                std::fs::create_dir_all(lib.join(".git/refs/heads")).expect("a folder");
+                std::fs::write(lib.join(".git/HEAD"), "ref: refs/heads/main").expect("a write");
+                std::fs::create_dir_all(lib.join("src")).expect("a folder");
+            }
+            passes.push(dirs);
+            Ok(())
+        },
+    )
+    .expect("the watches");
+    assert_eq!(passes.len(), 2, "{passes:?}");
+    assert_eq!(passes[0], [lib.clone(), lib.join(".git")]);
+    let mut second = passes[1].clone();
+    second.sort();
+    assert_eq!(
+        second,
+        [
+            lib.join(".git/refs"),
+            lib.join(".git/refs/heads"),
+            lib.join("src")
+        ]
+    );
+    let mut listed = found.clone();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            lib.join(".git"),
+            lib.join(".git/HEAD"),
+            lib.join(".git/refs"),
+            lib.join(".git/refs/heads"),
+            lib.join("src"),
+        ]
+    );
+
+    // a folder watched before the call is listed and gets no second watch
+    let mut passes: Vec<Vec<PathBuf>> = vec![];
+    watch_walked(
+        vec![(lib.clone(), Place::Tree)],
+        &[],
+        HashSet::from([lib.clone()]),
+        None,
+        |dirs| {
+            passes.push(dirs);
+            Ok(())
+        },
+    )
+    .expect("the watches");
+    let mut all = passes.concat();
+    all.sort();
+    assert_eq!(
+        all,
+        [
+            lib.join(".git"),
+            lib.join(".git/refs"),
+            lib.join(".git/refs/heads"),
+            lib.join("src"),
+        ]
+    );
+}
+
 #[test]
 fn a_folder_is_walked_unless_ignored_or_a_part_of_git_no_card_follows() {
     let ignore: Vec<String> = vec!["node_modules".into()];
@@ -532,10 +611,17 @@ fn a_folder_is_walked_unless_ignored_or_a_part_of_git_no_card_follows() {
     std::fs::write(root.join("a/.git/HEAD"), "ref: refs/heads/main").expect("a write");
     std::os::unix::fs::symlink(root.join("b"), root.join("a/link")).expect("a link");
     let (mut dirs, mut seen) = (vec![], vec![]);
-    folders(root, Place::Tree, &ignore, &mut dirs, Some(&mut seen));
+    folders(
+        root,
+        Place::Tree,
+        &ignore,
+        &HashSet::new(),
+        &mut dirs,
+        Some(&mut seen),
+    );
     let mut rels: Vec<String> = dirs
         .iter()
-        .map(|d| {
+        .map(|(d, _)| {
             d.strip_prefix(root)
                 .unwrap_or(d)
                 .to_string_lossy()

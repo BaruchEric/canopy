@@ -39,7 +39,9 @@
 //!   ORIG_HEAD). A folder that appears later is walked and watched the
 //!   same way, and what that walk finds is routed as if it had changed,
 //!   since a `git init` writes its `.git` before the new folder's watch is
-//!   in.
+//!   in. Each folder is listed a second time once its watch is in
+//!   (`watch_walked`), so what was made in it between its first listing
+//!   and its watch is found too, and a `refs` made in that gap is watched.
 //!
 //! Both strategies are compiled on every OS and chosen at run time, so the
 //! tests run the per-folder one on macOS as well. Events are asked for as
@@ -206,14 +208,16 @@ pub(crate) fn place_of(rel: &str, ignore: &[String]) -> Option<Place> {
     }
 }
 
-/// The folders the per-folder strategy watches from `start` down, `start`
-/// first; with `seen`, every entry the walk listed. A folder that will not
-/// list is left out. Symlinks are not followed.
+/// The folders the per-folder strategy watches from `start` down, each with
+/// its place, `start` first; with `seen`, every entry the walk listed. A
+/// folder that will not list is left out, and so is a folder in `known`
+/// with all below it, unless it is `start`. Symlinks are not followed.
 pub(crate) fn folders(
     start: &Path,
     place: Place,
     ignore: &[String],
-    dirs: &mut Vec<PathBuf>,
+    known: &HashSet<PathBuf>,
+    dirs: &mut Vec<(PathBuf, Place)>,
     mut seen: Option<&mut Vec<PathBuf>>,
 ) {
     let mut stack = vec![(start.to_path_buf(), place)];
@@ -221,7 +225,7 @@ pub(crate) fn folders(
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        dirs.push(dir);
+        dirs.push((dir, place));
         for entry in entries.flatten() {
             let path = entry.path();
             if let Some(seen) = seen.as_deref_mut() {
@@ -242,9 +246,49 @@ pub(crate) fn folders(
                 (Place::Git, _) => continue,
                 (Place::Refs, _) => Place::Refs,
             };
+            if known.contains(&path) {
+                continue;
+            }
             stack.push((path, next));
         }
     }
+}
+
+/// A watch on every folder under the `starts`, as `folders` walks them,
+/// with nothing lost between a folder's listing and its watch. A watch
+/// reports only what happens once it is in, and a `git init` writes `HEAD`
+/// and makes `refs` while the walk that listed its empty `.git` is still on
+/// its way to a watch. So each folder is listed once more after its watch
+/// is in: what was made before the watch is found by that listing, and
+/// what is made after it is the watch's to report. The passes end with one
+/// that finds no folder without a watch, and a folder is listed twice.
+/// `held` are the folders watched before the call, `watch` puts one pass's
+/// watches in, and `found` takes each entry the walks listed, once.
+fn watch_walked(
+    starts: Vec<(PathBuf, Place)>,
+    ignore: &[String],
+    mut held: HashSet<PathBuf>,
+    mut found: Option<&mut Vec<PathBuf>>,
+    mut watch: impl FnMut(Vec<PathBuf>) -> Result<(), notify::Error>,
+) -> Result<(), notify::Error> {
+    let mut listed: HashSet<PathBuf> = HashSet::new();
+    let mut next = starts;
+    while !next.is_empty() {
+        let (mut dirs, mut seen) = (vec![], vec![]);
+        for (dir, place) in &next {
+            let seen = found.is_some().then_some(&mut seen);
+            folders(dir, *place, ignore, &held, &mut dirs, seen);
+        }
+        if let Some(found) = found.as_deref_mut() {
+            found.extend(seen.into_iter().filter(|p| listed.insert(p.clone())));
+        }
+        dirs.retain(|(dir, _)| held.insert(dir.clone()));
+        if !dirs.is_empty() {
+            watch(dirs.iter().map(|(dir, _)| dir.clone()).collect())?;
+        }
+        next = dirs;
+    }
+    Ok(())
 }
 
 /// a watch that failed for one folder only: it went, or it is shut
@@ -424,10 +468,14 @@ fn open(
         Strategy::PerFolder => {
             w.watch(root, RecursiveMode::NonRecursive)
                 .map_err(|e| words(&e))?;
-            let mut dirs = vec![];
-            folders(root, Place::Tree, ignore, &mut dirs, None);
-            dirs.retain(|d| d != root);
-            add_watches(&mut w, dirs).map_err(|e| words(&e))?;
+            watch_walked(
+                vec![(root.to_path_buf(), Place::Tree)],
+                ignore,
+                HashSet::from([root.to_path_buf()]),
+                None,
+                |dirs| add_watches(&mut w, dirs),
+            )
+            .map_err(|e| words(&e))?;
         }
     }
     Ok(Opened::Running(w))
@@ -785,11 +833,10 @@ impl Watchers {
         };
         let (tx, source) = (live.tx.clone(), id.to_string());
         tokio::task::spawn_blocking(move || {
-            let (mut dirs, mut seen) = (vec![], vec![]);
-            for (dir, place) in new {
-                folders(&dir, place, &ignore, &mut dirs, Some(&mut seen));
-            }
-            let added = add_watches(&mut lock(&watcher), dirs);
+            let mut seen = vec![];
+            let added = watch_walked(new, &ignore, HashSet::new(), Some(&mut seen), |dirs| {
+                add_watches(&mut lock(&watcher), dirs)
+            });
             let _ = tx.send(Msg::Found {
                 source: source.clone(),
                 epoch,
