@@ -2,6 +2,11 @@
 
 ## Open
 
+### FR-093 · Native apps for Mac, Windows, Linux, iOS and Android
+P2 · added 2026-12-19 · source: Eric ("Full native client UI on Mac, Windows, Linux, Ios, Android", 2026-12-19)
+An installed app on each of the five platforms around the screens canopy already has: one Tauri 2 shell that loads the page from the backend it points at and carries no copy of it. Desktops get a tray or menu bar item with the count of what waits on Eric, system notifications with the window closed, popouts as real windows, links that open the app, and the caller token in the OS keychain. Phones get native push through FCM beside the web push FR-042 sends. A throwaway spike on 2026-12-19 ran the shell on the Mac, on the mini under WebKitGTK and on the Fold, where one FCM push arrived; the Linux app cannot place live voice calls, because WebKitGTK has no WebRTC.
+Spec: docs/superpowers/specs/2026-12-19-native-apps-design.md (2026-12-19), waiting on Eric's approval. Nothing is built.
+
 ### FR-061 · Change a schedule rule's line from the clock
 P3 · added 2026-11-10 · source: Claude (follow-up to FR-060)
 The clock view fires a schedule rule and shows its line, but the line is changed only by editing `triggers.json` on the backend. A route that rewrites one rule's `cron` or `poll` (admin right, the file's other keys and its order kept, the same checks `parseRules` makes) would let the clock's line editor save a rule the way it saves a wake. Decide first whether the file should stay hand-written only: it also names the env vars that hold hook secrets.
