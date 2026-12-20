@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use tauri::ipc::CommandScope;
+use tauri::http::HeaderMap;
+use tauri::http::header::ORIGIN;
+use tauri::ipc::{CommandScope, Request};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::addr::origin_of;
@@ -16,6 +18,8 @@ use crate::{Shell, lock, notes, tray, windows};
 pub const APP_VERSION: u32 = 1;
 
 const NOBODY: &str = "not a listed backend";
+/// The one answer to a `hello` that did not come over the app's custom protocol.
+pub const NOT_OVER_PROTOCOL: &str = "hello answers only over the app's own protocol";
 
 /// The longest title a notification shows, in characters.
 const TITLE_MAX: usize = 120;
@@ -127,9 +131,34 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
     }
 }
 
+/// Lets a `hello` through when it came over the custom protocol, where Tauri requires the
+/// `Origin` header that WebKit sets. On the postMessage path a call carries only the headers
+/// its page chose, and an honest page sends none.
+pub fn over_custom_protocol(headers: &HeaderMap) -> Result<(), String> {
+    if headers.contains_key(ORIGIN) {
+        Ok(())
+    } else {
+        Err(NOT_OVER_PROTOCOL.into())
+    }
+}
+
 /// The version, platform, commands and the caller's own tokens.
+/// It is the only command that returns token values.
 #[tauri::command]
-pub async fn hello(app: AppHandle, scope: CommandScope<Granted>) -> Result<Hello, String> {
+pub async fn hello(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+    request: Request<'_>,
+) -> Result<Hello, String> {
+    // On macOS a popout shares `main`'s message handler, so on the postMessage path Tauri
+    // runs the answer in `main`'s page, which may be another origin's. A page that fakes
+    // the header there gives away only its own entry, which it could do anyway. Linux,
+    // Windows and Android use postMessage as the normal path on some of them, and need
+    // their own answer when their apps are built.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    over_custom_protocol(request.headers())?;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = request;
     let page = caller(&app, &scope)?;
     let notes = off_main(|| notes::word(notes::state())).await?;
     with_vault(&app, move |v| Ok(hello_for(v, &page, notes))).await
@@ -384,6 +413,19 @@ mod tests {
             click.contains(r#"{"type":"note-clicked","key":"k"}"#),
             "{click}"
         );
+    }
+
+    #[test]
+    fn hello_goes_only_to_a_call_with_an_origin_header() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            over_custom_protocol(&headers).unwrap_err(),
+            NOT_OVER_PROTOCOL
+        );
+        headers.insert("content-type", "application/json".parse().unwrap());
+        assert!(over_custom_protocol(&headers).is_err());
+        headers.insert(ORIGIN, "http://127.0.0.1:7850".parse().unwrap());
+        assert!(over_custom_protocol(&headers).is_ok());
     }
 
     #[test]
