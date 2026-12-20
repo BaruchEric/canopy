@@ -1,13 +1,18 @@
 import { useState, useSyncExternalStore } from "react";
+import { askNotes, noteState } from "../appshell";
 import { pushWhyNot, PUSH_WORDS } from "../push";
 import { disablePush, enablePush, pushPlace, pushState, subscribePush, testPush } from "../pushclient";
 import { useStore } from "../store";
 
 type Permission = NotificationPermission | "none";
 
-/** what the browser lets this page do; "none" where it has no Notification
- *  at all, which is every plain-http page off localhost */
-const permissionNow = (): Permission => (typeof Notification === "undefined" ? "none" : Notification.permission);
+/** what the app's shell, else the browser, lets this page do; "none" where
+ *  a browser has no Notification at all, which is every plain-http page off
+ *  localhost */
+const permissionNow = (): Permission => noteState() ?? (typeof Notification === "undefined" ? "none" : Notification.permission);
+
+/** asks the app's shell, else the browser, to let this page notify */
+const askPermission = (): Promise<NotificationPermission> => (noteState() !== null ? askNotes() : Notification.requestPermission());
 
 /** why notifications cannot show, in a line, or null when they can (or the
  *  setting is off, when there is nothing to explain) */
@@ -18,7 +23,11 @@ function whyNot(on: boolean, permission: Permission): string | null {
       ? "This page is on plain http, and browsers give notifications only to https or localhost. The tab title still counts what waits."
       : "This browser has no system notifications. The tab title still counts what waits.";
   }
-  if (permission === "denied") return "The browser blocks notifications for this site. Allow them in its site settings; the tab title still counts what waits.";
+  if (permission === "denied") {
+    return noteState() !== null
+      ? "The system blocks notifications for canopy. Allow them in the system's settings."
+      : "The browser blocks notifications for this site. Allow them in its site settings; the tab title still counts what waits.";
+  }
   if (permission === "default") return PUSH_WORDS.asked;
   return null;
 }
@@ -39,11 +48,11 @@ export function NotifyRow() {
 
   const toggle = (next: boolean) => {
     setSetting("notify", next);
-    if (!next || typeof Notification === "undefined" || Notification.permission !== "default") {
+    if (!next || permissionNow() !== "default") {
       setPermission(permissionNow());
       return;
     }
-    void Notification.requestPermission()
+    void askPermission()
       .then(setPermission)
       .catch(() => setPermission(permissionNow()));
   };

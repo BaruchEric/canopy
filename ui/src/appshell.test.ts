@@ -14,8 +14,9 @@ const HELLO = { version: 1, platform: "macos", commands: ["hello", "token_set", 
 /** A stand-in for the shell's `__TAURI__`: `hello` answers what `answers.hello`
  *  holds when it answers, or rejects, and waits for `answers.gate` first when
  *  one is set; a command named in `refuse` rejects, one in `hold` never
- *  answers; the rest resolve. */
-function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[]; gate?: Promise<void> }) {
+ *  answers; a command named in `give` answers what it holds; the rest
+ *  resolve with null. */
+function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[]; gate?: Promise<void>; give?: Record<string, unknown> }) {
   (globalThis as { __TAURI__?: unknown }).__TAURI__ = {
     core: {
       invoke: (cmd: string, args?: Record<string, unknown>) => {
@@ -26,7 +27,7 @@ function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[]; ga
         }
         if (answers.refuse?.includes(cmd)) return Promise.reject(new Error(`${cmd} refused`));
         if (answers.hold?.includes(cmd)) return new Promise(() => {});
-        return Promise.resolve(null);
+        return Promise.resolve(answers.give?.[cmd] ?? null);
       },
       addPluginListener: () => Promise.resolve(() => {}),
     },
@@ -140,7 +141,10 @@ describe("the page's door to the app shell", () => {
     fake({ hello: { ...HELLO, window: "pop-3" } });
     const { appReady } = await load();
     await appReady();
-    expect(listens.map((l) => ({ event: l.event, options: l.options }))).toEqual([{ event: "token-changed", options: { target: "pop-3" } }]);
+    expect(listens.map((l) => ({ event: l.event, options: l.options }))).toEqual([
+      { event: "token-changed", options: { target: "pop-3" } },
+      { event: "note-clicked", options: { target: "pop-3" } },
+    ]);
   });
 
   test("another window's change reaches the callback and the store", async () => {
@@ -251,5 +255,111 @@ describe("the page's door to the app shell", () => {
     expect(tokenStore()!.getItem("canopy.token.http://c")).toBe("t3");
     expect(tokenStore()!.getItem("canopy.token.http://b")).toBe("t8");
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBeNull();
+  });
+
+  describe("system notifications", () => {
+    const NOTES = { ...HELLO, commands: [...HELLO.commands, "notify", "notify_ask"], notes: "granted" };
+    const NOTE = { title: "canopy asks", body: "web: which branch?", key: "ask:web:1" };
+
+    test("showAppNote sends exactly the title, body and key, and says the shell took it", async () => {
+      fake({ hello: NOTES });
+      const { appReady, showAppNote, noteState } = await load();
+      await appReady();
+      expect(noteState()).toBe("granted");
+      expect(showAppNote({ ...NOTE, repoId: "r1" } as typeof NOTE)).toBe(true);
+      expect(calls.at(-1)).toEqual({ cmd: "notify", args: NOTE });
+    });
+
+    test("in a browser there is no permission to read and the shell takes nothing", async () => {
+      const { appReady, showAppNote, noteState } = await load();
+      await appReady();
+      expect(noteState()).toBeNull();
+      expect(showAppNote(NOTE)).toBe(false);
+      expect(calls).toEqual([]);
+    });
+
+    test("showAppNote leaves the notice alone when permission is not granted", async () => {
+      for (const notes of ["default", "denied", "maybe"]) {
+        fake({ hello: { ...NOTES, notes } });
+        const { appReady, showAppNote, noteState } = await load();
+        await appReady();
+        expect(noteState()).toBe(notes === "default" ? "default" : "denied");
+        expect(showAppNote(NOTE)).toBe(false);
+        expect(calls.some((c) => c.cmd === "notify")).toBe(false);
+        calls = [];
+      }
+    });
+
+    test("a shell without notify takes nothing", async () => {
+      fake({ hello: { ...HELLO, notes: "granted" } });
+      const { appReady, showAppNote } = await load();
+      await appReady();
+      expect(showAppNote(NOTE)).toBe(false);
+      expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+    });
+
+    test("askNotes asks the shell and keeps what it answered", async () => {
+      fake({ hello: { ...NOTES, notes: "default" }, give: { notify_ask: "granted" } });
+      const { appReady, askNotes, noteState, showAppNote } = await load();
+      await appReady();
+      expect(noteState()).toBe("default");
+      expect(await askNotes()).toBe("granted");
+      expect(calls.at(-1)).toEqual({ cmd: "notify_ask" });
+      expect(noteState()).toBe("granted");
+      expect(showAppNote(NOTE)).toBe(true);
+    });
+
+    test("askNotes keeps the state it had when the shell refuses", async () => {
+      fake({ hello: { ...NOTES, notes: "default" }, refuse: ["notify_ask"] });
+      const { appReady, askNotes, noteState } = await load();
+      await appReady();
+      expect(await askNotes()).toBe("default");
+      expect(noteState()).toBe("default");
+    });
+
+    /** the page's listener for the shell's note-clicked event */
+    const noteClicks = () => listens.find((l) => l.event === "note-clicked")!;
+
+    test("a click on a notification with a key reaches the callback with that key", async () => {
+      fake({ hello: NOTES });
+      const { appReady, onNoteClick } = await load();
+      await appReady();
+      const got: string[] = [];
+      onNoteClick((key) => got.push(key));
+      expect(noteClicks().options).toEqual({ target: "main" });
+      noteClicks().handler({ payload: { key: "ask:web:1" } });
+      expect(got).toEqual(["ask:web:1"]);
+    });
+
+    test("a click callback set before hello answers hears the click", async () => {
+      fake({ hello: NOTES });
+      const { appReady, onNoteClick } = await load();
+      const got: string[] = [];
+      onNoteClick((key) => got.push(key));
+      await appReady();
+      noteClicks().handler({ payload: { key: "ask:web:1" } });
+      expect(got).toEqual(["ask:web:1"]);
+    });
+
+    test("a click with no key calls nothing", async () => {
+      fake({ hello: NOTES });
+      const { appReady, onNoteClick } = await load();
+      await appReady();
+      const got: string[] = [];
+      onNoteClick((key) => got.push(key));
+      noteClicks().handler({ payload: {} });
+      noteClicks().handler({ payload: { key: 3 } });
+      noteClicks().handler({ payload: null });
+      noteClicks().handler({ payload: "ask:web:1" });
+      expect(got).toEqual([]);
+    });
+
+    test("in a browser a click listener asks nothing", async () => {
+      const { appReady, onNoteClick } = await load();
+      await appReady();
+      onNoteClick(() => {});
+      expect(calls).toEqual([]);
+      expect(listens).toEqual([]);
+    });
   });
 });

@@ -10,12 +10,17 @@ use crate::addr::origin_of;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::tokens::{Vault, VaultError, put};
-use crate::{Shell, lock, tray, windows};
+use crate::{Shell, lock, notes, tray, windows};
 
 /// The bridge's version. A page compares it with the version it needs.
 pub const APP_VERSION: u32 = 1;
 
 const NOBODY: &str = "not a listed backend";
+
+/// The longest title a notification shows, in characters.
+const TITLE_MAX: usize = 120;
+/// The longest body a notification shows, in characters.
+const BODY_MAX: usize = 400;
 
 /// The operating system the app runs on.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -45,6 +50,11 @@ pub struct Hello {
 
 #[derive(Clone, Serialize)]
 struct TokenChanged {
+    key: String,
+}
+
+#[derive(Clone, Serialize)]
+struct NoteClicked {
     key: String,
 }
 
@@ -89,8 +99,9 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
 pub async fn hello(app: AppHandle, window: WebviewWindow) -> Result<Hello, String> {
     let page = caller_of(&app, &window)?;
     let label = window.label().to_string();
+    let notes = off_main(|| notes::word(notes::state())).await?;
     with_vault(&app, move |v| {
-        let mut hello = hello_for(v, &page, "denied");
+        let mut hello = hello_for(v, &page, notes);
         hello.window = label;
         Ok(hello)
     })
@@ -140,16 +151,75 @@ pub async fn set_count(app: AppHandle, window: WebviewWindow, count: u32) -> Res
     Ok(())
 }
 
-/// Shows a notification. A later task fills it in.
+/// Shows a system notification when the system allows it, and does nothing when it
+/// does not. Remembers which window asked for the key, so a click comes back to it.
 #[tauri::command]
-pub async fn notify(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    caller_of(&app, &window).map(drop)
+pub async fn notify(
+    app: AppHandle,
+    window: WebviewWindow,
+    title: String,
+    body: String,
+    key: String,
+) -> Result<(), String> {
+    caller_of(&app, &window)?;
+    let label = window.label().to_string();
+    off_main(move || {
+        if notes::state() != notes::GRANTED {
+            return;
+        }
+        lock(&app.state::<Shell>().note_windows).remember(&key, &label);
+        notes::show(&cut(&title, TITLE_MAX), &cut(&body, BODY_MAX), &key);
+    })
+    .await
 }
 
-/// Asks to show notifications. A later task fills it in.
+/// Asks the system to let the app notify, and answers the permission after the ask.
+/// This is the only command that raises the system's prompt. The wait for the
+/// person's answer runs on a blocking thread.
 #[tauri::command]
-pub async fn notify_ask(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    caller_of(&app, &window).map(drop)
+pub async fn notify_ask(app: AppHandle, window: WebviewWindow) -> Result<&'static str, String> {
+    caller_of(&app, &window)?;
+    off_main(|| notes::word(notes::ask())).await
+}
+
+/// A click on a notification, from any thread: shows and focuses the window that asked
+/// for the key, or `main` when that window is gone, and sends `note-clicked` to it.
+pub fn note_clicked(app: &AppHandle, key: &str) {
+    let asked = lock(&app.state::<Shell>().note_windows)
+        .window_for(key)
+        .map(str::to_string);
+    let window = asked
+        .and_then(|label| app.get_webview_window(&label))
+        .or_else(|| app.get_webview_window("main"));
+    let Some(window) = window else {
+        windows::show_main(app);
+        return;
+    };
+    windows::show(app, &window);
+    // Sent to one window by its label, as `token-changed` is.
+    let _ = app.emit_to(
+        EventTarget::webview_window(window.label()),
+        "note-clicked",
+        NoteClicked {
+            key: key.to_string(),
+        },
+    );
+}
+
+/// The first `max` characters of a text.
+pub fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+/// Runs a call that can wait on the system off the async workers and the main thread.
+async fn off_main<T, F>(run: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(run)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 /// Shows and focuses the window that asked.
@@ -246,6 +316,16 @@ mod tests {
         let json = serde_json::to_value(&h).unwrap();
         assert_eq!(json["window"], "");
         assert!(h.window.is_empty());
+    }
+
+    #[test]
+    fn a_notification_is_cut_by_characters() {
+        assert_eq!(cut("short", 120), "short");
+        let long = "é".repeat(130);
+        assert_eq!(cut(&long, 120).chars().count(), 120);
+        assert_eq!(cut(&long, 120).len(), 240);
+        assert_eq!(cut("ab🙂cd", 3), "ab🙂");
+        assert_eq!(cut("", 400), "");
     }
 
     #[test]

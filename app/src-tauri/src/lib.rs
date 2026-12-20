@@ -1,6 +1,7 @@
 pub mod addr;
 pub mod bridge;
 pub mod config;
+pub mod notes;
 pub mod screens;
 pub mod tokens;
 pub mod tray;
@@ -12,7 +13,7 @@ pub mod commands {
 }
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use tauri::Manager;
@@ -33,6 +34,8 @@ pub struct Shell {
     pub marks: Mutex<HashMap<String, Mark>>,
     /// The pages' tokens. The lock keeps each read and write of an entry together.
     pub vault: Mutex<Box<dyn Vault>>,
+    /// Which window asked for each notification key.
+    pub note_windows: Mutex<notes::KeyWindows>,
 }
 
 /// Locks a mutex, and keeps going when a thread panicked while holding it.
@@ -40,6 +43,27 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// True when the executable sits in a `.app` bundle's `Contents/MacOS` folder.
+pub fn bundled(exe: &Path) -> bool {
+    let Some(macos) = exe.parent() else {
+        return false;
+    };
+    let Some(contents) = macos.parent() else {
+        return false;
+    };
+    let Some(bundle) = contents.parent() else {
+        return false;
+    };
+    macos.ends_with("MacOS")
+        && contents.ends_with("Contents")
+        && bundle.to_string_lossy().ends_with(".app")
+}
+
+/// True when the running app is a `.app` bundle. Notifications work only there.
+pub fn in_bundle() -> bool {
+    std::env::current_exe().is_ok_and(|exe| bundled(&exe))
 }
 
 /// Builds the app and runs it.
@@ -66,12 +90,14 @@ pub fn run() {
                 granted: Mutex::new(HashSet::new()),
                 marks: Mutex::new(HashMap::new()),
                 vault: Mutex::new(tokens::vault_from_env()),
+                note_windows: Mutex::new(notes::KeyWindows::default()),
             });
             let handle = app.handle().clone();
             for origin in &backends {
                 windows::grant(&handle, origin);
             }
             tray::build(&handle)?;
+            notes::start(&handle);
             #[cfg(debug_assertions)]
             windows::watch_ask_file(&handle);
             // Checking which backend answers can take seconds, so it runs off the main thread.
@@ -133,6 +159,31 @@ fn config_dir(app: &tauri::AppHandle) -> tauri::Result<PathBuf> {
     match std::env::var_os("CANOPY_APP_CONFIG_DIR") {
         Some(dir) => Ok(PathBuf::from(dir)),
         None => app.path().app_config_dir(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::bundled;
+
+    #[test]
+    fn only_an_executable_in_a_bundles_macos_folder_is_bundled() {
+        assert!(bundled(Path::new(
+            "/Applications/canopy.app/Contents/MacOS/canopy-app"
+        )));
+        assert!(!bundled(Path::new(
+            "/repo/app/src-tauri/target/debug/canopy-app"
+        )));
+        assert!(!bundled(Path::new(
+            "/Applications/canopy/Contents/MacOS/canopy-app"
+        )));
+        assert!(!bundled(Path::new(
+            "/Applications/canopy.app/Contents/Resources/canopy-app"
+        )));
+        assert!(!bundled(Path::new("/canopy-app")));
+        assert!(!bundled(Path::new("canopy-app")));
     }
 }
 

@@ -14,6 +14,9 @@ export const APP_MIN = 1;
 
 type Unlisten = () => void;
 
+/** the shell's notification permission, as the browser's Notification words it */
+export type NoteState = "granted" | "default" | "denied";
+
 /** the part of `__TAURI__` this module uses */
 interface Tauri {
   core: {
@@ -30,6 +33,7 @@ interface Hello {
   platform: AppPlatform;
   commands: string[];
   tokens: Record<string, string>;
+  notes: NoteState;
   /** the label of the window the page runs in */
   window: string;
 }
@@ -47,14 +51,17 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is
 
 const isPlatform = (v: unknown): v is AppPlatform => PLATFORMS.some((p) => p === v);
 
+/** a permission the shell named; anything else reads as denied */
+const noteOf = (v: unknown): NoteState => (v === "granted" || v === "default" ? v : "denied");
+
 /** a hello the page can use, or null for anything else */
 function helloOf(v: unknown): Hello | null {
   if (typeof v !== "object" || v === null) return null;
-  const { version, platform, commands, tokens: given, window } = v as Record<string, unknown>;
+  const { version, platform, commands, tokens: given, notes, window } = v as Record<string, unknown>;
   if (typeof version !== "number" || !isPlatform(platform) || typeof given !== "object" || given === null) return null;
   const tokens: Record<string, string> = {};
   for (const [k, t] of Object.entries(given)) if (typeof t === "string") tokens[k] = t;
-  return { version, platform, commands: strings(commands), tokens, window: typeof window === "string" ? window : "" };
+  return { version, platform, commands: strings(commands), tokens, notes: noteOf(notes), window: typeof window === "string" ? window : "" };
 }
 
 let hello: Hello | null = null;
@@ -70,6 +77,8 @@ let asks = 0;
 const missed = new Set<string | null>();
 const changed: ((key: string | null) => void)[] = [];
 let ready: Promise<void> | null = null;
+/** the callbacks for a click on a shell notification */
+const clicked: ((key: string) => void)[] = [];
 
 async function ask(t: Tauri): Promise<Hello | null> {
   try {
@@ -116,6 +125,11 @@ async function start(): Promise<void> {
     await t.event.listen("token-changed", (e) => void follow(t, e.payload), { target: h.window });
   } catch {
     // the page still works; it just does not hear other windows
+  }
+  try {
+    await t.event.listen("note-clicked", (e) => noteClicked(e.payload), { target: h.window });
+  } catch {
+    // the page still works; a click on a notification only brings the window up
   }
 }
 
@@ -195,4 +209,45 @@ export function showWindow(): void {
   const t = tauri();
   if (!t || !has("show_window")) return;
   t.core.invoke("show_window").catch(() => {});
+}
+
+/** the shell's notification permission in the app, null in a browser */
+export const noteState = (): NoteState | null => (inApp() && hello ? hello.notes : null);
+
+/** Asks the shell to let canopy notify. Only this raises the system's
+ *  prompt. It answers the permission after the ask; a refusal leaves it as
+ *  it was. */
+export async function askNotes(): Promise<NoteState> {
+  const t = tauri();
+  if (!t || !hello || !has("notify_ask")) return noteState() ?? "denied";
+  try {
+    hello.notes = noteOf(await t.core.invoke("notify_ask"));
+  } catch {
+    // the permission stays as hello said
+  }
+  return hello.notes;
+}
+
+/** Hands a notice to the shell, which shows it as a system notification.
+ *  True when the shell took it; false in a browser, in a shell without the
+ *  command, or while the permission is not granted. */
+export function showAppNote(n: { title: string; body: string; key: string }): boolean {
+  const t = tauri();
+  if (!t || !has("notify") || noteState() !== "granted") return false;
+  const { title, body, key } = n;
+  t.core.invoke("notify", { title, body, key }).catch(() => {});
+  return true;
+}
+
+/** The shell says the person clicked one of its notifications: tell the
+ *  page the notice's key. A payload with no key tells nothing. */
+function noteClicked(payload: unknown): void {
+  if (typeof payload !== "object" || payload === null || !("key" in payload) || typeof payload.key !== "string") return;
+  for (const cb of clicked) cb(payload.key);
+}
+
+/** Calls `cb` with the key of a shell notification the person clicked,
+ *  after the shell has shown this window. */
+export function onNoteClick(cb: (key: string) => void): void {
+  clicked.push(cb);
 }

@@ -95,7 +95,7 @@ import { flatAgent, hasRouting, NO_ROUTES } from "./agents";
 import { cleanKey, keyTestOf, readAnswerKey, writeAnswerKey, type KeyTest } from "./answerKey";
 import { loadNotes, noteId, notesPrompt, updateNotes, withNote, withoutNotes, type Note, REVIEW_NOTES_STORE } from "./reviewnotes";
 import { originOf, pairLabel, readPair, readToken, readsAdmin, tokenKey, writePair, writeToken, type AuthInfo, type BackendAuth, type SignIn } from "./callerToken";
-import { onTokenChanged } from "./appshell";
+import { noteState, onNoteClick, onTokenChanged, showAppNote, showWindow } from "./appshell";
 import { deviceName } from "../../src/core/presence";
 import { listedTask } from "../../src/core/tasks";
 import { startsDev } from "./tasks";
@@ -6946,14 +6946,47 @@ const connSign = (s: CanopyState): string => [s.loaded ? "1" : "0", ...s.backend
 let notifyWatch: Watch | null = null;
 let notifyIn: { turns: TurnRow[]; inbox: InboxItem[]; failed: FailedRow[]; runs: Record<string, Run>; repos: Repo[]; conns: string } | null = null;
 
-/** A system notification whose click brings this window up on the repo. */
+/** Brings this window up on the notice's group or repo. */
+function openNote(n: Notice): void {
+  showWindow();
+  window.focus();
+  const s = useStore.getState();
+  if (n.groupId) s.showGroup(n.groupId);
+  else if (n.repoId && s.repos.some((r) => r.id === n.repoId)) s.openPanel(n.repoId);
+}
+
+/** how many notices the shell showed the page keeps for a click */
+export const NOTES_KEPT = 50;
+
+/** Keeps a notice by its key as the newest, and drops the oldest past `limit`. */
+export function keepNote(kept: Map<string, Notice>, n: Notice, limit = NOTES_KEPT): void {
+  kept.delete(n.key);
+  kept.set(n.key, n);
+  for (const key of kept.keys()) {
+    if (kept.size <= limit) break;
+    kept.delete(key);
+  }
+}
+
+/** the notices the app's shell showed, by key, so a click finds its item */
+const appNotes = new Map<string, Notice>();
+
+onNoteClick((key) => {
+  const n = appNotes.get(key);
+  if (n) openNote(n);
+});
+
+/** A system notification whose click brings this window up on the repo:
+ *  the app's shell shows it when it can, else the browser does. */
 function showNote(n: Notice): void {
+  if (showAppNote(n)) {
+    keepNote(appNotes, n);
+    return;
+  }
+  if (typeof Notification === "undefined") return;
   const shown = new Notification(n.title, { body: n.body, tag: n.key });
   shown.onclick = () => {
-    window.focus();
-    const s = useStore.getState();
-    if (n.groupId) s.showGroup(n.groupId);
-    else if (n.repoId && s.repos.some((r) => r.id === n.repoId)) s.openPanel(n.repoId);
+    openNote(n);
     shown.close();
   };
 }
@@ -6976,8 +7009,9 @@ useStore.subscribe((s) => {
   const next = snapshot({ turns, inbox, failed, runs: Object.values(s.runs) }, (id) => names.get(id) ?? anchorWord(id) ?? "");
   const step = watch(notifyWatch, next, conns, Date.now());
   notifyWatch = step.watch;
-  if (step.notes.length === 0 || !s.settings.notify || typeof Notification === "undefined") return;
-  if (Notification.permission !== "granted" || !document.hidden) return;
+  if (step.notes.length === 0 || !s.settings.notify) return;
+  const permission = noteState() ?? (typeof Notification === "undefined" ? null : Notification.permission);
+  if (permission !== "granted" || !document.hidden) return;
   for (const note of step.notes) showNote(note);
 });
 

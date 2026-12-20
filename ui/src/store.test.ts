@@ -17,6 +17,7 @@ import {
   inboxItems,
   isFavorite,
   isHarness,
+  keepNote,
   isOnline,
   layoutOf,
   loadDock,
@@ -4420,5 +4421,29 @@ describe("the harness weekly inbox selector", () => {
     expect(harnessNoticeOf(after)).toBeNull();
     expect(inboxItems(after)).toBe(inbox);
     expect(waitingCount(after)).toBe(count);
+  });
+});
+
+describe("the notices the app's shell showed", () => {
+  const note = (key: string) => ({ key, title: key, body: "", repoId: null });
+
+  test("keepNote keeps the last ones by key and drops the oldest first", () => {
+    const kept = new Map<string, ReturnType<typeof note>>();
+    for (const key of ["a", "b", "c"]) keepNote(kept, note(key), 2);
+    expect([...kept.keys()]).toEqual(["b", "c"]);
+    // a key shown again is the newest, so the other one goes first
+    keepNote(kept, { ...note("b"), title: "again" }, 2);
+    keepNote(kept, note("d"), 2);
+    expect([...kept.keys()]).toEqual(["b", "d"]);
+    expect(kept.get("b")?.title).toBe("again");
+  });
+
+  test("keepNote holds 50 by default", () => {
+    const kept = new Map<string, ReturnType<typeof note>>();
+    for (let i = 0; i < 60; i++) keepNote(kept, note(`k${i}`));
+    expect(kept.size).toBe(50);
+    expect(kept.has("k9")).toBe(false);
+    expect(kept.has("k10")).toBe(true);
+    expect(kept.has("k59")).toBe(true);
   });
 });

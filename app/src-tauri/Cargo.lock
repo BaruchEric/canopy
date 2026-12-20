@@ -349,6 +349,7 @@ dependencies = [
 name = "canopy-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "keyring",
  "serde",
  "serde_json",

@@ -409,7 +409,8 @@ mod debug {
 
     /// When CANOPY_APP_ASK_FILE names a file, looks for it every 250 ms. When it appears, the
     /// shell removes it and does each of its lines: "close main" asks window `main` to close,
-    /// as its red button does, and "menu <id>" does what the menu row with that id does.
+    /// as its red button does, "menu <id>" does what the menu row with that id does, and
+    /// "note-click <key>" does what a click on the notification with that key does.
     pub fn watch_ask_file(app: &AppHandle) {
         let Some(path) = std::env::var_os("CANOPY_APP_ASK_FILE") else {
             return;
@@ -431,6 +432,8 @@ mod debug {
                     } else if let Some(id) = line.strip_prefix("menu ") {
                         let (handle, id) = (app.clone(), id.to_string());
                         let _ = app.run_on_main_thread(move || crate::tray::pick(&handle, &id));
+                    } else if let Some(key) = line.strip_prefix("note-click ") {
+                        crate::bridge::note_clicked(&app, key);
                     }
                 }
             }
