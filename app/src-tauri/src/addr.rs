@@ -41,6 +41,7 @@ pub struct Entered {
 }
 
 /// Checks what someone typed. A bare host gets https in front of it.
+/// An address that carries a user name or a password is refused.
 pub fn parse_entered(input: &str) -> Result<Entered, AddrError> {
     let input = input.trim();
     if input.is_empty() {
@@ -52,6 +53,9 @@ pub fn parse_entered(input: &str) -> Result<Entered, AddrError> {
         format!("https://{input}")
     };
     let url = Url::parse(&full).map_err(|_| AddrError::NotUrl)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AddrError::NotUrl);
+    }
     let host = match url.scheme() {
         "https" | "http" => url.host_str().ok_or(AddrError::NotUrl)?,
         _ => return Err(AddrError::Scheme),
@@ -164,6 +168,18 @@ mod tests {
             Err(AddrError::Scheme)
         ));
         assert!(matches!(parse_entered("https://"), Err(AddrError::NotUrl)));
+    }
+
+    #[test]
+    fn refuses_user_names_and_passwords() {
+        for no in [
+            "https://user:pw@canopy.example/",
+            "https://user@canopy.example",
+            "https://:pw@canopy.example",
+            "mailto:x@y",
+        ] {
+            assert!(matches!(parse_entered(no), Err(AddrError::NotUrl)), "{no}");
+        }
     }
 
     #[test]

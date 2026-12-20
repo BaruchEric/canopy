@@ -1,4 +1,5 @@
 pub mod addr;
+pub mod config;
 
 /// Builds the app and runs it. It opens no window and registers no commands yet.
 pub fn run() {
