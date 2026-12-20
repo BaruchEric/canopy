@@ -79,6 +79,10 @@ const changed: ((key: string | null) => void)[] = [];
 let ready: Promise<void> | null = null;
 /** the callbacks for a click on a shell notification */
 const clicked: ((key: string) => void)[] = [];
+/** the callbacks for a change of the shell's notification permission */
+const notesWatch = new Set<() => void>();
+/** the read of the permission on its way, so reads that land together share it */
+let rereading: Promise<NoteState | null> | null = null;
 
 async function ask(t: Tauri): Promise<Hello | null> {
   try {
@@ -89,7 +93,9 @@ async function ask(t: Tauri): Promise<Hello | null> {
 }
 
 function seed(h: Hello): void {
+  const before = hello?.notes;
   hello = h;
+  if (before !== undefined && before !== h.notes) for (const cb of notesWatch) cb();
   tokens = new Map(Object.entries(h.tokens));
   for (const [key, w] of sending) {
     if (w.value === null) tokens.delete(key);
@@ -118,6 +124,7 @@ async function start(): Promise<void> {
   const h = await ask(t);
   if (!h) return;
   seed(h);
+  watchNotes();
   // Tauri hands an event with no target to every listener, so the page
   // listens only for events sent to its own window.
   if (!h.window) return;
@@ -214,6 +221,50 @@ export function showWindow(): void {
 /** the shell's notification permission in the app, null in a browser */
 export const noteState = (): NoteState | null => (inApp() && hello ? hello.notes : null);
 
+/** Keeps a permission the shell answered, and tells the page when it changed. */
+function keepNotes(notes: NoteState): void {
+  if (!hello || hello.notes === notes) return;
+  hello.notes = notes;
+  for (const cb of notesWatch) cb();
+}
+
+/** Reads the shell's notification permission again and keeps it, since the
+ *  person can change it in the system's settings at any time. Answers the
+ *  permission kept after the read; null in a browser. A shell without the
+ *  command, or one that refuses it, leaves the permission as it was. Never
+ *  raises the system's prompt. */
+export function refreshNotes(): Promise<NoteState | null> {
+  const t = tauri();
+  if (!t || !has("notify_state")) return Promise.resolve(noteState());
+  rereading ??= t.core
+    .invoke("notify_state")
+    .then((v) => keepNotes(noteOf(v)), () => {})
+    .then(() => {
+      rereading = null;
+      return noteState();
+    });
+  return rereading;
+}
+
+/** Calls `cb` when the shell's notification permission changes. Answers
+ *  the call that stops it. */
+export function onNotesChanged(cb: () => void): () => void {
+  notesWatch.add(cb);
+  return () => notesWatch.delete(cb);
+}
+
+/** In the app, reads the permission again whenever the window shows or
+ *  gains focus, as after a visit to the system's settings. */
+function watchNotes(): void {
+  if (!has("notify_state")) return;
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) void refreshNotes();
+    });
+  }
+  if (typeof window !== "undefined") window.addEventListener("focus", () => void refreshNotes());
+}
+
 /** Asks the shell to let canopy notify. Only this raises the system's
  *  prompt. It answers the permission after the ask; a refusal leaves it as
  *  it was. */
@@ -221,7 +272,7 @@ export async function askNotes(): Promise<NoteState> {
   const t = tauri();
   if (!t || !hello || !has("notify_ask")) return noteState() ?? "denied";
   try {
-    hello.notes = noteOf(await t.core.invoke("notify_ask"));
+    keepNotes(noteOf(await t.core.invoke("notify_ask")));
   } catch {
     // the permission stays as hello said
   }

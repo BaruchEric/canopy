@@ -1,5 +1,5 @@
-import { useState, useSyncExternalStore } from "react";
-import { askNotes, noteState } from "../appshell";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { askNotes, noteState, onNotesChanged, refreshNotes } from "../appshell";
 import { pushWhyNot, PUSH_WORDS } from "../push";
 import { disablePush, enablePush, pushPlace, pushState, subscribePush, testPush } from "../pushclient";
 import { useStore } from "../store";
@@ -41,6 +41,13 @@ export function NotifyRow() {
   const pushOn = useStore((s) => s.settings.push);
   const setSetting = useStore((s) => s.setSetting);
   const [permission, setPermission] = useState<Permission>(permissionNow);
+  // In the app the person can change the permission in the system's settings:
+  // read it again on mount, and draw again whenever it changes.
+  useEffect(() => {
+    const stop = onNotesChanged(() => setPermission(permissionNow()));
+    void refreshNotes();
+    return stop;
+  }, []);
   const why = whyNot(on, permission);
   const push = useSyncExternalStore(subscribePush, pushState);
   const pushWhy = pushWhyNot(pushPlace(pushOn, push));

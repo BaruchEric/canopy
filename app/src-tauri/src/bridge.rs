@@ -182,6 +182,14 @@ pub async fn notify_ask(app: AppHandle, window: WebviewWindow) -> Result<&'stati
     off_main(|| notes::word(notes::ask())).await
 }
 
+/// The permission the system holds for the app now, so a page can read it again after
+/// the person changed it in the system's settings. Never raises the prompt.
+#[tauri::command]
+pub async fn notify_state(app: AppHandle, window: WebviewWindow) -> Result<&'static str, String> {
+    caller_of(&app, &window)?;
+    off_main(|| notes::word(notes::state())).await
+}
+
 /// A click on a notification, from any thread: shows and focuses the window that asked
 /// for the key, or `main` when that window is gone, and sends `note-clicked` to it.
 pub fn note_clicked(app: &AppHandle, key: &str) {

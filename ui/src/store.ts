@@ -95,7 +95,7 @@ import { flatAgent, hasRouting, NO_ROUTES } from "./agents";
 import { cleanKey, keyTestOf, readAnswerKey, writeAnswerKey, type KeyTest } from "./answerKey";
 import { loadNotes, noteId, notesPrompt, updateNotes, withNote, withoutNotes, type Note, REVIEW_NOTES_STORE } from "./reviewnotes";
 import { originOf, pairLabel, readPair, readToken, readsAdmin, tokenKey, writePair, writeToken, type AuthInfo, type BackendAuth, type SignIn } from "./callerToken";
-import { noteState, onNoteClick, onTokenChanged, showAppNote, showWindow } from "./appshell";
+import { noteState, onNoteClick, onTokenChanged, refreshNotes, showAppNote, showWindow, type NoteState } from "./appshell";
 import { deviceName } from "../../src/core/presence";
 import { listedTask } from "../../src/core/tasks";
 import { startsDev } from "./tasks";
@@ -6968,6 +6968,20 @@ export function keepNote(kept: Map<string, Notice>, n: Notice, limit = NOTES_KEP
   }
 }
 
+/** Shows the notices the permission allows. In the app the kept answer
+ *  decides; when it is not granted, a fresh read does, so a permission the
+ *  person allowed since the last read lets them out. A browser goes by its
+ *  own permission; null is a browser without Notification. */
+export async function passNotes(
+  notes: Notice[],
+  show: (n: Notice) => void,
+  permission: { kept: NoteState | null; reread: () => Promise<NoteState | null>; browser: NotificationPermission | null },
+): Promise<void> {
+  const { kept, reread, browser } = permission;
+  const allowed = kept === null ? browser === "granted" : kept === "granted" || (await reread()) === "granted";
+  if (allowed) for (const n of notes) show(n);
+}
+
 /** the notices the app's shell showed, by key, so a click finds its item */
 const appNotes = new Map<string, Notice>();
 
@@ -7009,10 +7023,12 @@ useStore.subscribe((s) => {
   const next = snapshot({ turns, inbox, failed, runs: Object.values(s.runs) }, (id) => names.get(id) ?? anchorWord(id) ?? "");
   const step = watch(notifyWatch, next, conns, Date.now());
   notifyWatch = step.watch;
-  if (step.notes.length === 0 || !s.settings.notify) return;
-  const permission = noteState() ?? (typeof Notification === "undefined" ? null : Notification.permission);
-  if (permission !== "granted" || !document.hidden) return;
-  for (const note of step.notes) showNote(note);
+  if (step.notes.length === 0 || !s.settings.notify || typeof document === "undefined" || !document.hidden) return;
+  void passNotes(step.notes, showNote, {
+    kept: noteState(),
+    reread: refreshNotes,
+    browser: typeof Notification === "undefined" ? null : Notification.permission,
+  });
 });
 
 /** The card a checkout is on, whichever checkout of it. */

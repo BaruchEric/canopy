@@ -119,6 +119,7 @@ pub fn run() {
         bridge::set_count,
         bridge::notify,
         bridge::notify_ask,
+        bridge::notify_state,
         bridge::show_window,
         report,
     ]);
@@ -135,6 +136,7 @@ pub fn run() {
         bridge::set_count,
         bridge::notify,
         bridge::notify_ask,
+        bridge::notify_state,
         bridge::show_window,
     ]);
 

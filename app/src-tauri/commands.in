@@ -18,6 +18,7 @@ pub const BRIDGE_COMMANDS: &[&str] = &[
     "set_count",
     "notify",
     "notify_ask",
+    "notify_state",
     "show_window",
 ];
 

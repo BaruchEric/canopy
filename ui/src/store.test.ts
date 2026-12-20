@@ -18,6 +18,7 @@ import {
   isFavorite,
   isHarness,
   keepNote,
+  passNotes,
   isOnline,
   layoutOf,
   loadDock,
@@ -4436,6 +4437,31 @@ describe("the notices the app's shell showed", () => {
     keepNote(kept, note("d"), 2);
     expect([...kept.keys()]).toEqual(["b", "d"]);
     expect(kept.get("b")?.title).toBe("again");
+  });
+
+  test("a notice that lands on a stale denied goes out once a fresh read says granted", async () => {
+    const shown: string[] = [];
+    await passNotes([note("a"), note("b")], (n) => shown.push(n.key), { kept: "denied", reread: () => Promise.resolve("granted"), browser: null });
+    expect(shown).toEqual(["a", "b"]);
+  });
+
+  test("a notice stays in when the fresh read still says denied, or there is none", async () => {
+    const shown: string[] = [];
+    await passNotes([note("a")], (n) => shown.push(n.key), { kept: "denied", reread: () => Promise.resolve("denied"), browser: null });
+    await passNotes([note("a")], (n) => shown.push(n.key), { kept: "default", reread: () => Promise.resolve(null), browser: "granted" });
+    expect(shown).toEqual([]);
+  });
+
+  test("a kept granted shows at once, and a browser goes by its own permission", async () => {
+    const shown: string[] = [];
+    let reads = 0;
+    const reread = () => (reads++, Promise.resolve("denied" as const));
+    await passNotes([note("a")], (n) => shown.push(n.key), { kept: "granted", reread, browser: null });
+    await passNotes([note("b")], (n) => shown.push(n.key), { kept: null, reread, browser: "granted" });
+    await passNotes([note("c")], (n) => shown.push(n.key), { kept: null, reread, browser: "default" });
+    await passNotes([note("d")], (n) => shown.push(n.key), { kept: null, reread, browser: null });
+    expect(shown).toEqual(["a", "b"]);
+    expect(reads).toBe(0);
   });
 
   test("keepNote holds 50 by default", () => {

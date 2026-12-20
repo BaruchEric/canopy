@@ -47,6 +47,8 @@ const load = (): Promise<Shell> => import(`./appshell.ts?n=${++n}`);
 
 afterEach(() => {
   delete (globalThis as { __TAURI__?: unknown }).__TAURI__;
+  delete (globalThis as { document?: unknown }).document;
+  delete (globalThis as { window?: unknown }).window;
   calls = [];
   listens = [];
 });
@@ -315,6 +317,70 @@ describe("the page's door to the app shell", () => {
       await appReady();
       expect(await askNotes()).toBe("default");
       expect(noteState()).toBe("default");
+    });
+
+    test("a later answer of granted lets showAppNote through", async () => {
+      fake({ hello: { ...NOTES, commands: [...NOTES.commands, "notify_state"], notes: "denied" }, give: { notify_state: "granted" } });
+      const { appReady, showAppNote, refreshNotes, noteState, onNotesChanged } = await load();
+      await appReady();
+      let told = 0;
+      onNotesChanged(() => told++);
+      expect(showAppNote(NOTE)).toBe(false);
+      expect(await refreshNotes()).toBe("granted");
+      expect(calls.at(-1)).toEqual({ cmd: "notify_state" });
+      expect(noteState()).toBe("granted");
+      expect(told).toBe(1);
+      expect(showAppNote(NOTE)).toBe(true);
+      expect(calls.at(-1)).toEqual({ cmd: "notify", args: NOTE });
+    });
+
+    test("reads that land together ask the shell once", async () => {
+      fake({ hello: { ...NOTES, commands: [...NOTES.commands, "notify_state"], notes: "denied" }, give: { notify_state: "granted" } });
+      const { appReady, refreshNotes } = await load();
+      await appReady();
+      expect(await Promise.all([refreshNotes(), refreshNotes()])).toEqual(["granted", "granted"]);
+      expect(calls.filter((c) => c.cmd === "notify_state").length).toBe(1);
+    });
+
+    test("a shell without notify_state, or one that refuses it, keeps the state it had", async () => {
+      fake({ hello: { ...NOTES, notes: "denied" } });
+      const older = await load();
+      await older.appReady();
+      expect(await older.refreshNotes()).toBe("denied");
+      expect(calls.some((c) => c.cmd === "notify_state")).toBe(false);
+      fake({ hello: { ...NOTES, commands: [...NOTES.commands, "notify_state"], notes: "default" }, refuse: ["notify_state"] });
+      const refusing = await load();
+      await refusing.appReady();
+      expect(await refusing.refreshNotes()).toBe("default");
+      expect(refusing.noteState()).toBe("default");
+    });
+
+    test("in a browser there is nothing to read again", async () => {
+      const { appReady, refreshNotes } = await load();
+      await appReady();
+      expect(await refreshNotes()).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
+    test("the page reads the permission again when its window shows or gains focus", async () => {
+      const doc = Object.assign(new EventTarget(), { hidden: true });
+      const win = new EventTarget();
+      Object.assign(globalThis, { document: doc, window: win });
+      fake({ hello: { ...NOTES, commands: [...NOTES.commands, "notify_state"], notes: "denied" }, give: { notify_state: "granted" } });
+      const { appReady, noteState } = await load();
+      await appReady();
+      const reads = () => calls.filter((c) => c.cmd === "notify_state").length;
+      // hidden: nothing to draw, so nothing is read
+      doc.dispatchEvent(new Event("visibilitychange"));
+      expect(reads()).toBe(0);
+      doc.hidden = false;
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await Bun.sleep(0);
+      expect(reads()).toBe(1);
+      expect(noteState()).toBe("granted");
+      win.dispatchEvent(new Event("focus"));
+      await Bun.sleep(0);
+      expect(reads()).toBe(2);
     });
 
     /** the page's listener for the shell's note-clicked event */
