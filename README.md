@@ -314,6 +314,19 @@ canopy version                     # the version and commit (also --version, -V)
 
 Light and dark follow the OS unless the setting says otherwise, in whichever palette is picked; the shells and the Library follow both. Reduced motion respected.
 
+## The Mac app
+
+`app/` holds canopy as a Mac app (FR-093, phase 1): a Tauri 2 shell that opens a window on a canopy backend and shows the page that backend serves. It carries no copy of the page, so a deploy reaches it with no update. It needs macOS 14 or later.
+
+- `bash app/scripts/install-mac.sh` builds the app, signs it and installs it as `/Applications/canopy.app`. It prints how it signed: `signed: chosen`, `signed: development` or `signed: ad-hoc`. `CANOPY_APP_SIGN_IDENTITY` picks the identity, and `-` signs ad hoc. `--debug` makes a debug build.
+- On its first run the setup screen asks for a backend's address or an invite link, and offers this Mac's own canopy at `http://127.0.0.1:7850` when it answers. The app takes https addresses, and plain http only for this machine and tailnet addresses.
+- The page's sign-in tokens live in the Keychain, one entry per backend, not in localStorage.
+- Closing the window hides it. The app stays in the menu bar with the count of what waits on you, which the dock badge shows too, and the page keeps running, so its notifications still come. The menu switches between listed backends and opens the list.
+- A window the page opens, such as a repo's panel in its own window, is a window of the app. A link to another site opens in the system browser.
+- `canopy://open?backend=<origin>&path=<path>` opens the app at a view, both values URL-encoded. The backend must be one the app lists.
+
+Phase 1 was built on 2026-12-19, and its pass on a Mac with a release build is still to come. The Windows, Linux, iOS and Android apps, releases and updates come in later phases (`docs/superpowers/specs/2026-12-19-native-apps-design.md`). `docs/architecture.md`, "Native apps", says how it works.
+
 ## Voice
 
 With `CANOPY_VOICE_KEY` (an ElevenLabs key) set on the backend, a mic shows in the top bar. Click it and talk: "what needs me?", "which repos have changes?", "open ripe". An Eleven Realtime model answers out loud and can look things up and open repos and views. Opening a repo does what clicking its card does, so a panel set to start its shell starts it; a name it only half heard is asked back first. It cannot commit, push, answer an ask or start a run. The browser streams straight to ElevenLabs, and the backend only mints a short-lived secret, so the key never reaches the page. With `CANOPY_LIVE_KEY` (an OpenAI key) the same mic talks through GPT-Live instead; with both keys set, the panel switches between them. It needs https or localhost for the mic. Settings are in `docs/deploy.md`, "Voice".

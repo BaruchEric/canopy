@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written 2026-12-19, not started. Waiting on Eric's review of this plan and his pick of how to run it.
+**Status:** built and reviewed on branch `fr-093-phase-1` 2026-12-19, task by task. The pass on the Mac with a release build is still to come. Where this plan's text and the code differ, the code and `docs/architecture.md`, "Native apps", say what was built.
 
 **Goal:** An app named canopy that Eric builds and runs on his Mac: one Tauri 2 shell that opens a window on a canopy backend, with a menu bar item and count, system notifications, popouts as real windows, `canopy://` links, and the caller token in the Keychain.
 
