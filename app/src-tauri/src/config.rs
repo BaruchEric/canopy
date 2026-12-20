@@ -102,7 +102,11 @@ mod tests {
     fn missing_or_corrupt_file_is_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.json");
-        assert!(Config::load(&dir.path().join("none.json")).backends.is_empty());
+        assert!(
+            Config::load(&dir.path().join("none.json"))
+                .backends
+                .is_empty()
+        );
         std::fs::write(&p, "{not json").unwrap();
         assert!(Config::load(&p).backends.is_empty());
     }
