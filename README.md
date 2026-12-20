@@ -325,7 +325,7 @@ Light and dark follow the OS unless the setting says otherwise, in whichever pal
 - A window the page opens, such as a repo's panel in its own window, is a window of the app. A link to another site opens in the system browser.
 - `canopy://open?backend=<origin>&path=<path>` opens the app at a view, both values URL-encoded. The backend must be one the app lists.
 
-Phase 1 was built on 2026-12-19, and its pass on a Mac with a release build is still to come. The Windows, Linux, iOS and Android apps, releases and updates come in later phases (`docs/superpowers/specs/2026-12-19-native-apps-design.md`). `docs/architecture.md`, "Native apps", says how it works.
+Phase 1 was built on 2026-12-19. The [Mac test results](docs/superpowers/plans/2026-12-19-native-apps-phase-1.md#task-12-docs-the-webkit-check-and-the-pass-on-the-mac) and [distribution checklist](docs/superpowers/plans/2026-12-20-native-apps-phase-2.md) track the remaining checks. The Windows, Linux, iOS and Android apps, releases and updates come in later phases (`docs/superpowers/specs/2026-12-19-native-apps-design.md`). `docs/architecture.md`, "Native apps", says how it works.
 
 ## Voice
 

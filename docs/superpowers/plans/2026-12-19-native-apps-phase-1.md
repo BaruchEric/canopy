@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** built and reviewed 2026-12-19, task by task, then as a whole branch, and merged into main 2026-12-20. The pass on the Mac with a release build is still to come. Where this plan's text and the code differ, the code and `docs/architecture.md`, "Native apps", say what was built.
+**Status:** built and reviewed 2026-12-19, task by task, then as a whole branch, and merged into main 2026-12-20. The Mac pass started on 2026-12-20. See Task 12 for results. Where this plan's text and the code differ, the code and `docs/architecture.md`, "Native apps", say what was built.
 
 **Goal:** An app named canopy that Eric builds and runs on his Mac: one Tauri 2 shell that opens a window on a canopy backend, with a menu bar item and count, system notifications, popouts as real windows, `canopy://` links, and the caller token in the Keychain.
 
@@ -488,6 +488,10 @@ let listed = vec!["http://127.0.0.1:7850".to_string()];
 - [ ] **Step 6: Commit** with message `canopy links open the app at a view (FR-093)`.
 
 ### Task 12: Docs, the WebKit check, and the pass on the Mac
+
+**Mac release evidence, 2026-12-20.** The installed 0.1.0 connected to loopback and drew the board. Both Mac and mini sessions survived a quit and cold launch. A deep link opened the requested solo repository. The first terminal exited during setup. A fresh shell printed `CANOPY-RELEASE-PASS`. A new Codex chat returned `CANOPY-CHAT-OK`. The file picker attached a disposable text file, removed before sending. Dictation reached Listening and stopped. Repository, shell and chat windows each opened and closed, with the chat response visible in its window.
+
+**Remaining checks.** Drop a file from Finder onto the composer after the native drag handler change. macOS reported notifications blocked. With permission, park a run while the main window is hidden and verify the tray count, dock badge, notification and click target. The app's alert and agent-opening preferences were restored after the test.
 
 **Files:**
 - Modify: `CLAUDE.md` (Commands: the app gates and `bash app/scripts/install-mac.sh`; the browser check's list gains the page inside a stand-in app shell; Architecture: one bullet for `app/`), `SPEC.md` (the stack and layout lines; the file must stay within its 120 lines, so trim as you add), `README.md` (a short "The Mac app" section), `docs/architecture.md` (a new `## Native apps` section: the shell's files, the bridge's commands and events, the vault, the address, navigation and link rules, what phase 1 leaves out), `FEATURES.md` (FR-093: phase 1 built, with the date), `docs/superpowers/plans/README.md` (this plan's Status), this plan's Status line

@@ -343,6 +343,9 @@ fn backend_window<'a>(
     lock(&app.state::<Shell>().marks).insert(label.to_string(), Mark::default());
     let handle = app.clone();
     WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        // The page reads File objects from DataTransfer. Tauri's native handler
+        // consumes the drop before WebKit can deliver it to the composer.
+        .disable_drag_drop_handler()
         .title("canopy")
         .inner_size(1280.0, 820.0)
         .on_navigation(|url| nav_rule(url) == Nav::Allow)
