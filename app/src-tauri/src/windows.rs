@@ -26,7 +26,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(3);
 /// The origin the dev server serves the app's own pages from, set once at startup.
 static DEV_ORIGIN: OnceLock<String> = OnceLock::new();
 
-/// True while `show_main` looks for a backend that answers, so a second click starts no second look.
+/// True while `launch` or `show_main` looks for a backend that answers, so a click starts no
+/// second look.
 static STARTING: AtomicBool = AtomicBool::new(false);
 
 /// The number in the next popout's label, `pop-<n>`.
@@ -177,6 +178,22 @@ pub fn start(app: &AppHandle, backends: &[String]) {
     }
 }
 
+/// Opens the first window at launch on a thread of its own, then runs `then` there. Checking
+/// which backend answers can take seconds. A dock click or a notification click meanwhile
+/// starts no second look.
+pub fn launch<F>(app: &AppHandle, backends: Vec<String>, then: F)
+where
+    F: FnOnce(&AppHandle) + Send + 'static,
+{
+    STARTING.store(true, Ordering::SeqCst);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        start(&app, &backends);
+        STARTING.store(false, Ordering::SeqCst);
+        then(&app);
+    });
+}
+
 /// Shows and focuses window `main`. With no `main`, picks a backend as the app does at startup.
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -309,8 +326,8 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
             close_popouts(app);
         }
         window.navigate(url)?;
-        window.show()?;
-        window.set_focus()?;
+        // Brings back a minimized window and a hidden app too.
+        show(app, &window);
         return Ok(window);
     }
     backend_window(app, "main", url).build()
@@ -484,6 +501,10 @@ pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
 /// not parse, or does not match the origin's own pages, is skipped with one log line that does
 /// not name it, since Tauri panics on a bad pattern with its permission lock held.
 pub fn grant(app: &AppHandle, origin: &str) {
+    let Some(pattern) = granted_pattern(origin) else {
+        eprintln!("canopy skipped a listed address that it cannot grant");
+        return;
+    };
     let shell = app.state::<Shell>();
     if !lock(&shell.granted).insert(origin.to_string()) {
         return;
@@ -501,10 +522,6 @@ pub fn grant(app: &AppHandle, origin: &str) {
     let granted = || {
         vec![Granted {
             origin: origin.to_string(),
-    let Some(pattern) = granted_pattern(origin) else {
-        eprintln!("canopy skipped a listed address that it cannot grant");
-        return;
-    };
         }]
     };
     for name in BRIDGE_COMMANDS {
@@ -613,7 +630,11 @@ fn hand_out(app: &AppHandle, url: &Url) {
         return;
     }
     if let Err(err) = app.opener().open_url(url.as_str(), None::<&str>) {
-        eprintln!("canopy could not open {url}: {err}");
+        // The origin only: the path and query can carry what the page put there.
+        eprintln!(
+            "canopy could not open an address on {}: {err}",
+            origin_of(url)
+        );
     }
 }
 

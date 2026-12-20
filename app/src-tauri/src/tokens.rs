@@ -108,13 +108,14 @@ impl Vault for MemVault {
     }
 }
 
-/// The memory vault when CANOPY_APP_VAULT is memory, else the keychain.
-/// Unsigned debug runs use memory, because macOS asks for the keychain again after every rebuild.
+/// The keychain. A debug build uses the memory vault when CANOPY_APP_VAULT is memory, because
+/// macOS asks for the keychain again after every unsigned rebuild. A release build never reads it.
 pub fn vault_from_env() -> Box<dyn Vault> {
-    match std::env::var("CANOPY_APP_VAULT").as_deref() {
-        Ok("memory") => Box::new(MemVault::default()),
-        _ => Box::new(Keychain),
+    #[cfg(debug_assertions)]
+    if std::env::var("CANOPY_APP_VAULT").as_deref() == Ok("memory") {
+        return Box::new(MemVault::default());
     }
+    Box::new(Keychain)
 }
 
 /// True for the prefix followed by an http or https origin, at most 300 characters in all.

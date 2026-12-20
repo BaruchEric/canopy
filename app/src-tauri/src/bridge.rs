@@ -27,6 +27,8 @@ const TITLE_MAX: usize = 120;
 const BODY_MAX: usize = 400;
 /// The longest page id `from` the shell copies into an event, in characters.
 const FROM_MAX: usize = 64;
+/// The longest notification key the shell hands the system, in characters.
+const NOTE_KEY_MAX: usize = 300;
 
 /// The operating system the app runs on.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -175,11 +177,7 @@ pub async fn token_set(
     from: Option<String>,
 ) -> Result<(), String> {
     let page = caller(&app, &scope)?;
-    let (page, key) = with_vault(&app, move |v| {
-        put(v, &page, &key, Some(&value)).map_err(|err| err.to_string())?;
-        Ok((page, key))
-    })
-    .await?;
+    let (page, key) = put_listed(&app, page, key, Some(value)).await?;
     tell_origin(&app, &page, key, from);
     Ok(())
 }
@@ -194,11 +192,7 @@ pub async fn token_remove(
     from: Option<String>,
 ) -> Result<(), String> {
     let page = caller(&app, &scope)?;
-    let (page, key) = with_vault(&app, move |v| {
-        put(v, &page, &key, None).map_err(|err| err.to_string())?;
-        Ok((page, key))
-    })
-    .await?;
+    let (page, key) = put_listed(&app, page, key, None).await?;
     tell_origin(&app, &page, key, from);
     Ok(())
 }
@@ -230,7 +224,11 @@ pub async fn notify(
         if notes::state() != notes::GRANTED {
             return;
         }
-        notes::show(&cut(&title, TITLE_MAX), &cut(&body, BODY_MAX), &key);
+        notes::show(
+            &cut(&title, TITLE_MAX),
+            &cut(&body, BODY_MAX),
+            &cut(&key, NOTE_KEY_MAX),
+        );
     })
     .await
 }
@@ -301,6 +299,26 @@ pub async fn show_window(
     caller(&app, &scope)?;
     windows::show(&app, &window);
     Ok(())
+}
+
+/// Sets or removes one key in a page origin's entry, while the vault is locked, if the list
+/// still holds the origin. A Remove that came after the caller check has cleared the entry
+/// already, and this write must not bring it back.
+async fn put_listed(
+    app: &AppHandle,
+    page: String,
+    key: String,
+    value: Option<String>,
+) -> Result<(String, String), String> {
+    let shell = app.clone();
+    with_vault(app, move |v| {
+        if !lock(&shell.state::<Shell>().config).lists(&page) {
+            return Err(NOBODY.into());
+        }
+        put(v, &page, &key, value.as_deref()).map_err(|err| err.to_string())?;
+        Ok((page, key))
+    })
+    .await
 }
 
 /// Runs a vault call off the async workers, because the keychain can block.
@@ -438,6 +456,7 @@ mod tests {
     #[test]
     fn a_notification_is_cut_by_characters() {
         assert_eq!(cut("short", 120), "short");
+        assert_eq!(cut(&"k".repeat(5000), NOTE_KEY_MAX).len(), 300);
         let long = "é".repeat(130);
         assert_eq!(cut(&long, 120).chars().count(), 120);
         assert_eq!(cut(&long, 120).len(), 240);

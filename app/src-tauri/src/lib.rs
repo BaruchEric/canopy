@@ -113,12 +113,8 @@ pub fn run() {
             notes::start(&handle);
             #[cfg(debug_assertions)]
             windows::watch_ask_file(&handle);
-            // Checking which backend answers can take seconds, so it runs off the main thread.
             // A link that arrived meanwhile waits until the first window is placed.
-            std::thread::spawn(move || {
-                windows::start(&handle, &backends);
-                link::started(&handle);
-            });
+            windows::launch(&handle, backends, link::started);
             Ok(())
         })
         .on_window_event(windows::on_window_event);

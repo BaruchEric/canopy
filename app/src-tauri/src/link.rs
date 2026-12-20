@@ -43,6 +43,7 @@ pub enum LinkError {
     UnknownBackend,
     BadPath,
     Secret,
+    UnknownKey,
 }
 
 impl LinkError {
@@ -54,13 +55,15 @@ impl LinkError {
             LinkError::UnknownBackend => "unknown backend",
             LinkError::BadPath => "bad path",
             LinkError::Secret => "secret in the path",
+            LinkError::UnknownKey => "unknown key",
         }
     }
 }
 
 /// Reads a link against the listed origins. The backend must be a listed origin as written.
 /// The path must start with one slash and stay on that origin. Its query may not carry a
-/// key named join, token or code. With no path, the link opens the backend's root.
+/// key named join, token or code. The link itself carries no key but backend and path. With no
+/// path, the link opens the backend's root.
 pub fn parse(link: &str, listed: &[String]) -> Result<Target, LinkError> {
     let url = Url::parse(link).map_err(|_| LinkError::Scheme)?;
     if url.scheme() != "canopy" {
@@ -69,6 +72,12 @@ pub fn parse(link: &str, listed: &[String]) -> Result<Target, LinkError> {
     let plain = url.username().is_empty() && url.password().is_none() && url.port().is_none();
     if !plain || url.host_str() != Some("open") || !matches!(url.path(), "" | "/") {
         return Err(LinkError::Action);
+    }
+    if url
+        .query_pairs()
+        .any(|(key, _)| key != "backend" && key != "path")
+    {
+        return Err(LinkError::UnknownKey);
     }
     let origin = only(&url, "backend", LinkError::UnknownBackend)?
         .filter(|backend| listed.contains(backend))
@@ -272,6 +281,21 @@ mod tests {
             ),
             Err(LinkError::UnknownBackend)
         );
+    }
+
+    #[test]
+    fn a_key_other_than_backend_and_path_is_refused() {
+        let listed = listed();
+        for key in [
+            "join=abc",
+            "token=abc",
+            "code=1",
+            "view=shells",
+            "path2=%2F",
+        ] {
+            let link = format!("canopy://open?backend=http%3A%2F%2F127.0.0.1%3A7850&{key}");
+            assert_eq!(parse(&link, &listed), Err(LinkError::UnknownKey), "{link}");
+        }
     }
 
     #[test]
