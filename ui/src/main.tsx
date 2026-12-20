@@ -1,12 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { appReady, onTokenChanged } from "./appshell";
+import { appReady } from "./appshell";
 import { installSoftKeys } from "./softkeys";
 import { registerWorker } from "./install";
 import { startPush } from "./pushclient";
 import { holdStillWhenAway } from "./stillness";
-import { tokenChanged } from "./store";
 import { startShareIn } from "./takeshare";
 import "@fontsource-variable/instrument-sans/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
@@ -16,8 +15,6 @@ function start(): void {
   installSoftKeys();
   // before the app reads the address: a share comes in as ?share=<id>
   startShareIn();
-  // another window of the app kept or dropped a token
-  onTokenChanged(tokenChanged);
 
   const el = document.getElementById("root");
   if (el) {
