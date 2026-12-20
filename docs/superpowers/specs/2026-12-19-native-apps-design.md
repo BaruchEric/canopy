@@ -1,6 +1,6 @@
 # Native apps for Mac, Windows, Linux, iOS and Android (FR-093)
 
-Date: 2026-12-19. Status: design, second version, with Eric's four answers folded in the same day. It waits on his approval of this version. Nothing here is built. The spike behind the measurements below was throwaway and has been deleted.
+Date: 2026-12-19. Status: design, second version, with Eric's four answers folded in the same day. Eric answered "continue" to the request for his approval that day, which Claude read as his yes. The plan for phase 1 is docs/superpowers/plans/2026-12-19-native-apps-phase-1.md. Nothing here is built. The spike behind the measurements below was throwaway and has been deleted.
 
 ## What Eric asked for
 
@@ -116,7 +116,7 @@ An entry in the list is one address, and the app treats each address as a backen
 
 The app carries three screens of its own: that first one, "cannot reach this backend" with retry, and "sign in to reach this backend" for the edge gate, described below.
 
-The main window may load the backends in the app's list and the edge gate's redeem address, described below. Any other address opens in the system browser. The shell grants its commands to the origins in the app's list and to nothing else. The spike granted them to every `beric.ca` host, which let the gate's sign-in page call them, and the real app must not.
+The main window may load the backends in the app's list and the edge gate's redeem address, described below. Any other address opens in the system browser. That rule is for a window's own page. The phase 1 plan found that the web view reports a frame's load the same way as the window's and gives only the address, and canopy's page frames previews from other ports and hosts, so the shell does not limit frames. A frame from another origin still gets no commands, because Tauri checks each call against the calling frame's address. The shell grants its commands to the origins in the app's list and to nothing else. The spike granted them to every `beric.ca` host, which let the gate's sign-in page call them, and the real app must not.
 
 ### The bridge
 
@@ -162,7 +162,7 @@ A canopy invite does not open the edge gate. The gate lets in only the people on
 
 On desktops the token moves out of the web view's storage into the OS keychain: the Keychain on the Mac, Credential Manager on Windows, the Secret Service on Linux. The keychain replaces `localStorage` for tokens there. It is not a second copy. `readToken` and `writeToken` in `ui/src/callerToken.ts` take the store as a parameter, and every caller in the page uses the default, so the default is the switch: in the app it is a store backed by the bridge. Reads in that file are synchronous, so the shell hands the page its tokens before the page's scripts run, and writes go back through the bridge. A page gets only the tokens its own origin stored, which is the isolation `localStorage` gives today.
 
-Two readers do not go through that file and need work. The Library frame reads the token straight from `localStorage` in `lib/devhub/bridge.js`. It will ask its parent page for the token by message, for every client, so the browser and the app take one path. And a sign-in in one window reaches the others through the browser's `storage` event in `ui/src/store.ts`, which a keychain write never fires. In the app the shell tells every window when a token changes, and `appshell.ts` hands that to the same handler.
+Two readers do not go through that file and need work. The Library frame reads the token straight from `localStorage` in `lib/devhub/bridge.js`. It will ask its parent page for the token, for every client, so the browser and the app take one path. The phase 1 plan does that with a direct call on the parent, which a same-origin frame may make, where this design first said a message. And a sign-in in one window reaches the others through the browser's `storage` event in `ui/src/store.ts`, which a keychain write never fires. In the app the shell tells every window when a token changes, and `appshell.ts` hands that to the same handler.
 
 On phones the token stays in the web view's storage in the first version. That storage is private to the app.
 
