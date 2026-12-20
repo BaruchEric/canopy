@@ -42,7 +42,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             windows::focus_existing(app);
         }))
-        .plugin(tauri_plugin_opener::init())
+        // The shell opens addresses from Rust only. The plugin's own click handler stays out of pages.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .setup(|app| {
             #[cfg(dev)]
             windows::note_dev_url(app.config().build.dev_url.as_ref());
