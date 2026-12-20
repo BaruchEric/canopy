@@ -1,6 +1,8 @@
 pub mod addr;
+pub mod bridge;
 pub mod config;
 pub mod screens;
+pub mod tokens;
 pub mod windows;
 
 /// The shell's command names, shared with build.rs.
@@ -15,6 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 use tauri::Manager;
 
 use config::Config;
+use tokens::Vault;
 use windows::Mark;
 
 /// The state the shell keeps while it runs.
@@ -27,6 +30,8 @@ pub struct Shell {
     pub granted: Mutex<HashSet<String>>,
     /// Each backend window's mark, by window label.
     pub marks: Mutex<HashMap<String, Mark>>,
+    /// The pages' tokens. The lock keeps each read and write of an entry together.
+    pub vault: Mutex<Box<dyn Vault>>,
 }
 
 /// Locks a mutex, and keeps going when a thread panicked while holding it.
@@ -59,6 +64,7 @@ pub fn run() {
                 config: Mutex::new(config),
                 granted: Mutex::new(HashSet::new()),
                 marks: Mutex::new(HashMap::new()),
+                vault: Mutex::new(tokens::vault_from_env()),
             });
             let handle = app.handle().clone();
             for origin in &backends {
@@ -76,6 +82,13 @@ pub fn run() {
         screens::backend_remove,
         screens::backend_open,
         screens::offer_local,
+        bridge::hello,
+        bridge::token_set,
+        bridge::token_remove,
+        bridge::set_count,
+        bridge::notify,
+        bridge::notify_ask,
+        bridge::show_window,
         report,
     ]);
     #[cfg(not(debug_assertions))]
@@ -85,6 +98,13 @@ pub fn run() {
         screens::backend_remove,
         screens::backend_open,
         screens::offer_local,
+        bridge::hello,
+        bridge::token_set,
+        bridge::token_remove,
+        bridge::set_count,
+        bridge::notify,
+        bridge::notify_ask,
+        bridge::show_window,
     ]);
 
     builder
@@ -103,6 +123,8 @@ fn config_dir(app: &tauri::AppHandle) -> tauri::Result<PathBuf> {
 /// Prints a line a check script waits for. Debug builds only.
 #[cfg(debug_assertions)]
 #[tauri::command]
-fn report(text: String) {
+fn report(app: tauri::AppHandle, window: tauri::WebviewWindow, text: String) -> Result<(), String> {
+    bridge::caller_of(&app, &window)?;
     println!("APP-REPORT {text}");
+    Ok(())
 }

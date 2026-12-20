@@ -1,10 +1,13 @@
 //! The commands the setup screen calls. Each one refuses a call from any window but `setup`.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use url::Url;
 
 use crate::addr::{AddrError, origin_of, parse_entered};
+use crate::bridge::with_vault;
 use crate::windows::{self, answers};
 use crate::{Shell, lock};
 
@@ -72,7 +75,8 @@ pub async fn backend_list(
     rows.await.map_err(|err| err.to_string())
 }
 
-/// Drops a backend from the list. A capability already granted stays until the app restarts.
+/// Drops a backend from the list and clears its tokens.
+/// A capability already granted stays until the app restarts, and `bridge::caller` refuses it.
 #[tauri::command]
 pub async fn backend_remove(
     app: AppHandle,
@@ -81,12 +85,20 @@ pub async fn backend_remove(
 ) -> Result<(), String> {
     from_setup(&window)?;
     let origin = origin_from(&origin)?;
-    let shell = app.state::<Shell>();
-    let mut config = lock(&shell.config);
-    if config.remove(&origin) && config.save(&shell.config_path).is_err() {
-        config.add(&origin);
-        return Err(NOT_SAVED.into());
+    {
+        let shell = app.state::<Shell>();
+        let mut config = lock(&shell.config);
+        if config.remove(&origin) && config.save(&shell.config_path).is_err() {
+            config.add(&origin);
+            return Err(NOT_SAVED.into());
+        }
     }
+    // A vault that fails does not undo the removal. Its entry stays behind.
+    let _ = with_vault(&app, move |v| {
+        v.write(&origin, &BTreeMap::new())
+            .map_err(|err| err.to_string())
+    })
+    .await;
     Ok(())
 }
 

@@ -11,7 +11,15 @@ pub const SCREEN_COMMANDS: &[&str] = &[
 ];
 
 /// The commands a listed backend's page calls.
-pub const BRIDGE_COMMANDS: &[&str] = &[];
+pub const BRIDGE_COMMANDS: &[&str] = &[
+    "hello",
+    "token_set",
+    "token_remove",
+    "set_count",
+    "notify",
+    "notify_ask",
+    "show_window",
+];
 
 /// The commands that exist only in a debug build.
 pub const DEBUG_COMMANDS: &[&str] = &["report"];
