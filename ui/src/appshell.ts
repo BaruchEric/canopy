@@ -66,6 +66,8 @@ const sending = new Map<string, { n: number; value: string | null }>();
 let writes = 0;
 /** the latest hello asked after a change, so an older answer is dropped */
 let asks = 0;
+/** the keys of the changes since the page was last told; null is any key */
+const missed = new Set<string | null>();
 const changed: ((key: string | null) => void)[] = [];
 let ready: Promise<void> | null = null;
 
@@ -87,14 +89,18 @@ function seed(h: Hello): void {
 }
 
 /** Another window of this backend kept or dropped a token: ask hello again,
- *  take its tokens, then tell the page. */
+ *  take its tokens, then tell the page. Changes that land before the answer
+ *  are told together by the latest ask, each key once, or once with null
+ *  when one of them named no key. */
 async function follow(t: Tauri, payload: unknown): Promise<void> {
+  missed.add(typeof payload === "object" && payload !== null && "key" in payload && typeof payload.key === "string" ? payload.key : null);
   const n = ++asks;
   const h = await ask(t);
   if (n !== asks) return;
   if (h) seed(h);
-  const key = typeof payload === "object" && payload !== null && "key" in payload && typeof payload.key === "string" ? payload.key : null;
-  for (const cb of changed) cb(key);
+  const keys = missed.has(null) ? [null] : [...missed];
+  missed.clear();
+  for (const key of keys) for (const cb of changed) cb(key);
 }
 
 async function start(): Promise<void> {

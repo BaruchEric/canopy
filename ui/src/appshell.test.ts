@@ -12,14 +12,18 @@ let listens: { event: string; handler: Handler; options?: unknown }[] = [];
 const HELLO = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a": "t1" }, vault: "ok", notes: "default", window: "main" };
 
 /** A stand-in for the shell's `__TAURI__`: `hello` answers what `answers.hello`
- *  holds at the time, or rejects; a command named in `refuse` rejects, one in
- *  `hold` never answers; the rest resolve. */
-function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[] }) {
+ *  holds when it answers, or rejects, and waits for `answers.gate` first when
+ *  one is set; a command named in `refuse` rejects, one in `hold` never
+ *  answers; the rest resolve. */
+function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[]; gate?: Promise<void> }) {
   (globalThis as { __TAURI__?: unknown }).__TAURI__ = {
     core: {
       invoke: (cmd: string, args?: Record<string, unknown>) => {
         calls.push(args === undefined ? { cmd } : { cmd, args });
-        if (cmd === "hello") return answers.hello === undefined ? Promise.reject(new Error("no hello")) : Promise.resolve(answers.hello);
+        if (cmd === "hello") {
+          const answer = () => (answers.hello === undefined ? Promise.reject(new Error("no hello")) : Promise.resolve(answers.hello));
+          return answers.gate ? answers.gate.then(answer) : answer();
+        }
         if (answers.refuse?.includes(cmd)) return Promise.reject(new Error(`${cmd} refused`));
         if (answers.hold?.includes(cmd)) return new Promise(() => {});
         return Promise.resolve(null);
@@ -150,6 +154,40 @@ describe("the page's door to the app shell", () => {
     expect(calls.filter((c) => c.cmd === "hello").length).toBe(2);
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t9");
     expect(tokenStore()!.getItem("canopy.token.http://b")).toBe("t8");
+  });
+
+  test("two changes that land within one hello both reach the callback", async () => {
+    const shell = fake({ hello: HELLO });
+    const { appReady, tokenStore, onTokenChanged } = await load();
+    await appReady();
+    const got: (string | null)[] = [];
+    onTokenChanged((key) => got.push(key));
+    let release = () => {};
+    shell.gate = new Promise<void>((resolve) => (release = resolve));
+    listens[0]!.handler({ payload: { key: "canopy.token.http://a" } });
+    listens[0]!.handler({ payload: { key: "canopy.token.http://b" } });
+    shell.hello = { ...HELLO, tokens: { "canopy.token.http://a": "t9", "canopy.token.http://b": "t8" } };
+    release();
+    await Bun.sleep(10);
+    expect(calls.filter((c) => c.cmd === "hello").length).toBe(3);
+    expect(got.toSorted()).toEqual(["canopy.token.http://a", "canopy.token.http://b"]);
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t9");
+    expect(tokenStore()!.getItem("canopy.token.http://b")).toBe("t8");
+  });
+
+  test("a change with no key among others tells the page to look at every token once", async () => {
+    const shell = fake({ hello: HELLO });
+    const { appReady, onTokenChanged } = await load();
+    await appReady();
+    const got: (string | null)[] = [];
+    onTokenChanged((key) => got.push(key));
+    let release = () => {};
+    shell.gate = new Promise<void>((resolve) => (release = resolve));
+    listens[0]!.handler({ payload: {} });
+    listens[0]!.handler({ payload: { key: "canopy.token.http://a" } });
+    release();
+    await Bun.sleep(10);
+    expect(got).toEqual([null]);
   });
 
   test("a change that lands while this window's own write is on its way keeps that write", async () => {
