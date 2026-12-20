@@ -29,6 +29,33 @@ export interface Box {
 /** how close a menu comes to the window's edge, px */
 export const EDGE = 8;
 
+/** the longest a press can be held before its contextmenu event and still
+ *  count as that event's press */
+export const PRESS_MS = 3000;
+
+/** A press that can select the word under it before its contextmenu event
+ *  comes: a touch's long press, and a right-click, which on a Mac's WebKit
+ *  selects the word under the pointer. `selected` says whether a selection
+ *  was there when the press began. */
+export interface CtxPress {
+  at: number;
+  selected: boolean;
+}
+
+/** The press a pointerdown starts, or null for one that selects nothing
+ *  on its way to a menu. */
+export function ctxPress(pointerType: string, button: number, at: number, selected: boolean): CtxPress | null {
+  const right = pointerType === "mouse" && button === 2;
+  return pointerType === "touch" || right ? { at, selected } : null;
+}
+
+/** Whether the selection a menu sees is the press's own: a press began
+ *  less than PRESS_MS before the menu, with nothing selected. Such a
+ *  selection is dropped, since the menu is about the thing pressed. */
+export function selectedByPress(press: CtxPress | null, now: number): boolean {
+  return press !== null && now - press.at < PRESS_MS && !press.selected;
+}
+
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
 /**

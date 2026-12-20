@@ -21,14 +21,16 @@
  *   the menu is a sheet at the bottom and a submenu replaces its rows.
  * - A button can drop it too (`dropCtx`), as the caret on a shells row does:
  *   the same menu, hung from the button and closed by a second press on it.
- * - A long-press (Android's right-click) opens it too, and the word the
- *   long-press selected on its way is dropped.
+ * - A long-press (Android's right-click) opens it too. The word a
+ *   long-press or a right-click selected on its way is dropped, since a
+ *   Mac's WebKit selects the word under a right-click.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { onGearChange, type GearReg } from "../ctxgears";
 import {
+  ctxPress,
   ctxSkip,
   fuzzy,
   headingInto,
@@ -36,10 +38,12 @@ import {
   placeSub,
   placeUnder,
   searchItems,
+  selectedByPress,
   type Box,
   type CtxGroup,
   type CtxItem,
   type CtxNode,
+  type CtxPress,
   type Point,
 } from "../ctxmenu";
 import { PHONE, useMedia } from "../media";
@@ -216,9 +220,6 @@ function footShows(): boolean {
 
 /** how long after a keyboard open a stray contextmenu event is ignored */
 const KEY_ECHO_MS = 400;
-/** the longest a touch can be held before its contextmenu event and still
- *  count as that event's long-press */
-const LONG_PRESS_MS = 3000;
 
 /**
  * Mounted once per window (App mounts it in both of its branches): hears
@@ -232,11 +233,12 @@ export function ContextMenuHost({ build }: { build: CtxBuild }) {
   useEffect(() => {
     let keyedAt = 0;
     // a long-press selects the word under the finger before its
-    // contextmenu event comes, so the last touch's start says whether a
-    // selection was there already (meant) or is the long-press's own
-    let touchDown: { at: number; selected: boolean } | null = null;
+    // contextmenu event comes, and so does a right-click on a Mac's WebKit,
+    // so the last press's start says whether a selection was there already
+    // (meant) or is the press's own
+    let press: CtxPress | null = null;
     const onDown = (e: PointerEvent) => {
-      touchDown = e.pointerType === "touch" ? { at: Date.now(), selected: !(getSelection()?.isCollapsed ?? true) } : null;
+      press = ctxPress(e.pointerType, e.button, Date.now(), !(getSelection()?.isCollapsed ?? true));
     };
     const onMenu = (e: MouseEvent) => {
       if (e.defaultPrevented || !(e.target instanceof Element)) return;
@@ -256,14 +258,16 @@ export function ContextMenuHost({ build }: { build: CtxBuild }) {
         return;
       }
       if (skip) return;
-      const pressed = touchDown !== null && Date.now() - touchDown.at < LONG_PRESS_MS;
-      const madeByPress = pressed && touchDown?.selected === false;
+      const madeByPress = selectedByPress(press, Date.now());
+      // one press, one menu: a later contextmenu event with no press of
+      // its own reads the selection as it is
+      press = null;
       const selection = madeByPress ? "" : selectedText();
       if (!buildRef.current(target, chain, selection)) return;
       e.preventDefault();
-      // the menu is about the thing pressed, not a word: drop the
-      // long-press's selection, and with it the handles and the phone's
-      // own search bar it brings up
+      // the menu is about the thing pressed, not a word: drop the press's
+      // selection, and with it the handles and the phone's own search bar
+      // a long-press brings up
       if (madeByPress) getSelection()?.removeAllRanges();
       const r = target.getBoundingClientRect();
       openCtx(() => buildRef.current(target, chainOf(target), selection), keyed ? { under: r } : { at: { x: e.clientX, y: e.clientY } }, keyed, target);

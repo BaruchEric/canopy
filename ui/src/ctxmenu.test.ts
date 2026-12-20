@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   EDGE,
+  PRESS_MS,
   ctxLink,
+  ctxPress,
   ctxSkip,
   ctxPresent,
   ctxSubjects,
@@ -16,6 +18,7 @@ import {
   placeSub,
   placeUnder,
   searchItems,
+  selectedByPress,
   stepActive,
   type CtxGroup,
   type CtxNode,
@@ -320,5 +323,30 @@ describe("links and facts", () => {
   test("a fact's label is one line, cut with an ellipsis", () => {
     expect(factLabel("  a\n  b  ")).toBe("a b");
     expect(factLabel("x".repeat(40), 10)).toBe(`${"x".repeat(9)}…`);
+  });
+});
+
+describe("a press's own selection", () => {
+  test("a touch and a right-click start a press, and a left click or a pen's press none", () => {
+    expect(ctxPress("touch", 0, 100, false)).toEqual({ at: 100, selected: false });
+    expect(ctxPress("mouse", 2, 100, true)).toEqual({ at: 100, selected: true });
+    expect(ctxPress("mouse", 0, 100, false)).toBeNull();
+    expect(ctxPress("mouse", 1, 100, false)).toBeNull();
+    expect(ctxPress("pen", 2, 100, false)).toBeNull();
+  });
+
+  test("the word a right-click selected with nothing selected before is the press's own", () => {
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1050)).toBe(true);
+    expect(selectedByPress(ctxPress("touch", 0, 1000, false), 1000 + PRESS_MS - 1)).toBe(true);
+  });
+
+  test("a selection made before the press is meant, and kept", () => {
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, true), 1050)).toBe(false);
+    expect(selectedByPress(ctxPress("touch", 0, 1000, true), 1050)).toBe(false);
+  });
+
+  test("no press, or one too long before the menu, leaves the selection as it is", () => {
+    expect(selectedByPress(null, 1050)).toBe(false);
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1000 + PRESS_MS)).toBe(false);
   });
 });

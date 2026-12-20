@@ -150,12 +150,15 @@ const menuEvent = (p: Page, sel: string, at: { x: number; y: number }) =>
       el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, button: 2 }));
     }, at);
 
-/** Presses the open menu's first window row; the window it opens, if any. */
+/** Presses the open menu's first window row; the window it opens, if any,
+ *  once it has loaded a web address, since WebKit can hand a new window
+ *  over before it has one. */
 async function pick(p: Page): Promise<Page | null> {
   const [win] = await Promise.all([
     p.context().waitForEvent("page", { timeout: 8000 }).catch(() => null),
     p.locator('.ctx-menu [role="menuitem"]', { hasText: ROW }).first().click({ timeout: 4000 }).catch(() => undefined),
   ]);
+  await win?.waitForURL((u) => u.protocol === "http:" || u.protocol === "https:", { waitUntil: "load", timeout: 8000 }).catch(() => undefined);
   await win?.waitForLoadState("load");
   return win;
 }
@@ -1877,8 +1880,10 @@ try {
     // paste, then the shell's window (FR-086, SPEC 2026-11-24)
     const SCREEN = ".term-screen[data-term]:visible";
     const menuRow = (p: Page, word: RegExp) => p.locator('.ctx-menu [role="menuitem"]', { hasText: word }).first();
-    // WebKit has no clipboard permission to grant, and asks a person before a read
-    const clip = await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).then(() => true, () => false);
+    // WebKit has no clipboard permission to grant, and asks a person before a
+    // read. It is not asked at all: a refused grant there leaves the context's
+    // next window from window.open blank, which the shell's link checks open.
+    const clip = browser.browserType().name() === "chromium" && (await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).then(() => true, () => false));
     const box = (await page.locator(SCREEN).first().boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 };
     const blank = { x: box.width - 60, y: box.height - 12 };
     const bare = await rowsAt(page, SCREEN, blank);
