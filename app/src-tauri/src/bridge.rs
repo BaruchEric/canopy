@@ -39,6 +39,8 @@ pub struct Hello {
     pub tokens: BTreeMap<String, String>,
     pub vault: &'static str,
     pub notes: String,
+    /// The label of the window that asked. The page listens for events with it as the target.
+    pub window: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -78,6 +80,7 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
         tokens,
         vault,
         notes: notes.to_string(),
+        window: String::new(),
     }
 }
 
@@ -85,7 +88,13 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
 #[tauri::command]
 pub async fn hello(app: AppHandle, window: WebviewWindow) -> Result<Hello, String> {
     let page = caller_of(&app, &window)?;
-    with_vault(&app, move |v| Ok(hello_for(v, &page, "denied"))).await
+    let label = window.label().to_string();
+    with_vault(&app, move |v| {
+        let mut hello = hello_for(v, &page, "denied");
+        hello.window = label;
+        Ok(hello)
+    })
+    .await
 }
 
 /// Sets one token in the caller's entry and tells the caller's other windows.
@@ -173,6 +182,8 @@ fn tell_others(app: &AppHandle, from: &WebviewWindow, page: &str, key: String) {
             continue;
         }
         if window.url().is_ok_and(|url| origin_of(&url) == page) {
+            // Tauri hands every emit_to to each listener that has no target, in every window.
+            // So the page must listen with its own label, from hello's `window`, as the target.
             let _ = app.emit_to(
                 EventTarget::webview_window(label),
                 "token-changed",
@@ -223,6 +234,14 @@ mod tests {
         let h = hello_for(&Broken, "http://127.0.0.1:7850", "denied");
         assert!(h.tokens.is_empty());
         assert_eq!(h.vault, "unavailable");
+    }
+
+    #[test]
+    fn hello_for_leaves_the_window_for_the_command_to_fill() {
+        let h = hello_for(&MemVault::default(), "http://127.0.0.1:7850", "denied");
+        let json = serde_json::to_value(&h).unwrap();
+        assert_eq!(json["window"], "");
+        assert!(h.window.is_empty());
     }
 
     #[test]
