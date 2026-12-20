@@ -20828,6 +20828,15 @@ button.clock-job + .clock-lane {
 .joined-note.failed {
   background: color-mix(in srgb, var(--rust) 12%, transparent);
 }
+/* the app shell is older than the page: one line above the bar, on a tint */
+.app-note {
+  flex: none;
+  margin: 0;
+  padding: 6px var(--gutter);
+  font-size: var(--t-md);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--lichen) 12%, transparent);
+}
 .signin-first .joined-note {
   max-width: 560px;
   border-radius: var(--r);

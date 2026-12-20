@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { appReady } from "./appshell";
 import type { PendingPair } from "../../src/core/types";
 import { carriesToken, dialPlan, isOwnCode, originOf, pairAsk, pairKey, pairLabel, readPair, readsAdmin, readToken, TOKEN_HEADER, tokenHeaders, tokenKey, writePair, writeToken } from "./callerToken";
 
@@ -184,5 +185,42 @@ describe("readsAdmin", () => {
     expect(readsAdmin({ mode: "enforce", you: "shell" })).toBe(false);
     expect(readsAdmin({ mode: "enforce", you: "none" })).toBe(false);
     expect(readsAdmin(undefined)).toBe(false);
+  });
+});
+
+describe("inside the app", () => {
+  test("a token is read and kept through the app's store, and localStorage is not touched", async () => {
+    const g = globalThis as { __TAURI__?: unknown; localStorage?: unknown };
+    const before = g.localStorage;
+    const touched: string[] = [];
+    const local = storage();
+    g.localStorage = {
+      getItem: (k: string) => (touched.push(`get ${k}`), local.getItem(k)),
+      setItem: (k: string, v: string) => (touched.push(`set ${k}`), local.setItem(k, v)),
+      removeItem: (k: string) => (touched.push(`remove ${k}`), local.removeItem(k)),
+    };
+    const sent: { cmd: string; args?: unknown }[] = [];
+    const hello = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a:7850": "cnp_app_a" }, vault: "ok", notes: "default", window: "main" };
+    g.__TAURI__ = {
+      core: { invoke: (cmd: string, args?: unknown) => (sent.push({ cmd, args }), Promise.resolve(cmd === "hello" ? hello : null)) },
+      event: { listen: () => Promise.resolve(() => {}) },
+    };
+    try {
+      await appReady();
+      expect(readToken("http://a:7850")).toBe("cnp_app_a");
+      expect(writeToken("http://b:7850", "cnp_app_b")).toBe(true);
+      expect(sent.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://b:7850", value: "cnp_app_b" } });
+      expect(readToken("http://b:7850")).toBe("cnp_app_b");
+      expect(writeToken("http://a:7850", null)).toBe(true);
+      expect(sent.at(-1)).toEqual({ cmd: "token_remove", args: { key: "canopy.token.http://a:7850" } });
+      expect(readToken("http://a:7850")).toBeNull();
+      expect(tokenHeaders("http://b:7850").get(TOKEN_HEADER)).toBe("cnp_app_b");
+      expect(touched).toEqual([]);
+      expect(local.m.size).toBe(0);
+    } finally {
+      delete g.__TAURI__;
+      if (before === undefined) delete g.localStorage;
+      else g.localStorage = before;
+    }
   });
 });

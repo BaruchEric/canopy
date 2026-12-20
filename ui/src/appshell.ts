@@ -1,0 +1,169 @@
+/* The page's one door to the canopy app shell (FR-093). Inside the app the
+   shell puts `__TAURI__` on the page, and this module is the only page file
+   that reads it. It asks the shell `hello` once, before the page starts, and
+   keeps what it answered: the shell's version, its platform, the commands it
+   offers and this backend's tokens. In the app the page's tokens live in the
+   shell's store, not in localStorage. In a browser there is no shell, and
+   every answer here says so. The module imports nothing. */
+
+const PLATFORMS = ["macos", "windows", "linux", "android", "ios"] as const;
+export type AppPlatform = (typeof PLATFORMS)[number];
+
+/** the oldest shell version this page works with in full */
+export const APP_MIN = 1;
+
+type Unlisten = () => void;
+
+/** the part of `__TAURI__` this module uses */
+interface Tauri {
+  core: {
+    invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  };
+  event: {
+    listen: (event: string, handler: (event: { payload: unknown }) => void, options?: { target?: string }) => Promise<Unlisten>;
+  };
+}
+
+/** what the shell answers to `hello`, as far as the page uses it */
+interface Hello {
+  version: number;
+  platform: AppPlatform;
+  commands: string[];
+  tokens: Record<string, string>;
+  /** the label of the window the page runs in */
+  window: string;
+}
+
+type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/** The shell, while it is on the page. A test that takes its stand-in away
+ *  leaves no app behind. */
+function tauri(): Tauri | null {
+  const t = (globalThis as { __TAURI__?: Partial<Tauri> }).__TAURI__;
+  return typeof t?.core?.invoke === "function" && typeof t.event?.listen === "function" ? (t as Tauri) : null;
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
+
+const isPlatform = (v: unknown): v is AppPlatform => PLATFORMS.some((p) => p === v);
+
+/** a hello the page can use, or null for anything else */
+function helloOf(v: unknown): Hello | null {
+  if (typeof v !== "object" || v === null) return null;
+  const { version, platform, commands, tokens: given, window } = v as Record<string, unknown>;
+  if (typeof version !== "number" || !isPlatform(platform) || typeof given !== "object" || given === null) return null;
+  const tokens: Record<string, string> = {};
+  for (const [k, t] of Object.entries(given)) if (typeof t === "string") tokens[k] = t;
+  return { version, platform, commands: strings(commands), tokens, window: typeof window === "string" ? window : "" };
+}
+
+let hello: Hello | null = null;
+/** this backend's tokens, by their storage key */
+let tokens = new Map<string, string>();
+/** this window's writes the shell has not answered yet, so a fresh hello
+ *  that predates one does not undo it */
+const sending = new Map<string, { n: number; value: string | null }>();
+let writes = 0;
+/** the latest hello asked after a change, so an older answer is dropped */
+let asks = 0;
+const changed: ((key: string | null) => void)[] = [];
+let ready: Promise<void> | null = null;
+
+async function ask(t: Tauri): Promise<Hello | null> {
+  try {
+    return helloOf(await t.core.invoke("hello"));
+  } catch {
+    return null;
+  }
+}
+
+function seed(h: Hello): void {
+  hello = h;
+  tokens = new Map(Object.entries(h.tokens));
+  for (const [key, w] of sending) {
+    if (w.value === null) tokens.delete(key);
+    else tokens.set(key, w.value);
+  }
+}
+
+/** Another window of this backend kept or dropped a token: ask hello again,
+ *  take its tokens, then tell the page. */
+async function follow(t: Tauri, payload: unknown): Promise<void> {
+  const n = ++asks;
+  const h = await ask(t);
+  if (n !== asks) return;
+  if (h) seed(h);
+  const key = typeof payload === "object" && payload !== null && "key" in payload && typeof payload.key === "string" ? payload.key : null;
+  for (const cb of changed) cb(key);
+}
+
+async function start(): Promise<void> {
+  const t = tauri();
+  if (!t) return;
+  const h = await ask(t);
+  if (!h) return;
+  seed(h);
+  // Tauri hands an event with no target to every listener, so the page
+  // listens only for events sent to its own window.
+  if (!h.window) return;
+  try {
+    await t.event.listen("token-changed", (e) => void follow(t, e.payload), { target: h.window });
+  } catch {
+    // the page still works; it just does not hear other windows
+  }
+}
+
+/** Resolves at once in a browser, and after the shell's hello in the app.
+ *  It has no timeout: the first hello can wait on a keychain prompt, and a
+ *  page that gave up would keep its tokens in localStorage. Never rejects. */
+export function appReady(): Promise<void> {
+  return (ready ??= start());
+}
+
+/** true only after hello answered */
+export const inApp = (): boolean => hello !== null && tauri() !== null;
+
+/** the shell named this command in hello */
+export const has = (command: string): boolean => inApp() && (hello?.commands.includes(command) ?? false);
+
+export function appInfo(): { version: number; platform: AppPlatform } | null {
+  return inApp() && hello ? { version: hello.version, platform: hello.platform } : null;
+}
+
+/** in the app, and the shell is older than this page expects */
+export const appTooOld = (): boolean => inApp() && (hello?.version ?? APP_MIN) < APP_MIN;
+
+/** Sends a write to the shell. The page keeps it for the session whatever
+ *  the shell says: a shell with no store refuses it, and the page stays
+ *  signed in until it closes. */
+function send(cmd: "token_set" | "token_remove", key: string, value: string | null): void {
+  const t = tauri();
+  if (!t) return;
+  const n = ++writes;
+  sending.set(key, { n, value });
+  const done = () => {
+    if (sending.get(key)?.n === n) sending.delete(key);
+  };
+  t.core.invoke(cmd, value === null ? { key } : { key, value }).then(done, done);
+}
+
+const store: Store = {
+  getItem: (key) => tokens.get(key) ?? null,
+  setItem: (key, value) => {
+    tokens.set(key, value);
+    send("token_set", key, value);
+  },
+  removeItem: (key) => {
+    tokens.delete(key);
+    send("token_remove", key, null);
+  },
+};
+
+/** the page's token store in the app, null in a browser */
+export const tokenStore = (): Store | null => (inApp() ? store : null);
+
+/** Calls `cb` when another window of this backend kept or dropped a token,
+ *  with its storage key, after the store holds the change. */
+export function onTokenChanged(cb: (key: string | null) => void): void {
+  changed.push(cb);
+}

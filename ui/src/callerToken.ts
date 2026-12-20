@@ -3,12 +3,14 @@
    every call to that backend and no other. Kept in localStorage under
    `canopy.token.<backend origin>`, so two backends' tokens stay apart and a
    bundled dashboard on the same origin (the Library's) can read its own.
-   Read and written through try/catch, since storage can be blocked; pure but
+   Inside the canopy app they are kept under the same keys in the app
+   shell's store instead (appshell.ts). Read and written through try/catch, since storage can be blocked; pure but
    for the storage calls, which take the storage as an argument; tested. */
 
 import type { PendingPair } from "../../src/core/types";
 import { kindOfLabel, KIND_RIGHTS, needs, type CallerKind, type PairKind, type Right } from "../../src/core/callers";
 import type { Me } from "../../src/core/people";
+import { tokenStore } from "./appshell";
 
 /** the header a token rides in */
 export const TOKEN_HEADER = "X-Canopy-Token";
@@ -18,9 +20,10 @@ export const tokenKey = (origin: string): string => `canopy.token.${origin}`;
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+/** the app shell's store inside the app, else localStorage */
 const local = (): Store | null => {
   try {
-    return globalThis.localStorage ?? null;
+    return tokenStore() ?? globalThis.localStorage ?? null;
   } catch {
     return null;
   }

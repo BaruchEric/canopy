@@ -1,6 +1,7 @@
 import { HealthView } from "./components/HealthPage";
 import { AgentsView, ClockView, CostsView, KitView, Library, ManagerView, PeopleView, PluginsView, SecretsView, SessionsView, TriggersView, WorkView, warmChunks } from "./components/LazyViews";
 import { JoinedNote } from "./components/PeopleChip";
+import { appTooOld } from "./appshell";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Wordmark } from "./components/TopBar";
@@ -749,6 +750,7 @@ export function App() {
   const other = OTHER_VIEWS.includes(shown);
   return (
     <div className="app">
+      {appTooOld() && <p className="app-note">This canopy app is older than this page expects. Update the app.</p>}
       {other ? (
         <header className="app-nav">
           <Wordmark />

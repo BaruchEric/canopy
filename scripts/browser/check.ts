@@ -36,6 +36,8 @@
 // 1400 px and on a phone. And what a chat's message takes beside words
 // (FR-092): the + menu, commands and skills in a first message, files picked,
 // pasted and dropped, and the message they went with, at both sizes.
+// And the page inside an app shell (FR-093): a stand-in shell's token on
+// the page's calls and none in localStorage, and the line for an old shell.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -164,6 +166,30 @@ async function openShell(page: Page) {
   await page.getByRole("button", { name: "New shell" }).first().click({ timeout: 15_000 });
 }
 
+/** Stands in for the canopy app's shell (FR-093) on every load of the page:
+ *  a `window.__TAURI__` whose invoke answers `hello` with `hello`, resolves
+ *  the other commands hello names, refuses the rest, and records each call
+ *  as `{ cmd, args }` in `window.__shellCalls`. Its listeners hear nothing. */
+async function fakeShell(page: Page, hello: { commands: string[] } & Record<string, unknown>) {
+  await page.addInitScript((hello) => {
+    const w = window as unknown as { __TAURI__?: unknown; __shellCalls?: { cmd: string; args?: unknown }[] };
+    const calls: { cmd: string; args?: unknown }[] = [];
+    w.__shellCalls = calls;
+    const off = Object.assign(() => {}, { unregister: () => Promise.resolve() });
+    w.__TAURI__ = {
+      core: {
+        invoke: (cmd: string, args?: unknown) => {
+          calls.push(args === undefined ? { cmd } : { cmd, args });
+          if (cmd === "hello") return Promise.resolve(hello);
+          return hello.commands.includes(cmd) ? Promise.resolve(null) : Promise.reject(new Error(`${cmd} is not a command of this shell`));
+        },
+        addPluginListener: () => Promise.resolve(off),
+      },
+      event: { listen: () => Promise.resolve(off) },
+    };
+  }, hello);
+}
+
 try {
   {
     const page = await fresh();
@@ -230,6 +256,34 @@ try {
     }
     check(seen.length === 0, `switching views inside one page${seen.length ? `: stuck on ${seen.join(", ")}` : ""}`);
     await page.close();
+  }
+
+  {
+    // the page inside an app shell: its token comes from the shell's hello,
+    // rides on the page's calls and never lands in localStorage; a shell
+    // older than the page gets one line, a current one none
+    const origin = new URL(base).origin;
+    const OLD = "This canopy app is older than this page expects. Update the app.";
+    for (const version of [0, 1]) {
+      const page = await fresh(undefined, true);
+      await fakeShell(page, { version, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default", window: "main" });
+      const carried = page.waitForRequest((r) => r.url().startsWith(`${origin}/api/`) && r.headers()["x-canopy-token"] === "t-fake", { timeout: 20_000 }).then(() => true, () => false);
+      await page.goto(`${base}/`, { waitUntil: "load" });
+      await page.waitForSelector(".app", { timeout: 20_000 });
+      const sent = await carried;
+      await page.waitForTimeout(1000);
+      const { kept, asked } = await page.evaluate(() => ({
+        kept: Object.keys(localStorage).filter((k) => k.startsWith("canopy.token.")),
+        asked: ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).filter((c) => c.cmd === "hello").length,
+      }));
+      const said = await page.getByText(OLD).isVisible().catch(() => false);
+      await page.screenshot({ path: `${shots}/app-shell-v${version}.png` });
+      check(
+        sent && kept.length === 0 && asked === 1 && said === (version === 0),
+        `inside a version ${version} app shell the page asks hello once (${asked}), sends its token on an /api/ call (${sent ? "sent" : "not sent"}), keeps none in localStorage (${kept.length ? kept.join(", ") : "none"}) and ${version === 0 ? "says" : "does not say"} the app is too old (${said ? "said" : "not said"})`,
+      );
+      await page.close();
+    }
   }
 
   {

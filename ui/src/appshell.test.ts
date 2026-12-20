@@ -1,0 +1,169 @@
+import { afterEach, describe, expect, test } from "bun:test";
+
+type Shell = typeof import("./appshell");
+type Call = { cmd: string; args?: Record<string, unknown> };
+type Handler = (event: { payload: unknown }) => void;
+
+/** the calls the stand-in shell took, in order */
+let calls: Call[] = [];
+/** each event.listen: its event, handler and options */
+let listens: { event: string; handler: Handler; options?: unknown }[] = [];
+
+const HELLO = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a": "t1" }, vault: "ok", notes: "default", window: "main" };
+
+/** A stand-in for the shell's `__TAURI__`: `hello` answers what `answers.hello`
+ *  holds at the time, or rejects; a command named in `refuse` rejects, one in
+ *  `hold` never answers; the rest resolve. */
+function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[] }) {
+  (globalThis as { __TAURI__?: unknown }).__TAURI__ = {
+    core: {
+      invoke: (cmd: string, args?: Record<string, unknown>) => {
+        calls.push(args === undefined ? { cmd } : { cmd, args });
+        if (cmd === "hello") return answers.hello === undefined ? Promise.reject(new Error("no hello")) : Promise.resolve(answers.hello);
+        if (answers.refuse?.includes(cmd)) return Promise.reject(new Error(`${cmd} refused`));
+        if (answers.hold?.includes(cmd)) return new Promise(() => {});
+        return Promise.resolve(null);
+      },
+      addPluginListener: () => Promise.resolve(() => {}),
+    },
+    event: {
+      listen: (event: string, handler: Handler, options?: unknown) => {
+        listens.push({ event, handler, options });
+        return Promise.resolve(() => {});
+      },
+    },
+  };
+  return answers;
+}
+
+let n = 0;
+/** a copy of the module of its own, with nothing asked yet */
+const load = (): Promise<Shell> => import(`./appshell.ts?n=${++n}`);
+
+afterEach(() => {
+  delete (globalThis as { __TAURI__?: unknown }).__TAURI__;
+  calls = [];
+  listens = [];
+});
+
+describe("the page's door to the app shell", () => {
+  test("in a browser nothing is there", async () => {
+    const { appReady, inApp, tokenStore, has, appTooOld, appInfo } = await load();
+    await appReady();
+    expect(inApp()).toBe(false);
+    expect(tokenStore()).toBeNull();
+    expect(has("notify")).toBe(false);
+    expect(appTooOld()).toBe(false);
+    expect(appInfo()).toBeNull();
+  });
+
+  test("hello seeds the store before the page reads a token", async () => {
+    fake({ hello: HELLO });
+    const { appReady, inApp, tokenStore, has, appInfo } = await load();
+    await appReady();
+    await appReady();
+    expect(inApp()).toBe(true);
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t1");
+    expect(tokenStore()!.getItem("canopy.token.http://b")).toBeNull();
+    expect(calls.filter((c) => c.cmd === "hello").length).toBe(1);
+    expect(has("token_set")).toBe(true);
+    expect(has("notify")).toBe(false);
+    expect(appInfo()).toEqual({ version: 1, platform: "macos" });
+  });
+
+  test("a write is kept at once and sent to the shell", async () => {
+    fake({ hello: HELLO });
+    const { appReady, tokenStore } = await load();
+    await appReady();
+    tokenStore()!.setItem("canopy.token.http://a", "t2");
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t2");
+    expect(calls.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://a", value: "t2" } });
+    tokenStore()!.removeItem("canopy.token.http://a");
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBeNull();
+    expect(calls.at(-1)).toEqual({ cmd: "token_remove", args: { key: "canopy.token.http://a" } });
+  });
+
+  test("a shell that refuses a write does not throw, and the session keeps the token", async () => {
+    fake({ hello: { ...HELLO, vault: "unavailable", tokens: {} }, refuse: ["token_set"] });
+    const { appReady, inApp, tokenStore } = await load();
+    await appReady();
+    expect(inApp()).toBe(true);
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBeNull();
+    expect(() => tokenStore()!.setItem("canopy.token.http://a", "t2")).not.toThrow();
+    // the refusal lands after this tick
+    await Bun.sleep(0);
+    expect(calls.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://a", value: "t2" } });
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t2");
+  });
+
+  test("a hello that fails means not in an app", async () => {
+    fake({});
+    const { appReady, inApp, tokenStore, appTooOld, has } = await load();
+    await appReady();
+    expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+    expect(inApp()).toBe(false);
+    expect(tokenStore()).toBeNull();
+    expect(appTooOld()).toBe(false);
+    expect(has("hello")).toBe(false);
+  });
+
+  test("an answer that is not a hello means not in an app", async () => {
+    fake({ hello: { version: "1", tokens: {} } });
+    const { appReady, inApp, tokenStore } = await load();
+    await appReady();
+    expect(inApp()).toBe(false);
+    expect(tokenStore()).toBeNull();
+  });
+
+  test("an older shell is told so", async () => {
+    fake({ hello: { ...HELLO, version: 0 } });
+    const { appReady, appTooOld, APP_MIN, tokenStore } = await load();
+    await appReady();
+    expect(APP_MIN).toBe(1);
+    expect(appTooOld()).toBe(true);
+    // the page still signs in through it
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t1");
+  });
+
+  test("the current shell is not too old", async () => {
+    fake({ hello: HELLO });
+    const { appReady, appTooOld } = await load();
+    await appReady();
+    expect(appTooOld()).toBe(false);
+  });
+
+  test("the page listens for changes sent to its own window only", async () => {
+    fake({ hello: { ...HELLO, window: "pop-3" } });
+    const { appReady } = await load();
+    await appReady();
+    expect(listens.map((l) => ({ event: l.event, options: l.options }))).toEqual([{ event: "token-changed", options: { target: "pop-3" } }]);
+  });
+
+  test("another window's change reaches the callback and the store", async () => {
+    const shell = fake({ hello: HELLO });
+    const { appReady, tokenStore, onTokenChanged } = await load();
+    await appReady();
+    const got = new Promise<string | null>((resolve) => onTokenChanged(resolve));
+    shell.hello = { ...HELLO, tokens: { "canopy.token.http://a": "t9", "canopy.token.http://b": "t8" } };
+    listens[0]!.handler({ payload: { key: "canopy.token.http://b" } });
+    expect(await got).toBe("canopy.token.http://b");
+    expect(calls.filter((c) => c.cmd === "hello").length).toBe(2);
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t9");
+    expect(tokenStore()!.getItem("canopy.token.http://b")).toBe("t8");
+  });
+
+  test("a change that lands while this window's own write is on its way keeps that write", async () => {
+    const shell = fake({ hello: HELLO, hold: ["token_set"] });
+    const { appReady, tokenStore, onTokenChanged } = await load();
+    await appReady();
+    const got = new Promise<string | null>((resolve) => onTokenChanged(resolve));
+    // the shell answers hello from before this window's write reached it
+    tokenStore()!.setItem("canopy.token.http://c", "t3");
+    shell.hello = { ...HELLO, tokens: { "canopy.token.http://b": "t8" } };
+    listens[0]!.handler({ payload: { key: "canopy.token.http://b" } });
+    await got;
+    expect(tokenStore()!.getItem("canopy.token.http://c")).toBe("t3");
+    expect(tokenStore()!.getItem("canopy.token.http://b")).toBe("t8");
+    expect(tokenStore()!.getItem("canopy.token.http://a")).toBeNull();
+  });
+});
