@@ -15,6 +15,7 @@ use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 use crate::addr::{origin_of, remote_pattern};
+use crate::bridge::Granted;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::{Shell, lock, tray};
@@ -119,9 +120,9 @@ pub fn new_window_rule(opener_origin: &str, url: &Url) -> Opened {
 }
 
 /// A popout's main frame may show a blank page and the origin window `main` shows, nothing
-/// else. A popout's commands run under `main`'s identity, because WebKit makes it share
-/// `main`'s webview configuration, so a page of another origin there would be handed the
-/// tokens of `main`'s origin.
+/// else. This is a rule for windows, not the guard on tokens: a command names its caller by
+/// the calling frame's origin (`bridge::caller`), so a page that loads before the rule bounces
+/// it gets its own origin's entry and no other.
 pub fn popout_frame_ok(main_origin: Option<&str>, url: &Url) -> bool {
     url.as_str() == "about:blank"
         || matches!(url.scheme(), "http" | "https")
@@ -229,6 +230,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::Destroyed => {
             let app = window.app_handle();
             close_popouts(app);
+            #[cfg(debug_assertions)]
+            println!("APP-WINDOW main closed");
             // The count came from the page that just went away.
             tray::set_count(app, 0);
             tray::refresh(app);
@@ -384,6 +387,22 @@ fn main_origin(app: &AppHandle) -> Option<String> {
         .then_some(origin)
 }
 
+/// True when a popout shows a web page on `main`'s origin. A blank popout is not on it.
+pub fn popout_on(main_origin: &str, popout_url: Option<&Url>) -> bool {
+    popout_url.is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https") && origin_of(url) == main_origin
+    })
+}
+
+/// Destroys every popout that is not on `main`'s origin. Never touches `main` or `setup`.
+fn close_popouts_off(app: &AppHandle, main_origin: &str) {
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("pop-") && !popout_on(main_origin, window.url().ok().as_ref()) {
+            let _ = window.destroy();
+        }
+    }
+}
+
 /// Destroys every popout. Never touches `main` or `setup`.
 fn close_popouts(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
@@ -474,12 +493,19 @@ pub fn grant(app: &AppHandle, origin: &str) {
         .windows(["main", "pop-*"])
         .permission("core:event:allow-listen")
         .permission("core:event:allow-unlisten");
+    // Each command carries the origin as its scope, so a command names its caller by the
+    // capability Tauri matched against the calling frame's own address.
+    let granted = || {
+        vec![Granted {
+            origin: origin.to_string(),
+        }]
+    };
     for name in BRIDGE_COMMANDS {
-        capability = capability.permission(allow(name));
+        capability = capability.permission_scoped(allow(name), granted(), Vec::<Granted>::new());
     }
     #[cfg(debug_assertions)]
     for name in crate::commands::DEBUG_COMMANDS {
-        capability = capability.permission(allow(name));
+        capability = capability.permission_scoped(allow(name), granted(), Vec::<Granted>::new());
     }
     if let Err(err) = app.add_capability(capability) {
         lock(&shell.granted).remove(origin);
@@ -506,12 +532,12 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                 popout_frame_ok(main_origin(&app).as_deref(), &url)
             };
             if ok {
-                if label == "main" && leaves_origin(&lock(&shell.marks), &url) {
-                    // The popouts share `main`'s origin, so they go before `main` leaves it.
-                    // This runs on the main frame only: wry's navigation handler also sees
-                    // every frame inside the page, such as a preview on another port.
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move { close_popouts(&app) });
+                if label == "main" && matches!(url.scheme(), "http" | "https") {
+                    // `main` committed a listed page, so every popout off its origin goes,
+                    // blank ones too. This runs on the main frame only: wry's navigation
+                    // handler also sees every frame inside the page, such as a preview.
+                    let (app, origin) = (app.clone(), origin_of(&url));
+                    tauri::async_runtime::spawn(async move { close_popouts_off(&app, &origin) });
                 }
                 return;
             }
@@ -558,15 +584,6 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
             debug::run_eval_file(&window);
         }
     }
-}
-
-/// True when `main` starts a web page on another origin than the listed page it last showed.
-fn leaves_origin(marks: &std::collections::HashMap<String, Mark>, url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https")
-        && marks
-            .get("main")
-            .and_then(|mark| mark.last.as_ref())
-            .is_some_and(|last| origin_of(last) != origin_of(url))
 }
 
 fn on_setup_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
@@ -832,23 +849,13 @@ mod tests {
     }
 
     #[test]
-    fn main_leaves_its_origin_only_for_a_web_page_on_another() {
-        let mut marks = std::collections::HashMap::new();
-        let other: Url = "http://127.0.0.1:7851/".parse().unwrap();
-        assert!(!leaves_origin(&marks, &other));
-        marks.insert(
-            "main".to_string(),
-            Mark {
-                settled: true,
-                last: Some("http://127.0.0.1:7850/?view=git".parse().unwrap()),
-            },
-        );
-        assert!(leaves_origin(&marks, &other));
-        assert!(!leaves_origin(
-            &marks,
-            &"http://127.0.0.1:7850/?view=shells".parse().unwrap()
-        ));
-        assert!(!leaves_origin(&marks, &"about:blank".parse().unwrap()));
+    fn a_popout_is_on_mains_origin_only_with_a_web_page_there() {
+        let main = "http://127.0.0.1:7850";
+        let on = |url: &str| popout_on(main, Some(&url.parse().unwrap()));
+        assert!(on("http://127.0.0.1:7850/?view=shells"));
+        assert!(!on("http://127.0.0.1:7851/"));
+        assert!(!on("about:blank"));
+        assert!(!popout_on(main, None));
     }
 
     #[test]

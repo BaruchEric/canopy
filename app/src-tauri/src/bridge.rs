@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri::ipc::CommandScope;
 use tauri::{AppHandle, Manager, WebviewWindow};
-use url::Url;
 
 use crate::addr::origin_of;
 use crate::commands::BRIDGE_COMMANDS;
@@ -76,23 +76,39 @@ fn send(window: &WebviewWindow, event: &ShellEvent) {
     let _ = window.eval(event_script(event));
 }
 
-/// The caller's origin when the list holds it, else "not a listed backend".
-/// Tauri has already matched the calling frame against the capability. This check covers a
-/// backend removed since the app started, whose capability stays until a restart.
-pub fn caller(cfg: &Config, webview_url: &Url) -> Result<String, String> {
-    let origin = origin_of(webview_url);
-    if matches!(webview_url.scheme(), "http" | "https") && cfg.lists(&origin) {
-        Ok(origin)
-    } else {
-        Err(NOBODY.into())
-    }
+/// The scope `windows::grant` puts on each bridge command: the backend origin its capability
+/// is for. Tauri matches a call against the capabilities by the calling frame's own address,
+/// and hands the command the scopes of the ones that matched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Granted {
+    pub origin: String,
 }
 
-/// The caller of a command: its webview's address, checked against the current list.
-/// Tauri puts its scripts only into a window's own page, so the webview's address is the caller.
-pub fn caller_of(app: &AppHandle, window: &WebviewWindow) -> Result<String, String> {
-    let url = window.url().map_err(|_| NOBODY.to_string())?;
-    caller(&lock(&app.state::<Shell>().config), &url)
+/// The caller's origin, from the origins of the capabilities that matched the call: exactly
+/// one distinct origin that the list still holds. None, two different ones, or one the list
+/// no longer holds is "not a listed backend". A removed backend's capability stays until a
+/// restart, so the list is checked again here.
+pub fn caller_from(cfg: &Config, granted: &[&str]) -> Result<String, String> {
+    let mut origins = granted.iter();
+    let Some(first) = origins.next() else {
+        return Err(NOBODY.into());
+    };
+    if origins.any(|other| other != first) || !cfg.lists(first) {
+        return Err(NOBODY.into());
+    }
+    Ok((*first).to_string())
+}
+
+/// The caller of a command, named by the frame that called it, as Tauri's own check found it.
+/// The window does not name the caller: on macOS a popout's commands arrive as `main`, and
+/// `main`'s address can already be the next page's while the old page still runs.
+pub fn caller(app: &AppHandle, scope: &CommandScope<Granted>) -> Result<String, String> {
+    let granted: Vec<&str> = scope
+        .allows()
+        .iter()
+        .map(|granted| granted.origin.as_str())
+        .collect();
+    caller_from(&lock(&app.state::<Shell>().config), &granted)
 }
 
 /// The answer to `hello` for a page origin. A vault that fails gives no tokens.
@@ -113,8 +129,8 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
 
 /// The version, platform, commands and the caller's own tokens.
 #[tauri::command]
-pub async fn hello(app: AppHandle, window: WebviewWindow) -> Result<Hello, String> {
-    let page = caller_of(&app, &window)?;
+pub async fn hello(app: AppHandle, scope: CommandScope<Granted>) -> Result<Hello, String> {
+    let page = caller(&app, &scope)?;
     let notes = off_main(|| notes::word(notes::state())).await?;
     with_vault(&app, move |v| Ok(hello_for(v, &page, notes))).await
 }
@@ -124,12 +140,12 @@ pub async fn hello(app: AppHandle, window: WebviewWindow) -> Result<Hello, Strin
 #[tauri::command]
 pub async fn token_set(
     app: AppHandle,
-    window: WebviewWindow,
+    scope: CommandScope<Granted>,
     key: String,
     value: String,
     from: Option<String>,
 ) -> Result<(), String> {
-    let page = caller_of(&app, &window)?;
+    let page = caller(&app, &scope)?;
     let (page, key) = with_vault(&app, move |v| {
         put(v, &page, &key, Some(&value)).map_err(|err| err.to_string())?;
         Ok((page, key))
@@ -144,11 +160,11 @@ pub async fn token_set(
 #[tauri::command]
 pub async fn token_remove(
     app: AppHandle,
-    window: WebviewWindow,
+    scope: CommandScope<Granted>,
     key: String,
     from: Option<String>,
 ) -> Result<(), String> {
-    let page = caller_of(&app, &window)?;
+    let page = caller(&app, &scope)?;
     let (page, key) = with_vault(&app, move |v| {
         put(v, &page, &key, None).map_err(|err| err.to_string())?;
         Ok((page, key))
@@ -160,8 +176,12 @@ pub async fn token_remove(
 
 /// Shows the count of what waits on the person on the menu bar item and the dock.
 #[tauri::command]
-pub async fn set_count(app: AppHandle, window: WebviewWindow, count: u32) -> Result<(), String> {
-    caller_of(&app, &window)?;
+pub async fn set_count(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+    count: u32,
+) -> Result<(), String> {
+    caller(&app, &scope)?;
     tray::set_count(&app, count);
     Ok(())
 }
@@ -171,12 +191,12 @@ pub async fn set_count(app: AppHandle, window: WebviewWindow, count: u32) -> Res
 #[tauri::command]
 pub async fn notify(
     app: AppHandle,
-    window: WebviewWindow,
+    scope: CommandScope<Granted>,
     title: String,
     body: String,
     key: String,
 ) -> Result<(), String> {
-    caller_of(&app, &window)?;
+    caller(&app, &scope)?;
     off_main(move || {
         if notes::state() != notes::GRANTED {
             return;
@@ -190,16 +210,22 @@ pub async fn notify(
 /// This is the only command that raises the system's prompt. The wait for the
 /// person's answer runs on a blocking thread.
 #[tauri::command]
-pub async fn notify_ask(app: AppHandle, window: WebviewWindow) -> Result<&'static str, String> {
-    caller_of(&app, &window)?;
+pub async fn notify_ask(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+) -> Result<&'static str, String> {
+    caller(&app, &scope)?;
     off_main(|| notes::word(notes::ask())).await
 }
 
 /// The permission the system holds for the app now, so a page can read it again after
 /// the person changed it in the system's settings. Never raises the prompt.
 #[tauri::command]
-pub async fn notify_state(app: AppHandle, window: WebviewWindow) -> Result<&'static str, String> {
-    caller_of(&app, &window)?;
+pub async fn notify_state(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+) -> Result<&'static str, String> {
+    caller(&app, &scope)?;
     off_main(|| notes::word(notes::state())).await
 }
 
@@ -238,8 +264,12 @@ where
 
 /// Shows and focuses the window that asked.
 #[tauri::command]
-pub async fn show_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    caller_of(&app, &window)?;
+pub async fn show_window(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: CommandScope<Granted>,
+) -> Result<(), String> {
+    caller(&app, &scope)?;
     windows::show(&app, &window);
     Ok(())
 }
@@ -261,9 +291,9 @@ where
 }
 
 /// Sends `token-changed` with the key and the caller's `from` to windows `main` and `pop-*`
-/// that show the caller's origin, the caller among them. A popout's commands run as `main`,
-/// so the shell cannot tell which window called, and the page skips its own change by `from`.
-/// The event never carries the value.
+/// that show the caller's origin, the caller among them. On macOS a popout's commands arrive
+/// as `main`, so the shell cannot tell which window called, and the page skips its own change
+/// by `from`. The event never carries the value.
 fn tell_origin(app: &AppHandle, page: &str, key: String, from: Option<String>) {
     let changed = ShellEvent::TokenChanged {
         key,
@@ -287,17 +317,25 @@ mod tests {
     use crate::tokens::{MemVault, Vault, VaultError};
 
     #[test]
-    fn an_unlisted_origin_is_nobody() {
+    fn the_caller_is_the_one_listed_origin_its_call_was_granted_by() {
+        let a = "http://127.0.0.1:7850";
+        let b = "http://127.0.0.1:7851";
         let cfg = Config {
-            backends: vec!["http://127.0.0.1:7850".into()],
+            backends: vec![a.into(), b.into()],
         };
+        // none: no capability matched the calling frame
+        assert_eq!(caller_from(&cfg, &[]).unwrap_err(), NOBODY);
+        // one listed origin, once or matched twice
+        assert_eq!(caller_from(&cfg, &[a]).unwrap(), a);
+        assert_eq!(caller_from(&cfg, &[b, b]).unwrap(), b);
+        // one the list no longer holds: removed since its capability was granted
         assert_eq!(
-            caller(&cfg, &"http://127.0.0.1:7850/?view=x".parse().unwrap()).unwrap(),
-            "http://127.0.0.1:7850"
+            caller_from(&cfg, &["http://127.0.0.1:7861"]).unwrap_err(),
+            NOBODY
         );
-        assert!(caller(&cfg, &"http://127.0.0.1:7861/".parse().unwrap()).is_err());
-        assert!(caller(&cfg, &"https://auth.example/login".parse().unwrap()).is_err());
-        assert!(caller(&cfg, &"tauri://localhost/setup.html".parse().unwrap()).is_err());
+        // two different origins: no single caller
+        assert_eq!(caller_from(&cfg, &[a, b]).unwrap_err(), NOBODY);
+        assert_eq!(caller_from(&cfg, &[a, a, b]).unwrap_err(), NOBODY);
     }
 
     #[test]

@@ -189,8 +189,12 @@ mod tests {
 /// Prints a line a check script waits for. Debug builds only.
 #[cfg(debug_assertions)]
 #[tauri::command]
-fn report(app: tauri::AppHandle, window: tauri::WebviewWindow, text: String) -> Result<(), String> {
-    bridge::caller_of(&app, &window)?;
+fn report(
+    app: tauri::AppHandle,
+    scope: tauri::ipc::CommandScope<bridge::Granted>,
+    text: String,
+) -> Result<(), String> {
+    bridge::caller(&app, &scope)?;
     println!("APP-REPORT {text}");
     Ok(())
 }

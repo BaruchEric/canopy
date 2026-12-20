@@ -78,7 +78,7 @@ pub async fn backend_list(
 
 /// Drops a backend from the list and clears its tokens. Window `main` leaves it for the
 /// first other listed backend that answers, or closes. The setup screen stays open.
-/// A capability already granted stays until the app restarts, and `bridge::caller` refuses it.
+/// A capability already granted stays until the app restarts, and `bridge::caller_from` refuses it.
 #[tauri::command]
 pub async fn backend_remove(
     app: AppHandle,
