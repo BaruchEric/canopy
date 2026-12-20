@@ -119,6 +119,20 @@ pub fn run() {
         })
         .on_window_event(windows::on_window_event);
 
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_page_load(|webview, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            let _ = webview.with_webview(|view| {
+                unsafe extern "C" {
+                    fn canopy_zoom_attach(webview: *mut std::ffi::c_void);
+                }
+                // SAFETY: Tauri supplies a live WKWebView on the main thread.
+                // zoom.m keeps only a weak reference and catches Objective-C exceptions.
+                unsafe { canopy_zoom_attach(view.inner()) }
+            });
+        }
+    });
+
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         screens::backend_add,

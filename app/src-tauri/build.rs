@@ -4,12 +4,16 @@ fn main() {
     println!("cargo:rerun-if-changed=commands.in");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/notes.m");
+        println!("cargo:rerun-if-changed=src/zoom.m");
         cc::Build::new()
             .file("src/notes.m")
+            .file("src/zoom.m")
             .flag("-fobjc-arc")
-            .compile("canopy_notes");
+            .compile("canopy_mac");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
     }
     let names: Vec<&'static str> = SCREEN_COMMANDS
         .iter()
