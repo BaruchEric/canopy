@@ -44,8 +44,11 @@ if [ -z "$identity" ] || [ "$identity" = - ]; then
   kind=ad-hoc
 fi
 # No hardened runtime yet. Phase 2 adds it with its entitlements.
-if ! out="$(codesign --force --sign "$identity" "$bundle" 2>&1)"; then
-  echo "codesign could not sign the bundle: ${out//"$identity"/<identity>}" >&2
+# codesign's own text can name the identity, so the script prints only its exit status.
+status=0
+codesign --force --sign "$identity" "$bundle" >/dev/null 2>&1 || status=$?
+if [ "$status" != 0 ]; then
+  echo "codesign could not sign the bundle, exit $status. Run codesign by hand to see why." >&2
   exit 1
 fi
 echo "signed: $kind"
