@@ -14,7 +14,7 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
-use crate::addr::{origin_of, remote_pattern};
+use crate::addr::{granted_pattern, origin_of};
 use crate::bridge::Granted;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
@@ -480,7 +480,9 @@ pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
 /// Lets pages on the origin call the bridge commands, in windows `main` and `pop-*`, and
 /// nothing else. They get no event permissions: the shell reaches a page through the
 /// `canopy-shell` event it dispatches in the page, and a page that could listen to Tauri's
-/// events would hear every link the deep-link plugin broadcasts.
+/// events would hear every link the deep-link plugin broadcasts. An origin whose pattern does
+/// not parse, or does not match the origin's own pages, is skipped with one log line that does
+/// not name it, since Tauri panics on a bad pattern with its permission lock held.
 pub fn grant(app: &AppHandle, origin: &str) {
     let shell = app.state::<Shell>();
     if !lock(&shell.granted).insert(origin.to_string()) {
@@ -491,7 +493,7 @@ pub fn grant(app: &AppHandle, origin: &str) {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     let mut capability = CapabilityBuilder::new(format!("backend-{id}"))
-        .remote(remote_pattern(origin))
+        .remote(pattern)
         .local(false)
         .windows(["main", "pop-*"]);
     // Each command carries the origin as its scope, so a command names its caller by the
@@ -499,6 +501,10 @@ pub fn grant(app: &AppHandle, origin: &str) {
     let granted = || {
         vec![Granted {
             origin: origin.to_string(),
+    let Some(pattern) = granted_pattern(origin) else {
+        eprintln!("canopy skipped a listed address that it cannot grant");
+        return;
+    };
         }]
     };
     for name in BRIDGE_COMMANDS {

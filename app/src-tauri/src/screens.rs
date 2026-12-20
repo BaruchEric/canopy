@@ -17,6 +17,7 @@ const LOCAL: &str = "http://127.0.0.1:7850";
 const NOT_SETUP: &str = "Only the setup screen may do that.";
 const NOT_LISTED: &str = "That backend is not in the list.";
 const NOT_SAVED: &str = "canopy could not save its backend list.";
+const NO_ANSWER: &str = "That address did not answer.";
 
 /// One listed backend, and whether it answered just now.
 #[derive(Debug, Clone, Serialize)]
@@ -25,7 +26,8 @@ pub struct BackendRow {
     pub answers: bool,
 }
 
-/// Lists an address, lets its pages call the bridge, and opens it.
+/// Lists an address, lets its pages call the bridge, and opens it. An address that does not
+/// answer is not listed, and the setup screen stays open with the reason.
 #[tauri::command]
 pub async fn backend_add(
     app: AppHandle,
@@ -34,6 +36,13 @@ pub async fn backend_add(
 ) -> Result<(), String> {
     from_setup(&window)?;
     let entered = parse_entered(&input).map_err(|err| err.words().to_string())?;
+    let origin = entered.origin.clone();
+    let answered = tauri::async_runtime::spawn_blocking(move || answers(&origin))
+        .await
+        .map_err(|err| err.to_string())?;
+    if !answered {
+        return Err(NO_ANSWER.into());
+    }
     {
         let shell = app.state::<Shell>();
         let mut config = lock(&shell.config);

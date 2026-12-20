@@ -17,6 +17,7 @@ pub struct Config {
 impl Config {
     /// Reads the list. A missing or unreadable file is an empty list.
     /// Each entry must pass the address rules. Its origin is kept, and repeats are dropped.
+    /// An entry that fails them is dropped with one log line that does not name it.
     pub fn load(path: &Path) -> Config {
         let mut config = Config::default();
         let Ok(text) = fs::read_to_string(path) else {
@@ -27,8 +28,11 @@ impl Config {
         };
         let entries = value.get("backends").and_then(Value::as_array);
         for entry in entries.into_iter().flatten() {
-            if let Some(Ok(entered)) = entry.as_str().map(parse_entered) {
-                config.add(&entered.origin);
+            match entry.as_str().map(parse_entered) {
+                Some(Ok(entered)) => {
+                    config.add(&entered.origin);
+                }
+                _ => eprintln!("canopy dropped an entry of its backend list that it cannot open"),
             }
         }
         config
@@ -117,7 +121,7 @@ mod tests {
         let p = dir.path().join("config.json");
         std::fs::write(
             &p,
-            r#"{"backends":["http://127.0.0.1:7850","http://192.168.1.10:7850","nonsense://x","http://127.0.0.1:7850/",42]}"#,
+            r#"{"backends":["http://127.0.0.1:7850","http://192.168.1.10:7850","nonsense://x","http://127.0.0.1:7850/",42,"https://*.example.com","https://(.*)"]}"#,
         )
         .unwrap();
         assert_eq!(Config::load(&p).backends, vec!["http://127.0.0.1:7850"]);
