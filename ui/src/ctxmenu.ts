@@ -399,13 +399,20 @@ export function ctxSubjects(chain: readonly CtxNode[]): CtxSubject[] {
 
 /** The kinds of subject that stand for one thing, such as a chip, a row, a
  *  card or a tab. A panel, a section, a dock panel, a shell's screen, a file
- *  viewer and an item hold text of their own, so they are not among them. */
+ *  viewer and an item hold text of their own, so they are not among them.
+ *  A row's diff or a commit's message sits in a `pre` inside the row, and
+ *  `ctxOnThing` reads that as plain text, not as the row. */
 const THINGS = new Set<CtxSubject["kind"]>(["repo", "commit", "git-file", "finder-file", "inbox", "trigger", "tab", "agent", "chat", "shell"]);
 
 /** Whether a right-click on `chain` landed on a thing with a menu of its
- *  own, or on a panel's head, rather than in plain text. */
+ *  own, or on a panel's head, rather than in plain text. A click inside a
+ *  `pre`, such as a diff or a commit's message, is in plain text: only the
+ *  nodes below the nearest `pre` are asked, so a row around it does not
+ *  count and a chip inside it would. */
 export function ctxOnThing(chain: readonly CtxNode[]): boolean {
-  return ctxSubjects(chain).some((x) => THINGS.has(x.kind) || ((x.kind === "panel" || x.kind === "dock") && x.head));
+  const pre = chain.findIndex((n) => n.tag === "pre");
+  const inside = pre < 0 ? chain : chain.slice(0, pre);
+  return ctxSubjects(inside).some((x) => THINGS.has(x.kind) || ((x.kind === "panel" || x.kind === "dock") && x.head));
 }
 
 /** the link a right-click is on, if any: an `a` with an http(s) href */

@@ -377,4 +377,36 @@ describe("a press's own selection", () => {
     expect(ctxOnThing([node({}, [], "p"), node({ "data-viewer-path": "a.md" })])).toBe(false);
     expect(ctxOnThing([node({}, [], "p")])).toBe(false);
   });
+
+  describe("a diff or a commit's message inside a row is plain text", () => {
+    const node = (attrs: Record<string, string>, cls: string[] = [], tag = "div"): CtxNode => ({ tag, cls, attrs });
+    const panel = node({ "data-repo": "r1" }, ["panel"]);
+    const fileRow = node({ "data-git-repo": "r1", "data-git-path": "src/a.ts" }, ["file"], "li");
+    const revRow = node({ "data-git-commit": "abc1234" }, ["rev", "open"], "li");
+    const chains = {
+      // a word in a changed file's open diff
+      diff: [node({}, ["dl", "add"], "span"), node({}, ["diff"], "pre"), node({}, ["well", "diff-well"]), fileRow, node({}, [], "ul"), node({ "data-section": "changes" }, [], "section"), panel],
+      // a word in a commit's message
+      body: [node({}, ["rev-body"], "pre"), node({}), revRow, node({}, [], "ol"), node({ "data-section": "log" }, [], "section"), panel],
+      // a word in one file's diff inside a commit
+      revDiff: [node({}, ["dl"], "span"), node({}, ["diff"], "pre"), node({ "data-git-path": "src/a.ts" }, ["rev-file"], "li"), node({}, [], "ul"), revRow, node({}, [], "ol"), panel],
+      // the changed file's own row label, with no pre between
+      label: [node({}, ["path"], "span"), fileRow, node({}, [], "ul"), node({ "data-section": "changes" }, [], "section"), panel],
+    };
+
+    test("a word in a diff, a commit's message or a commit's file diff is not on a thing, and a row's own label is", () => {
+      expect(ctxOnThing(chains.diff)).toBe(false);
+      expect(ctxOnThing(chains.body)).toBe(false);
+      expect(ctxOnThing(chains.revDiff)).toBe(false);
+      expect(ctxOnThing(chains.label)).toBe(true);
+    });
+
+    test("a right-click's word stays in a diff or a commit's message, and goes on a row's own label", () => {
+      const right = () => ctxPress("mouse", 2, 1000, false);
+      expect(selectedByPress(right(), 1050, ctxOnThing(chains.diff))).toBe(false);
+      expect(selectedByPress(right(), 1050, ctxOnThing(chains.body))).toBe(false);
+      expect(selectedByPress(right(), 1050, ctxOnThing(chains.revDiff))).toBe(false);
+      expect(selectedByPress(right(), 1050, ctxOnThing(chains.label))).toBe(true);
+    });
+  });
 });

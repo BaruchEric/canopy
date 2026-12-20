@@ -25,7 +25,8 @@
  *   selected on its way is dropped. A Mac selects the word under a
  *   right-click or a Ctrl-click: that word is dropped when the click is on
  *   a chip, a row or a card, whose menu is about the thing, and kept in
- *   plain text.
+ *   plain text. A word in a diff or a commit's message is plain text even
+ *   inside a row, since it sits in a `pre`.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, SyntheticEvent } from "react";
