@@ -34,26 +34,33 @@ export const EDGE = 8;
 export const PRESS_MS = 3000;
 
 /** A press that can select the word under it before its contextmenu event
- *  comes: a touch's long press, and a right-click, which on a Mac's WebKit
- *  selects the word under the pointer. `selected` says whether a selection
- *  was there when the press began. */
+ *  comes: a touch's long press, and a right-click or a Ctrl-click, which on
+ *  a Mac's WebKit and Chrome select the word under the pointer. `selected`
+ *  says whether a selection was there when the press began. */
 export interface CtxPress {
+  kind: "touch" | "right";
   at: number;
   selected: boolean;
 }
 
 /** The press a pointerdown starts, or null for one that selects nothing
- *  on its way to a menu. */
-export function ctxPress(pointerType: string, button: number, at: number, selected: boolean): CtxPress | null {
-  const right = pointerType === "mouse" && button === 2;
-  return pointerType === "touch" || right ? { at, selected } : null;
+ *  on its way to a menu. A Mac reports a Ctrl-click as the main button with
+ *  Ctrl held, and opens the menu for it. */
+export function ctxPress(pointerType: string, button: number, at: number, selected: boolean, ctrl = false): CtxPress | null {
+  if (pointerType === "touch") return { kind: "touch", at, selected };
+  const right = pointerType === "mouse" && (button === 2 || (button === 0 && ctrl));
+  return right ? { kind: "right", at, selected } : null;
 }
 
-/** Whether the selection a menu sees is the press's own: a press began
- *  less than PRESS_MS before the menu, with nothing selected. Such a
- *  selection is dropped, since the menu is about the thing pressed. */
-export function selectedByPress(press: CtxPress | null, now: number): boolean {
-  return press !== null && now - press.at < PRESS_MS && !press.selected;
+/** Whether the selection a menu sees is the press's own, and is dropped: a
+ *  press began less than PRESS_MS before the menu, with nothing selected.
+ *  A long press's always is, as it was before right-clicks counted. A
+ *  right-click's is only when it landed on a thing with a menu of its own
+ *  (`thing`), a chip, a row or a card, since that menu is about the thing.
+ *  In plain text the word stays, for copy, find and send. */
+export function selectedByPress(press: CtxPress | null, now: number, thing: boolean): boolean {
+  if (press === null || now - press.at >= PRESS_MS || press.selected) return false;
+  return press.kind === "touch" || thing;
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), Math.max(lo, hi));
@@ -388,6 +395,17 @@ export function ctxSubjects(chain: readonly CtxNode[]): CtxSubject[] {
     if (row) put({ kind: "repo", id: row });
   });
   return out;
+}
+
+/** The kinds of subject that stand for one thing, such as a chip, a row, a
+ *  card or a tab. A panel, a section, a dock panel, a shell's screen, a file
+ *  viewer and an item hold text of their own, so they are not among them. */
+const THINGS = new Set<CtxSubject["kind"]>(["repo", "commit", "git-file", "finder-file", "inbox", "trigger", "tab", "agent", "chat", "shell"]);
+
+/** Whether a right-click on `chain` landed on a thing with a menu of its
+ *  own, or on a panel's head, rather than in plain text. */
+export function ctxOnThing(chain: readonly CtxNode[]): boolean {
+  return ctxSubjects(chain).some((x) => THINGS.has(x.kind) || ((x.kind === "panel" || x.kind === "dock") && x.head));
 }
 
 /** the link a right-click is on, if any: an `a` with an http(s) href */

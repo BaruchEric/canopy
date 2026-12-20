@@ -21,15 +21,18 @@
  *   the menu is a sheet at the bottom and a submenu replaces its rows.
  * - A button can drop it too (`dropCtx`), as the caret on a shells row does:
  *   the same menu, hung from the button and closed by a second press on it.
- * - A long-press (Android's right-click) opens it too. The word a
- *   long-press or a right-click selected on its way is dropped, since a
- *   Mac's WebKit selects the word under a right-click.
+ * - A long-press (Android's right-click) opens it too, and the word it
+ *   selected on its way is dropped. A Mac selects the word under a
+ *   right-click or a Ctrl-click: that word is dropped when the click is on
+ *   a chip, a row or a card, whose menu is about the thing, and kept in
+ *   plain text.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { onGearChange, type GearReg } from "../ctxgears";
 import {
+  ctxOnThing,
   ctxPress,
   ctxSkip,
   fuzzy,
@@ -233,12 +236,12 @@ export function ContextMenuHost({ build }: { build: CtxBuild }) {
   useEffect(() => {
     let keyedAt = 0;
     // a long-press selects the word under the finger before its
-    // contextmenu event comes, and so does a right-click on a Mac's WebKit,
-    // so the last press's start says whether a selection was there already
-    // (meant) or is the press's own
+    // contextmenu event comes, and so does a right-click or a Ctrl-click on
+    // a Mac, so the last press's start says whether a selection was there
+    // already (meant) or is the press's own
     let press: CtxPress | null = null;
     const onDown = (e: PointerEvent) => {
-      press = ctxPress(e.pointerType, e.button, Date.now(), !(getSelection()?.isCollapsed ?? true));
+      press = ctxPress(e.pointerType, e.button, Date.now(), !(getSelection()?.isCollapsed ?? true), e.ctrlKey);
     };
     const onMenu = (e: MouseEvent) => {
       if (e.defaultPrevented || !(e.target instanceof Element)) return;
@@ -258,7 +261,8 @@ export function ContextMenuHost({ build }: { build: CtxBuild }) {
         return;
       }
       if (skip) return;
-      const madeByPress = selectedByPress(press, Date.now());
+      // a menu asked for by a key has no press of its own
+      const madeByPress = !keyed && selectedByPress(press, Date.now(), ctxOnThing(chain));
       // one press, one menu: a later contextmenu event with no press of
       // its own reads the selection as it is
       press = null;

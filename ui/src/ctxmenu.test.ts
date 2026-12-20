@@ -3,6 +3,7 @@ import {
   EDGE,
   PRESS_MS,
   ctxLink,
+  ctxOnThing,
   ctxPress,
   ctxSkip,
   ctxPresent,
@@ -327,26 +328,53 @@ describe("links and facts", () => {
 });
 
 describe("a press's own selection", () => {
-  test("a touch and a right-click start a press, and a left click or a pen's press none", () => {
-    expect(ctxPress("touch", 0, 100, false)).toEqual({ at: 100, selected: false });
-    expect(ctxPress("mouse", 2, 100, true)).toEqual({ at: 100, selected: true });
+  test("a touch, a right-click and a Ctrl-click start a press, and a left click or a pen's press none", () => {
+    expect(ctxPress("touch", 0, 100, false)).toEqual({ kind: "touch", at: 100, selected: false });
+    expect(ctxPress("mouse", 2, 100, true)).toEqual({ kind: "right", at: 100, selected: true });
+    expect(ctxPress("mouse", 0, 100, false, true)).toEqual({ kind: "right", at: 100, selected: false });
     expect(ctxPress("mouse", 0, 100, false)).toBeNull();
-    expect(ctxPress("mouse", 1, 100, false)).toBeNull();
+    expect(ctxPress("mouse", 1, 100, false, true)).toBeNull();
     expect(ctxPress("pen", 2, 100, false)).toBeNull();
   });
 
-  test("the word a right-click selected with nothing selected before is the press's own", () => {
-    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1050)).toBe(true);
-    expect(selectedByPress(ctxPress("touch", 0, 1000, false), 1000 + PRESS_MS - 1)).toBe(true);
+  test("on a chip, a row or a card, the word a right-click or a Ctrl-click selected is the press's own", () => {
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1050, true)).toBe(true);
+    expect(selectedByPress(ctxPress("mouse", 0, 1000, false, true), 1050, true)).toBe(true);
+  });
+
+  test("in plain text, the word a right-click or a Ctrl-click selected stays", () => {
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1050, false)).toBe(false);
+    expect(selectedByPress(ctxPress("mouse", 0, 1000, false, true), 1050, false)).toBe(false);
+  });
+
+  test("a long press's own word goes wherever it lands, as before", () => {
+    expect(selectedByPress(ctxPress("touch", 0, 1000, false), 1000 + PRESS_MS - 1, false)).toBe(true);
+    expect(selectedByPress(ctxPress("touch", 0, 1000, false), 1050, true)).toBe(true);
   });
 
   test("a selection made before the press is meant, and kept", () => {
-    expect(selectedByPress(ctxPress("mouse", 2, 1000, true), 1050)).toBe(false);
-    expect(selectedByPress(ctxPress("touch", 0, 1000, true), 1050)).toBe(false);
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, true), 1050, true)).toBe(false);
+    expect(selectedByPress(ctxPress("touch", 0, 1000, true), 1050, true)).toBe(false);
   });
 
   test("no press, or one too long before the menu, leaves the selection as it is", () => {
-    expect(selectedByPress(null, 1050)).toBe(false);
-    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1000 + PRESS_MS)).toBe(false);
+    expect(selectedByPress(null, 1050, true)).toBe(false);
+    expect(selectedByPress(ctxPress("mouse", 2, 1000, false), 1000 + PRESS_MS, true)).toBe(false);
+  });
+
+  test("a chip, a row, a card or a panel's head is a thing, and plain text in a panel is not", () => {
+    const node = (attrs: Record<string, string>, cls: string[] = [], tag = "div"): CtxNode => ({ tag, cls, attrs });
+    const panel = node({ "data-repo": "r1" }, ["panel"]);
+    // a chat's chip, an agent's row, a repo's row
+    expect(ctxOnThing([node({}, [], "span"), node({ "data-run": "run1" }), panel])).toBe(true);
+    expect(ctxOnThing([node({ "data-card": "c1" })])).toBe(true);
+    expect(ctxOnThing([node({ "data-repo-row": "r1" })])).toBe(true);
+    expect(ctxOnThing([node({ "data-kb": "inbox:k1" })])).toBe(true);
+    // a panel's head
+    expect(ctxOnThing([node({}, [], "h2"), node({}, ["panel-head"]), panel])).toBe(true);
+    // words in a panel's body, a section and a file viewer
+    expect(ctxOnThing([node({}, [], "p"), node({ "data-section": "notes" }), panel])).toBe(false);
+    expect(ctxOnThing([node({}, [], "p"), node({ "data-viewer-path": "a.md" })])).toBe(false);
+    expect(ctxOnThing([node({}, [], "p")])).toBe(false);
   });
 });
