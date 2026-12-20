@@ -10,6 +10,13 @@
     "withGlobalTauri": true,
     "windows": []
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["canopy"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "macOS": {

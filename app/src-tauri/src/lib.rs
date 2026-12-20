@@ -1,6 +1,7 @@
 pub mod addr;
 pub mod bridge;
 pub mod config;
+pub mod link;
 pub mod notes;
 pub mod screens;
 pub mod tokens;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use tauri::Manager;
+use tauri_plugin_deep_link::DeepLinkExt;
 
 use config::Config;
 use tokens::Vault;
@@ -70,6 +72,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             windows::focus_existing(app);
         }))
+        // Takes canopy:// links. No window is granted the plugin's commands.
+        .plugin(tauri_plugin_deep_link::init())
         // The shell opens addresses from Rust only. The plugin's own click handler stays out of pages.
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -90,6 +94,18 @@ pub fn run() {
                 vault: Mutex::new(tokens::vault_from_env()),
             });
             let handle = app.handle().clone();
+            let links = handle.clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    link::arrived(&links, url.as_str());
+                }
+            });
+            // A link that started the app may have come before the listener.
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    link::arrived(&handle, url.as_str());
+                }
+            }
             for origin in &backends {
                 windows::grant(&handle, origin);
             }
@@ -98,7 +114,11 @@ pub fn run() {
             #[cfg(debug_assertions)]
             windows::watch_ask_file(&handle);
             // Checking which backend answers can take seconds, so it runs off the main thread.
-            std::thread::spawn(move || windows::start(&handle, &backends));
+            // A link that arrived meanwhile waits until the first window is placed.
+            std::thread::spawn(move || {
+                windows::start(&handle, &backends);
+                link::started(&handle);
+            });
             Ok(())
         })
         .on_window_event(windows::on_window_event);
