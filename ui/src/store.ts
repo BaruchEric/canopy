@@ -95,6 +95,7 @@ import { flatAgent, hasRouting, NO_ROUTES } from "./agents";
 import { cleanKey, keyTestOf, readAnswerKey, writeAnswerKey, type KeyTest } from "./answerKey";
 import { loadNotes, noteId, notesPrompt, updateNotes, withNote, withoutNotes, type Note, REVIEW_NOTES_STORE } from "./reviewnotes";
 import { originOf, pairLabel, readPair, readToken, readsAdmin, tokenKey, writePair, writeToken, type AuthInfo, type BackendAuth, type SignIn } from "./callerToken";
+import { onTokenChanged } from "./appshell";
 import { deviceName } from "../../src/core/presence";
 import { listedTask } from "../../src/core/tasks";
 import { startsDev } from "./tasks";
@@ -7292,13 +7293,14 @@ export function pairsOf(auth: Record<string, BackendAuth>): Record<string, Pendi
 export const wantsSignIn = (a: BackendAuth | undefined): boolean =>
   a !== undefined && a.mode !== "off" && a.you === "none" && (!a.hasToken || a.needed);
 
-/** Another window of this browser kept or forgot a backend's token (a
- *  sign-in, a sign-out, a revoke), and this one follows; `key` is the
- *  storage key that changed, null when all of storage was cleared. Another
- *  backend whose load stopped at its sign-in loads now. Any other is asked
- *  again who it takes this page for, so the sign-in chip shows or goes; its
- *  stream takes a new token on its next look, and home's load that waits
- *  on the sign-in screen goes again once home says who this page is. */
+/** Another window of this browser or app kept or forgot a backend's token
+ *  (a sign-in, a sign-out, a revoke), and this one follows; `key` is the
+ *  storage key that changed, null when all of storage was cleared or the
+ *  app says to look at every token. Another backend whose load stopped at
+ *  its sign-in loads now. Any other is asked again who it takes this page
+ *  for, so the sign-in chip shows or goes; its stream takes a new token on
+ *  its next look, and home's load that waits on the sign-in screen goes
+ *  again once home says who this page is. */
 export function tokenChanged(key: string | null): void {
   if (key !== null && !key.startsWith(tokenKey(""))) return;
   const s = useStore.getState();
@@ -7314,6 +7316,8 @@ export function tokenChanged(key: string | null): void {
 }
 
 if (typeof window !== "undefined") window.addEventListener("storage", (e) => tokenChanged(e.key));
+// inside the app the tokens are in the shell's store, and the shell tells of a change
+onTokenChanged(tokenChanged);
 
 // another window of this browser left or sent notes: show them here too
 if (typeof window !== "undefined") {

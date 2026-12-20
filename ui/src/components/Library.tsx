@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
-import { originOf, tokenHeaders } from "../callerToken";
+import { originOf, readToken, tokenHeaders } from "../callerToken";
 import { WidgetGear, shareEntries, useZoom } from "./Surface";
+
+declare global {
+  interface Window {
+    /** The token this page holds for an origin, for the Library's frame
+     *  (lib/devhub/bridge.js). Inside the app the page's tokens are in the
+     *  shell's store, where the frame cannot read them. It is here while the
+     *  Library is on the page, and it answers for the page's own origin only. */
+    canopyTokenFor?: (origin: string) => string | null;
+  }
+}
 
 export function Library({ ports, project, onRepo, onPorts }: {
   ports: boolean;
@@ -27,6 +37,13 @@ export function Library({ ports, project, onRepo, onPorts }: {
     root.style.zoom = scale === 1 ? "" : String(scale);
   };
   useEffect(zoomFrame);
+  useEffect(() => {
+    const tokenFor = (origin: string): string | null => (origin === location.origin ? readToken(origin) : null);
+    window.canopyTokenFor = tokenFor;
+    return () => {
+      if (window.canopyTokenFor === tokenFor) delete window.canopyTokenFor;
+    };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     setReady(false);

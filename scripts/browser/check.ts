@@ -37,7 +37,8 @@
 // (FR-092): the + menu, commands and skills in a first message, files picked,
 // pasted and dropped, and the message they went with, at both sizes.
 // And the page inside an app shell (FR-093): a stand-in shell's token on
-// the page's calls and none in localStorage, and the line for an old shell.
+// the page's calls and none in localStorage, the line for an old shell, and
+// the token on a write from the Library's frame.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -284,6 +285,27 @@ try {
       );
       await page.close();
     }
+    // the Library's frame inside an app shell: a write from the dashboard's
+    // own fetch carries the shell's token, which the frame asks its parent
+    // page for, since localStorage holds none. The write is answered here.
+    const page = await fresh(undefined, true);
+    await fakeShell(page, { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default", window: "main" });
+    let carried = null as string | null;
+    await page.route("**/library/check-token", (r) => {
+      carried = r.request().headers()["x-canopy-token"] ?? "";
+      return r.fulfill({ json: {} });
+    });
+    await page.goto(`${base}/?view=library`, { waitUntil: "load" });
+    // bridge.js moves the dashboard's controls into the rail, so a rail says it ran
+    const ran = await page.frameLocator(".library-frame").locator(".wrap > aside.rail").waitFor({ timeout: 30_000 }).then(() => true, () => false);
+    const frame = page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith(`${origin}/library/`));
+    const status = frame ? await frame.evaluate(() => fetch("/library/check-token", { method: "POST", body: "{}" }).then((r) => r.status, () => 0)) : 0;
+    const kept = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("canopy.token.")));
+    check(
+      ran && status === 200 && carried === "t-fake" && kept.length === 0,
+      `inside an app shell the Library's frame sends the shell's token on a POST under /library/ (${!ran ? "the frame never ran its bridge" : carried === null ? "no request" : carried ? "token sent" : "no token"}) and the page keeps none in localStorage (${kept.length ? kept.join(", ") : "none"})`,
+    );
+    await page.close();
   }
 
   {
