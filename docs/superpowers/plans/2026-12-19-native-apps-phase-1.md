@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** built and reviewed 2026-12-19, task by task, then as a whole branch, and merged into main 2026-12-20. The Mac pass started on 2026-12-20. See Task 12 for results. Where this plan's text and the code differ, the code and `docs/architecture.md`, "Native apps", say what was built.
+**Status:** built and reviewed 2026-12-19, task by task, then as a whole branch, and merged into main 2026-12-20. The pass on the Mac ran on 2026-12-20. See Task 12 for results. Where this plan's text and the code differ, the code and `docs/architecture.md`, "Native apps", say what was built.
 
 **Goal:** An app named canopy that Eric builds and runs on his Mac: one Tauri 2 shell that opens a window on a canopy backend, with a menu bar item and count, system notifications, popouts as real windows, `canopy://` links, and the caller token in the Keychain.
 
@@ -491,7 +491,11 @@ let listed = vec!["http://127.0.0.1:7850".to_string()];
 
 **Mac release evidence, 2026-12-20.** The installed 0.1.0 connected to loopback and drew the board. Both Mac and mini sessions survived a quit and cold launch. A deep link opened the requested solo repository. The first terminal exited during setup. A fresh shell printed `CANOPY-RELEASE-PASS`. A new Codex chat returned `CANOPY-CHAT-OK`. The file picker attached a disposable text file, removed before sending. Dictation reached Listening and stopped. Repository, shell and chat windows each opened and closed, with the chat response visible in its window.
 
-**Remaining checks.** Drop a file from Finder onto the composer after the native drag handler change. macOS reported notifications blocked. With permission, park a run while the main window is hidden and verify the tray count, dock badge, notification and click target. The app's alert and agent-opening preferences were restored after the test.
+**The rest of the pass, later on 2026-12-20.** A text file dragged from a Finder window onto the goal box showed there as a chip with its name, on the build with Tauri's drag handler off. macOS listed canopy under Notifications with "Allow notifications" off, because the permission alert of the first pass went unanswered. Eric turned it on in System Settings, and the page read the new answer when its window next got focus. With the main window closed the menu bar item showed 3. A test run in `playground/canopy-trigger-test` ended and the app posted a notification with the key `done:` and the run's id. macOS delivered it as a banner, which the Mac's Focus mode muted, so it went straight to Notification Center. A click on it there showed window `main` on the repo's panel. Opening that panel also started a shell running the Mac's default agent at its trust prompt, and the pass did not find out why.
+
+The dock icon had no badge at any count. The app asked for alerts and sound only, and macOS draws the badge of an app it lists under Notifications only while that app's "Badge application icon" switch is on, a switch that exists only for an app that asked for the badge. `notes.m` now asks for it and adds it to a permission granted earlier. On this Mac the added switch came up off, and the badge read 4 as soon as it was turned on.
+
+**Not checked.** A banner on screen with no Focus mode on, a banner with the app in front, Deny on the Keychain dialog, and an https backend. The app's alert setting stays on after the pass.
 
 **Files:**
 - Modify: `CLAUDE.md` (Commands: the app gates and `bash app/scripts/install-mac.sh`; the browser check's list gains the page inside a stand-in app shell; Architecture: one bullet for `app/`), `SPEC.md` (the stack and layout lines; the file must stay within its 120 lines, so trim as you add), `README.md` (a short "The Mac app" section), `docs/architecture.md` (a new `## Native apps` section: the shell's files, the bridge's commands and events, the vault, the address, navigation and link rules, what phase 1 leaves out), `FEATURES.md` (FR-093: phase 1 built, with the date), `docs/superpowers/plans/README.md` (this plan's Status), this plan's Status line

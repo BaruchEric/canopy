@@ -27,7 +27,32 @@ static NSString *text_of(const char *s) {
   return text ?: @"";
 }
 
-// Reads the permission. Waits at most 2 seconds, then answers denied. Never asks.
+// What the app asks the system for. macOS draws the dock badge only for an app that
+// asked to badge its icon, so the count on the dock needs the third option.
+static const UNAuthorizationOptions wanted =
+    UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
+
+// Adds the badge to a permission the person granted before the app asked for one.
+// Notifications are already allowed then, so the system raises no prompt. Once a launch.
+static void add_badge(UNNotificationSettings *settings) {
+  if (settings.authorizationStatus != UNAuthorizationStatusAuthorized ||
+      settings.badgeSetting != UNNotificationSettingNotSupported) {
+    return;
+  }
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    @try {
+      [[UNUserNotificationCenter currentNotificationCenter]
+          requestAuthorizationWithOptions:wanted
+                        completionHandler:^(__unused BOOL granted, __unused NSError *error) {
+                        }];
+    } @catch (NSException *e) {
+    }
+  });
+}
+
+// Reads the permission. Waits at most 2 seconds, then answers denied. Never raises
+// the prompt.
 int canopy_notes_state(void) {
   @try {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -35,6 +60,7 @@ int canopy_notes_state(void) {
     [[UNUserNotificationCenter currentNotificationCenter]
         getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
           state = state_of(settings.authorizationStatus);
+          add_badge(settings);
           dispatch_semaphore_signal(done);
         }];
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) != 0) {
@@ -46,13 +72,13 @@ int canopy_notes_state(void) {
   }
 }
 
-// Asks the person to allow alerts and sound, waits at most 5 minutes for the
-// answer, then reads the permission. The only function that raises the prompt.
+// Asks the person to allow alerts, sound and the dock badge, waits at most 5 minutes
+// for the answer, then reads the permission. The only function that raises the prompt.
 int canopy_notes_ask(void) {
   @try {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [[UNUserNotificationCenter currentNotificationCenter]
-        requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+        requestAuthorizationWithOptions:wanted
                       completionHandler:^(__unused BOOL granted, __unused NSError *error) {
                         dispatch_semaphore_signal(done);
                       }];
