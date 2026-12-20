@@ -2,7 +2,39 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>canopy</title>
+    <link rel="stylesheet" href="setup.css" />
+    <script src="setup.js" defer></script>
   </head>
-  <body></body>
+  <body>
+    <main>
+      <h1 id="heading" hidden>Connect canopy to a backend</h1>
+      <p id="unreachable" hidden>canopy cannot reach any of its backends.</p>
+      <p id="refused" hidden>
+        That backend sent canopy to a sign-in page it cannot open yet. Use its tailnet or local
+        address for now.
+      </p>
+      <p id="retry-row" hidden>
+        <button type="button" id="retry">Retry</button>
+        <span id="retry-words" role="status"></span>
+      </p>
+      <form id="connect">
+        <label for="address">Backend address or invite link</label>
+        <div class="row">
+          <input id="address" name="address" type="text" autocomplete="off" spellcheck="false" />
+          <button type="submit">Connect</button>
+        </div>
+        <p id="error" role="alert"></p>
+      </form>
+      <p id="local-row" hidden>
+        <button type="button" id="local">Use this Mac's canopy</button>
+      </p>
+      <section>
+        <h2>Backends</h2>
+        <ul id="backends"></ul>
+        <p id="none" hidden>No backends yet.</p>
+      </section>
+    </main>
+  </body>
 </html>

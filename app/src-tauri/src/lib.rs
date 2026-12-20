@@ -1,9 +1,103 @@
 pub mod addr;
 pub mod config;
+pub mod screens;
+pub mod windows;
 
-/// Builds the app and runs it. It opens no window and registers no commands yet.
+/// The shell's command names, shared with build.rs.
+pub mod commands {
+    include!("../commands.in");
+}
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+use tauri::Manager;
+
+use config::Config;
+use windows::Mark;
+
+/// The state the shell keeps while it runs.
+pub struct Shell {
+    /// Where the backend list is saved.
+    pub config_path: PathBuf,
+    /// The backend list.
+    pub config: Mutex<Config>,
+    /// The origins granted a capability since the app started.
+    pub granted: Mutex<HashSet<String>>,
+    /// Each backend window's mark, by window label.
+    pub marks: Mutex<HashMap<String, Mark>>,
+}
+
+/// Locks a mutex, and keeps going when a thread panicked while holding it.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Builds the app and runs it.
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            windows::focus_existing(app);
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            #[cfg(dev)]
+            windows::note_dev_url(app.config().build.dev_url.as_ref());
+            let config_path = config_dir(app.handle())?.join("config.json");
+            let config = Config::load(&config_path);
+            let backends = config.backends.clone();
+            app.manage(Shell {
+                config_path,
+                config: Mutex::new(config),
+                granted: Mutex::new(HashSet::new()),
+                marks: Mutex::new(HashMap::new()),
+            });
+            let handle = app.handle().clone();
+            for origin in &backends {
+                windows::grant(&handle, origin);
+            }
+            // Checking which backend answers can take seconds, so it runs off the main thread.
+            std::thread::spawn(move || windows::start(&handle, &backends));
+            Ok(())
+        });
+
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        screens::backend_add,
+        screens::backend_list,
+        screens::backend_remove,
+        screens::backend_open,
+        screens::offer_local,
+        report,
+    ]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        screens::backend_add,
+        screens::backend_list,
+        screens::backend_remove,
+        screens::backend_open,
+        screens::offer_local,
+    ]);
+
+    builder
         .run(tauri::generate_context!())
         .expect("canopy failed to start");
+}
+
+/// The folder that holds config.json. CANOPY_APP_CONFIG_DIR names another folder.
+fn config_dir(app: &tauri::AppHandle) -> tauri::Result<PathBuf> {
+    match std::env::var_os("CANOPY_APP_CONFIG_DIR") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => app.path().app_config_dir(),
+    }
+}
+
+/// Prints a line a check script waits for. Debug builds only.
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn report(text: String) {
+    println!("APP-REPORT {text}");
 }

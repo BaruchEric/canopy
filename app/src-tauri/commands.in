@@ -1,0 +1,17 @@
+// The shell's command names. build.rs and lib.rs both pull this file in with include!.
+// build.rs makes one allow-<name> permission for each name.
+
+/// The commands the setup window calls.
+pub const SCREEN_COMMANDS: &[&str] = &[
+    "backend_add",
+    "backend_list",
+    "backend_remove",
+    "backend_open",
+    "offer_local",
+];
+
+/// The commands a listed backend's page calls.
+pub const BRIDGE_COMMANDS: &[&str] = &[];
+
+/// The commands that exist only in a debug build.
+pub const DEBUG_COMMANDS: &[&str] = &["report"];
