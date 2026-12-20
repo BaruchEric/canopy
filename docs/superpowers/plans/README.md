@@ -6,7 +6,7 @@ Each plan here is a checklist written before the work began, for the agent or pe
 
 | Plan | Status | Shipped | Spec |
 | --- | --- | --- | --- |
-| [Native apps, phase 1: the shell, the bridge and the Mac app](2026-12-19-native-apps-phase-1.md) | built and reviewed on branch `fr-093-phase-1` 2026-12-19; the pass on the Mac with a release build still to come | | [native apps](../specs/2026-12-19-native-apps-design.md) |
+| [Native apps, phase 1: the shell, the bridge and the Mac app](2026-12-19-native-apps-phase-1.md) | built and reviewed 2026-12-19, merged into main 2026-12-20; the pass on the Mac with a release build still to come | | [native apps](../specs/2026-12-19-native-apps-design.md) |
 | [Manager, plan 3: steering routes and the top view](2026-11-12-manager-top-view.md) | built and reviewed on branch `manager-top` 2026-11-13; browser-checked at 1440, 900 and 390 px | 2026-11-13 | [manager design](../specs/2026-11-12-manager-design.md) |
 | [Manager, plan 1: loadouts for a hand-started run](2026-11-12-manager-loadouts.md) | implemented on branch `manager-loadouts` 2026-11-12; real run checked; merged into `main` and shipped 2026-11-12 | 2026-11-12 | [manager design](../specs/2026-11-12-manager-design.md) |
 | [Manager, plan 2: cards carry a loadout, a workflow and after](2026-11-12-manager-cards.md) | built and reviewed on branch `manager-cards` 2026-11-12; merged into `main` and shipped 2026-11-12 | 2026-11-12 | [manager design](../specs/2026-11-12-manager-design.md) |
