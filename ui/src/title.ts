@@ -1,3 +1,4 @@
+import { setCount } from "./appshell";
 import { titled } from "./notify";
 
 /** The page title has two writers: a solo, shell or agent window names what
@@ -17,8 +18,10 @@ export function setTitleBase(next: string): void {
   write();
 }
 
-/** how many things wait on the human; 0 drops the "(n)" */
+/** how many things wait on the human; 0 drops the "(n)". In the app the
+ *  shell shows the same count on its menu bar item and the dock. */
 export function setTitleCount(n: number): void {
+  setCount(n);
   if (n === count) return;
   count = n;
   write();

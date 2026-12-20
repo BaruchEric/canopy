@@ -10,7 +10,7 @@ use crate::addr::origin_of;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::tokens::{Vault, VaultError, put};
-use crate::{Shell, lock};
+use crate::{Shell, lock, tray, windows};
 
 /// The bridge's version. A page compares it with the version it needs.
 pub const APP_VERSION: u32 = 1;
@@ -132,10 +132,12 @@ pub async fn token_remove(
     Ok(())
 }
 
-/// Sets the count of things that need the person. A later task fills it in.
+/// Shows the count of what waits on the person on the menu bar item and the dock.
 #[tauri::command]
-pub async fn set_count(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    caller_of(&app, &window).map(drop)
+pub async fn set_count(app: AppHandle, window: WebviewWindow, count: u32) -> Result<(), String> {
+    caller_of(&app, &window)?;
+    tray::set_count(&app, count);
+    Ok(())
 }
 
 /// Shows a notification. A later task fills it in.
@@ -150,10 +152,12 @@ pub async fn notify_ask(app: AppHandle, window: WebviewWindow) -> Result<(), Str
     caller_of(&app, &window).map(drop)
 }
 
-/// Shows and focuses a window. A later task fills it in.
+/// Shows and focuses the window that asked.
 #[tauri::command]
 pub async fn show_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    caller_of(&app, &window).map(drop)
+    caller_of(&app, &window)?;
+    windows::show(&app, &window);
+    Ok(())
 }
 
 /// Runs a vault call off the async workers, because the keychain can block.

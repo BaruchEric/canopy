@@ -9,7 +9,7 @@ use url::Url;
 use crate::addr::{AddrError, origin_of, parse_entered};
 use crate::bridge::with_vault;
 use crate::windows::{self, answers};
-use crate::{Shell, lock};
+use crate::{Shell, lock, tray};
 
 /// The address of this Mac's own canopy.
 const LOCAL: &str = "http://127.0.0.1:7850";
@@ -43,6 +43,7 @@ pub async fn backend_add(
         }
     }
     windows::grant(&app, &entered.origin);
+    tray::refresh(&app);
     let target = entered.invite.as_deref().unwrap_or(&entered.origin);
     show_main(&app, &window, target)
 }
@@ -75,7 +76,8 @@ pub async fn backend_list(
     rows.await.map_err(|err| err.to_string())
 }
 
-/// Drops a backend from the list and clears its tokens.
+/// Drops a backend from the list and clears its tokens. Window `main` leaves it for the
+/// first other listed backend that answers, or closes. The setup screen stays open.
 /// A capability already granted stays until the app restarts, and `bridge::caller` refuses it.
 #[tauri::command]
 pub async fn backend_remove(
@@ -93,6 +95,9 @@ pub async fn backend_remove(
             return Err(NOT_SAVED.into());
         }
     }
+    let (handle, gone) = (app.clone(), origin.clone());
+    let _ =
+        tauri::async_runtime::spawn_blocking(move || windows::after_remove(&handle, &gone)).await;
     // A vault that fails does not undo the removal. Its entry stays behind.
     let _ = with_vault(&app, move |v| {
         v.write(&origin, &BTreeMap::new())

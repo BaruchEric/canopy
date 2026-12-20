@@ -190,6 +190,54 @@ describe("the page's door to the app shell", () => {
     expect(got).toEqual([null]);
   });
 
+  test("the waiting count goes to the shell once per change", async () => {
+    fake({ hello: { ...HELLO, commands: [...HELLO.commands, "set_count"] } });
+    const { appReady, setCount } = await load();
+    await appReady();
+    setCount(3);
+    expect(calls.at(-1)).toEqual({ cmd: "set_count", args: { count: 3 } });
+    setCount(3);
+    expect(calls.filter((c) => c.cmd === "set_count").length).toBe(1);
+    setCount(-2);
+    expect(calls.at(-1)).toEqual({ cmd: "set_count", args: { count: 0 } });
+    setCount(2.7);
+    expect(calls.at(-1)).toEqual({ cmd: "set_count", args: { count: 2 } });
+    setCount(Number.NaN);
+    expect(calls.at(-1)).toEqual({ cmd: "set_count", args: { count: 0 } });
+    expect(calls.filter((c) => c.cmd === "set_count").length).toBe(4);
+  });
+
+  test("a shell that refuses the count does not throw", async () => {
+    fake({ hello: { ...HELLO, commands: [...HELLO.commands, "set_count"] }, refuse: ["set_count"] });
+    const { appReady, setCount } = await load();
+    await appReady();
+    expect(() => setCount(1)).not.toThrow();
+    await Bun.sleep(0);
+    expect(calls.at(-1)).toEqual({ cmd: "set_count", args: { count: 1 } });
+  });
+
+  test("in a browser, or in a shell without the commands, the count and the window stay put", async () => {
+    const browser = await load();
+    await browser.appReady();
+    browser.setCount(3);
+    browser.showWindow();
+    expect(calls).toEqual([]);
+    fake({ hello: HELLO });
+    const older = await load();
+    await older.appReady();
+    older.setCount(3);
+    older.showWindow();
+    expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+  });
+
+  test("showWindow asks the shell to show this window", async () => {
+    fake({ hello: { ...HELLO, commands: [...HELLO.commands, "show_window"] } });
+    const { appReady, showWindow } = await load();
+    await appReady();
+    showWindow();
+    expect(calls.at(-1)).toEqual({ cmd: "show_window" });
+  });
+
   test("a change that lands while this window's own write is on its way keeps that write", async () => {
     const shell = fake({ hello: HELLO, hold: ["token_set"] });
     const { appReady, tokenStore, onTokenChanged } = await load();

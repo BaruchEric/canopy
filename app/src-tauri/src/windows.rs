@@ -2,24 +2,31 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::ipc::CapabilityBuilder;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{PageLoadEvent, PageLoadPayload};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
+};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 use crate::addr::{origin_of, remote_pattern};
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
-use crate::{Shell, lock};
+use crate::{Shell, lock, tray};
 
 /// How long `answers` waits for a backend to accept a connection.
 const ANSWER_LIMIT: Duration = Duration::from_secs(3);
 
 /// The origin the dev server serves the app's own pages from, set once at startup.
 static DEV_ORIGIN: OnceLock<String> = OnceLock::new();
+
+/// True while `show_main` looks for a backend that answers, so a second click starts no second look.
+static STARTING: AtomicBool = AtomicBool::new(false);
 
 /// What a window does with an address it is asked to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +132,101 @@ pub fn start(app: &AppHandle, backends: &[String]) {
     }
 }
 
+/// Shows and focuses window `main`. With no `main`, picks a backend as the app does at startup.
+pub fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        show(app, &window);
+        return;
+    }
+    if STARTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    let backends = lock(&app.state::<Shell>().config).backends.clone();
+    // Checking which backend answers can take seconds, so it runs off the main thread.
+    std::thread::spawn(move || {
+        start(&app, &backends);
+        STARTING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Shows and focuses a window, and the app with it.
+pub fn show(app: &AppHandle, window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(debug_assertions)]
+    println!("APP-WINDOW {} shown", window.label());
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// A close request on `main` hides it, so its page keeps running. Other windows close.
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    if window.label() != "main" {
+        return;
+    }
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = window.hide();
+            #[cfg(debug_assertions)]
+            println!("APP-WINDOW main hidden");
+        }
+        WindowEvent::Destroyed => {
+            // The count came from the page that just went away.
+            let app = window.app_handle();
+            tray::set_count(app, 0);
+            tray::refresh(app);
+        }
+        _ => {}
+    }
+}
+
+/// After a backend leaves the list: no window's mark leads back to it, and window `main`
+/// moves to the first other listed backend that answers, or closes when none does.
+/// Blocks while it checks the backends, so call it off the main thread.
+pub fn after_remove(app: &AppHandle, origin: &str) {
+    let shell = app.state::<Shell>();
+    for mark in lock(&shell.marks).values_mut() {
+        if mark
+            .last
+            .as_ref()
+            .is_some_and(|url| origin_of(url) == origin)
+        {
+            *mark = Mark::default();
+        }
+    }
+    let Some(main) = app.get_webview_window("main") else {
+        tray::refresh(app);
+        return;
+    };
+    if !main.url().is_ok_and(|url| origin_of(&url) == origin) {
+        tray::refresh(app);
+        return;
+    }
+    lock(&shell.marks).insert("main".into(), Mark::default());
+    let backends = lock(&shell.config).backends.clone();
+    let next = backends
+        .iter()
+        .find(|other| answers(other))
+        .and_then(|other| other.parse::<Url>().ok());
+    match next {
+        Some(url) => {
+            if let Err(err) = main.navigate(url) {
+                eprintln!("canopy could not open the next backend: {err}");
+            }
+        }
+        // destroy, not close: a close request on `main` only hides it.
+        None => {
+            let _ = main.destroy();
+        }
+    }
+    tray::refresh(app);
+}
+
 /// Shows the window that is open when someone starts the app a second time.
 pub fn focus_existing(app: &AppHandle) {
     for label in ["main", "setup"] {
@@ -155,6 +257,10 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
             let _ = window.set_title(&title);
         })
         .on_page_load(on_backend_load)
+        // The page must keep running while the window is hidden, for the count and for
+        // notifications. WebKit otherwise stops a hidden page after about 4 minutes, as
+        // measured in Task 7. Linux, Windows and Android do not support this setting.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .build()
 }
 
@@ -243,7 +349,8 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                         if let Err(err) = open_setup(&app, "refused") {
                             eprintln!("canopy could not open the setup screen: {err}");
                         }
-                        let _ = window.close();
+                        // destroy, not close: a close request on `main` only hides it.
+                        let _ = window.destroy();
                     }
                 }
             });
@@ -254,6 +361,9 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                 let mark = marks.entry(label).or_default();
                 mark.settled = true;
                 mark.last = Some(url);
+            }
+            if window.label() == "main" {
+                tray::refresh(&app);
             }
             #[cfg(debug_assertions)]
             debug::run_eval_file(&window);
@@ -285,6 +395,9 @@ fn hand_out(app: &AppHandle, url: &Url) {
     }
 }
 
+#[cfg(debug_assertions)]
+pub use debug::watch_ask_file;
+
 /// Hooks that let a script check the app without a person. Debug builds only.
 #[cfg(debug_assertions)]
 mod debug {
@@ -292,7 +405,37 @@ mod debug {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use tauri::WebviewWindow;
+    use tauri::{AppHandle, Manager, WebviewWindow};
+
+    /// When CANOPY_APP_ASK_FILE names a file, looks for it every 250 ms. When it appears, the
+    /// shell removes it and does each of its lines: "close main" asks window `main` to close,
+    /// as its red button does, and "menu <id>" does what the menu row with that id does.
+    pub fn watch_ask_file(app: &AppHandle) {
+        let Some(path) = std::env::var_os("CANOPY_APP_ASK_FILE") else {
+            return;
+        };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let _ = std::fs::remove_file(&path);
+                for line in text.lines().map(str::trim) {
+                    println!("APP-ASK {line}");
+                    if line == "close main" {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.close();
+                        }
+                    } else if let Some(id) = line.strip_prefix("menu ") {
+                        let (handle, id) = (app.clone(), id.to_string());
+                        let _ = app.run_on_main_thread(move || crate::tray::pick(&handle, &id));
+                    }
+                }
+            }
+        });
+    }
 
     /// Reads the setup screen's address and text once it has drawn its list.
     const SETUP_TEXT: &str = r#"document.body.dataset.ready === "yes" ? location.href + "\n" + document.body.innerText : """#;

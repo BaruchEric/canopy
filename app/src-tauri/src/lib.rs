@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod config;
 pub mod screens;
 pub mod tokens;
+pub mod tray;
 pub mod windows;
 
 /// The shell's command names, shared with build.rs.
@@ -70,10 +71,14 @@ pub fn run() {
             for origin in &backends {
                 windows::grant(&handle, origin);
             }
+            tray::build(&handle)?;
+            #[cfg(debug_assertions)]
+            windows::watch_ask_file(&handle);
             // Checking which backend answers can take seconds, so it runs off the main thread.
             std::thread::spawn(move || windows::start(&handle, &backends));
             Ok(())
-        });
+        })
+        .on_window_event(windows::on_window_event);
 
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -108,8 +113,19 @@ pub fn run() {
     ]);
 
     builder
-        .run(tauri::generate_context!())
-        .expect("canopy failed to start");
+        .build(tauri::generate_context!())
+        .expect("canopy failed to start")
+        .run(on_run_event);
+}
+
+/// A click on the dock icon shows window `main`.
+fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen { .. } = event {
+        windows::show_main(app);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, event);
 }
 
 /// The folder that holds config.json. CANOPY_APP_CONFIG_DIR names another folder.

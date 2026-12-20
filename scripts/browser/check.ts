@@ -37,8 +37,9 @@
 // (FR-092): the + menu, commands and skills in a first message, files picked,
 // pasted and dropped, and the message they went with, at both sizes.
 // And the page inside an app shell (FR-093): a stand-in shell's token on
-// the page's calls and none in localStorage, the line for an old shell, and
-// the token on a write from the Library's frame.
+// the page's calls and none in localStorage, the line for an old shell, the
+// waiting count sent to the shell, and the token on a write from the
+// Library's frame.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -267,16 +268,23 @@ try {
     const OLD = "This canopy app is older than this page expects. Update the app.";
     for (const version of [0, 1]) {
       const page = await fresh(undefined, true);
-      await fakeShell(page, { version, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default", window: "main" });
+      await fakeShell(page, { version, platform: "macos", commands: ["hello", "token_set", "token_remove", "set_count"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default", window: "main" });
       const carried = page.waitForRequest((r) => r.url().startsWith(`${origin}/api/`) && r.headers()["x-canopy-token"] === "t-fake", { timeout: 20_000 }).then(() => true, () => false);
       await page.goto(`${base}/`, { waitUntil: "load" });
       await page.waitForSelector(".app", { timeout: 20_000 });
       const sent = await carried;
       await page.waitForTimeout(1000);
-      const { kept, asked } = await page.evaluate(() => ({
-        kept: Object.keys(localStorage).filter((k) => k.startsWith("canopy.token.")),
-        asked: ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).filter((c) => c.cmd === "hello").length,
-      }));
+      const { kept, asked, counts } = await page.evaluate(() => {
+        const calls = (window as unknown as { __shellCalls?: { cmd: string; args?: unknown }[] }).__shellCalls ?? [];
+        return {
+          kept: Object.keys(localStorage).filter((k) => k.startsWith("canopy.token.")),
+          asked: calls.filter((c) => c.cmd === "hello").length,
+          counts: calls.filter((c) => c.cmd === "set_count").map((c) => JSON.stringify(c.args)),
+        };
+      });
+      // the page tells the shell what waits on the person, for the menu bar
+      // item and the dock badge, once it has loaded
+      check(counts.length > 0, `inside a version ${version} app shell the page sends its waiting count once it loads (${counts.join(", ") || "never sent"})`);
       const said = await page.getByText(OLD).isVisible().catch(() => false);
       await page.screenshot({ path: `${shots}/app-shell-v${version}.png` });
       check(

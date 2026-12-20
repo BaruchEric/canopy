@@ -173,3 +173,26 @@ export const tokenStore = (): Store | null => (inApp() ? store : null);
 export function onTokenChanged(cb: (key: string | null) => void): void {
   changed.push(cb);
 }
+
+/** the count the shell last took, so the same count is sent once */
+let counted: number | null = null;
+
+/** Tells the shell how many things wait on the person, for the menu bar
+ *  item and the dock badge. The count goes as a whole number of at least 0.
+ *  A browser, or a shell without the command, gets nothing. */
+export function setCount(n: number): void {
+  const t = tauri();
+  if (!t || !has("set_count")) return;
+  const count = Number.isFinite(n) ? Math.min(Math.max(0, Math.floor(n)), 0xffff_ffff) : 0;
+  if (count === counted) return;
+  counted = count;
+  t.core.invoke("set_count", { count }).catch(() => {});
+}
+
+/** Asks the shell to show and focus this window. A browser, or a shell
+ *  without the command, gets nothing. */
+export function showWindow(): void {
+  const t = tauri();
+  if (!t || !has("show_window")) return;
+  t.core.invoke("show_window").catch(() => {});
+}
