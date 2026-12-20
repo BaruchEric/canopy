@@ -14,41 +14,12 @@ pub const DENIED: i32 = 1;
 /// Notifications may show.
 pub const GRANTED: i32 = 2;
 
-/// How many keys the shell remembers the asking window for.
-pub const KEYS_KEPT: usize = 50;
-
 /// A permission number in the words of the browser's Notification.
 pub fn word(state: i32) -> &'static str {
     match state {
         GRANTED => "granted",
         NOT_DETERMINED => "default",
         _ => "denied",
-    }
-}
-
-/// Which window asked for each notification key, for the last `KEYS_KEPT` keys.
-#[derive(Debug, Default)]
-pub struct KeyWindows {
-    kept: Vec<(String, String)>,
-}
-
-impl KeyWindows {
-    /// Remembers the window for a key as the newest, and drops the oldest past the limit.
-    pub fn remember(&mut self, key: &str, label: &str) {
-        self.kept.retain(|(k, _)| k != key);
-        self.kept.push((key.to_string(), label.to_string()));
-        if self.kept.len() > KEYS_KEPT {
-            let extra = self.kept.len() - KEYS_KEPT;
-            self.kept.drain(..extra);
-        }
-    }
-
-    /// The label of the window that asked for a key.
-    pub fn window_for(&self, key: &str) -> Option<&str> {
-        self.kept
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, label)| label.as_str())
     }
 }
 
@@ -164,33 +135,5 @@ mod tests {
         assert_eq!(word(GRANTED), "granted");
         assert_eq!(word(7), "denied");
         assert_eq!(word(-1), "denied");
-    }
-
-    #[test]
-    fn a_key_finds_the_window_that_asked_last() {
-        let mut kept = KeyWindows::default();
-        kept.remember("ask:web:1", "main");
-        kept.remember("ask:web:2", "pop-1");
-        kept.remember("ask:web:1", "pop-2");
-        assert_eq!(kept.window_for("ask:web:1"), Some("pop-2"));
-        assert_eq!(kept.window_for("ask:web:2"), Some("pop-1"));
-        assert_eq!(kept.window_for("ask:web:3"), None);
-    }
-
-    #[test]
-    fn the_memory_keeps_the_last_fifty_keys() {
-        let mut kept = KeyWindows::default();
-        for i in 0..60 {
-            kept.remember(&format!("k{i}"), "main");
-        }
-        assert_eq!(kept.kept.len(), KEYS_KEPT);
-        assert_eq!(kept.window_for("k9"), None);
-        assert_eq!(kept.window_for("k10"), Some("main"));
-        assert_eq!(kept.window_for("k59"), Some("main"));
-        // a key asked again counts as the newest, so it outlives older ones
-        kept.remember("k10", "pop-1");
-        kept.remember("new", "main");
-        assert_eq!(kept.window_for("k10"), Some("pop-1"));
-        assert_eq!(kept.window_for("k11"), None);
     }
 }

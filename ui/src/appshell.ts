@@ -3,16 +3,16 @@
    that reads it. It asks the shell `hello` once, before the page starts, and
    keeps what it answered: the shell's version, its platform, the commands it
    offers and this backend's tokens. In the app the page's tokens live in the
-   shell's store, not in localStorage. In a browser there is no shell, and
-   every answer here says so. The module imports nothing. */
+   shell's store, not in localStorage. The shell tells the page things by a
+   `canopy-shell` event on its window, since Tauri's own events do not reach
+   a window the page opened. In a browser there is no shell, and every
+   answer here says so. The module imports nothing. */
 
 const PLATFORMS = ["macos", "windows", "linux", "android", "ios"] as const;
 export type AppPlatform = (typeof PLATFORMS)[number];
 
 /** the oldest shell version this page works with in full */
 export const APP_MIN = 1;
-
-type Unlisten = () => void;
 
 /** the shell's notification permission, as the browser's Notification words it */
 export type NoteState = "granted" | "default" | "denied";
@@ -22,10 +22,10 @@ interface Tauri {
   core: {
     invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   };
-  event: {
-    listen: (event: string, handler: (event: { payload: unknown }) => void, options?: { target?: string }) => Promise<Unlisten>;
-  };
 }
+
+/** the event the shell dispatches on the page's window */
+export const SHELL_EVENT = "canopy-shell";
 
 /** what the shell answers to `hello`, as far as the page uses it */
 interface Hello {
@@ -34,8 +34,6 @@ interface Hello {
   commands: string[];
   tokens: Record<string, string>;
   notes: NoteState;
-  /** the label of the window the page runs in */
-  window: string;
 }
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -44,7 +42,7 @@ type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
  *  leaves no app behind. */
 function tauri(): Tauri | null {
   const t = (globalThis as { __TAURI__?: Partial<Tauri> }).__TAURI__;
-  return typeof t?.core?.invoke === "function" && typeof t.event?.listen === "function" ? (t as Tauri) : null;
+  return typeof t?.core?.invoke === "function" ? (t as Tauri) : null;
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
@@ -57,12 +55,26 @@ const noteOf = (v: unknown): NoteState => (v === "granted" || v === "default" ? 
 /** a hello the page can use, or null for anything else */
 function helloOf(v: unknown): Hello | null {
   if (typeof v !== "object" || v === null) return null;
-  const { version, platform, commands, tokens: given, notes, window } = v as Record<string, unknown>;
+  const { version, platform, commands, tokens: given, notes } = v as Record<string, unknown>;
   if (typeof version !== "number" || !isPlatform(platform) || typeof given !== "object" || given === null) return null;
   const tokens: Record<string, string> = {};
   for (const [k, t] of Object.entries(given)) if (typeof t === "string") tokens[k] = t;
-  return { version, platform, commands: strings(commands), tokens, notes: noteOf(notes), window: typeof window === "string" ? window : "" };
+  return { version, platform, commands: strings(commands), tokens, notes: noteOf(notes) };
 }
+
+/** This page's own id, made once at load. Its writes carry it, and the shell
+ *  copies it into the change it tells every window of this origin, this one
+ *  among them, so the page knows a change of its own. getRandomValues works
+ *  on a plain http page, where randomUUID does not. */
+const me = ((): string => {
+  try {
+    const bytes = new Uint8Array(8);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return Math.random().toString(16).slice(2);
+  }
+})();
 
 let hello: Hello | null = null;
 /** this backend's tokens, by their storage key */
@@ -103,12 +115,12 @@ function seed(h: Hello): void {
   }
 }
 
-/** Another window of this backend kept or dropped a token: ask hello again,
+/** A window of this backend kept or dropped a token: ask hello again,
  *  take its tokens, then tell the page. Changes that land before the answer
  *  are told together by the latest ask, each key once, or once with null
  *  when one of them named no key. */
-async function follow(t: Tauri, payload: unknown): Promise<void> {
-  missed.add(typeof payload === "object" && payload !== null && "key" in payload && typeof payload.key === "string" ? payload.key : null);
+async function follow(t: Tauri, key: unknown): Promise<void> {
+  missed.add(typeof key === "string" ? key : null);
   const n = ++asks;
   const h = await ask(t);
   if (n !== asks) return;
@@ -125,19 +137,17 @@ async function start(): Promise<void> {
   if (!h) return;
   seed(h);
   watchNotes();
-  // Tauri hands an event with no target to every listener, so the page
-  // listens only for events sent to its own window.
-  if (!h.window) return;
-  try {
-    await t.event.listen("token-changed", (e) => void follow(t, e.payload), { target: h.window });
-  } catch {
-    // the page still works; it just does not hear other windows
-  }
-  try {
-    await t.event.listen("note-clicked", (e) => noteClicked(e.payload), { target: h.window });
-  } catch {
-    // the page still works; a click on a notification only brings the window up
-  }
+  if (typeof window !== "undefined") window.addEventListener(SHELL_EVENT, (e) => heard(t, (e as CustomEvent<unknown>).detail));
+}
+
+/** What the shell told this page: a token change from another page of this
+ *  origin, or a click on a notification. A change this page made itself,
+ *  told back by its own id, and anything else tell nothing. */
+function heard(t: Tauri, detail: unknown): void {
+  if (typeof detail !== "object" || detail === null || !("type" in detail)) return;
+  const d = detail as Record<string, unknown>;
+  if (d.type === "token-changed" && d.from !== me) void follow(t, d.key);
+  else if (d.type === "note-clicked" && typeof d.key === "string") for (const cb of clicked) cb(d.key);
 }
 
 /** Resolves at once in a browser, and after the shell's hello in the app.
@@ -171,7 +181,7 @@ function send(cmd: "token_set" | "token_remove", key: string, value: string | nu
   const done = () => {
     if (sending.get(key)?.n === n) sending.delete(key);
   };
-  t.core.invoke(cmd, value === null ? { key } : { key, value }).then(done, done);
+  t.core.invoke(cmd, value === null ? { key, from: me } : { key, value, from: me }).then(done, done);
 }
 
 const store: Store = {
@@ -288,13 +298,6 @@ export function showAppNote(n: { title: string; body: string; key: string }): bo
   const { title, body, key } = n;
   t.core.invoke("notify", { title, body, key }).catch(() => {});
   return true;
-}
-
-/** The shell says the person clicked one of its notifications: tell the
- *  page the notice's key. A payload with no key tells nothing. */
-function noteClicked(payload: unknown): void {
-  if (typeof payload !== "object" || payload === null || !("key" in payload) || typeof payload.key !== "string") return;
-  for (const cb of clicked) cb(payload.key);
 }
 
 /** Calls `cb` with the key of a shell notification the person clicked,

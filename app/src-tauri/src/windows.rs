@@ -31,6 +31,12 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 /// The number in the next popout's label, `pop-<n>`.
 static NEXT_POPOUT: AtomicU64 = AtomicU64::new(1);
 
+/// True while a thread asks the popouts whether their pages closed them.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// How often the shell asks each popout's page whether it closed its window.
+const CLOSED_EVERY: Duration = Duration::from_secs(1);
+
 /// What a window does with an address it is asked to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
@@ -98,8 +104,9 @@ pub fn nav_rule(url: &Url) -> Nav {
     }
 }
 
-/// A blank page and the opener's own origin open in an app window. Other web addresses go to
-/// the system browser. Every other scheme opens nowhere.
+/// A blank page and the opener's origin open in an app window. Other web addresses go to
+/// the system browser. Every other scheme opens nowhere. The opener's origin is the one
+/// window `main` shows, since its popouts show that origin too.
 pub fn new_window_rule(opener_origin: &str, url: &Url) -> Opened {
     if url.as_str() == "about:blank" {
         return Opened::Native;
@@ -109,6 +116,16 @@ pub fn new_window_rule(opener_origin: &str, url: &Url) -> Opened {
         "http" | "https" => Opened::Browser,
         _ => Opened::Refused,
     }
+}
+
+/// A popout's main frame may show a blank page and the origin window `main` shows, nothing
+/// else. A popout's commands run under `main`'s identity, because WebKit makes it share
+/// `main`'s webview configuration, so a page of another origin there would be handed the
+/// tokens of `main`'s origin.
+pub fn popout_frame_ok(main_origin: Option<&str>, url: &Url) -> bool {
+    url.as_str() == "about:blank"
+        || matches!(url.scheme(), "http" | "https")
+            && main_origin.is_some_and(|main| origin_of(url) == main)
 }
 
 /// A window's main frame may show a listed origin, the app's own pages, or a blank page.
@@ -191,6 +208,7 @@ pub fn show(app: &AppHandle, window: &WebviewWindow) {
 }
 
 /// A close request on `main` hides it, so its page keeps running. Other windows close.
+/// The popouts go when `main` goes, and stay while it is hidden.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if window.label() != "main" {
         if let WindowEvent::Destroyed = event {
@@ -209,8 +227,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             println!("APP-WINDOW main hidden");
         }
         WindowEvent::Destroyed => {
-            // The count came from the page that just went away.
             let app = window.app_handle();
+            close_popouts(app);
+            // The count came from the page that just went away.
             tray::set_count(app, 0);
             tray::refresh(app);
         }
@@ -218,9 +237,10 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-/// After a backend leaves the list: no window's mark leads back to it, the popouts that show
-/// it close, and window `main` moves to the first other listed backend that answers, or
-/// closes when none does. Blocks while it checks the backends, so call it off the main thread.
+/// After a backend leaves the list: no window's mark leads back to it, and when window `main`
+/// shows it, the popouts close and `main` moves to the first other listed backend that
+/// answers, or closes when none does. Blocks while it checks the backends, so call it off
+/// the main thread.
 pub fn after_remove(app: &AppHandle, origin: &str) {
     let shell = app.state::<Shell>();
     for mark in lock(&shell.marks).values_mut() {
@@ -232,11 +252,6 @@ pub fn after_remove(app: &AppHandle, origin: &str) {
             *mark = Mark::default();
         }
     }
-    for (label, window) in app.webview_windows() {
-        if label.starts_with("pop-") && window.url().is_ok_and(|url| origin_of(&url) == origin) {
-            let _ = window.close();
-        }
-    }
     let Some(main) = app.get_webview_window("main") else {
         tray::refresh(app);
         return;
@@ -245,6 +260,8 @@ pub fn after_remove(app: &AppHandle, origin: &str) {
         tray::refresh(app);
         return;
     }
+    // The popouts show the removed origin too.
+    close_popouts(app);
     lock(&shell.marks).insert("main".into(), Mark::default());
     let backends = lock(&shell.config).backends.clone();
     let next = backends
@@ -281,6 +298,13 @@ pub fn focus_existing(app: &AppHandle) {
 pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
     let url: Url = url.parse().map_err(tauri::Error::InvalidUrl)?;
     if let Some(window) = app.get_webview_window("main") {
+        // The popouts share `main`'s origin, so they go before `main` leaves it.
+        if !window
+            .url()
+            .is_ok_and(|now| origin_of(&now) == origin_of(&url))
+        {
+            close_popouts(app);
+        }
         window.navigate(url)?;
         window.show()?;
         window.set_focus()?;
@@ -297,7 +321,7 @@ fn backend_window<'a>(
     url: Url,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     lock(&app.state::<Shell>().marks).insert(label.to_string(), Mark::default());
-    let (handle, opener) = (app.clone(), label.to_string());
+    let handle = app.clone();
     WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("canopy")
         .inner_size(1280.0, 820.0)
@@ -306,25 +330,20 @@ fn backend_window<'a>(
             let _ = window.set_title(&title);
         })
         .on_page_load(on_backend_load)
-        .on_new_window(move |url, features| on_new_window(&handle, &opener, &url, features))
+        .on_new_window(move |url, features| on_new_window(&handle, &url, features))
         // The page must keep running while the window is hidden, for the count and for
         // notifications. WebKit otherwise stops a hidden page after about 4 minutes, as
         // measured in Task 7. Linux, Windows and Android do not support this setting.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
 }
 
-/// Answers a page's `window.open`. The opener's origin is its main frame's.
+/// Answers a page's `window.open`, in `main` or in a popout, against `main`'s origin.
 fn on_new_window(
     app: &AppHandle,
-    opener: &str,
     url: &Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<tauri::Wry> {
-    let from = app
-        .get_webview_window(opener)
-        .and_then(|window| window.url().ok())
-        .map(|url| origin_of(&url))
-        .unwrap_or_default();
+    let from = main_origin(app).unwrap_or_default();
     match new_window_rule(&from, url) {
         Opened::Native => match open_popout(app, features) {
             Ok(window) => NewWindowResponse::Create { window },
@@ -352,7 +371,70 @@ fn open_popout(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<We
         .build()?;
     #[cfg(debug_assertions)]
     println!("APP-WINDOW {label} opened");
+    watch_popouts(app);
     Ok(window)
+}
+
+/// The listed origin window `main` shows, if any.
+fn main_origin(app: &AppHandle) -> Option<String> {
+    let url = app.get_webview_window("main")?.url().ok()?;
+    let origin = origin_of(&url);
+    lock(&app.state::<Shell>().config)
+        .lists(&origin)
+        .then_some(origin)
+}
+
+/// Destroys every popout. Never touches `main` or `setup`.
+fn close_popouts(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("pop-") {
+            let _ = window.destroy();
+        }
+    }
+}
+
+/// While any popout is open, asks each popout's page about once a second whether it closed
+/// its window, and destroys the ones that did. wry 0.58 gives the app no signal when a page
+/// calls `window.close()`, so without this the window would stay on screen.
+fn watch_popouts(app: &AppHandle) {
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(CLOSED_EVERY);
+            let popouts: Vec<WebviewWindow> = app
+                .webview_windows()
+                .into_iter()
+                .filter(|(label, _)| label.starts_with("pop-"))
+                .map(|(_, window)| window)
+                .collect();
+            if popouts.is_empty() {
+                WATCHING.store(false, Ordering::SeqCst);
+                // A popout that opened since the list was read may have found this thread
+                // still running, so look once more before stopping.
+                let more = app.webview_windows().keys().any(|l| l.starts_with("pop-"));
+                if !more || WATCHING.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                continue;
+            }
+            for window in popouts {
+                let gone = window.clone();
+                let _ = window.eval_with_callback("window.closed", move |json| {
+                    if json == "true" {
+                        // Destroying a window from inside its own script's callback would
+                        // re-enter its webview.
+                        let gone = gone.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = gone.destroy();
+                        });
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// Shows window `setup` with the reason it opened: first-run, unreachable, refused or manage.
@@ -418,7 +500,19 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     let label = window.label().to_string();
     match payload.event() {
         PageLoadEvent::Started => {
-            if main_frame_ok(&lock(&shell.config), &url) {
+            let ok = if label == "main" {
+                main_frame_ok(&lock(&shell.config), &url)
+            } else {
+                popout_frame_ok(main_origin(&app).as_deref(), &url)
+            };
+            if ok {
+                if label == "main" && leaves_origin(&lock(&shell.marks), &url) {
+                    // The popouts share `main`'s origin, so they go before `main` leaves it.
+                    // This runs on the main frame only: wry's navigation handler also sees
+                    // every frame inside the page, such as a preview on another port.
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move { close_popouts(&app) });
+                }
                 return;
             }
             let (leave, back) = {
@@ -466,6 +560,15 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     }
 }
 
+/// True when `main` starts a web page on another origin than the listed page it last showed.
+fn leaves_origin(marks: &std::collections::HashMap<String, Mark>, url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && marks
+            .get("main")
+            .and_then(|mark| mark.last.as_ref())
+            .is_some_and(|last| origin_of(last) != origin_of(url))
+}
+
 fn on_setup_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     #[cfg(debug_assertions)]
     if payload.event() == PageLoadEvent::Finished {
@@ -505,8 +608,9 @@ mod debug {
     /// When CANOPY_APP_ASK_FILE names a file, looks for it every 250 ms. When it appears, the
     /// shell removes it and does each of its lines: "close <label>" asks that window to close,
     /// as its red button does, "windows" prints the open windows' labels, "text <label>" prints
-    /// that window's address and text, "menu <id>" does what the menu row with that id does,
-    /// and "note-click <key>" does what a click on the notification with that key does.
+    /// that window's address and text, "eval <label> <script>" runs the script in that window's
+    /// page, "menu <id>" does what the menu row with that id does, and "note-click <key>" does
+    /// what a click on the notification with that key does.
     pub fn watch_ask_file(app: &AppHandle) {
         let Some(path) = std::env::var_os("CANOPY_APP_ASK_FILE") else {
             return;
@@ -528,6 +632,13 @@ mod debug {
                     } else if let Some(label) = line.strip_prefix("text ") {
                         if let Some(window) = app.get_webview_window(label) {
                             print_text(&window);
+                        }
+                    } else if let Some((label, script)) = line
+                        .strip_prefix("eval ")
+                        .and_then(|rest| rest.split_once(' '))
+                    {
+                        if let Some(window) = app.get_webview_window(label) {
+                            let _ = window.eval(script);
                         }
                     } else if line == "windows" {
                         let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
@@ -696,6 +807,48 @@ mod tests {
             new_window_rule(from, &"canopy://open".parse().unwrap()),
             Opened::Refused
         ));
+    }
+
+    #[test]
+    fn a_popout_stays_on_mains_origin() {
+        let main = Some("http://127.0.0.1:7850");
+        assert!(popout_frame_ok(main, &"about:blank".parse().unwrap()));
+        assert!(popout_frame_ok(
+            main,
+            &"http://127.0.0.1:7850/?view=shells".parse().unwrap()
+        ));
+        assert!(!popout_frame_ok(
+            main,
+            &"http://127.0.0.1:7851/".parse().unwrap()
+        ));
+        assert!(!popout_frame_ok(
+            main,
+            &"tauri://localhost/setup.html".parse().unwrap()
+        ));
+        assert!(!popout_frame_ok(
+            None,
+            &"http://127.0.0.1:7850/".parse().unwrap()
+        ));
+    }
+
+    #[test]
+    fn main_leaves_its_origin_only_for_a_web_page_on_another() {
+        let mut marks = std::collections::HashMap::new();
+        let other: Url = "http://127.0.0.1:7851/".parse().unwrap();
+        assert!(!leaves_origin(&marks, &other));
+        marks.insert(
+            "main".to_string(),
+            Mark {
+                settled: true,
+                last: Some("http://127.0.0.1:7850/?view=git".parse().unwrap()),
+            },
+        );
+        assert!(leaves_origin(&marks, &other));
+        assert!(!leaves_origin(
+            &marks,
+            &"http://127.0.0.1:7850/?view=shells".parse().unwrap()
+        ));
+        assert!(!leaves_origin(&marks, &"about:blank".parse().unwrap()));
     }
 
     #[test]

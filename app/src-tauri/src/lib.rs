@@ -34,8 +34,6 @@ pub struct Shell {
     pub marks: Mutex<HashMap<String, Mark>>,
     /// The pages' tokens. The lock keeps each read and write of an entry together.
     pub vault: Mutex<Box<dyn Vault>>,
-    /// Which window asked for each notification key.
-    pub note_windows: Mutex<notes::KeyWindows>,
 }
 
 /// Locks a mutex, and keeps going when a thread panicked while holding it.
@@ -90,7 +88,6 @@ pub fn run() {
                 granted: Mutex::new(HashSet::new()),
                 marks: Mutex::new(HashMap::new()),
                 vault: Mutex::new(tokens::vault_from_env()),
-                note_windows: Mutex::new(notes::KeyWindows::default()),
             });
             let handle = app.handle().clone();
             for origin in &backends {

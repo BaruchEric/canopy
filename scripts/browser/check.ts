@@ -171,7 +171,8 @@ async function openShell(page: Page) {
 /** Stands in for the canopy app's shell (FR-093) on every load of the page:
  *  a `window.__TAURI__` whose invoke answers `hello` with `hello`, resolves
  *  the other commands hello names, refuses the rest, and records each call
- *  as `{ cmd, args }` in `window.__shellCalls`. Its listeners hear nothing. */
+ *  as `{ cmd, args }` in `window.__shellCalls`. The shell tells the page
+ *  things by a `canopy-shell` event on its window, which a check dispatches. */
 async function fakeShell(page: Page, hello: { commands: string[] } & Record<string, unknown>) {
   await page.addInitScript((hello) => {
     const w = window as unknown as { __TAURI__?: unknown; __shellCalls?: { cmd: string; args?: unknown }[] };
@@ -187,7 +188,6 @@ async function fakeShell(page: Page, hello: { commands: string[] } & Record<stri
         },
         addPluginListener: () => Promise.resolve(off),
       },
-      event: { listen: () => Promise.resolve(off) },
     };
   }, hello);
 }
@@ -268,7 +268,7 @@ try {
     const OLD = "This canopy app is older than this page expects. Update the app.";
     for (const version of [0, 1]) {
       const page = await fresh(undefined, true);
-      await fakeShell(page, { version, platform: "macos", commands: ["hello", "token_set", "token_remove", "set_count"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default", window: "main" });
+      await fakeShell(page, { version, platform: "macos", commands: ["hello", "token_set", "token_remove", "set_count"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default" });
       const carried = page.waitForRequest((r) => r.url().startsWith(`${origin}/api/`) && r.headers()["x-canopy-token"] === "t-fake", { timeout: 20_000 }).then(() => true, () => false);
       await page.goto(`${base}/`, { waitUntil: "load" });
       await page.waitForSelector(".app", { timeout: 20_000 });
@@ -291,13 +291,21 @@ try {
         sent && kept.length === 0 && asked === 1 && said === (version === 0),
         `inside a version ${version} app shell the page asks hello once (${asked}), sends its token on an /api/ call (${sent ? "sent" : "not sent"}), keeps none in localStorage (${kept.length ? kept.join(", ") : "none"}) and ${version === 0 ? "says" : "does not say"} the app is too old (${said ? "said" : "not said"})`,
       );
+      if (version === 1) {
+        // another page of this origin changed a token: the shell says so by
+        // its event on this window, and the page asks hello again for it
+        const hellos = () => page.evaluate(() => ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).filter((c) => c.cmd === "hello").length);
+        await page.evaluate((key) => window.dispatchEvent(new CustomEvent("canopy-shell", { detail: { type: "token-changed", key, from: "another-page" } })), `canopy.token.${origin}`);
+        const again = await page.waitForFunction(() => ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).filter((c) => c.cmd === "hello").length > 1, undefined, { timeout: 5_000 }).then(() => true, () => false);
+        check(again, `inside an app shell the page asks hello again when the shell's canopy-shell event tells it of another page's token change (${await hellos()} hellos)`);
+      }
       await page.close();
     }
     // the Library's frame inside an app shell: a write from the dashboard's
     // own fetch carries the shell's token, which the frame asks its parent
     // page for, since localStorage holds none. The write is answered here.
     const page = await fresh(undefined, true);
-    await fakeShell(page, { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default", window: "main" });
+    await fakeShell(page, { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { [`canopy.token.${origin}`]: "t-fake" }, vault: "ok", notes: "default" });
     let carried = null as string | null;
     await page.route("**/library/check-token", (r) => {
       carried = r.request().headers()["x-canopy-token"] ?? "";

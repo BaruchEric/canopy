@@ -200,19 +200,18 @@ describe("inside the app", () => {
       removeItem: (k: string) => (touched.push(`remove ${k}`), local.removeItem(k)),
     };
     const sent: { cmd: string; args?: unknown }[] = [];
-    const hello = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a:7850": "cnp_app_a" }, vault: "ok", notes: "default", window: "main" };
+    const hello = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a:7850": "cnp_app_a" }, vault: "ok", notes: "default" };
     g.__TAURI__ = {
       core: { invoke: (cmd: string, args?: unknown) => (sent.push({ cmd, args }), Promise.resolve(cmd === "hello" ? hello : null)) },
-      event: { listen: () => Promise.resolve(() => {}) },
     };
     try {
       await appReady();
       expect(readToken("http://a:7850")).toBe("cnp_app_a");
       expect(writeToken("http://b:7850", "cnp_app_b")).toBe(true);
-      expect(sent.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://b:7850", value: "cnp_app_b" } });
+      expect(sent.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://b:7850", value: "cnp_app_b", from: expect.any(String) } });
       expect(readToken("http://b:7850")).toBe("cnp_app_b");
       expect(writeToken("http://a:7850", null)).toBe(true);
-      expect(sent.at(-1)).toEqual({ cmd: "token_remove", args: { key: "canopy.token.http://a:7850" } });
+      expect(sent.at(-1)).toEqual({ cmd: "token_remove", args: { key: "canopy.token.http://a:7850", from: expect.any(String) } });
       expect(readToken("http://a:7850")).toBeNull();
       expect(tokenHeaders("http://b:7850").get(TOKEN_HEADER)).toBe("cnp_app_b");
       expect(touched).toEqual([]);

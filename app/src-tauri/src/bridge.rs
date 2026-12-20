@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use url::Url;
 
 use crate::addr::origin_of;
@@ -21,6 +21,8 @@ const NOBODY: &str = "not a listed backend";
 const TITLE_MAX: usize = 120;
 /// The longest body a notification shows, in characters.
 const BODY_MAX: usize = 400;
+/// The longest page id `from` the shell copies into an event, in characters.
+const FROM_MAX: usize = 64;
 
 /// The operating system the app runs on.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -44,18 +46,34 @@ pub struct Hello {
     pub tokens: BTreeMap<String, String>,
     pub vault: &'static str,
     pub notes: String,
-    /// The label of the window that asked. The page listens for events with it as the target.
-    pub window: String,
 }
 
-#[derive(Clone, Serialize)]
-struct TokenChanged {
-    key: String,
+/// What the shell tells a page through the `canopy-shell` event on the page's window.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ShellEvent {
+    /// A page of this origin kept or dropped a token. `from` is that page's own id, so the
+    /// page that made the change knows to ignore it.
+    TokenChanged { key: String, from: Option<String> },
+    /// The person clicked the notification with this key.
+    NoteClicked { key: String },
 }
 
-#[derive(Clone, Serialize)]
-struct NoteClicked {
-    key: String,
+/// The script that hands an event to a page: it dispatches `canopy-shell` on the page's
+/// window with the event as the detail. The detail is JSON, with `<`, U+2028 and U+2029
+/// escaped, so no text in it can end the script or the string it sits in.
+pub fn event_script(event: &ShellEvent) -> String {
+    let detail = serde_json::to_string(event)
+        .unwrap_or_else(|_| "null".into())
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!("window.dispatchEvent(new CustomEvent(\"canopy-shell\", {{ detail: {detail} }}));")
+}
+
+/// Hands an event to one window's page.
+fn send(window: &WebviewWindow, event: &ShellEvent) {
+    let _ = window.eval(event_script(event));
 }
 
 /// The caller's origin when the list holds it, else "not a listed backend".
@@ -90,7 +108,6 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
         tokens,
         vault,
         notes: notes.to_string(),
-        window: String::new(),
     }
 }
 
@@ -98,23 +115,19 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
 #[tauri::command]
 pub async fn hello(app: AppHandle, window: WebviewWindow) -> Result<Hello, String> {
     let page = caller_of(&app, &window)?;
-    let label = window.label().to_string();
     let notes = off_main(|| notes::word(notes::state())).await?;
-    with_vault(&app, move |v| {
-        let mut hello = hello_for(v, &page, notes);
-        hello.window = label;
-        Ok(hello)
-    })
-    .await
+    with_vault(&app, move |v| Ok(hello_for(v, &page, notes))).await
 }
 
-/// Sets one token in the caller's entry and tells the caller's other windows.
+/// Sets one token in the caller's entry and tells every window on the caller's origin.
+/// `from` is the calling page's own id, copied into the event.
 #[tauri::command]
 pub async fn token_set(
     app: AppHandle,
     window: WebviewWindow,
     key: String,
     value: String,
+    from: Option<String>,
 ) -> Result<(), String> {
     let page = caller_of(&app, &window)?;
     let (page, key) = with_vault(&app, move |v| {
@@ -122,16 +135,18 @@ pub async fn token_set(
         Ok((page, key))
     })
     .await?;
-    tell_others(&app, &window, &page, key);
+    tell_origin(&app, &page, key, from);
     Ok(())
 }
 
-/// Removes one token from the caller's entry and tells the caller's other windows.
+/// Removes one token from the caller's entry and tells every window on the caller's origin.
+/// `from` is the calling page's own id, copied into the event.
 #[tauri::command]
 pub async fn token_remove(
     app: AppHandle,
     window: WebviewWindow,
     key: String,
+    from: Option<String>,
 ) -> Result<(), String> {
     let page = caller_of(&app, &window)?;
     let (page, key) = with_vault(&app, move |v| {
@@ -139,7 +154,7 @@ pub async fn token_remove(
         Ok((page, key))
     })
     .await?;
-    tell_others(&app, &window, &page, key);
+    tell_origin(&app, &page, key, from);
     Ok(())
 }
 
@@ -152,7 +167,7 @@ pub async fn set_count(app: AppHandle, window: WebviewWindow, count: u32) -> Res
 }
 
 /// Shows a system notification when the system allows it, and does nothing when it
-/// does not. Remembers which window asked for the key, so a click comes back to it.
+/// does not. A click on it goes to window `main`.
 #[tauri::command]
 pub async fn notify(
     app: AppHandle,
@@ -162,12 +177,10 @@ pub async fn notify(
     key: String,
 ) -> Result<(), String> {
     caller_of(&app, &window)?;
-    let label = window.label().to_string();
     off_main(move || {
         if notes::state() != notes::GRANTED {
             return;
         }
-        lock(&app.state::<Shell>().note_windows).remember(&key, &label);
         notes::show(&cut(&title, TITLE_MAX), &cut(&body, BODY_MAX), &key);
     })
     .await
@@ -190,25 +203,18 @@ pub async fn notify_state(app: AppHandle, window: WebviewWindow) -> Result<&'sta
     off_main(|| notes::word(notes::state())).await
 }
 
-/// A click on a notification, from any thread: shows and focuses the window that asked
-/// for the key, or `main` when that window is gone, and sends `note-clicked` to it.
+/// A click on a notification, from any thread: shows and focuses window `main` and hands
+/// its page the key. With no `main`, starts it as the app does at startup.
+/// Only `main`: a popout's commands run as `main`, so the shell cannot tell which asked.
 pub fn note_clicked(app: &AppHandle, key: &str) {
-    let asked = lock(&app.state::<Shell>().note_windows)
-        .window_for(key)
-        .map(str::to_string);
-    let window = asked
-        .and_then(|label| app.get_webview_window(&label))
-        .or_else(|| app.get_webview_window("main"));
-    let Some(window) = window else {
+    let Some(window) = app.get_webview_window("main") else {
         windows::show_main(app);
         return;
     };
     windows::show(app, &window);
-    // Sent to one window by its label, as `token-changed` is.
-    let _ = app.emit_to(
-        EventTarget::webview_window(window.label()),
-        "note-clicked",
-        NoteClicked {
+    send(
+        &window,
+        &ShellEvent::NoteClicked {
             key: key.to_string(),
         },
     );
@@ -254,23 +260,19 @@ where
     .map_err(|_| VaultError::Unavailable.to_string())?
 }
 
-/// Sends `token-changed` with the key to windows `main` and `pop-*` that show the same origin,
-/// except the caller. The event never carries the value.
-fn tell_others(app: &AppHandle, from: &WebviewWindow, page: &str, key: String) {
-    let changed = TokenChanged { key };
+/// Sends `token-changed` with the key and the caller's `from` to windows `main` and `pop-*`
+/// that show the caller's origin, the caller among them. A popout's commands run as `main`,
+/// so the shell cannot tell which window called, and the page skips its own change by `from`.
+/// The event never carries the value.
+fn tell_origin(app: &AppHandle, page: &str, key: String, from: Option<String>) {
+    let changed = ShellEvent::TokenChanged {
+        key,
+        from: from.map(|from| cut(&from, FROM_MAX)),
+    };
     for (label, window) in app.webview_windows() {
         let backend = label == "main" || label.starts_with("pop-");
-        if !backend || label == from.label() {
-            continue;
-        }
-        if window.url().is_ok_and(|url| origin_of(&url) == page) {
-            // Tauri hands every emit_to to each listener that has no target, in every window.
-            // So the page must listen with its own label, from hello's `window`, as the target.
-            let _ = app.emit_to(
-                EventTarget::webview_window(label),
-                "token-changed",
-                changed.clone(),
-            );
+        if backend && window.url().is_ok_and(|url| origin_of(&url) == page) {
+            send(&window, &changed);
         }
     }
 }
@@ -319,11 +321,38 @@ mod tests {
     }
 
     #[test]
-    fn hello_for_leaves_the_window_for_the_command_to_fill() {
+    fn an_event_script_carries_any_key_as_data() {
+        let key = "a\"b\\c\nd</script>e\u{2028}f";
+        let script = event_script(&ShellEvent::TokenChanged {
+            key: key.into(),
+            from: Some("p1".into()),
+        });
+        let head = "window.dispatchEvent(new CustomEvent(\"canopy-shell\", { detail: ";
+        let tail = " }));";
+        assert!(
+            script.starts_with(head) && script.ends_with(tail),
+            "{script}"
+        );
+        assert!(!script.contains("</script>") && !script.contains('\n'));
+        assert!(!script.contains('\u{2028}'));
+        let detail: serde_json::Value =
+            serde_json::from_str(&script[head.len()..script.len() - tail.len()]).unwrap();
+        assert_eq!(
+            detail,
+            serde_json::json!({ "type": "token-changed", "key": key, "from": "p1" })
+        );
+        let click = event_script(&ShellEvent::NoteClicked { key: "k".into() });
+        assert!(
+            click.contains(r#"{"type":"note-clicked","key":"k"}"#),
+            "{click}"
+        );
+    }
+
+    #[test]
+    fn hello_answers_no_window() {
         let h = hello_for(&MemVault::default(), "http://127.0.0.1:7850", "denied");
         let json = serde_json::to_value(&h).unwrap();
-        assert_eq!(json["window"], "");
-        assert!(h.window.is_empty());
+        assert!(json.get("window").is_none());
     }
 
     #[test]

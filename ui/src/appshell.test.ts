@@ -2,21 +2,28 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 type Shell = typeof import("./appshell");
 type Call = { cmd: string; args?: Record<string, unknown> };
-type Handler = (event: { payload: unknown }) => void;
 
 /** the calls the stand-in shell took, in order */
 let calls: Call[] = [];
-/** each event.listen: its event, handler and options */
-let listens: { event: string; handler: Handler; options?: unknown }[] = [];
 
-const HELLO = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a": "t1" }, vault: "ok", notes: "default", window: "main" };
+const HELLO = { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove"], tokens: { "canopy.token.http://a": "t1" }, vault: "ok", notes: "default" };
 
-/** A stand-in for the shell's `__TAURI__`: `hello` answers what `answers.hello`
- *  holds when it answers, or rejects, and waits for `answers.gate` first when
- *  one is set; a command named in `refuse` rejects, one in `hold` never
- *  answers; a command named in `give` answers what it holds; the rest
- *  resolve with null. */
+/** the page's window, where the shell dispatches its event */
+function pageWindow(): EventTarget {
+  const g = globalThis as { window?: EventTarget };
+  return (g.window ??= new EventTarget());
+}
+
+/** what the shell does to tell the page something: its event on the page's window */
+const tell = (detail: unknown) => pageWindow().dispatchEvent(new CustomEvent("canopy-shell", { detail }));
+
+/** A stand-in for the shell's `__TAURI__` on a page with a window: `hello`
+ *  answers what `answers.hello` holds when it answers, or rejects, and waits
+ *  for `answers.gate` first when one is set; a command named in `refuse`
+ *  rejects, one in `hold` never answers; a command named in `give` answers
+ *  what it holds; the rest resolve with null. */
 function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[]; gate?: Promise<void>; give?: Record<string, unknown> }) {
+  pageWindow();
   (globalThis as { __TAURI__?: unknown }).__TAURI__ = {
     core: {
       invoke: (cmd: string, args?: Record<string, unknown>) => {
@@ -31,12 +38,6 @@ function fake(answers: { hello?: unknown; refuse?: string[]; hold?: string[]; ga
       },
       addPluginListener: () => Promise.resolve(() => {}),
     },
-    event: {
-      listen: (event: string, handler: Handler, options?: unknown) => {
-        listens.push({ event, handler, options });
-        return Promise.resolve(() => {});
-      },
-    },
   };
   return answers;
 }
@@ -50,8 +51,10 @@ afterEach(() => {
   delete (globalThis as { document?: unknown }).document;
   delete (globalThis as { window?: unknown }).window;
   calls = [];
-  listens = [];
 });
+
+/** the id the page sent with its last write */
+const fromOf = (call: Call | undefined): unknown => call?.args?.from;
 
 describe("the page's door to the app shell", () => {
   test("in a browser nothing is there", async () => {
@@ -84,10 +87,12 @@ describe("the page's door to the app shell", () => {
     await appReady();
     tokenStore()!.setItem("canopy.token.http://a", "t2");
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t2");
-    expect(calls.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://a", value: "t2" } });
+    expect(calls.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://a", value: "t2", from: expect.any(String) } });
+    const from = fromOf(calls.at(-1));
+    expect(from).not.toBe("");
     tokenStore()!.removeItem("canopy.token.http://a");
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBeNull();
-    expect(calls.at(-1)).toEqual({ cmd: "token_remove", args: { key: "canopy.token.http://a" } });
+    expect(calls.at(-1)).toEqual({ cmd: "token_remove", args: { key: "canopy.token.http://a", from } });
   });
 
   test("a shell that refuses a write does not throw, and the session keeps the token", async () => {
@@ -99,7 +104,7 @@ describe("the page's door to the app shell", () => {
     expect(() => tokenStore()!.setItem("canopy.token.http://a", "t2")).not.toThrow();
     // the refusal lands after this tick
     await Bun.sleep(0);
-    expect(calls.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://a", value: "t2" } });
+    expect(calls.at(-1)).toEqual({ cmd: "token_set", args: { key: "canopy.token.http://a", value: "t2", from: expect.any(String) } });
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t2");
   });
 
@@ -139,14 +144,52 @@ describe("the page's door to the app shell", () => {
     expect(appTooOld()).toBe(false);
   });
 
-  test("the page listens for changes sent to its own window only", async () => {
-    fake({ hello: { ...HELLO, window: "pop-3" } });
-    const { appReady } = await load();
+  test("the page ignores a change it made itself, told back by its own id", async () => {
+    const shell = fake({ hello: HELLO });
+    const { appReady, tokenStore, onTokenChanged } = await load();
     await appReady();
-    expect(listens.map((l) => ({ event: l.event, options: l.options }))).toEqual([
-      { event: "token-changed", options: { target: "pop-3" } },
-      { event: "note-clicked", options: { target: "pop-3" } },
-    ]);
+    const got: (string | null)[] = [];
+    onTokenChanged((key) => got.push(key));
+    tokenStore()!.setItem("canopy.token.http://a", "t2");
+    const mine = fromOf(calls.at(-1));
+    shell.hello = { ...HELLO, tokens: { "canopy.token.http://a": "old" } };
+    tell({ type: "token-changed", key: "canopy.token.http://a", from: mine });
+    await Bun.sleep(10);
+    expect(got).toEqual([]);
+    expect(calls.filter((c) => c.cmd === "hello").length).toBe(1);
+    // another page's id, or none, is another window's change
+    tell({ type: "token-changed", key: "canopy.token.http://b", from: "someone-else" });
+    tell({ type: "token-changed", key: "canopy.token.http://b", from: null });
+    await Bun.sleep(10);
+    expect(got).toEqual(["canopy.token.http://b"]);
+    expect(calls.filter((c) => c.cmd === "hello").length).toBe(3);
+  });
+
+  test("two loads of the page have ids of their own", async () => {
+    fake({ hello: HELLO });
+    const one = await load();
+    await one.appReady();
+    one.tokenStore()!.setItem("canopy.token.http://a", "t2");
+    const first = fromOf(calls.at(-1));
+    const two = await load();
+    await two.appReady();
+    two.tokenStore()!.setItem("canopy.token.http://a", "t3");
+    expect(typeof first).toBe("string");
+    expect(fromOf(calls.at(-1))).not.toBe(first);
+  });
+
+  test("an event that is not the shell's tells nothing", async () => {
+    fake({ hello: HELLO });
+    const { appReady, onTokenChanged, onNoteClick } = await load();
+    await appReady();
+    const got: unknown[] = [];
+    onTokenChanged((key) => got.push(key));
+    onNoteClick((key) => got.push(key));
+    for (const detail of [null, "token-changed", {}, { type: "other", key: "k" }]) tell(detail);
+    pageWindow().dispatchEvent(new CustomEvent("token-changed", { detail: { key: "k" } }));
+    await Bun.sleep(10);
+    expect(got).toEqual([]);
+    expect(calls.filter((c) => c.cmd === "hello").length).toBe(1);
   });
 
   test("another window's change reaches the callback and the store", async () => {
@@ -155,7 +198,7 @@ describe("the page's door to the app shell", () => {
     await appReady();
     const got = new Promise<string | null>((resolve) => onTokenChanged(resolve));
     shell.hello = { ...HELLO, tokens: { "canopy.token.http://a": "t9", "canopy.token.http://b": "t8" } };
-    listens[0]!.handler({ payload: { key: "canopy.token.http://b" } });
+    tell({ type: "token-changed", key: "canopy.token.http://b", from: "other" });
     expect(await got).toBe("canopy.token.http://b");
     expect(calls.filter((c) => c.cmd === "hello").length).toBe(2);
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t9");
@@ -170,8 +213,8 @@ describe("the page's door to the app shell", () => {
     onTokenChanged((key) => got.push(key));
     let release = () => {};
     shell.gate = new Promise<void>((resolve) => (release = resolve));
-    listens[0]!.handler({ payload: { key: "canopy.token.http://a" } });
-    listens[0]!.handler({ payload: { key: "canopy.token.http://b" } });
+    tell({ type: "token-changed", key: "canopy.token.http://a", from: "other" });
+    tell({ type: "token-changed", key: "canopy.token.http://b", from: "other" });
     shell.hello = { ...HELLO, tokens: { "canopy.token.http://a": "t9", "canopy.token.http://b": "t8" } };
     release();
     await Bun.sleep(10);
@@ -189,8 +232,8 @@ describe("the page's door to the app shell", () => {
     onTokenChanged((key) => got.push(key));
     let release = () => {};
     shell.gate = new Promise<void>((resolve) => (release = resolve));
-    listens[0]!.handler({ payload: {} });
-    listens[0]!.handler({ payload: { key: "canopy.token.http://a" } });
+    tell({ type: "token-changed", from: "other" });
+    tell({ type: "token-changed", key: "canopy.token.http://a", from: "other" });
     release();
     await Bun.sleep(10);
     expect(got).toEqual([null]);
@@ -252,7 +295,7 @@ describe("the page's door to the app shell", () => {
     // the shell answers hello from before this window's write reached it
     tokenStore()!.setItem("canopy.token.http://c", "t3");
     shell.hello = { ...HELLO, tokens: { "canopy.token.http://b": "t8" } };
-    listens[0]!.handler({ payload: { key: "canopy.token.http://b" } });
+    tell({ type: "token-changed", key: "canopy.token.http://b", from: "other" });
     await got;
     expect(tokenStore()!.getItem("canopy.token.http://c")).toBe("t3");
     expect(tokenStore()!.getItem("canopy.token.http://b")).toBe("t8");
@@ -383,17 +426,13 @@ describe("the page's door to the app shell", () => {
       expect(reads()).toBe(2);
     });
 
-    /** the page's listener for the shell's note-clicked event */
-    const noteClicks = () => listens.find((l) => l.event === "note-clicked")!;
-
     test("a click on a notification with a key reaches the callback with that key", async () => {
       fake({ hello: NOTES });
       const { appReady, onNoteClick } = await load();
       await appReady();
       const got: string[] = [];
       onNoteClick((key) => got.push(key));
-      expect(noteClicks().options).toEqual({ target: "main" });
-      noteClicks().handler({ payload: { key: "ask:web:1" } });
+      tell({ type: "note-clicked", key: "ask:web:1" });
       expect(got).toEqual(["ask:web:1"]);
     });
 
@@ -403,7 +442,7 @@ describe("the page's door to the app shell", () => {
       const got: string[] = [];
       onNoteClick((key) => got.push(key));
       await appReady();
-      noteClicks().handler({ payload: { key: "ask:web:1" } });
+      tell({ type: "note-clicked", key: "ask:web:1" });
       expect(got).toEqual(["ask:web:1"]);
     });
 
@@ -413,19 +452,22 @@ describe("the page's door to the app shell", () => {
       await appReady();
       const got: string[] = [];
       onNoteClick((key) => got.push(key));
-      noteClicks().handler({ payload: {} });
-      noteClicks().handler({ payload: { key: 3 } });
-      noteClicks().handler({ payload: null });
-      noteClicks().handler({ payload: "ask:web:1" });
+      tell({ type: "note-clicked" });
+      tell({ type: "note-clicked", key: 3 });
+      tell(null);
+      tell("ask:web:1");
       expect(got).toEqual([]);
     });
 
-    test("in a browser a click listener asks nothing", async () => {
+    test("in a browser a click listener asks nothing and hears nothing", async () => {
+      pageWindow();
       const { appReady, onNoteClick } = await load();
       await appReady();
-      onNoteClick(() => {});
+      const got: string[] = [];
+      onNoteClick((key) => got.push(key));
+      tell({ type: "note-clicked", key: "ask:web:1" });
       expect(calls).toEqual([]);
-      expect(listens).toEqual([]);
+      expect(got).toEqual([]);
     });
   });
 });
