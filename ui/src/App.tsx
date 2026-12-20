@@ -1,7 +1,7 @@
 import { HealthView } from "./components/HealthPage";
 import { AgentsView, ClockView, CostsView, KitView, Library, ManagerView, PeopleView, PluginsView, SecretsView, SessionsView, TriggersView, WorkView, warmChunks } from "./components/LazyViews";
 import { JoinedNote } from "./components/PeopleChip";
-import { appTooOld } from "./appshell";
+import { appTooOld, noBridge } from "./appshell";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Wordmark } from "./components/TopBar";
@@ -50,6 +50,11 @@ import { CommandPop } from "./components/CommandLine";
 import { DictationFloat } from "./components/Dictate";
 
 const route = parseRoute(window.location.search);
+
+/** the line for a page inside the app that the shell's bridge cannot reach,
+ *  as on macOS a page on an https backend */
+const NO_BRIDGE =
+  "This canopy app cannot reach its bridge from this address yet, so this page runs as it does in a browser. Sign-ins stay in the page's own storage, not the Keychain, and the app shows no menu bar count, dock badge or notifications of its own.";
 
 interface ViewDef {
   key: string;
@@ -751,6 +756,7 @@ export function App() {
   return (
     <div className="app">
       {appTooOld() && <p className="app-note">This canopy app is older than this page expects. Update the app.</p>}
+      {noBridge() && <p className="app-note">{NO_BRIDGE}</p>}
       {other ? (
         <header className="app-nav">
           <Wordmark />

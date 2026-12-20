@@ -58,21 +58,23 @@ const fromOf = (call: Call | undefined): unknown => call?.args?.from;
 
 describe("the page's door to the app shell", () => {
   test("in a browser nothing is there", async () => {
-    const { appReady, inApp, tokenStore, has, appTooOld, appInfo } = await load();
+    const { appReady, inApp, tokenStore, has, appTooOld, appInfo, noBridge } = await load();
     await appReady();
     expect(inApp()).toBe(false);
     expect(tokenStore()).toBeNull();
     expect(has("notify")).toBe(false);
     expect(appTooOld()).toBe(false);
     expect(appInfo()).toBeNull();
+    expect(noBridge()).toBe(false);
   });
 
   test("hello seeds the store before the page reads a token", async () => {
     fake({ hello: HELLO });
-    const { appReady, inApp, tokenStore, has, appInfo } = await load();
+    const { appReady, inApp, tokenStore, has, appInfo, noBridge } = await load();
     await appReady();
     await appReady();
     expect(inApp()).toBe(true);
+    expect(noBridge()).toBe(false);
     expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t1");
     expect(tokenStore()!.getItem("canopy.token.http://b")).toBeNull();
     expect(calls.filter((c) => c.cmd === "hello").length).toBe(1);
@@ -110,21 +112,25 @@ describe("the page's door to the app shell", () => {
 
   test("a hello that fails means not in an app", async () => {
     fake({});
-    const { appReady, inApp, tokenStore, appTooOld, has } = await load();
+    const { appReady, inApp, tokenStore, appTooOld, has, noBridge, noteState } = await load();
     await appReady();
     expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
     expect(inApp()).toBe(false);
     expect(tokenStore()).toBeNull();
     expect(appTooOld()).toBe(false);
     expect(has("hello")).toBe(false);
+    expect(noteState()).toBeNull();
+    // the shell is there and gave no hello: the page says it has no bridge
+    expect(noBridge()).toBe(true);
   });
 
   test("an answer that is not a hello means not in an app", async () => {
     fake({ hello: { version: "1", tokens: {} } });
-    const { appReady, inApp, tokenStore } = await load();
+    const { appReady, inApp, tokenStore, noBridge } = await load();
     await appReady();
     expect(inApp()).toBe(false);
     expect(tokenStore()).toBeNull();
+    expect(noBridge()).toBe(true);
   });
 
   test("an older shell is told so", async () => {

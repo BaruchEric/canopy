@@ -38,8 +38,9 @@
 // pasted and dropped, and the message they went with, at both sizes.
 // And the page inside an app shell (FR-093): a stand-in shell's token on
 // the page's calls and none in localStorage, the line for an old shell, the
-// waiting count sent to the shell, and the token on a write from the
-// Library's frame.
+// waiting count sent to the shell, the line for a shell that refuses hello
+// with the page still working as in a browser, and the token on a write
+// from the Library's frame.
 // check.sh starts a scratch server and runs this; it copies the file into
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
@@ -174,9 +175,11 @@ async function openShell(page: Page) {
 /** Stands in for the canopy app's shell (FR-093) on every load of the page:
  *  a `window.__TAURI__` whose invoke answers `hello` with `hello`, resolves
  *  the other commands hello names, refuses the rest, and records each call
- *  as `{ cmd, args }` in `window.__shellCalls`. The shell tells the page
- *  things by a `canopy-shell` event on its window, which a check dispatches. */
-async function fakeShell(page: Page, hello: { commands: string[] } & Record<string, unknown>) {
+ *  as `{ cmd, args }` in `window.__shellCalls`. A null `hello` refuses every
+ *  command, hello too, as the Mac app does for a page on an https backend.
+ *  The shell tells the page things by a `canopy-shell` event on its window,
+ *  which a check dispatches. */
+async function fakeShell(page: Page, hello: ({ commands: string[] } & Record<string, unknown>) | null) {
   await page.addInitScript((hello) => {
     const w = window as unknown as { __TAURI__?: unknown; __shellCalls?: { cmd: string; args?: unknown }[] };
     const calls: { cmd: string; args?: unknown }[] = [];
@@ -186,6 +189,7 @@ async function fakeShell(page: Page, hello: { commands: string[] } & Record<stri
       core: {
         invoke: (cmd: string, args?: unknown) => {
           calls.push(args === undefined ? { cmd } : { cmd, args });
+          if (hello === null) return Promise.reject(new Error("hello answers only over the app's own protocol"));
           if (cmd === "hello") return Promise.resolve(hello);
           return hello.commands.includes(cmd) ? Promise.resolve(null) : Promise.reject(new Error(`${cmd} is not a command of this shell`));
         },
@@ -302,6 +306,29 @@ try {
         const again = await page.waitForFunction(() => ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).filter((c) => c.cmd === "hello").length > 1, undefined, { timeout: 5_000 }).then(() => true, () => false);
         check(again, `inside an app shell the page asks hello again when the shell's canopy-shell event tells it of another page's token change (${await hellos()} hellos)`);
       }
+      await page.close();
+    }
+    {
+      // a shell that refuses hello, as the Mac app does for a page on an
+      // https backend: the page says it cannot reach the bridge and runs as
+      // a browser page, its token in localStorage and on its calls
+      const NO_BRIDGE = "This canopy app cannot reach its bridge from this address yet";
+      const page = await fresh(undefined, true);
+      await fakeShell(page, null);
+      await page.addInitScript((key) => localStorage.setItem(key, "t-local"), `canopy.token.${origin}`);
+      const carried = page.waitForRequest((r) => r.url().startsWith(`${origin}/api/`) && r.headers()["x-canopy-token"] === "t-local", { timeout: 20_000 }).then(() => true, () => false);
+      await page.goto(`${base}/`, { waitUntil: "load" });
+      await page.waitForSelector(".app", { timeout: 20_000 });
+      const sent = await carried;
+      await page.waitForTimeout(1000);
+      const said = await page.getByText(NO_BRIDGE).isVisible().catch(() => false);
+      const old = await page.getByText(OLD).isVisible().catch(() => false);
+      const cmds = await page.evaluate(() => ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).map((c) => c.cmd));
+      await page.screenshot({ path: `${shots}/app-shell-no-bridge.png` });
+      check(
+        said && !old && sent && cmds.join(",") === "hello",
+        `inside an app shell that refuses hello the page says it cannot reach the bridge (${said ? "said" : "not said"}), sends its localStorage token on an /api/ call as a browser page does (${sent ? "sent" : "not sent"}) and asks the shell nothing more (${cmds.join(", ") || "nothing"})`,
+      );
       await page.close();
     }
     // the Library's frame inside an app shell: a write from the dashboard's

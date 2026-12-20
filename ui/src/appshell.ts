@@ -77,6 +77,8 @@ const me = ((): string => {
 })();
 
 let hello: Hello | null = null;
+/** the shell is on the page and gave no usable hello */
+let refused = false;
 /** this backend's tokens, by their storage key */
 let tokens = new Map<string, string>();
 /** this window's writes the shell has not answered yet, so a fresh hello
@@ -134,7 +136,10 @@ async function start(): Promise<void> {
   const t = tauri();
   if (!t) return;
   const h = await ask(t);
-  if (!h) return;
+  if (!h) {
+    refused = true;
+    return;
+  }
   seed(h);
   watchNotes();
   if (typeof window !== "undefined") window.addEventListener(SHELL_EVENT, (e) => heard(t, (e as CustomEvent<unknown>).detail));
@@ -166,6 +171,11 @@ export const has = (command: string): boolean => inApp() && (hello?.commands.inc
 export function appInfo(): { version: number; platform: AppPlatform } | null {
   return inApp() && hello ? { version: hello.version, platform: hello.platform } : null;
 }
+
+/** The shell is on the page and refused hello, or gave an answer that is
+ *  not one. On macOS that is a page on an https backend, which cannot reach
+ *  the shell's own protocol. The page then runs as it does in a browser. */
+export const noBridge = (): boolean => refused && tauri() !== null;
 
 /** in the app, and the shell is older than this page expects */
 export const appTooOld = (): boolean => inApp() && (hello?.version ?? APP_MIN) < APP_MIN;
