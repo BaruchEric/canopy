@@ -2,12 +2,12 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::ipc::CapabilityBuilder;
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::{PageLoadEvent, PageLoadPayload};
+use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, PageLoadPayload};
 use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
@@ -28,6 +28,9 @@ static DEV_ORIGIN: OnceLock<String> = OnceLock::new();
 /// True while `show_main` looks for a backend that answers, so a second click starts no second look.
 static STARTING: AtomicBool = AtomicBool::new(false);
 
+/// The number in the next popout's label, `pop-<n>`.
+static NEXT_POPOUT: AtomicU64 = AtomicU64::new(1);
+
 /// What a window does with an address it is asked to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
@@ -41,6 +44,17 @@ pub enum Leave {
     /// Hand the address to the system browser and go back to the last listed page.
     Bounce,
     /// No listed page loaded yet, so there is nothing to go back to.
+    Refused,
+}
+
+/// Where an address a page opens with `window.open` goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    /// A window of the app's own, labelled `pop-<n>`.
+    Native,
+    /// The system browser.
+    Browser,
+    /// Nowhere.
     Refused,
 }
 
@@ -81,6 +95,19 @@ pub fn nav_rule(url: &Url) -> Nav {
     match url.scheme() {
         "http" | "https" | "about" | "blob" | "data" | "tauri" => Nav::Allow,
         _ => Nav::Refuse,
+    }
+}
+
+/// A blank page and the opener's own origin open in an app window. Other web addresses go to
+/// the system browser. Every other scheme opens nowhere.
+pub fn new_window_rule(opener_origin: &str, url: &Url) -> Opened {
+    if url.as_str() == "about:blank" {
+        return Opened::Native;
+    }
+    match url.scheme() {
+        "http" | "https" if origin_of(url) == opener_origin => Opened::Native,
+        "http" | "https" => Opened::Browser,
+        _ => Opened::Refused,
     }
 }
 
@@ -166,6 +193,12 @@ pub fn show(app: &AppHandle, window: &WebviewWindow) {
 /// A close request on `main` hides it, so its page keeps running. Other windows close.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if window.label() != "main" {
+        if let WindowEvent::Destroyed = event {
+            let shell = window.app_handle().state::<Shell>();
+            lock(&shell.marks).remove(window.label());
+            #[cfg(debug_assertions)]
+            println!("APP-WINDOW {} closed", window.label());
+        }
         return;
     }
     match event {
@@ -185,9 +218,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-/// After a backend leaves the list: no window's mark leads back to it, and window `main`
-/// moves to the first other listed backend that answers, or closes when none does.
-/// Blocks while it checks the backends, so call it off the main thread.
+/// After a backend leaves the list: no window's mark leads back to it, the popouts that show
+/// it close, and window `main` moves to the first other listed backend that answers, or
+/// closes when none does. Blocks while it checks the backends, so call it off the main thread.
 pub fn after_remove(app: &AppHandle, origin: &str) {
     let shell = app.state::<Shell>();
     for mark in lock(&shell.marks).values_mut() {
@@ -197,6 +230,11 @@ pub fn after_remove(app: &AppHandle, origin: &str) {
             .is_some_and(|url| origin_of(url) == origin)
         {
             *mark = Mark::default();
+        }
+    }
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("pop-") && window.url().is_ok_and(|url| origin_of(&url) == origin) {
+            let _ = window.close();
         }
     }
     let Some(main) = app.get_webview_window("main") else {
@@ -248,8 +286,19 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
         window.set_focus()?;
         return Ok(window);
     }
-    lock(&app.state::<Shell>().marks).insert("main".into(), Mark::default());
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    backend_window(app, "main", url).build()
+}
+
+/// A window on a backend: window `main` or a popout. Each gets the same rules for where its
+/// main frame goes, what its title says and what a `window.open` in it does.
+fn backend_window<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: Url,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    lock(&app.state::<Shell>().marks).insert(label.to_string(), Mark::default());
+    let (handle, opener) = (app.clone(), label.to_string());
+    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("canopy")
         .inner_size(1280.0, 820.0)
         .on_navigation(|url| nav_rule(url) == Nav::Allow)
@@ -257,11 +306,53 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
             let _ = window.set_title(&title);
         })
         .on_page_load(on_backend_load)
+        .on_new_window(move |url, features| on_new_window(&handle, &opener, &url, features))
         // The page must keep running while the window is hidden, for the count and for
         // notifications. WebKit otherwise stops a hidden page after about 4 minutes, as
         // measured in Task 7. Linux, Windows and Android do not support this setting.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
-        .build()
+}
+
+/// Answers a page's `window.open`. The opener's origin is its main frame's.
+fn on_new_window(
+    app: &AppHandle,
+    opener: &str,
+    url: &Url,
+    features: NewWindowFeatures,
+) -> NewWindowResponse<tauri::Wry> {
+    let from = app
+        .get_webview_window(opener)
+        .and_then(|window| window.url().ok())
+        .map(|url| origin_of(&url))
+        .unwrap_or_default();
+    match new_window_rule(&from, url) {
+        Opened::Native => match open_popout(app, features) {
+            Ok(window) => NewWindowResponse::Create { window },
+            Err(err) => {
+                eprintln!("canopy could not open a window: {err}");
+                NewWindowResponse::Deny
+            }
+        },
+        Opened::Browser => {
+            hand_out(app, url);
+            NewWindowResponse::Deny
+        }
+        Opened::Refused => NewWindowResponse::Deny,
+    }
+}
+
+/// Builds a popout on a blank page. WebKit then loads the address the page asked for into
+/// it, and the opener's `window.open` returns a handle to it. Labels are never reused.
+fn open_popout(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<WebviewWindow> {
+    let label = format!("pop-{}", NEXT_POPOUT.fetch_add(1, Ordering::SeqCst));
+    let blank: Url = "about:blank".parse().map_err(tauri::Error::InvalidUrl)?;
+    // window_features carries the opener's webview configuration, which WebKit requires.
+    let window = backend_window(app, &label, blank)
+        .window_features(features)
+        .build()?;
+    #[cfg(debug_assertions)]
+    println!("APP-WINDOW {label} opened");
+    Ok(window)
 }
 
 /// Shows window `setup` with the reason it opened: first-run, unreachable, refused or manage.
@@ -345,6 +436,10 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                         hand_out(&app, &url);
                         let _ = window.navigate(back);
                     }
+                    // A popout that has nothing to go back to closes, and nothing else changes.
+                    _ if window.label() != "main" => {
+                        let _ = window.close();
+                    }
                     _ => {
                         if let Err(err) = open_setup(&app, "refused") {
                             eprintln!("canopy could not open the setup screen: {err}");
@@ -408,9 +503,10 @@ mod debug {
     use tauri::{AppHandle, Manager, WebviewWindow};
 
     /// When CANOPY_APP_ASK_FILE names a file, looks for it every 250 ms. When it appears, the
-    /// shell removes it and does each of its lines: "close main" asks window `main` to close,
-    /// as its red button does, "menu <id>" does what the menu row with that id does, and
-    /// "note-click <key>" does what a click on the notification with that key does.
+    /// shell removes it and does each of its lines: "close <label>" asks that window to close,
+    /// as its red button does, "windows" prints the open windows' labels, "text <label>" prints
+    /// that window's address and text, "menu <id>" does what the menu row with that id does,
+    /// and "note-click <key>" does what a click on the notification with that key does.
     pub fn watch_ask_file(app: &AppHandle) {
         let Some(path) = std::env::var_os("CANOPY_APP_ASK_FILE") else {
             return;
@@ -425,10 +521,18 @@ mod debug {
                 let _ = std::fs::remove_file(&path);
                 for line in text.lines().map(str::trim) {
                     println!("APP-ASK {line}");
-                    if line == "close main" {
-                        if let Some(window) = app.get_webview_window("main") {
+                    if let Some(label) = line.strip_prefix("close ") {
+                        if let Some(window) = app.get_webview_window(label) {
                             let _ = window.close();
                         }
+                    } else if let Some(label) = line.strip_prefix("text ") {
+                        if let Some(window) = app.get_webview_window(label) {
+                            print_text(&window);
+                        }
+                    } else if line == "windows" {
+                        let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
+                        labels.sort();
+                        println!("APP-WINDOWS {}", labels.join(" "));
                     } else if let Some(id) = line.strip_prefix("menu ") {
                         let (handle, id) = (app.clone(), id.to_string());
                         let _ = app.run_on_main_thread(move || crate::tray::pick(&handle, &id));
@@ -439,6 +543,22 @@ mod debug {
             }
         });
     }
+
+    /// Prints APP-TEXT with a window's label, its address and the start of its page's text.
+    fn print_text(window: &WebviewWindow) {
+        let label = window.label().to_string();
+        let _ = window.eval_with_callback(WINDOW_TEXT, move |json| {
+            let text: String = serde_json::from_str(&json).unwrap_or_default();
+            println!(
+                "APP-TEXT {label} {}",
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+        });
+    }
+
+    /// Reads a page's address and the first 160 characters of its text.
+    const WINDOW_TEXT: &str =
+        r#"location.href + " | " + (document.body ? document.body.innerText : "").slice(0, 160)"#;
 
     /// Reads the setup screen's address and text once it has drawn its list.
     const SETUP_TEXT: &str = r#"document.body.dataset.ready === "yes" ? location.href + "\n" + document.body.innerText : """#;
@@ -548,6 +668,34 @@ mod tests {
     fn leaving_before_any_listed_page_loaded_is_a_refusal() {
         assert!(matches!(on_leave(true), Leave::Bounce));
         assert!(matches!(on_leave(false), Leave::Refused));
+    }
+
+    #[test]
+    fn what_a_page_may_open() {
+        let from = "http://127.0.0.1:7850";
+        assert!(matches!(
+            new_window_rule(from, &"about:blank".parse().unwrap()),
+            Opened::Native
+        ));
+        assert!(matches!(
+            new_window_rule(
+                from,
+                &"http://127.0.0.1:7850/?repo=x&view=shell".parse().unwrap()
+            ),
+            Opened::Native
+        ));
+        assert!(matches!(
+            new_window_rule(from, &"https://github.com/x/y".parse().unwrap()),
+            Opened::Browser
+        ));
+        assert!(matches!(
+            new_window_rule(from, &"file:///etc/hosts".parse().unwrap()),
+            Opened::Refused
+        ));
+        assert!(matches!(
+            new_window_rule(from, &"canopy://open".parse().unwrap()),
+            Opened::Refused
+        ));
     }
 
     #[test]
