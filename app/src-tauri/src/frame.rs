@@ -1,8 +1,8 @@
 //! The shell's answers to a page on an https backend, bound to the frame that asked.
 //!
 //! WebKit refuses an https page's fetch to Tauri's `ipc` scheme, and Tauri's postMessage
-//! answer runs in window `main`'s page, which a popout shares. So on macOS `frame.m` puts
-//! two reply handlers on a backend window, `canopyHello` and `canopyCall`, and WebKit hands
+//! answer runs in window `main`'s page, which a popout shares. So on macOS and iOS, whose
+//! web views are both WebKit, `frame.m` puts two reply handlers on a backend window, `canopyHello` and `canopyCall`, and WebKit hands
 //! each answer to the one document that posted the message. A page's origin comes from the
 //! security origin of the frame that sent it, never from the message or the window's address.
 
@@ -12,15 +12,15 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use url::{Host, Url};
 
 use crate::addr::origin_of;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::bridge;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 use crate::bridge::Call;
 use crate::config::Config;
 use crate::{Shell, lock};
 
 /// What a page asked through its frame.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 enum Asked {
     Hello,
     Call(Call),
@@ -83,7 +83,7 @@ pub fn listed(app: &AppHandle, origin: &str) -> bool {
 
 /// What a page asked, from the kind and the command's JSON. A hello carries no body, and a
 /// command must be one the bridge knows with the arguments it takes.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn parse(kind: i32, body: Option<&str>) -> Option<Asked> {
     match (kind, body) {
         (0, None) => Some(Asked::Hello),
@@ -93,7 +93,7 @@ fn parse(kind: i32, body: Option<&str>) -> Option<Asked> {
 }
 
 /// Does what the page asked and gives the answer as JSON.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 async fn run(app: &AppHandle, page: &str, label: &str, asked: Asked) -> Result<String, String> {
     let value = match asked {
         Asked::Hello => serde_json::to_value(bridge::hello_framed(app, page).await?),
@@ -138,7 +138,7 @@ pub fn set_wait(ms: u64) {
 }
 
 /// Waits as `set_wait` said. A release build never waits.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 async fn held_back() {
     #[cfg(debug_assertions)]
     {
@@ -150,7 +150,7 @@ async fn held_back() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod mac {
     use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::OnceLock;
@@ -294,7 +294,7 @@ mod mac {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 mod mac {
     use tauri::{AppHandle, WebviewWindow};
 

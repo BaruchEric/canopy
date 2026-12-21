@@ -23,6 +23,8 @@ bash app/scripts/check-frame-answers.sh   # the Mac app's reply handlers for htt
 python3 app/scripts/check-https-bridge.py   # the same bridge in a debug app with real TLS; its header says what to build first
 bash app/scripts/android-emulator.sh start   # canopy's own Android emulator, headless (stop, adb <args>, env); never a real phone
 python3 app/scripts/check-android-emulator.py   # the Android app on that emulator; its header says what to build first
+bash app/scripts/ios-simulator.sh start   # canopy's own iOS simulator, headless (build, stop, udid, simctl <args>); never a real iPhone
+python3 app/scripts/check-ios-simulator.py   # the iOS app on that simulator, after ios-simulator.sh build; never two checks at once
 ```
 
 - The backend and CLI are the Rust workspace in `rust/` (docs/rust-port.md is its ledger and rules). They replaced the TypeScript server on 2026-12-06, and the TypeScript server, CLI and sidecars were deleted the same day: there is no Bun runtime to fall back to. The Mac's launchd server, the compose backends' canopy service and `canopy` on the Mac's PATH all start through `scripts/canopy-runtime`, which runs `rust/target/release/canopy-rs`. A backend change goes into the Rust, with its tests, and a red cargo test is the session's to fix. The stage runner, coordinator runner, secrets service and egress proxy containers run their Rust binaries, and runs' MCP server is `canopy-rs mcp`. The tests cover:
@@ -51,7 +53,7 @@ The backend is a Cargo workspace in `rust/crates/`, and the page is TypeScript i
 - `canopy-auth` is the callers book, rights, the gate and the auth routes.
 - `canopy-stage`, `canopy-egress` and `canopy-secrets` are separate processes in their own containers (the incubator's stage runner, the coordinator's egress proxy, the secret store service).
 - `ui/` is the React 19 SPA: one Zustand store in `ui/src/store.ts`, components in `ui/src/components/`, pure helpers beside the store with their own tests. It imports types and pure helpers from `src/core/`.
-- `app/` is the Mac app (FR-093, phase 1) and the start of the Android app (phase 4, on an emulator only: Eric said on 2026-12-20 to use emulators for now, so every adb call names `emulator-5584` and nothing touches a phone attached to the Mac): a Tauri 2 shell whose Rust is a Cargo workspace of its own in `app/src-tauri`, not a member of `rust/`. It opens a window on a listed backend's address and carries no copy of the page. The page reaches the shell only through `ui/src/appshell.ts`, and `docs/architecture.md`, "Native apps", has the rest.
+- `app/` is the Mac app (FR-093, phase 1) and the start of the Android app (phase 4) and the iOS app (phase 7), both on an emulator only: Eric said on 2026-12-20 to use emulators for now, so every adb call names `emulator-5584`, every simctl call names the `canopy-check` simulator, and nothing touches a real phone: a Tauri 2 shell whose Rust is a Cargo workspace of its own in `app/src-tauri`, not a member of `rust/`. It opens a window on a listed backend's address and carries no copy of the page. The page reaches the shell only through `ui/src/appshell.ts`, and `docs/architecture.md`, "Native apps", has the rest.
 
 How the main pieces fit:
 

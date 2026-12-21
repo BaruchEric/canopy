@@ -4,6 +4,8 @@ pub mod config;
 pub mod frame;
 pub mod link;
 pub mod notes;
+#[cfg(target_os = "android")]
+mod old;
 pub mod screens;
 pub mod tokens;
 pub mod tray;
@@ -70,6 +72,13 @@ pub fn in_bundle() -> bool {
 /// Builds the app and runs it. On a phone this is the library's entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The crate may make its context only once, so whichever app runs takes this one.
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "android")]
+    if old::refuses() {
+        old::run(context);
+        return;
+    }
     let builder = tauri::Builder::default();
     // A phone runs one copy of an app, so only a desktop needs the guard.
     #[cfg(desktop)]
@@ -176,7 +185,7 @@ pub fn run() {
     ]);
 
     builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("canopy failed to start")
         .run(on_run_event);
 }

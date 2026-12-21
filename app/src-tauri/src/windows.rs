@@ -395,20 +395,22 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
         show(app, &window);
         return Ok(window);
     }
-    build_main(app, url)
+    build_main(app, WebviewUrl::External(url))
 }
 
 /// Builds window `main` and puts the frame answers on it (`frame.rs`) in one turn of the
 /// main thread, so the handlers are there before any page in it can run. From another
 /// thread this waits for the main thread, which must not be waiting on the caller.
-#[cfg(target_os = "macos")]
-fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn build_main(app: &AppHandle, url: WebviewUrl) -> tauri::Result<WebviewWindow> {
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        let built = backend_window(&handle, "main", WebviewUrl::External(url)).build();
+        let built = backend_window(&handle, "main", url).build();
         if let Ok(window) = &built {
             frame::attach(window);
+            #[cfg(target_os = "ios")]
+            dress_phone(window);
         }
         let _ = tx.send(built);
     })?;
@@ -416,9 +418,23 @@ fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
         .map_err(|_| tauri::Error::FailedToReceiveMessage)?
 }
 
-#[cfg(not(target_os = "macos"))]
-fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
-    backend_window(app, "main", WebviewUrl::External(url)).build()
+/// Gives an iPhone's window the swipe that goes back and the page's own background.
+/// `phone.m` says why each is needed.
+#[cfg(target_os = "ios")]
+fn dress_phone(window: &WebviewWindow) {
+    unsafe extern "C" {
+        fn canopy_phone_dress(webview: *mut std::ffi::c_void);
+    }
+    let _ = window.with_webview(|view| {
+        // SAFETY: Tauri supplies a live WKWebView on the main thread, and phone.m catches
+        // every Objective-C exception.
+        unsafe { canopy_phone_dress(view.inner()) }
+    });
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn build_main(app: &AppHandle, url: WebviewUrl) -> tauri::Result<WebviewWindow> {
+    backend_window(app, "main", url).build()
 }
 
 /// A window on a backend: window `main` or a popout. Each gets the same rules for where its
@@ -600,7 +616,7 @@ pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
         window.navigate(url)?;
         return Ok(window);
     }
-    backend_window(app, "main", WebviewUrl::App(page.into())).build()
+    build_main(app, WebviewUrl::App(page.into()))
 }
 
 /// Shows window `setup` with the reason it opened: first-run, unreachable, refused or manage.

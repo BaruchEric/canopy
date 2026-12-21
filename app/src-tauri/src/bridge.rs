@@ -19,6 +19,8 @@ use crate::{Shell, frame, lock, notes, tray, windows};
 pub const APP_VERSION: u32 = 1;
 
 const NOBODY: &str = "not a listed backend";
+/// What a frame hears for a command the shell does not do on this system.
+const NOT_OFFERED: &str = "this canopy app does not take that command";
 /// The one answer to a `hello` that did not come over the app's custom protocol.
 pub const NOT_OVER_PROTOCOL: &str = "hello answers only over the app's own protocol";
 
@@ -197,6 +199,22 @@ pub enum Call {
     ShowBackends {},
 }
 
+impl Call {
+    /// The command's name in `BRIDGE_COMMANDS`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Call::TokenSet { .. } => "token_set",
+            Call::TokenRemove { .. } => "token_remove",
+            Call::SetCount { .. } => "set_count",
+            Call::Notify { .. } => "notify",
+            Call::NotifyAsk {} => "notify_ask",
+            Call::NotifyState {} => "notify_state",
+            Call::ShowWindow {} => "show_window",
+            Call::ShowBackends {} => "show_backends",
+        }
+    }
+}
+
 /// Does a command for the page origin its frame named, in the window with this label. Each
 /// arm does what the Tauri command of the same name does once `caller` has named the page.
 pub async fn framed(
@@ -206,6 +224,11 @@ pub async fn framed(
     call: Call,
 ) -> Result<serde_json::Value, String> {
     use serde_json::Value;
+    // A phone's shell does fewer commands than a desktop's. Tauri's grant holds a page to
+    // them on its own protocol, and this holds a frame to them here.
+    if !OFFERED.contains(&call.name()) {
+        return Err(NOT_OFFERED.into());
+    }
     match call {
         Call::TokenSet { key, value, from } => {
             change_token(app, page.to_string(), key, Some(value), from).await?;
@@ -568,6 +591,37 @@ mod tests {
             click.contains(r#"{"type":"note-clicked","key":"k"}"#),
             "{click}"
         );
+    }
+
+    #[test]
+    fn every_command_a_frame_can_send_is_one_the_bridge_names() {
+        let text = String::new;
+        let calls = [
+            Call::TokenSet {
+                key: text(),
+                value: text(),
+                from: None,
+            },
+            Call::TokenRemove {
+                key: text(),
+                from: None,
+            },
+            Call::SetCount { count: 0 },
+            Call::Notify {
+                title: text(),
+                body: text(),
+                key: text(),
+            },
+            Call::NotifyAsk {},
+            Call::NotifyState {},
+            Call::ShowWindow {},
+            Call::ShowBackends {},
+        ];
+        for call in calls {
+            assert!(BRIDGE_COMMANDS.contains(&call.name()), "{}", call.name());
+            // A desktop offers every one of them, so none is refused there.
+            assert!(OFFERED.contains(&call.name()), "{}", call.name());
+        }
     }
 
     #[test]

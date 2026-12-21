@@ -5,6 +5,8 @@ import { installState, isInstallPrompt, standing, workerLine } from "./install";
 const eligible: Parameters<typeof standing>[0] = { standalone: false, dev: false, secure: true, hasWorker: true, platform: "mac" };
 
 test("installed mode takes precedence, then browser capabilities select the installation instructions", () => {
+  expect(standing({ ...eligible, app: true, standalone: true, dev: true })).toBe("app");
+  expect(standing({ ...eligible, app: false, standalone: true })).toBe("installed");
   expect(standing({ ...eligible, standalone: true, secure: false, dev: true })).toBe("installed");
   expect(standing({ ...eligible, dev: true, secure: false })).toBe("dev");
   expect(standing({ ...eligible, secure: false, hasWorker: false })).toBe("insecure");

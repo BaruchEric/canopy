@@ -15,7 +15,9 @@ what the shell tells the page, where the sign-in is kept, the commands a page
 may not call, the keyboard, a force stop and a start again, the backends screen
 opened from the page's Settings, a second backend, the back key, canopy:// links
 to a running app and to one that is not, and a backend removed while its page
-is still in the window's history.
+is still in the window's history. A marker file in the app's cache folder makes
+the debug build take its web view as too old to say which frame sent a message,
+and the check sees the app refuse to start there and start again once it is gone.
 
 Every adb call names emulator-5584. A phone attached to this machine is never
 touched, and the check stops when the emulator is not the one that answers.
@@ -108,6 +110,12 @@ class Phone(mac.App):
         with open(path, "wb") as out:
             subprocess.run([adb_path(), "-s", SERIAL, "exec-out", "screencap", "-p"], stdout=out, timeout=60, check=False)
 
+    def screen(self) -> str:
+        """The text uiautomator reads off the screen. It reads a web view's text through the
+        accessibility tree. Only exec-out carries the dump back: adb shell gives just its last line."""
+        dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
+        return " | ".join(text for text in re.findall(r'text="([^"]*)"', dump) if text)
+
     def href(self) -> str:
         return self.value("main", "JSON.stringify(location.href)") or ""
 
@@ -135,6 +143,14 @@ ROWS = "JSON.stringify([...document.querySelectorAll('#backends li')].map(li=>li
 ERROR = "JSON.stringify(document.getElementById('error').textContent)"
 # The row of the page's Settings that is about the app.
 APP_ROW = "[...document.querySelectorAll('.settings-row')].find(r=>r.querySelector('.panel-label')?.textContent==='canopy app')"
+def front() -> str:
+    """The activity the emulator shows in front, as dumpsys names it."""
+    lines = [line.strip() for line in shell("dumpsys activity activities").splitlines() if "topResumedActivity" in line]
+    return lines[0] if lines else ""
+
+
+# The heading of the page the app shows when its web view is too old.
+OLD_HEADING = "canopy cannot run here"
 # Where the page's box sits in the screen, in CSS pixels, and whether anything is wider than it.
 FIT = "JSON.stringify({w:innerWidth,h:innerHeight,wide:document.documentElement.scrollWidth,screen:screen.height,dpr:devicePixelRatio})"
 
@@ -164,6 +180,16 @@ def link_to(backend: str, path: str) -> str:
 def open_link(link: str) -> None:
     """Hands the emulator's system a link, as a tap on one does. The quotes keep its & from the device's shell."""
     adb("shell", f"am start -W -a android.intent.action.VIEW -d '{link}'")
+
+
+def until_true(test, timeout: float) -> bool:
+    """Asks again every half second until the test holds or the time is up."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if test():
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def preflight() -> None:
@@ -259,6 +285,41 @@ def main() -> int:
         phone.start()
         check(mac.on(phone, a), "after a force stop the app opens on its backend, with no setup screen")
         check(phone.until("main", "document.querySelector('.app')", 30) and phone.value("main", "JSON.stringify(Boolean(document.querySelector('.signin-first')))") is False, "and the page is still signed in")
+
+        # A web view too old to say which frame sent a message. The debug build takes the
+        # marker as that, and then runs an app with no commands that shows only a page saying
+        # why. That app has no ask file, so the screen and the output are all there is to read.
+        shell(f"run-as {PACKAGE} touch cache/old-webview")
+        phone.force_stop()
+        since = phone.mark()
+        phone.start()
+        refusal = phone.line(r"^canopy refused to start: this web view cannot tell which frame sent a message$", since, 20)
+        check(refusal is not None, "a web view that cannot name a message's frame makes the app refuse to start, in one line")
+        shown = until_true(lambda: OLD_HEADING in phone.screen(), 30)
+        check(shown, "the screen says canopy cannot run here", phone.screen())
+        phone.shot(work / "6-old-webview.png")
+        started = [line for line in phone.lines[since:] if line.startswith("APP-")]
+        check(started == [], "and the normal app did not start", started)
+        since = phone.mark()
+        open_link(link_to(a, "/?view=shells"))
+        time.sleep(3)
+        linked = [line for line in phone.lines[since:] if line.startswith("APP-")]
+        check(linked == [] and OLD_HEADING in phone.screen(), "a canopy:// link changes nothing there", linked)
+        shell(f"run-as {PACKAGE} rm cache/old-webview")
+        phone.force_stop()
+        phone.start()
+        check(mac.on(phone, a), "once the web view will do, a start opens the app on its backend again")
+        check(phone.until("main", "document.querySelector('.app')", 30) and phone.value("main", "JSON.stringify(Boolean(document.querySelector('.signin-first')))") is False, "and the page is still signed in")
+
+        # An address outside the backend. wry has no new-window hook on Android, so the
+        # address starts to load in main. The shell hands it to the system browser and puts
+        # the backend's page back.
+        phone.ask("eval main location.href='https://example.com/canopy-check'")
+        away = until_true(lambda: PACKAGE not in front(), 20)
+        check(away, "an address outside the backend opens in the system browser", front())
+        phone.start()
+        check(until_true(lambda: PACKAGE in front(), 10) and mac.on(phone, a), "and canopy still shows its backend's page when it comes back", front())
+        check(phone.until("main", "document.querySelector('.app')", 30) and phone.value("main", "JSON.stringify(Boolean(document.querySelector('.signin-first')))") is False, "still signed in")
 
         # The backends screen, the way a person gets there: Settings, this device, the app's row.
         phone.ask("eval main document.querySelector('button[aria-label=\"Settings\"]').click()")

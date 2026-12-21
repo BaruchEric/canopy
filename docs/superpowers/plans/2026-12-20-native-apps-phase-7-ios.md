@@ -1,0 +1,37 @@
+# FR-093 · The iOS app
+
+Started 2026-12-20, ahead of its turn, on a simulator. [Scope](../specs/2026-12-19-native-apps-design.md), phase 7.
+
+Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise, no step here touches a real iPhone or iPad: every simctl call names the simulator `canopy-check` by its UDID, and nothing calls `devicectl`. The pass on a real device stays an open box below.
+
+## The simulator
+
+- `canopy-check` is an iPhone 16 on iOS 26.5, made from a runtime already on the Mac. `bash app/scripts/ios-simulator.sh start` makes it when it is missing and boots it with no window, `stop` shuts it down, `udid` prints its UDID, and `simctl <subcommand> [args]` runs `xcrun simctl` on it.
+- `bash app/scripts/ios-simulator.sh build` builds the debug app. It does by hand what `bunx tauri ios build` does, because the Tauri CLI refuses a simulator build unless the simulator runtime of Xcode's own SDK version is installed, which is iOS 27.1 for Xcode 27.1, and the Mac holds older runtimes. cargo builds the library with `tauri/custom-protocol`, the feature that puts the app's own pages in the binary, and xcodebuild links the app with a stand-in `bun` that skips the project's Rust phase.
+- The iOS project is `app/src-tauri/gen/apple`, made by `cd app && bunx tauri ios init --ci --skip-targets-install` and not checked in, since nothing in it is edited by hand. init needs `xcodegen` (`brew install xcodegen`) and the Rust target `aarch64-apple-ios-sim`.
+- `approve-links` marks `canopy://` as approved for the app in the simulator's own plist, so `simctl openurl` hands a link over without the system asking "Open in canopy?".
+- The simulator shares the Mac's network, so the app reaches a server on the Mac at its loopback address and at the Mac's tailnet name.
+
+## Built and checked on the simulator, 2026-12-20
+
+- [x] The shell builds for iOS from the same crate, with the one-window code a phone shares with Android (`cfg(mobile)`). The app's own pages are at `tauri://localhost`.
+- [x] An http backend reaches the shell over Tauri's own protocol, as on the Mac.
+- [x] An https backend reaches it through the frame answers of `frame.m`, which `build.rs` now compiles for iOS too. `main` gets the handlers in the turn of the main thread that builds it, also when it starts on the setup screen.
+- [x] A phone's shell keeps no tokens and offers a page `hello` and `show_backends`. Tauri's grant holds a page to those on its own protocol, and `bridge::framed` holds a frame to them: `token_set` through `canopyCall` is refused in words.
+- [x] The swipe from the screen's edge goes back, since an iPhone has no back key (`phone.m`). The check stands in for it with `history.back()`.
+- [x] The page stops at the status bar and at the home indicator with no inset code, and the strips beyond it take the page's `theme-color`, light or dark (`phone.m`).
+- [x] `canopy://open` links, to a running app and to one that is not, and a refused link.
+- [x] `python3 app/scripts/check-ios-simulator.py` drives all of it: 39 of 39 on 2026-12-20.
+
+## Open
+
+- [ ] The simulator runtime of Xcode's own SDK version, so `bunx tauri ios build` works and the stand-in build can go. It is a download of several gigabytes from Apple, so it waits for Eric's yes.
+- [ ] Notifications and the badge. `notes.m` uses only Foundation and UserNotifications, so it should build for iOS as the frame answers did. The page's notification rows still speak of a browser there.
+- [ ] Push with the app closed, through APNs. It needs the Apple Developer Program membership that phase 2 also waits for.
+- [ ] Signing, a provisioning profile and a build for a real device.
+- [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.
+- [ ] Remove a backend's page storage when the backend is removed.
+- [ ] An address outside the backend, the keyboard over the message box, the microphone, the file picker and a paste of a picture. None is checked on the simulator yet.
+- [ ] An iPad's screen, and the app in Split View.
+- [ ] The real swipe, by a person or a touch the simulator takes.
+- [ ] A pass on a real iPhone, when Eric says so.

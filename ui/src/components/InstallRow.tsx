@@ -1,11 +1,12 @@
 import { useState, useSyncExternalStore } from "react";
+import { inApp } from "../appshell";
 import { myPlatform } from "../client";
 import { installState, requestInstall, STANDING_WORDS, standing, subscribeInstall, workerLine } from "../install";
 
 export function InstallRow() {
   const { worker, prompt } = useSyncExternalStore(subscribeInstall, installState);
   const [error, setError] = useState("");
-  const place = standing({ standalone: matchMedia("(display-mode: standalone)").matches, dev: import.meta.env.DEV, secure: window.isSecureContext, hasWorker: "serviceWorker" in navigator, platform: myPlatform() });
+  const place = standing({ app: inApp(), standalone: matchMedia("(display-mode: standalone)").matches, dev: import.meta.env.DEV, secure: window.isSecureContext, hasWorker: "serviceWorker" in navigator, platform: myPlatform() });
   const line = workerLine(worker);
   return (
     <section className="settings-row">

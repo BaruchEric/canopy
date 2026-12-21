@@ -6,8 +6,10 @@ import { PAGE_BUILD } from "./build";
 import { homeConn, useStore } from "./store";
 import { shouldRegister, wantsUpdate } from "./worker";
 
-export type Standing = "installed" | "dev" | "insecure" | "unsupported" | "ios" | "browser";
-export function standing(w: { standalone: boolean; dev: boolean; secure: boolean; hasWorker: boolean; platform: DevicePlatform }): Standing {
+export type Standing = "app" | "installed" | "dev" | "insecure" | "unsupported" | "ios" | "browser";
+export function standing(w: { app?: boolean; standalone: boolean; dev: boolean; secure: boolean; hasWorker: boolean; platform: DevicePlatform }): Standing {
+  // The canopy app is the window of its own, and it has no browser menu to install from.
+  if (w.app) return "app";
   if (w.standalone) return "installed";
   if (w.dev) return "dev";
   if (!w.secure) return "insecure";
@@ -16,6 +18,7 @@ export function standing(w: { standalone: boolean; dev: boolean; secure: boolean
 }
 
 export const STANDING_WORDS: Record<Standing, string> = {
+  app: "This page runs in the canopy app, which is its window, so there is nothing to install here.",
   installed: "Installed: this page runs from the home screen, in a window of its own.",
   dev: "The Vite dev server registers no worker, so this page is not installable; the built page is.",
   insecure: "This page is on plain http; installing it and the offline shell need https or localhost.",

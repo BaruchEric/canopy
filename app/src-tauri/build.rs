@@ -17,6 +17,20 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
+    // An iPhone's web view is WebKit too, so its https pages reach the shell through the
+    // same frame answers. It has no AppKit, so the Mac's zoom keys stay out.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=src/frame.m");
+        println!("cargo:rerun-if-changed=src/phone.m");
+        cc::Build::new()
+            .file("src/frame.m")
+            .file("src/phone.m")
+            .flag("-fobjc-arc")
+            .compile("canopy_ios");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=UIKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
+    }
     let names: Vec<&'static str> = SCREEN_COMMANDS
         .iter()
         .chain(BRIDGE_COMMANDS)

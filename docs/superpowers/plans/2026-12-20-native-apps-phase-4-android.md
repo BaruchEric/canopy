@@ -20,21 +20,22 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] The back key: from the backends screen to the page, from a second backend to the first, and never to a setup screen under a backend's page.
 - [x] The web view stays clear of the status bar, the navigation bar and the keyboard.
 - [x] `canopy://open` links, to a running app and to one that is not, and a refused link.
-- [x] `python3 app/scripts/check-android-emulator.py` drives all of it: 40 of 40 on 2026-12-20.
+- [x] The app refuses to run on a web view without `WEB_MESSAGE_LISTENER`. wry falls back there to a JavaScript interface that names the main frame as the sender of every frame's message, so a frame from another origin inside the page could call `show_backends`. `MainActivity` tests the feature before the Rust side starts, and `old.rs` then runs an app with no commands whose one window says to update Android System WebView. A debug build takes the file `old-webview` in its cache folder as an old web view, so the check reaches the refusal.
+- [x] An address outside the backend goes to the system browser, and the backend's page comes back still signed in.
+- [x] The "installed page" row of Settings says there is nothing to install inside the app, on the Mac and iOS too.
+- [x] `python3 app/scripts/check-android-emulator.py` drives all of it: 49 of 49 on 2026-12-20.
 
 ## Open
 
-- [ ] Refuse to run on a web view without `WEB_MESSAGE_LISTENER`. wry then falls back to a JavaScript interface that names the main frame as the sender of every frame's message, so a frame from another origin inside the page could call `show_backends`. No token crosses the bridge either way. Do this before any APK reaches a person.
 - [ ] Notifications with the app open, and the waiting count as the launcher badge. The Android web view has no `Notification`, so the shell must show them. The page already says "This canopy app has no system notifications yet."
 - [ ] Push with the app closed, through FCM beside the web push of FR-042. It needs a Firebase project, and which Google account owns it is Eric's decision (design, "Open decisions").
 - [ ] Push that follows the person, and invite links from the public origin (design, phase 4).
 - [ ] A release build: a signing key kept off the repository, and a network security config, since Tauri's manifest allows plain http in debug builds only and Android cannot list the tailnet's address range.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
 - [ ] Remove a backend's page storage when the backend is removed, so its sign-in goes with it.
-- [ ] Links to other sites. wry has no new-window hook on Android, so such a link loads in `main`, where the navigation rule should hand it to the system browser and load the page again. Not checked on the emulator. Do it without the reload.
+- [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Hand it over before the load starts.
 - [ ] The microphone for voice, the file picker and a paste of a picture.
 - [ ] Android destroying the activity while the process lives, and a second window after it.
 - [ ] The bars follow the page's own theme setting. They follow the system's light or dark scheme today.
-- [ ] The "installed page" row of Settings speaks of a browser's menu inside the app, on the Mac too.
 - [ ] A pass on a real phone, folded and unfolded, when Eric says so.
-- [ ] iOS on the simulator (phase 7): the same one-window code under `cfg(mobile)`, a `gen/apple` project, and the https bridge's reply handlers for WKWebView.
+- [x] iOS on the simulator has its own plan: [phase 7](2026-12-20-native-apps-phase-7-ios.md).

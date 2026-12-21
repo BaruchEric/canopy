@@ -407,6 +407,8 @@ try {
       await row.scrollIntoViewIfNeeded();
       const words = (await row.locator(".settings-hint").innerText().catch(() => "")).trim();
       const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const install = (await page.locator(".settings-row", { has: page.locator(".panel-label", { hasText: "installed page" }) }).locator(".settings-hint").first().innerText().catch(() => "")).trim();
+      check(install.includes("nothing to install here"), `inside the app, ${size}, the installed page row says there is nothing to install (${install || "no row"})`);
       await page.screenshot({ path: `${shots}/app-shell-phone-shell${phone ? "-phone" : ""}.png` });
       await row.getByRole("button", { name: "backends" }).click();
       await page.waitForTimeout(300);
