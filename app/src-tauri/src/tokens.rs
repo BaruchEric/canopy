@@ -108,12 +108,29 @@ impl Vault for MemVault {
     }
 }
 
+/// A vault nothing can be read from or written to, as a locked or denied keychain is. A check
+/// uses it to see what a page does without its token store.
+pub struct NoVault;
+
+impl Vault for NoVault {
+    fn read(&self, _page: &str) -> Result<BTreeMap<String, String>, VaultError> {
+        Err(VaultError::Unavailable)
+    }
+
+    fn write(&self, _page: &str, _all: &BTreeMap<String, String>) -> Result<(), VaultError> {
+        Err(VaultError::Unavailable)
+    }
+}
+
 /// The keychain. A debug build uses the memory vault when CANOPY_APP_VAULT is memory, because
-/// macOS asks for the keychain again after every unsigned rebuild. A release build never reads it.
+/// macOS asks for the keychain again after every unsigned rebuild, and a vault that always
+/// fails when it is blocked. A release build never reads it.
 pub fn vault_from_env() -> Box<dyn Vault> {
     #[cfg(debug_assertions)]
-    if std::env::var("CANOPY_APP_VAULT").as_deref() == Ok("memory") {
-        return Box::new(MemVault::default());
+    match std::env::var("CANOPY_APP_VAULT").as_deref() {
+        Ok("memory") => return Box::new(MemVault::default()),
+        Ok("blocked") => return Box::new(NoVault),
+        _ => {}
     }
     Box::new(Keychain)
 }

@@ -331,6 +331,59 @@ try {
       );
       await page.close();
     }
+    for (const phone of [false, true]) {
+      // a shell that could not read its token store: the page says so in one
+      // line with a way to ask again, which loads the page anew
+      const DOWN = "The canopy app could not reach its token store";
+      const size = phone ? "on a phone" : "at 1400 px";
+      const page = await fresh(undefined, true, phone);
+      await fakeShell(page, { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove", "set_count"], tokens: {}, vault: "unavailable", notes: "default" });
+      await page.goto(`${base}/`, { waitUntil: "load" });
+      await page.waitForSelector(".app", { timeout: 20_000 });
+      const said = await page.getByText(DOWN).isVisible().catch(() => false);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      await page.screenshot({ path: `${shots}/app-shell-store-down${phone ? "-phone" : ""}.png` });
+      const loaded = page.waitForEvent("load", { timeout: 15_000 }).then(() => true, () => false);
+      await page.locator(".app-note button", { hasText: "try again" }).click();
+      const again = await loaded;
+      check(
+        said && over <= 1 && again,
+        `inside an app shell whose token store is down, ${size}, the page says so (${said ? "said" : "not said"}) without scrolling sideways (${over}px over), and try again loads it anew (${again ? "loaded" : "did not load"})`,
+      );
+      await page.close();
+    }
+    for (const phone of [false, true]) {
+      // a sign-in an older app left in the page's own storage: the page uses
+      // the shell's token, offers to remove the old one, and removes only it
+      const LEFT = "This window's own storage still holds a sign-in";
+      const size = phone ? "on a phone" : "at 1400 px";
+      const key = `canopy.token.${origin}`;
+      const page = await fresh(undefined, true, phone);
+      await fakeShell(page, { version: 1, platform: "macos", commands: ["hello", "token_set", "token_remove", "set_count"], tokens: { [key]: "t-fake" }, vault: "ok", notes: "default" });
+      await page.addInitScript((key) => {
+        localStorage.setItem(key, "t-old");
+        localStorage.setItem("canopy.check-kept", "yes");
+      }, key);
+      const sent = new Set<string>();
+      page.on("request", (r) => {
+        const token = r.headers()["x-canopy-token"];
+        if (token) sent.add(token);
+      });
+      await page.goto(`${base}/`, { waitUntil: "load" });
+      await page.waitForSelector(".app", { timeout: 20_000 });
+      await page.waitForTimeout(1000);
+      const said = await page.getByText(LEFT).isVisible().catch(() => false);
+      await page.screenshot({ path: `${shots}/app-shell-left-token${phone ? "-phone" : ""}.png` });
+      await page.locator(".app-note button", { hasText: "remove it" }).click();
+      await page.waitForTimeout(300);
+      const gone = !(await page.getByText(LEFT).isVisible().catch(() => false));
+      const kept = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("canopy.token.") || k === "canopy.check-kept"));
+      check(
+        said && gone && kept.join(",") === "canopy.check-kept" && [...sent].join(",") === "t-fake",
+        `inside an app shell, ${size}, a sign-in left in the page's own storage is offered for removal (${said ? "offered" : "not offered"}), never sent (${[...sent].join(", ") || "no token sent"}), and remove it takes only that (${kept.join(", ") || "nothing left"}) and the line with it (${gone ? "gone" : "still there"})`,
+      );
+      await page.close();
+    }
     // the Library's frame inside an app shell: a write from the dashboard's
     // own fetch carries the shell's token, which the frame asks its parent
     // page for, since localStorage holds none. The write is answered here.

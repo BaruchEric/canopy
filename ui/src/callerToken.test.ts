@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { appReady } from "./appshell";
 import type { PendingPair } from "../../src/core/types";
-import { carriesToken, dialPlan, isOwnCode, originOf, pairAsk, pairKey, pairLabel, readPair, readsAdmin, readToken, TOKEN_HEADER, tokenHeaders, tokenKey, writePair, writeToken } from "./callerToken";
+import { carriesToken, dialPlan, dropLeftTokens, isOwnCode, leftTokens, originOf, pairAsk, pairKey, pairLabel, readPair, readsAdmin, readToken, TOKEN_HEADER, tokenHeaders, tokenKey, writePair, writeToken } from "./callerToken";
 
 /** a localStorage stand-in, or one that throws the way a blocked one does */
 function storage(blocked = false) {
@@ -16,6 +16,49 @@ function storage(blocked = false) {
     removeItem: (k: string) => (blocked ? no() : void m.delete(k)),
   };
 }
+
+/** a page's own storage with these entries, as `leftTokens` reads it */
+function pageStore(entries: Record<string, string>) {
+  const m = new Map(Object.entries(entries));
+  return {
+    m,
+    get length() {
+      return m.size;
+    },
+    key: (i: number) => [...m.keys()][i] ?? null,
+    removeItem: (k: string) => void m.delete(k),
+  };
+}
+
+describe("sign-ins an older app left in the page's own storage", () => {
+  const A = "canopy.token.https://a.example:8443";
+  const B = "canopy.token.https://b.example";
+
+  test("are named only while the shell keeps the page's sign-ins", () => {
+    const st = pageStore({ [A]: "t-old-a", "canopy.settings": "{}", [B]: "t-old-b", "canopy.pair.https://a.example:8443": "{}" });
+    expect(leftTokens(true, st)).toEqual([A, B]);
+    // in a browser that storage is the token store itself
+    expect(leftTokens(false, st)).toEqual([]);
+    expect(leftTokens(true, null)).toEqual([]);
+    expect(leftTokens(true, pageStore({ "canopy.settings": "{}" }))).toEqual([]);
+  });
+
+  test("are removed at the person's word, and nothing else is", () => {
+    const st = pageStore({ [A]: "t-old-a", "canopy.settings": "{}", [B]: "t-old-b" });
+    dropLeftTokens(st);
+    expect([...st.m.keys()]).toEqual(["canopy.settings"]);
+    expect(leftTokens(true, st)).toEqual([]);
+  });
+
+  test("storage that throws names none and removes none", () => {
+    const no = () => {
+      throw new Error("SecurityError: storage is blocked");
+    };
+    const blocked = { length: 1, key: no, removeItem: no };
+    expect(leftTokens(true, blocked)).toEqual([]);
+    expect(() => dropLeftTokens(blocked)).not.toThrow();
+  });
+});
 
 describe("this page's caller tokens", () => {
   test("each backend's token is kept under its own origin, apart from the others", () => {

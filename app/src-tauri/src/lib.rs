@@ -1,6 +1,7 @@
 pub mod addr;
 pub mod bridge;
 pub mod config;
+pub mod frame;
 pub mod link;
 pub mod notes;
 pub mod screens;
@@ -111,6 +112,7 @@ pub fn run() {
             }
             tray::build(&handle)?;
             notes::start(&handle);
+            frame::start(&handle);
             #[cfg(debug_assertions)]
             windows::watch_ask_file(&handle);
             // A link that arrived meanwhile waits until the first window is placed.

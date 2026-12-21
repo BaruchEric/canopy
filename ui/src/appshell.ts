@@ -6,7 +6,10 @@
    shell's store, not in localStorage. The shell tells the page things by a
    `canopy-shell` event on its window, since Tauri's own events do not reach
    a window the page opened. In a browser there is no shell, and every
-   answer here says so. The module imports nothing. */
+   answer here says so. On an https backend the Mac app's shell is reached
+   through two reply handlers WebKit puts on the page, since the page cannot
+   fetch Tauri's own protocol from there: their answers come back to this
+   frame alone. The module imports nothing. */
 
 const PLATFORMS = ["macos", "windows", "linux", "android", "ios"] as const;
 export type AppPlatform = (typeof PLATFORMS)[number];
@@ -24,6 +27,20 @@ interface Tauri {
   };
 }
 
+/** One of WebKit's reply handlers: what it answers comes back to the frame
+ *  that posted, as a promise. */
+interface FramePort {
+  postMessage: (body: unknown) => Promise<unknown>;
+}
+
+/** How this page reaches the shell. */
+interface Door {
+  /** the shell's answers are bound to this frame: an https page in the Mac app */
+  framed: boolean;
+  hello: () => Promise<unknown>;
+  call: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+}
+
 /** the event the shell dispatches on the page's window */
 export const SHELL_EVENT = "canopy-shell";
 
@@ -33,6 +50,8 @@ interface Hello {
   platform: AppPlatform;
   commands: string[];
   tokens: Record<string, string>;
+  /** whether the shell reached its token store */
+  vault: "ok" | "unavailable";
   notes: NoteState;
 }
 
@@ -45,6 +64,36 @@ function tauri(): Tauri | null {
   return typeof t?.core?.invoke === "function" ? (t as Tauri) : null;
 }
 
+/** The shell's two reply handlers, on an https page whose window has them.
+ *  An http page keeps Tauri's own protocol, and so does a page in an app
+ *  from before the handlers. */
+function framePorts(): { hello: FramePort; call: FramePort } | null {
+  const g = globalThis as { location?: { protocol?: string }; webkit?: { messageHandlers?: Record<string, FramePort | undefined> } };
+  if (g.location?.protocol !== "https:") return null;
+  const hello = g.webkit?.messageHandlers?.canopyHello;
+  const call = g.webkit?.messageHandlers?.canopyCall;
+  return typeof hello?.postMessage === "function" && typeof call?.postMessage === "function" ? { hello, call } : null;
+}
+
+/** A post to a reply handler. One that throws, as when the handler has
+ *  gone, is a refusal like any other. */
+function post(port: FramePort, body: unknown): Promise<unknown> {
+  try {
+    return Promise.resolve(port.postMessage(body));
+  } catch (err) {
+    return Promise.reject(err instanceof Error ? err : new Error("refused"));
+  }
+}
+
+/** The way to the shell from this page, or null in a browser. */
+function door(): Door | null {
+  const t = tauri();
+  if (!t) return null;
+  const ports = framePorts();
+  if (ports) return { framed: true, hello: () => post(ports.hello, "hello"), call: (cmd, args) => post(ports.call, { cmd, args: args ?? {} }) };
+  return { framed: false, hello: () => t.core.invoke("hello"), call: (cmd, args) => t.core.invoke(cmd, args) };
+}
+
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
 
 const isPlatform = (v: unknown): v is AppPlatform => PLATFORMS.some((p) => p === v);
@@ -55,11 +104,11 @@ const noteOf = (v: unknown): NoteState => (v === "granted" || v === "default" ? 
 /** a hello the page can use, or null for anything else */
 function helloOf(v: unknown): Hello | null {
   if (typeof v !== "object" || v === null) return null;
-  const { version, platform, commands, tokens: given, notes } = v as Record<string, unknown>;
+  const { version, platform, commands, tokens: given, vault, notes } = v as Record<string, unknown>;
   if (typeof version !== "number" || !isPlatform(platform) || typeof given !== "object" || given === null) return null;
   const tokens: Record<string, string> = {};
   for (const [k, t] of Object.entries(given)) if (typeof t === "string") tokens[k] = t;
-  return { version, platform, commands: strings(commands), tokens, notes: noteOf(notes) };
+  return { version, platform, commands: strings(commands), tokens, vault: vault === "unavailable" ? "unavailable" : "ok", notes: noteOf(notes) };
 }
 
 /** This page's own id, made once at load. Its writes carry it, and the shell
@@ -77,8 +126,10 @@ const me = ((): string => {
 })();
 
 let hello: Hello | null = null;
-/** the shell is on the page and gave no usable hello */
+/** the shell is on the page and gave no usable hello over Tauri's protocol */
 let refused = false;
+/** the shell's reply handlers are on the page and gave no usable hello */
+let barred = false;
 /** this backend's tokens, by their storage key */
 let tokens = new Map<string, string>();
 /** this window's writes the shell has not answered yet, so a fresh hello
@@ -98,9 +149,9 @@ const notesWatch = new Set<() => void>();
 /** the read of the permission on its way, so reads that land together share it */
 let rereading: Promise<NoteState | null> | null = null;
 
-async function ask(t: Tauri): Promise<Hello | null> {
+async function ask(d: Door): Promise<Hello | null> {
   try {
-    return helloOf(await t.core.invoke("hello"));
+    return helloOf(await d.hello());
   } catch {
     return null;
   }
@@ -121,10 +172,10 @@ function seed(h: Hello): void {
  *  take its tokens, then tell the page. Changes that land before the answer
  *  are told together by the latest ask, each key once, or once with null
  *  when one of them named no key. */
-async function follow(t: Tauri, key: unknown): Promise<void> {
+async function follow(d: Door, key: unknown): Promise<void> {
   missed.add(typeof key === "string" ? key : null);
   const n = ++asks;
-  const h = await ask(t);
+  const h = await ask(d);
   if (n !== asks) return;
   if (h) seed(h);
   const keys = missed.has(null) ? [null] : [...missed];
@@ -133,25 +184,28 @@ async function follow(t: Tauri, key: unknown): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  const t = tauri();
-  if (!t) return;
-  const h = await ask(t);
+  const d = door();
+  if (!d) return;
+  const h = await ask(d);
   if (!h) {
-    refused = true;
+    // Reply handlers that give no hello must not send the page's sign-ins
+    // to its own storage: see `bridgeBarred`.
+    if (d.framed) barred = true;
+    else refused = true;
     return;
   }
   seed(h);
   watchNotes();
-  if (typeof window !== "undefined") window.addEventListener(SHELL_EVENT, (e) => heard(t, (e as CustomEvent<unknown>).detail));
+  if (typeof window !== "undefined") window.addEventListener(SHELL_EVENT, (e) => heard(d, (e as CustomEvent<unknown>).detail));
 }
 
 /** What the shell told this page: a token change from another page of this
  *  origin, or a click on a notification. A change this page made itself,
  *  told back by its own id, and anything else tell nothing. */
-function heard(t: Tauri, detail: unknown): void {
+function heard(door: Door, detail: unknown): void {
   if (typeof detail !== "object" || detail === null || !("type" in detail)) return;
   const d = detail as Record<string, unknown>;
-  if (d.type === "token-changed" && d.from !== me) void follow(t, d.key);
+  if (d.type === "token-changed" && d.from !== me) void follow(door, d.key);
   else if (d.type === "note-clicked" && typeof d.key === "string") for (const cb of clicked) cb(d.key);
 }
 
@@ -172,10 +226,20 @@ export function appInfo(): { version: number; platform: AppPlatform } | null {
   return inApp() && hello ? { version: hello.version, platform: hello.platform } : null;
 }
 
-/** The shell is on the page and refused hello, or gave an answer that is
- *  not one. On macOS that is a page on an https backend, which cannot reach
- *  the shell's own protocol. The page then runs as it does in a browser. */
+/** The shell is on the page and refused hello over Tauri's protocol, or
+ *  gave an answer that is not one. That is a page on an https backend in a
+ *  Mac app from before the reply handlers, which cannot reach the shell's
+ *  own protocol. The page then runs as it does in a browser. */
 export const noBridge = (): boolean => refused && tauri() !== null;
+
+/** The shell's reply handlers are on the page and gave no usable hello.
+ *  The page then keeps its sign-ins for this window's life only, never in
+ *  its own storage, and offers to try again. */
+export const bridgeBarred = (): boolean => barred && tauri() !== null;
+
+/** in the app, and the shell could not reach its token store: sign-ins
+ *  last until the window closes */
+export const vaultDown = (): boolean => inApp() && hello?.vault === "unavailable";
 
 /** in the app, and the shell is older than this page expects */
 export const appTooOld = (): boolean => inApp() && (hello?.version ?? APP_MIN) < APP_MIN;
@@ -184,14 +248,15 @@ export const appTooOld = (): boolean => inApp() && (hello?.version ?? APP_MIN) <
  *  the shell says: a shell with no store refuses it, and the page stays
  *  signed in until it closes. */
 function send(cmd: "token_set" | "token_remove", key: string, value: string | null): void {
-  const t = tauri();
-  if (!t) return;
+  const d = door();
+  // with no hello the shell takes no write: the page keeps it for the session
+  if (!d || !hello) return;
   const n = ++writes;
   sending.set(key, { n, value });
   const done = () => {
     if (sending.get(key)?.n === n) sending.delete(key);
   };
-  t.core.invoke(cmd, value === null ? { key, from: me } : { key, value, from: me }).then(done, done);
+  d.call(cmd, value === null ? { key, from: me } : { key, value, from: me }).then(done, done);
 }
 
 const store: Store = {
@@ -206,8 +271,10 @@ const store: Store = {
   },
 };
 
-/** the page's token store in the app, null in a browser */
-export const tokenStore = (): Store | null => (inApp() ? store : null);
+/** The page's token store in the app, null in a browser. A page whose
+ *  reply handlers gave no hello gets it too, with nothing behind it, so
+ *  its sign-ins never land in the page's own storage. */
+export const tokenStore = (): Store | null => (inApp() || bridgeBarred() ? store : null);
 
 /** Calls `cb` when another window of this backend kept or dropped a token,
  *  with its storage key, after the store holds the change. */
@@ -222,20 +289,20 @@ let counted: number | null = null;
  *  item and the dock badge. The count goes as a whole number of at least 0.
  *  A browser, or a shell without the command, gets nothing. */
 export function setCount(n: number): void {
-  const t = tauri();
-  if (!t || !has("set_count")) return;
+  const d = door();
+  if (!d || !has("set_count")) return;
   const count = Number.isFinite(n) ? Math.min(Math.max(0, Math.floor(n)), 0xffff_ffff) : 0;
   if (count === counted) return;
   counted = count;
-  t.core.invoke("set_count", { count }).catch(() => {});
+  d.call("set_count", { count }).catch(() => {});
 }
 
 /** Asks the shell to show and focus this window. A browser, or a shell
  *  without the command, gets nothing. */
 export function showWindow(): void {
-  const t = tauri();
-  if (!t || !has("show_window")) return;
-  t.core.invoke("show_window").catch(() => {});
+  const d = door();
+  if (!d || !has("show_window")) return;
+  d.call("show_window").catch(() => {});
 }
 
 /** the shell's notification permission in the app, null in a browser */
@@ -254,10 +321,10 @@ function keepNotes(notes: NoteState): void {
  *  command, or one that refuses it, leaves the permission as it was. Never
  *  raises the system's prompt. */
 export function refreshNotes(): Promise<NoteState | null> {
-  const t = tauri();
-  if (!t || !has("notify_state")) return Promise.resolve(noteState());
-  rereading ??= t.core
-    .invoke("notify_state")
+  const d = door();
+  if (!d || !has("notify_state")) return Promise.resolve(noteState());
+  rereading ??= d
+    .call("notify_state")
     .then((v) => keepNotes(noteOf(v)), () => {})
     .then(() => {
       rereading = null;
@@ -289,10 +356,10 @@ function watchNotes(): void {
  *  prompt. It answers the permission after the ask; a refusal leaves it as
  *  it was. */
 export async function askNotes(): Promise<NoteState> {
-  const t = tauri();
-  if (!t || !hello || !has("notify_ask")) return noteState() ?? "denied";
+  const d = door();
+  if (!d || !hello || !has("notify_ask")) return noteState() ?? "denied";
   try {
-    keepNotes(noteOf(await t.core.invoke("notify_ask")));
+    keepNotes(noteOf(await d.call("notify_ask")));
   } catch {
     // the permission stays as hello said
   }
@@ -303,10 +370,10 @@ export async function askNotes(): Promise<NoteState> {
  *  True when the shell took it; false in a browser, in a shell without the
  *  command, or while the permission is not granted. */
 export function showAppNote(n: { title: string; body: string; key: string }): boolean {
-  const t = tauri();
-  if (!t || !has("notify") || noteState() !== "granted") return false;
+  const d = door();
+  if (!d || !has("notify") || noteState() !== "granted") return false;
   const { title, body, key } = n;
-  t.core.invoke("notify", { title, body, key }).catch(() => {});
+  d.call("notify", { title, body, key }).catch(() => {});
   return true;
 }
 

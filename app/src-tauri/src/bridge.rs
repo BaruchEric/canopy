@@ -12,7 +12,7 @@ use crate::addr::origin_of;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::tokens::{Vault, VaultError, put};
-use crate::{Shell, lock, notes, tray, windows};
+use crate::{Shell, frame, lock, notes, tray, windows};
 
 /// The bridge's version. A page compares it with the version it needs.
 pub const APP_VERSION: u32 = 1;
@@ -133,6 +133,96 @@ pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
     }
 }
 
+/// The answer to `hello` for a page origin, read while `still` says the origin may have it.
+/// Call it with the vault locked: a backend removed meanwhile gets nothing, and the vault
+/// is not read for it.
+pub fn hello_while(
+    v: &dyn Vault,
+    still: impl FnOnce() -> bool,
+    page: &str,
+    notes: &str,
+) -> Result<Hello, String> {
+    if !still() {
+        return Err(NOBODY.into());
+    }
+    Ok(hello_for(v, page, notes))
+}
+
+/// The answer to a `hello` that a page on an https backend sent through its frame
+/// (`frame.rs`), which named the page's origin. WebKit hands it to that frame's document.
+pub async fn hello_framed(app: &AppHandle, page: &str) -> Result<Hello, String> {
+    let notes = off_main(|| notes::word(notes::state())).await?;
+    let (shell, page) = (app.clone(), page.to_string());
+    with_vault(app, move |v| {
+        hello_while(v, || frame::listed(&shell, &page), &page, notes)
+    })
+    .await
+}
+
+/// A command a page sent through its frame, by its name in `BRIDGE_COMMANDS` and with the
+/// arguments its Tauri command takes. `hello` is not one of them: it has a message of its
+/// own. It can hold a token, so it has no Debug.
+#[derive(Deserialize)]
+#[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
+pub enum Call {
+    TokenSet {
+        key: String,
+        value: String,
+        from: Option<String>,
+    },
+    TokenRemove {
+        key: String,
+        from: Option<String>,
+    },
+    SetCount {
+        count: u32,
+    },
+    Notify {
+        title: String,
+        body: String,
+        key: String,
+    },
+    NotifyAsk {},
+    NotifyState {},
+    ShowWindow {},
+}
+
+/// Does a command for the page origin its frame named, in the window with this label. Each
+/// arm does what the Tauri command of the same name does once `caller` has named the page.
+pub async fn framed(
+    app: &AppHandle,
+    page: &str,
+    label: &str,
+    call: Call,
+) -> Result<serde_json::Value, String> {
+    use serde_json::Value;
+    match call {
+        Call::TokenSet { key, value, from } => {
+            change_token(app, page.to_string(), key, Some(value), from).await?;
+            Ok(Value::Null)
+        }
+        Call::TokenRemove { key, from } => {
+            change_token(app, page.to_string(), key, None, from).await?;
+            Ok(Value::Null)
+        }
+        Call::SetCount { count } => {
+            tray::set_count(app, count);
+            Ok(Value::Null)
+        }
+        Call::Notify { title, body, key } => {
+            show_note(title, body, key).await?;
+            Ok(Value::Null)
+        }
+        Call::NotifyAsk {} => Ok(off_main(|| notes::word(notes::ask())).await?.into()),
+        Call::NotifyState {} => Ok(off_main(|| notes::word(notes::state())).await?.into()),
+        Call::ShowWindow {} => {
+            let window = app.get_webview_window(label).ok_or(NOBODY)?;
+            windows::show(app, &window);
+            Ok(Value::Null)
+        }
+    }
+}
+
 /// Lets a `hello` through when it came over the custom protocol, where Tauri requires the
 /// `Origin` header that WebKit sets. On the postMessage path a call carries only the headers
 /// its page chose, and an honest page sends none.
@@ -177,9 +267,7 @@ pub async fn token_set(
     from: Option<String>,
 ) -> Result<(), String> {
     let page = caller(&app, &scope)?;
-    let (page, key) = put_listed(&app, page, key, Some(value)).await?;
-    tell_origin(&app, &page, key, from);
-    Ok(())
+    change_token(&app, page, key, Some(value), from).await
 }
 
 /// Removes one token from the caller's entry and tells every window on the caller's origin.
@@ -192,9 +280,7 @@ pub async fn token_remove(
     from: Option<String>,
 ) -> Result<(), String> {
     let page = caller(&app, &scope)?;
-    let (page, key) = put_listed(&app, page, key, None).await?;
-    tell_origin(&app, &page, key, from);
-    Ok(())
+    change_token(&app, page, key, None, from).await
 }
 
 /// Shows the count of what waits on the person on the menu bar item and the dock.
@@ -220,6 +306,12 @@ pub async fn notify(
     key: String,
 ) -> Result<(), String> {
     caller(&app, &scope)?;
+    show_note(title, body, key).await
+}
+
+/// Shows a notification, cut to the lengths the shell hands the system, when the system
+/// allows one.
+async fn show_note(title: String, body: String, key: String) -> Result<(), String> {
     off_main(move || {
         if notes::state() != notes::GRANTED {
             return;
@@ -231,6 +323,20 @@ pub async fn notify(
         );
     })
     .await
+}
+
+/// Sets one token in a page origin's entry, or removes it when the value is None, and tells
+/// every window on that origin.
+async fn change_token(
+    app: &AppHandle,
+    page: String,
+    key: String,
+    value: Option<String>,
+    from: Option<String>,
+) -> Result<(), String> {
+    let (page, key) = put_listed(app, page, key, value).await?;
+    tell_origin(app, &page, key, from);
+    Ok(())
 }
 
 /// Asks the system to let the app notify, and answers the permission after the ask.
@@ -444,6 +550,54 @@ mod tests {
         assert!(over_custom_protocol(&headers).is_err());
         headers.insert(ORIGIN, "http://127.0.0.1:7850".parse().unwrap());
         assert!(over_custom_protocol(&headers).is_ok());
+    }
+
+    #[test]
+    fn a_hello_for_a_backend_removed_meanwhile_reads_no_vault() {
+        struct Sentinel;
+        impl Vault for Sentinel {
+            fn read(&self, _page: &str) -> Result<BTreeMap<String, String>, VaultError> {
+                Ok([(
+                    "canopy.token.https://a.example".to_string(),
+                    "SENTINEL-A".to_string(),
+                )]
+                .into())
+            }
+            fn write(
+                &self,
+                _page: &str,
+                _all: &BTreeMap<String, String>,
+            ) -> Result<(), VaultError> {
+                Ok(())
+            }
+        }
+        let page = "https://a.example";
+        let h = hello_while(&Sentinel, || true, page, "granted").unwrap();
+        assert_eq!(h.tokens.len(), 1);
+        let Err(why) = hello_while(&Sentinel, || false, page, "granted") else {
+            panic!("a removed backend got a hello");
+        };
+        assert_eq!(why, NOBODY);
+        assert!(!why.contains("SENTINEL"));
+    }
+
+    #[test]
+    fn every_bridge_command_but_hello_is_a_frame_command() {
+        let args = |name: &str| match name {
+            "token_set" => serde_json::json!({ "key": "k", "value": "v", "from": "p1" }),
+            "token_remove" => serde_json::json!({ "key": "k" }),
+            "set_count" => serde_json::json!({ "count": 3 }),
+            "notify" => serde_json::json!({ "title": "t", "body": "b", "key": "k" }),
+            _ => serde_json::json!({}),
+        };
+        for name in BRIDGE_COMMANDS {
+            let call = serde_json::json!({ "cmd": name, "args": args(name) });
+            assert_eq!(
+                serde_json::from_value::<Call>(call).is_ok(),
+                *name != "hello",
+                "{name}"
+            );
+        }
     }
 
     #[test]

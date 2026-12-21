@@ -1,7 +1,7 @@
 import { HealthView } from "./components/HealthPage";
 import { AgentsView, ClockView, CostsView, KitView, Library, ManagerView, PeopleView, PluginsView, SecretsView, SessionsView, TriggersView, WorkView, warmChunks } from "./components/LazyViews";
 import { JoinedNote } from "./components/PeopleChip";
-import { appTooOld, noBridge } from "./appshell";
+import { AppNotes } from "./components/AppNotes";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Wordmark } from "./components/TopBar";
@@ -50,11 +50,6 @@ import { CommandPop } from "./components/CommandLine";
 import { DictationFloat } from "./components/Dictate";
 
 const route = parseRoute(window.location.search);
-
-/** the line for a page inside the app that the shell's bridge cannot reach,
- *  as on macOS a page on an https backend */
-const NO_BRIDGE =
-  "This canopy app cannot reach its bridge from this address yet, so this page runs as it does in a browser. Sign-ins stay in the page's own storage, not the Keychain, and the app shows no menu bar count, dock badge or notifications of its own.";
 
 interface ViewDef {
   key: string;
@@ -697,6 +692,7 @@ export function App() {
         <div className="loading grove signin-first">
           <Crowns size={40} />
           <p>This canopy asks who is calling before it shows anything. Sign in to load the grove. With an invite, open its link, or press sign in and paste its code.</p>
+          <AppNotes loaded={false} />
           <JoinedNote />
           <SignInChip backend={home} />
           <button type="button" className="mini" title="Load again, for a sign-in that finished in another tab" onClick={() => setAttempt((n) => n + 1)}>
@@ -755,8 +751,7 @@ export function App() {
   const other = OTHER_VIEWS.includes(shown);
   return (
     <div className="app">
-      {appTooOld() && <p className="app-note">This canopy app is older than this page expects. Update the app.</p>}
-      {noBridge() && <p className="app-note">{NO_BRIDGE}</p>}
+      <AppNotes loaded />
       {other ? (
         <header className="app-nav">
           <Wordmark />

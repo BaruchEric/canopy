@@ -18,7 +18,7 @@ use crate::addr::{granted_pattern, origin_of};
 use crate::bridge::Granted;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
-use crate::{Shell, lock, tray};
+use crate::{Shell, frame, lock, tray};
 
 /// How long `answers` waits for a backend to accept a connection.
 const ANSWER_LIMIT: Duration = Duration::from_secs(3);
@@ -232,6 +232,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         if let WindowEvent::Destroyed = event {
             let shell = window.app_handle().state::<Shell>();
             lock(&shell.marks).remove(window.label());
+            frame::sweep(window.app_handle());
             #[cfg(debug_assertions)]
             println!("APP-WINDOW {} closed", window.label());
         }
@@ -247,6 +248,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::Destroyed => {
             let app = window.app_handle();
             close_popouts(app);
+            frame::sweep(app);
             #[cfg(debug_assertions)]
             println!("APP-WINDOW main closed");
             // The count came from the page that just went away.
@@ -330,6 +332,29 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
         show(app, &window);
         return Ok(window);
     }
+    build_main(app, url)
+}
+
+/// Builds window `main` and puts the frame answers on it (`frame.rs`) in one turn of the
+/// main thread, so the handlers are there before any page in it can run. From another
+/// thread this waits for the main thread, which must not be waiting on the caller.
+#[cfg(target_os = "macos")]
+fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let built = backend_window(&handle, "main", url).build();
+        if let Ok(window) = &built {
+            frame::attach(window);
+        }
+        let _ = tx.send(built);
+    })?;
+    rx.recv()
+        .map_err(|_| tauri::Error::FailedToReceiveMessage)?
+}
+
+#[cfg(not(target_os = "macos"))]
+fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
     backend_window(app, "main", url).build()
 }
 
@@ -392,6 +417,9 @@ fn open_popout(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<We
     let window = backend_window(app, &label, blank)
         .window_features(features)
         .build()?;
+    // The popout shares its opener's content controller, which holds the handlers already.
+    // This names the popout's own view as a backend window's.
+    frame::attach(&window);
     #[cfg(debug_assertions)]
     println!("APP-WINDOW {label} opened");
     watch_popouts(app);
@@ -553,6 +581,7 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     let label = window.label().to_string();
     match payload.event() {
         PageLoadEvent::Started => {
+            frame::committed(&window);
             let ok = if label == "main" {
                 main_frame_ok(&lock(&shell.config), &url)
             } else {
@@ -657,8 +686,10 @@ mod debug {
     /// shell removes it and does each of its lines: "close <label>" asks that window to close,
     /// as its red button does, "windows" prints the open windows' labels, "text <label>" prints
     /// that window's address and text, "eval <label> <script>" runs the script in that window's
-    /// page, "menu <id>" does what the menu row with that id does, and "note-click <key>" does
-    /// what a click on the notification with that key does.
+    /// page, "value <label> <script>" runs it and prints APP-VALUE with the label and what the
+    /// script gave as JSON, "menu <id>" does what the menu row with that id does, "note-click
+    /// <key>" does what a click on the notification with that key does, and "frame-wait <ms>"
+    /// makes every frame answer (`frame.rs`) wait that long from then on.
     pub fn watch_ask_file(app: &AppHandle) {
         let Some(path) = std::env::var_os("CANOPY_APP_ASK_FILE") else {
             return;
@@ -688,6 +719,21 @@ mod debug {
                         if let Some(window) = app.get_webview_window(label) {
                             let _ = window.eval(script);
                         }
+                    } else if let Some((label, script)) = line
+                        .strip_prefix("value ")
+                        .and_then(|rest| rest.split_once(' '))
+                    {
+                        match app.get_webview_window(label) {
+                            Some(window) => {
+                                let label = label.to_string();
+                                let _ = window.eval_with_callback(script, move |json| {
+                                    println!("APP-VALUE {label} {json}");
+                                });
+                            }
+                            None => println!("APP-VALUE {label} no-window"),
+                        }
+                    } else if let Some(ms) = line.strip_prefix("frame-wait ") {
+                        crate::frame::set_wait(ms.parse().unwrap_or(0));
                     } else if line == "windows" {
                         let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
                         labels.sort();

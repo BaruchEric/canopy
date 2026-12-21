@@ -46,7 +46,38 @@ let n = 0;
 /** a copy of the module of its own, with nothing asked yet */
 const load = (): Promise<Shell> => import(`./appshell.ts?n=${++n}`);
 
+/** the messages the stand-in reply handlers took, by handler name, in order */
+let posts: { name: string; body: unknown }[] = [];
+
+/** Puts the page on an https address with the Mac app's two reply handlers
+ *  on it. `hello` answers what `answers.hello` holds, or rejects as the
+ *  shell's refusal does; a command named in `refuse` rejects, and the rest
+ *  answer what `give` holds for them, else null. A handler that `throws`
+ *  throws from its post, as one that has gone does. */
+function frame(answers: { hello?: unknown; refuse?: string[]; give?: Record<string, unknown>; throws?: boolean; address?: string }) {
+  (globalThis as { location?: unknown }).location = new URL(answers.address ?? "https://a.example:8443/");
+  const port = (name: string, answer: (body: unknown) => Promise<unknown>) => ({
+    postMessage: (body: unknown) => {
+      posts.push({ name, body });
+      if (answers.throws) throw new Error("gone");
+      return answer(body);
+    },
+  });
+  (globalThis as { webkit?: unknown }).webkit = {
+    messageHandlers: {
+      canopyHello: port("canopyHello", () => (answers.hello === undefined ? Promise.reject(new Error("refused")) : Promise.resolve(answers.hello))),
+      canopyCall: port("canopyCall", (body) => {
+        const cmd = (body as { cmd: string }).cmd;
+        return answers.refuse?.includes(cmd) ? Promise.reject(new Error("refused")) : Promise.resolve(answers.give?.[cmd] ?? null);
+      }),
+    },
+  };
+}
+
 afterEach(() => {
+  delete (globalThis as { webkit?: unknown }).webkit;
+  delete (globalThis as { location?: unknown }).location;
+  posts = [];
   delete (globalThis as { __TAURI__?: unknown }).__TAURI__;
   delete (globalThis as { document?: unknown }).document;
   delete (globalThis as { window?: unknown }).window;
@@ -474,6 +505,168 @@ describe("the page's door to the app shell", () => {
       tell({ type: "note-clicked", key: "ask:web:1" });
       expect(calls).toEqual([]);
       expect(got).toEqual([]);
+    });
+  });
+
+  describe("an https page in the Mac app", () => {
+    const KEY = "canopy.token.https://a.example:8443";
+    const SECURE = { ...HELLO, commands: ["hello", "token_set", "token_remove", "set_count", "notify", "notify_ask", "notify_state", "show_window"], tokens: { [KEY]: "t1" }, notes: "granted" };
+
+    test("asks hello through the reply handler and never through Tauri", async () => {
+      fake({ hello: { ...HELLO, tokens: { [KEY]: "from-tauri" } } });
+      frame({ hello: SECURE });
+      const { appReady, inApp, tokenStore, noBridge, bridgeBarred, vaultDown } = await load();
+      await appReady();
+      expect(posts).toEqual([{ name: "canopyHello", body: "hello" }]);
+      expect(calls).toEqual([]);
+      expect(inApp()).toBe(true);
+      expect(noBridge()).toBe(false);
+      expect(bridgeBarred()).toBe(false);
+      expect(vaultDown()).toBe(false);
+      expect(tokenStore()!.getItem(KEY)).toBe("t1");
+    });
+
+    test("sends every command through the reply handler", async () => {
+      fake({ hello: HELLO });
+      frame({ hello: SECURE, give: { notify_state: "denied", notify_ask: "granted" } });
+      const { appReady, tokenStore, setCount, showWindow, showAppNote, refreshNotes, askNotes } = await load();
+      await appReady();
+      tokenStore()!.setItem(KEY, "t2");
+      tokenStore()!.removeItem(KEY);
+      setCount(3);
+      showWindow();
+      expect(showAppNote({ title: "Done", body: "web", key: "done:1" })).toBe(true);
+      expect(await refreshNotes()).toBe("denied");
+      expect(await askNotes()).toBe("granted");
+      const sent = posts.slice(1);
+      expect(sent.every((p) => p.name === "canopyCall")).toBe(true);
+      expect(sent.map((p) => p.body)).toEqual([
+        { cmd: "token_set", args: { key: KEY, value: "t2", from: expect.any(String) } },
+        { cmd: "token_remove", args: { key: KEY, from: expect.any(String) } },
+        { cmd: "set_count", args: { count: 3 } },
+        { cmd: "show_window", args: {} },
+        { cmd: "notify", args: { title: "Done", body: "web", key: "done:1" } },
+        { cmd: "notify_state", args: {} },
+        { cmd: "notify_ask", args: {} },
+      ]);
+      expect(calls).toEqual([]);
+    });
+
+    test("asks hello again through the reply handler when another window changed a token", async () => {
+      fake({ hello: HELLO });
+      const answers = { hello: SECURE as unknown };
+      frame(answers);
+      const { appReady, tokenStore, onTokenChanged } = await load();
+      await appReady();
+      const told: (string | null)[] = [];
+      onTokenChanged((key) => told.push(key));
+      answers.hello = { ...SECURE, tokens: { [KEY]: "t9" } };
+      tell({ type: "token-changed", key: KEY, from: "another-page" });
+      await Bun.sleep(0);
+      expect(posts.filter((p) => p.name === "canopyHello").length).toBe(2);
+      expect(tokenStore()!.getItem(KEY)).toBe("t9");
+      expect(told).toEqual([KEY]);
+      expect(calls).toEqual([]);
+    });
+
+    test("a refused hello bars the bridge and never falls back to the page's own storage", async () => {
+      fake({ hello: { ...HELLO, tokens: { [KEY]: "from-tauri" } } });
+      frame({});
+      const { appReady, inApp, tokenStore, noBridge, bridgeBarred, has } = await load();
+      await appReady();
+      expect(inApp()).toBe(false);
+      expect(bridgeBarred()).toBe(true);
+      expect(noBridge()).toBe(false);
+      expect(has("set_count")).toBe(false);
+      // the page gets a store of its own, with nothing in it and nothing behind it
+      const store = tokenStore();
+      expect(store).not.toBeNull();
+      expect(store!.getItem(KEY)).toBeNull();
+      store!.setItem(KEY, "t-session");
+      expect(store!.getItem(KEY)).toBe("t-session");
+      expect(posts).toEqual([{ name: "canopyHello", body: "hello" }]);
+      expect(calls).toEqual([]);
+    });
+
+    test("a reply handler that throws is a refusal too", async () => {
+      fake({ hello: HELLO });
+      frame({ hello: SECURE, throws: true });
+      const { appReady, bridgeBarred, tokenStore } = await load();
+      await appReady();
+      expect(bridgeBarred()).toBe(true);
+      expect(tokenStore()!.getItem(KEY)).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
+    test("an answer that is not a hello bars the bridge", async () => {
+      fake({ hello: HELLO });
+      frame({ hello: { version: "1", tokens: { [KEY]: "t1" } } });
+      const { appReady, bridgeBarred, inApp } = await load();
+      await appReady();
+      expect(inApp()).toBe(false);
+      expect(bridgeBarred()).toBe(true);
+    });
+
+    test("a store the shell could not reach is said, and the page stays in the app", async () => {
+      fake({ hello: HELLO });
+      frame({ hello: { ...SECURE, tokens: {}, vault: "unavailable" }, refuse: ["token_set"] });
+      const { appReady, inApp, vaultDown, bridgeBarred, tokenStore } = await load();
+      await appReady();
+      expect(inApp()).toBe(true);
+      expect(vaultDown()).toBe(true);
+      expect(bridgeBarred()).toBe(false);
+      tokenStore()!.setItem(KEY, "t-session");
+      await Bun.sleep(0);
+      expect(tokenStore()!.getItem(KEY)).toBe("t-session");
+    });
+
+    test("an http page keeps Tauri's protocol with the handlers on its window", async () => {
+      fake({ hello: { ...HELLO, commands: [...HELLO.commands, "set_count", "show_window"] } });
+      frame({ hello: SECURE, address: "http://127.0.0.1:7850/" });
+      const { appReady, inApp, tokenStore, setCount, showWindow } = await load();
+      await appReady();
+      expect(inApp()).toBe(true);
+      expect(tokenStore()!.getItem("canopy.token.http://a")).toBe("t1");
+      tokenStore()!.setItem("canopy.token.http://a", "t2");
+      setCount(1);
+      showWindow();
+      expect(posts).toEqual([]);
+      expect(calls.map((c) => c.cmd)).toEqual(["hello", "token_set", "set_count", "show_window"]);
+      // a command with no arguments goes to Tauri with none, as before
+      expect(calls.at(-1)).toEqual({ cmd: "show_window" });
+    });
+
+    test("an https page in an app without the handlers runs as a browser page, as before", async () => {
+      fake({});
+      (globalThis as { location?: unknown }).location = new URL("https://a.example:8443/");
+      const { appReady, inApp, tokenStore, noBridge, bridgeBarred } = await load();
+      await appReady();
+      expect(inApp()).toBe(false);
+      expect(noBridge()).toBe(true);
+      expect(bridgeBarred()).toBe(false);
+      expect(tokenStore()).toBeNull();
+      expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+    });
+
+    test("in a browser on https the handlers alone are no app", async () => {
+      frame({ hello: SECURE });
+      const { appReady, inApp, tokenStore, bridgeBarred } = await load();
+      await appReady();
+      expect(inApp()).toBe(false);
+      expect(bridgeBarred()).toBe(false);
+      expect(tokenStore()).toBeNull();
+      expect(posts).toEqual([]);
+    });
+
+    test("one of the two handlers alone is not the door", async () => {
+      fake({ hello: HELLO });
+      frame({ hello: SECURE });
+      delete (globalThis as { webkit?: { messageHandlers: Record<string, unknown> } }).webkit!.messageHandlers.canopyCall;
+      const { appReady, inApp } = await load();
+      await appReady();
+      expect(inApp()).toBe(true);
+      expect(posts).toEqual([]);
+      expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
     });
   });
 });

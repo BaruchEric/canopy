@@ -20837,6 +20837,13 @@ button.clock-job + .clock-lane {
   color: var(--ink);
   background: color-mix(in srgb, var(--lichen) 12%, transparent);
 }
+/* a button in the line needs an edge at rest: without one it reads as more of the sentence */
+.app-note .mini {
+  margin-left: 6px;
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 40%, transparent);
+}
+.signin-first .app-note,
 .signin-first .joined-note {
   max-width: 560px;
   border-radius: var(--r);
