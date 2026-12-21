@@ -1,0 +1,40 @@
+# FR-093 · The Android app
+
+Started 2026-12-20, ahead of phases 2 and 3, on an emulator. [Scope](../specs/2026-12-19-native-apps-design.md), phase 4.
+
+Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise, no step here touches a real phone: every adb call names `emulator-5584`, canopy's own emulator, and the check stops when the device does not say it is one. The design ends each phase with a pass on a real device, which stays an open box below. No APK goes to a person before phase 3, as the design says.
+
+## The emulator
+
+- AVD `canopy-check`: a Pixel 8 profile, 1080 by 2400 at 420 dpi, on the system image `android-36.1/google_apis/arm64-v8a` (Android 16, SDK 36, WebView 134), with no Play Store. It was made from images already on the Mac. On another machine, make one of that name with `avdmanager create avd -n canopy-check -k "system-images;android-36.1;google_apis;arm64-v8a" -d pixel_8`.
+- `bash app/scripts/android-emulator.sh start` boots it with no window on console port 5584, `stop` shuts it down, `adb <args>` runs adb on it, and `env` prints the `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME` a build needs (NDK 26.1, JDK 17).
+- The emulator reaches a server on the Mac at the same loopback address through `adb -s emulator-5584 reverse tcp:<port> tcp:<port>`, so the app's rule for plain http (loopback and tailnet only) holds as it is.
+
+## Built and checked on the emulator, 2026-12-20
+
+- [x] The shell builds for Android: `cd app && bunx tauri android build --debug --target aarch64 --apk --ci`, after `eval "$(bash app/scripts/android-emulator.sh env)"` and `rustup target add aarch64-linux-android`. The Android project is `app/src-tauri/gen/android`, checked in.
+- [x] One window, `main`, shows the setup screen or a backend's page in turn. No popouts, no menu bar item, no hide-on-close (`cfg(desktop)`).
+- [x] The setup screen runs from `http://tauri.localhost`, with its commands granted to that page alone (`capabilities/setup-mobile.json`). Its controls are finger-sized on a touch screen.
+- [x] A phone's shell keeps no tokens. `hello` says `vault: "page"`, the page keeps its sign-in in the web view's storage, and the shell offers a backend's page two commands, `hello` and `show_backends`.
+- [x] The page's Settings, on the device tab, has a "canopy app" row with a "backends" button, the phone's way to the backends screen.
+- [x] The back key: from the backends screen to the page, from a second backend to the first, and never to a setup screen under a backend's page.
+- [x] The web view stays clear of the status bar, the navigation bar and the keyboard.
+- [x] `canopy://open` links, to a running app and to one that is not, and a refused link.
+- [x] `python3 app/scripts/check-android-emulator.py` drives all of it: 40 of 40 on 2026-12-20.
+
+## Open
+
+- [ ] Refuse to run on a web view without `WEB_MESSAGE_LISTENER`. wry then falls back to a JavaScript interface that names the main frame as the sender of every frame's message, so a frame from another origin inside the page could call `show_backends`. No token crosses the bridge either way. Do this before any APK reaches a person.
+- [ ] Notifications with the app open, and the waiting count as the launcher badge. The Android web view has no `Notification`, so the shell must show them. The page already says "This canopy app has no system notifications yet."
+- [ ] Push with the app closed, through FCM beside the web push of FR-042. It needs a Firebase project, and which Google account owns it is Eric's decision (design, "Open decisions").
+- [ ] Push that follows the person, and invite links from the public origin (design, phase 4).
+- [ ] A release build: a signing key kept off the repository, and a network security config, since Tauri's manifest allows plain http in debug builds only and Android cannot list the tailnet's address range.
+- [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
+- [ ] Remove a backend's page storage when the backend is removed, so its sign-in goes with it.
+- [ ] Links to other sites. wry has no new-window hook on Android, so such a link loads in `main`, where the navigation rule should hand it to the system browser and load the page again. Not checked on the emulator. Do it without the reload.
+- [ ] The microphone for voice, the file picker and a paste of a picture.
+- [ ] Android destroying the activity while the process lives, and a second window after it.
+- [ ] The bars follow the page's own theme setting. They follow the system's light or dark scheme today.
+- [ ] The "installed page" row of Settings speaks of a browser's menu inside the app, on the Mac too.
+- [ ] A pass on a real phone, folded and unfolded, when Eric says so.
+- [ ] iOS on the simulator (phase 7): the same one-window code under `cfg(mobile)`, a `gen/apple` project, and the https bridge's reply handlers for WKWebView.

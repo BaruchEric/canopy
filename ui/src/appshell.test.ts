@@ -324,6 +324,48 @@ describe("the page's door to the app shell", () => {
     expect(calls.at(-1)).toEqual({ cmd: "show_window" });
   });
 
+  test("showBackends asks the shell for its backends screen, and only a shell that has one", async () => {
+    fake({ hello: { ...HELLO, commands: [...HELLO.commands, "show_backends"] } });
+    const { appReady, showBackends } = await load();
+    await appReady();
+    showBackends();
+    expect(calls.at(-1)).toEqual({ cmd: "show_backends" });
+    calls = [];
+    fake({ hello: HELLO });
+    const older = await load();
+    await older.appReady();
+    older.showBackends();
+    expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+  });
+
+  test("a phone's shell keeps no tokens, so the page's own storage is the store", async () => {
+    fake({ hello: { version: 1, platform: "android", commands: ["hello", "show_backends"], tokens: {}, vault: "page", notes: "denied" } });
+    const { appReady, inApp, keepsTokens, tokenStore, vaultDown, bridgeBarred, appInfo, noteState, has } = await load();
+    await appReady();
+    expect(inApp()).toBe(true);
+    expect(appInfo()).toEqual({ version: 1, platform: "android" });
+    expect(keepsTokens()).toBe(false);
+    // null sends callerToken.ts to localStorage, as in a browser
+    expect(tokenStore()).toBeNull();
+    expect(vaultDown()).toBe(false);
+    expect(bridgeBarred()).toBe(false);
+    // a shell that names no notify has no permission to report
+    expect(noteState()).toBeNull();
+    expect(has("show_backends")).toBe(true);
+    expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+  });
+
+  test("a desktop shell keeps the page's tokens, and a browser has no shell to keep them", async () => {
+    const browser = await load();
+    await browser.appReady();
+    expect(browser.keepsTokens()).toBe(false);
+    fake({ hello: HELLO });
+    const { appReady, keepsTokens, tokenStore } = await load();
+    await appReady();
+    expect(keepsTokens()).toBe(true);
+    expect(tokenStore()).not.toBeNull();
+  });
+
   test("a change that lands while this window's own write is on its way keeps that write", async () => {
     const shell = fake({ hello: HELLO, hold: ["token_set"] });
     const { appReady, tokenStore, onTokenChanged } = await load();

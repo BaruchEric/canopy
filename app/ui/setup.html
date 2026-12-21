@@ -22,7 +22,16 @@
       <form id="connect">
         <label for="address">Backend address or invite link</label>
         <div class="row">
-          <input id="address" name="address" type="text" autocomplete="off" spellcheck="false" />
+          <input
+            id="address"
+            name="address"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+          />
           <button type="submit">Connect</button>
         </div>
         <p id="error" role="alert"></p>

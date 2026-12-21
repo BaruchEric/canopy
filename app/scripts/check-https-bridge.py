@@ -7,8 +7,8 @@
 It starts scratch canopy servers that enforce sign-in, puts each behind an https
 address of this machine's tailnet name with `tailscale serve` in the foreground
 (the entries go when the check ends), and drives the debug app through its ask
-file: a real sign-in on two https backends and one http backend, a reload, a
-popout, a token written in one window and heard in the other, a move between
+file: a real sign-in on two https backends and one http backend, a reload, the
+backends window asked for from a page, a popout, a token written in one window and heard in the other, a move between
 backends while an answer is on its way, a backend removed while one is, an
 address that is not listed, and a token store that fails. Tokens are compared
 by their SHA-256 inside the page, and the app's output must hold none.
@@ -370,6 +370,13 @@ def main() -> int:
         check(app.until("main", "document.querySelector('.app')&&!document.querySelector('.signin-first')"), "after a reload the page is still signed in")
         check(app.value("main", KEPT) == [], "and its own storage still holds no token")
 
+        # the backends screen, asked for through the frame
+        shown = app.call("main", call_of("show_backends"))
+        check(bool(shown.get("ok")) and "setup" in app.windows(), "show_backends from an https page opens the backends window", {"answer": shown, "windows": app.windows()})
+        app.ask("close setup")
+        time.sleep(0.8)
+        check(app.windows() == ["main"], "which closes and leaves main", app.windows())
+
         # a popout: its hello and its commands come back to its own document
         app.ask("eval main window.open(location.origin+'/?view=shells','canopy:check','popup=yes,width=760,height=520,left=120,top=120')")
         check(app.line(r"^APP-WINDOW pop-\d+ opened", 0, 15) is not None, "a window the page opens is a popout")
@@ -471,6 +478,10 @@ def main() -> int:
         app.ask("eval main location.reload()")
         time.sleep(1.5)
         check(app.until("main", "document.querySelector('.app')&&!document.querySelector('.signin-first')"), "and a reload keeps it signed in, through Tauri's protocol")
+        shown = app.call("main", "window.__TAURI__.core.invoke('show_backends')")
+        check(bool(shown.get("ok")) and "setup" in app.windows(), "show_backends over Tauri's protocol opens the backends window too", {"answer": shown, "windows": app.windows()})
+        app.ask("close setup")
+        time.sleep(0.8)
         plain = app.call("main", HELLO)
         check(not plain.get("ok") and "refused" in plain.get("e", ""), "the reply handler refuses an http page", {"ok": plain.get("ok"), "e": plain.get("e")})
 

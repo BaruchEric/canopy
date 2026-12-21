@@ -12,11 +12,15 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use url::{Host, Url};
 
 use crate::addr::origin_of;
-use crate::bridge::{self, Call};
+#[cfg(target_os = "macos")]
+use crate::bridge;
+#[cfg(any(target_os = "macos", test))]
+use crate::bridge::Call;
 use crate::config::Config;
 use crate::{Shell, lock};
 
 /// What a page asked through its frame.
+#[cfg(any(target_os = "macos", test))]
 enum Asked {
     Hello,
     Call(Call),
@@ -79,6 +83,7 @@ pub fn listed(app: &AppHandle, origin: &str) -> bool {
 
 /// What a page asked, from the kind and the command's JSON. A hello carries no body, and a
 /// command must be one the bridge knows with the arguments it takes.
+#[cfg(any(target_os = "macos", test))]
 fn parse(kind: i32, body: Option<&str>) -> Option<Asked> {
     match (kind, body) {
         (0, None) => Some(Asked::Hello),
@@ -88,6 +93,7 @@ fn parse(kind: i32, body: Option<&str>) -> Option<Asked> {
 }
 
 /// Does what the page asked and gives the answer as JSON.
+#[cfg(target_os = "macos")]
 async fn run(app: &AppHandle, page: &str, label: &str, asked: Asked) -> Result<String, String> {
     let value = match asked {
         Asked::Hello => serde_json::to_value(bridge::hello_framed(app, page).await?),

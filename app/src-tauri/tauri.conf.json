@@ -14,7 +14,8 @@
     "deep-link": {
       "desktop": {
         "schemes": ["canopy"]
-      }
+      },
+      "mobile": [{ "scheme": ["canopy"], "appLink": false }]
     }
   },
   "bundle": {

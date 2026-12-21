@@ -67,12 +67,16 @@ pub fn in_bundle() -> bool {
     std::env::current_exe().is_ok_and(|exe| bundled(&exe))
 }
 
-/// Builds the app and runs it.
+/// Builds the app and runs it. On a phone this is the library's entry point.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            windows::focus_existing(app);
-        }))
+    let builder = tauri::Builder::default();
+    // A phone runs one copy of an app, so only a desktop needs the guard.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        windows::focus_existing(app);
+    }));
+    let builder = builder
         // Takes canopy:// links. No window is granted the plugin's commands.
         .plugin(tauri_plugin_deep_link::init())
         // The shell opens addresses from Rust only. The plugin's own click handler stays out of pages.
@@ -150,6 +154,7 @@ pub fn run() {
         bridge::notify_ask,
         bridge::notify_state,
         bridge::show_window,
+        bridge::show_backends,
         report,
     ]);
     #[cfg(not(debug_assertions))]
@@ -167,6 +172,7 @@ pub fn run() {
         bridge::notify_ask,
         bridge::notify_state,
         bridge::show_window,
+        bridge::show_backends,
     ]);
 
     builder

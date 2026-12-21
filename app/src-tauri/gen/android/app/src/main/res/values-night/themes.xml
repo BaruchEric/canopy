@@ -1,0 +1,8 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Theme.canopy_app" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- The strips behind the status bar and the navigation bar take the page's own
+             theme-color (ui/index.html), in the system's light or dark scheme. -->
+        <item name="android:windowBackground">@color/canopy_window</item>
+    </style>
+</resources>

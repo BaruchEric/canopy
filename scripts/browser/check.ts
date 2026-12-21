@@ -384,6 +384,43 @@ try {
       );
       await page.close();
     }
+    for (const phone of [false, true]) {
+      // a phone's shell keeps no tokens and says so: the page's own storage
+      // is the store, as in a browser, so the sign-in there rides on the
+      // page's calls, nothing offers to remove it, and no token goes to the
+      // shell. Settings names the app and has the way to its backends screen
+      const LEFT = "This window's own storage still holds a sign-in";
+      const size = phone ? "on a phone" : "at 1400 px";
+      const page = await fresh(undefined, true, phone);
+      await fakeShell(page, { version: 1, platform: "android", commands: ["hello", "show_backends"], tokens: {}, vault: "page", notes: "denied" });
+      await page.addInitScript((key) => localStorage.setItem(key, "t-page"), `canopy.token.${origin}`);
+      const carried = page.waitForRequest((r) => r.url().startsWith(`${origin}/api/`) && r.headers()["x-canopy-token"] === "t-page", { timeout: 20_000 }).then(() => true, () => false);
+      await page.goto(`${base}/`, { waitUntil: "load" });
+      await page.waitForSelector(".app", { timeout: 20_000 });
+      const sent = await carried;
+      await page.waitForTimeout(1000);
+      const offered = await page.getByText(LEFT).isVisible().catch(() => false);
+      const notes = await page.locator(".app-note").count();
+      await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+      await page.locator('[role="tab"][id$="-tab-device"]').click();
+      const row = page.locator(".settings-row", { has: page.locator(".panel-label", { hasText: "canopy app" }) });
+      await row.scrollIntoViewIfNeeded();
+      const words = (await row.locator(".settings-hint").innerText().catch(() => "")).trim();
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      await page.screenshot({ path: `${shots}/app-shell-phone-shell${phone ? "-phone" : ""}.png` });
+      await row.getByRole("button", { name: "backends" }).click();
+      await page.waitForTimeout(300);
+      const { kept, calls } = await page.evaluate(() => ({
+        kept: Object.keys(localStorage).filter((k) => k.startsWith("canopy.token.")).length,
+        calls: ((window as unknown as { __shellCalls?: { cmd: string }[] }).__shellCalls ?? []).map((c) => c.cmd),
+      }));
+      const asked = calls.filter((c) => c !== "hello");
+      check(
+        sent && !offered && notes === 0 && kept === 1 && words.includes("on Android") && over <= 1 && asked.join(",") === "show_backends",
+        `inside a phone's app shell, ${size}, the sign-in in the page's own storage rides on its calls (${sent ? "sent" : "not sent"}) and stays there (${kept} kept, ${offered ? "removal offered" : "no removal offered"}, ${notes} app lines), Settings names the app (${words || "no row"}) without scrolling sideways (${over}px over), and its backends button is all the shell is asked (${asked.join(", ") || "nothing"})`,
+      );
+      await page.close();
+    }
     // the Library's frame inside an app shell: a write from the dashboard's
     // own fetch carries the shell's token, which the frame asks its parent
     // page for, since localStorage holds none. The write is answered here.

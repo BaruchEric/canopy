@@ -1,17 +1,27 @@
 //! The menu bar item: the count of what waits on the person, and a menu of the listed backends.
+//! A phone has no menu bar, so there every call here does nothing but `pick`'s backends row.
 
+use tauri::AppHandle;
+#[cfg(desktop)]
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+#[cfg(desktop)]
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, Wry};
+#[cfg(desktop)]
+use tauri::{Manager, Wry};
 
+#[cfg(desktop)]
 use crate::addr::origin_of;
 use crate::windows;
+#[cfg(desktop)]
 use crate::{Shell, lock};
 
 /// The tray item's id.
+#[cfg(desktop)]
 const TRAY: &str = "canopy";
+#[cfg(desktop)]
 const SHOW: &str = "show";
 const BACKENDS: &str = "backends";
+#[cfg(desktop)]
 const QUIT: &str = "quit";
 /// A backend row's id is this and the backend's origin.
 const PICK: &str = "backend ";
@@ -31,6 +41,7 @@ pub fn picked(id: &str) -> Option<&str> {
 }
 
 /// Puts the item in the menu bar with the template icon and the menu.
+#[cfg(desktop)]
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
         .icon_templated(tauri::include_image!("icons/tray.png"))
@@ -43,6 +54,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Builds the menu again, so its rows follow the list and the check follows window `main`.
+#[cfg(desktop)]
 pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY) else {
         return;
@@ -56,6 +68,7 @@ pub fn refresh(app: &AppHandle) {
 }
 
 /// Shows the count as the item's title and as the dock badge. The last count wins.
+#[cfg(desktop)]
 pub fn set_count(app: &AppHandle, n: u32) {
     let title = count_title(n);
     if let Some(tray) = app.tray_by_id(TRAY) {
@@ -73,6 +86,7 @@ pub fn set_count(app: &AppHandle, n: u32) {
 }
 
 /// Does what the menu row with this id does.
+#[cfg(desktop)]
 pub fn pick(app: &AppHandle, id: &str) {
     match id {
         SHOW => windows::show_main(app),
@@ -99,10 +113,12 @@ pub fn pick(app: &AppHandle, id: &str) {
     }
 }
 
+#[cfg(desktop)]
 fn on_menu(app: &AppHandle, event: MenuEvent) {
     pick(app, event.id().as_ref());
 }
 
+#[cfg(desktop)]
 fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let backends = lock(&app.state::<Shell>().config).backends.clone();
     let shown = app
@@ -160,6 +176,36 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         None::<&str>,
     )?)?;
     Ok(menu)
+}
+
+/// A phone has no menu bar item to build.
+#[cfg(mobile)]
+pub fn build(_app: &AppHandle) -> tauri::Result<()> {
+    Ok(())
+}
+
+/// A phone has no menu to draw again.
+#[cfg(mobile)]
+pub fn refresh(_app: &AppHandle) {}
+
+/// A phone's app icon takes no count without a notification, so the count only reaches a
+/// debug build's log.
+#[cfg(mobile)]
+pub fn set_count(_app: &AppHandle, n: u32) {
+    #[cfg(debug_assertions)]
+    println!("APP-COUNT {n} title=none");
+    #[cfg(not(debug_assertions))]
+    let _ = n;
+}
+
+/// The one row a phone has: the backends screen.
+#[cfg(mobile)]
+pub fn pick(app: &AppHandle, id: &str) {
+    if id == BACKENDS
+        && let Err(err) = windows::open_setup(app, "manage")
+    {
+        eprintln!("canopy could not open the setup screen: {err}");
+    }
 }
 
 #[cfg(test)]

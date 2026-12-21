@@ -1,13 +1,19 @@
-//! The app's windows: a backend window on a listed origin, and the setup screen.
+//! The app's windows: a backend window on a listed origin, and the setup screen. A phone has
+//! one window, `main`, which shows a backend's page or the setup screen in turn, and no
+//! popouts.
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(desktop)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::ipc::CapabilityBuilder;
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, PageLoadPayload};
+#[cfg(desktop)]
+use tauri::webview::{NewWindowFeatures, NewWindowResponse};
+use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
@@ -15,8 +21,7 @@ use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 use crate::addr::{granted_pattern, origin_of};
-use crate::bridge::Granted;
-use crate::commands::BRIDGE_COMMANDS;
+use crate::bridge::{Granted, OFFERED};
 use crate::config::Config;
 use crate::{Shell, frame, lock, tray};
 
@@ -31,12 +36,15 @@ static DEV_ORIGIN: OnceLock<String> = OnceLock::new();
 static STARTING: AtomicBool = AtomicBool::new(false);
 
 /// The number in the next popout's label, `pop-<n>`.
+#[cfg(desktop)]
 static NEXT_POPOUT: AtomicU64 = AtomicU64::new(1);
 
 /// True while a thread asks the popouts whether their pages closed them.
+#[cfg(desktop)]
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
 /// How often the shell asks each popout's page whether it closed its window.
+#[cfg(desktop)]
 const CLOSED_EVERY: Duration = Duration::from_secs(1);
 
 /// What a window does with an address it is asked to load.
@@ -151,9 +159,40 @@ pub fn note_dev_url(url: Option<&Url>) {
     }
 }
 
-/// True for the app's own pages: the tauri scheme, or the dev server under tauri dev.
+/// True once a page has finished loading in a phone's window.
+#[cfg(mobile)]
+static LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Waits until a phone's window has loaded its first page, for 20 seconds at most. Android
+/// makes the web view after the window. Until it has one, a navigation is dropped and a
+/// question about the window's address waits ten seconds for no answer. Call it off the
+/// main thread.
+#[cfg(mobile)]
+pub fn wait_for_first_page() {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !LOADED.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Where a phone's web view serves the app's own pages.
+#[cfg(mobile)]
+const OWN_PAGES: &str = if cfg!(target_os = "android") {
+    "http://tauri.localhost/"
+} else {
+    "tauri://localhost/"
+};
+
+/// True for the app's own pages: the tauri scheme, the address Windows and Android serve
+/// them from, or the dev server under tauri dev.
 pub fn own_page(url: &Url) -> bool {
     if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
+        return true;
+    }
+    // Android's web view serves the app's own pages from this one address. No backend can be
+    // listed under it, since plain http is for loopback and tailnet hosts only.
+    #[cfg(target_os = "android")]
+    if url.scheme() == "http" && url.host_str() == Some("tauri.localhost") && url.port().is_none() {
         return true;
     }
     #[cfg(windows)]
@@ -212,17 +251,21 @@ pub fn show_main(app: &AppHandle) {
     });
 }
 
-/// Shows and focuses a window, and the app with it.
+/// Shows and focuses a window, and the app with it. A phone's one window is on screen
+/// whenever its app is, so there is nothing to do there.
 pub fn show(app: &AppHandle, window: &WebviewWindow) {
     #[cfg(target_os = "macos")]
     let _ = app.show();
-    let _ = window.unminimize();
-    let _ = window.show();
-    let _ = window.set_focus();
+    #[cfg(desktop)]
+    {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
     #[cfg(debug_assertions)]
     println!("APP-WINDOW {} shown", window.label());
     #[cfg(not(target_os = "macos"))]
-    let _ = app;
+    let _ = (app, window);
 }
 
 /// A close request on `main` hides it, so its page keeps running. Other windows close.
@@ -239,6 +282,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         return;
     }
     match event {
+        // A phone's system closes and brings back its one window itself.
+        #[cfg(desktop)]
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = window.hide();
@@ -297,14 +342,21 @@ pub fn after_remove(app: &AppHandle, origin: &str) {
             }
         }
         // destroy, not close: a close request on `main` only hides it.
+        #[cfg(desktop)]
         None => {
             let _ = main.destroy();
+        }
+        // A phone keeps its one window, which goes to the setup screen.
+        #[cfg(mobile)]
+        None => {
+            let _ = open_setup(app, "unreachable");
         }
     }
     tray::refresh(app);
 }
 
 /// Shows the window that is open when someone starts the app a second time.
+#[cfg(desktop)]
 pub fn focus_existing(app: &AppHandle) {
     for label in ["main", "setup"] {
         if let Some(window) = app.get_webview_window(label) {
@@ -327,6 +379,17 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
         {
             close_popouts(app);
         }
+        // A phone's one window leaves the setup screen for the backend, and the backend's
+        // page takes the setup screen's place in the window's history. The back button then
+        // never lands on a setup screen under a backend's page, and at the page's first
+        // entry it leaves the app. The script runs in the app's own page and carries only
+        // the listed address.
+        #[cfg(mobile)]
+        if window.url().is_ok_and(|now| own_page(&now)) {
+            let to = serde_json::to_string(url.as_str()).unwrap_or_default();
+            window.eval(format!("location.replace({to})"))?;
+            return Ok(window);
+        }
         window.navigate(url)?;
         // Brings back a minimized window and a hidden app too.
         show(app, &window);
@@ -343,7 +406,7 @@ fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        let built = backend_window(&handle, "main", url).build();
+        let built = backend_window(&handle, "main", WebviewUrl::External(url)).build();
         if let Ok(window) = &built {
             frame::attach(window);
         }
@@ -355,37 +418,44 @@ fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
 
 #[cfg(not(target_os = "macos"))]
 fn build_main(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
-    backend_window(app, "main", url).build()
+    backend_window(app, "main", WebviewUrl::External(url)).build()
 }
 
 /// A window on a backend: window `main` or a popout. Each gets the same rules for where its
-/// main frame goes, what its title says and what a `window.open` in it does.
+/// main frame goes, what its title says and what a `window.open` in it does. A phone's `main`
+/// is built the same way when it starts on the setup screen.
 fn backend_window<'a>(
     app: &'a AppHandle,
     label: &str,
-    url: Url,
+    url: WebviewUrl,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     lock(&app.state::<Shell>().marks).insert(label.to_string(), Mark::default());
-    let handle = app.clone();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        // The page reads File objects from DataTransfer. Tauri's native handler
-        // consumes the drop before WebKit can deliver it to the composer.
-        .disable_drag_drop_handler()
-        .title("canopy")
-        .inner_size(1280.0, 820.0)
+    let builder = WebviewWindowBuilder::new(app, label, url)
         .on_navigation(|url| nav_rule(url) == Nav::Allow)
-        .on_document_title_changed(|window, title| {
-            let _ = window.set_title(&title);
-        })
         .on_page_load(on_backend_load)
-        .on_new_window(move |url, features| on_new_window(&handle, &url, features))
         // The page must keep running while the window is hidden, for the count and for
         // notifications. WebKit otherwise stops a hidden page after about 4 minutes, as
         // measured in Task 7. Linux, Windows and Android do not support this setting.
-        .background_throttling(BackgroundThrottlingPolicy::Disabled)
+        .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    #[cfg(desktop)]
+    let builder = {
+        let handle = app.clone();
+        builder
+            // The page reads File objects from DataTransfer. Tauri's native handler
+            // consumes the drop before WebKit can deliver it to the composer.
+            .disable_drag_drop_handler()
+            .title("canopy")
+            .inner_size(1280.0, 820.0)
+            .on_document_title_changed(|window, title| {
+                let _ = window.set_title(&title);
+            })
+            .on_new_window(move |url, features| on_new_window(&handle, &url, features))
+    };
+    builder
 }
 
 /// Answers a page's `window.open`, in `main` or in a popout, against `main`'s origin.
+#[cfg(desktop)]
 fn on_new_window(
     app: &AppHandle,
     url: &Url,
@@ -410,11 +480,12 @@ fn on_new_window(
 
 /// Builds a popout on a blank page. WebKit then loads the address the page asked for into
 /// it, and the opener's `window.open` returns a handle to it. Labels are never reused.
+#[cfg(desktop)]
 fn open_popout(app: &AppHandle, features: NewWindowFeatures) -> tauri::Result<WebviewWindow> {
     let label = format!("pop-{}", NEXT_POPOUT.fetch_add(1, Ordering::SeqCst));
     let blank: Url = "about:blank".parse().map_err(tauri::Error::InvalidUrl)?;
     // window_features carries the opener's webview configuration, which WebKit requires.
-    let window = backend_window(app, &label, blank)
+    let window = backend_window(app, &label, WebviewUrl::External(blank))
         .window_features(features)
         .build()?;
     // The popout shares its opener's content controller, which holds the handlers already.
@@ -443,6 +514,7 @@ pub fn popout_on(main_origin: &str, popout_url: Option<&Url>) -> bool {
 }
 
 /// Destroys every popout that is not on `main`'s origin. Never touches `main` or `setup`.
+#[cfg(desktop)]
 fn close_popouts_off(app: &AppHandle, main_origin: &str) {
     for (label, window) in app.webview_windows() {
         if label.starts_with("pop-") && !popout_on(main_origin, window.url().ok().as_ref()) {
@@ -451,7 +523,16 @@ fn close_popouts_off(app: &AppHandle, main_origin: &str) {
     }
 }
 
+/// A phone has no popouts to close.
+#[cfg(mobile)]
+fn close_popouts_off(_app: &AppHandle, _main_origin: &str) {}
+
+/// A phone has no popouts to close.
+#[cfg(mobile)]
+fn close_popouts(_app: &AppHandle) {}
+
 /// Destroys every popout. Never touches `main` or `setup`.
+#[cfg(desktop)]
 fn close_popouts(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
         if label.starts_with("pop-") {
@@ -463,6 +544,7 @@ fn close_popouts(app: &AppHandle) {
 /// While any popout is open, asks each popout's page about once a second whether it closed
 /// its window, and destroys the ones that did. wry 0.58 gives the app no signal when a page
 /// calls `window.close()`, so without this the window would stay on screen.
+#[cfg(desktop)]
 fn watch_popouts(app: &AppHandle) {
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -504,7 +586,25 @@ fn watch_popouts(app: &AppHandle) {
     });
 }
 
+/// Shows the setup screen on a phone with the reason it opened. The one window, `main`, goes
+/// to the app's own page, and is built on it when the app has no window yet. The window's
+/// mark is cleared when that page starts loading (`on_backend_load`), so nothing leads back
+/// past the setup screen.
+#[cfg(mobile)]
+pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
+    let page = format!("setup.html?why={why}");
+    if let Some(window) = app.get_webview_window("main") {
+        let url = Url::parse(OWN_PAGES)
+            .and_then(|own| own.join(&page))
+            .map_err(tauri::Error::InvalidUrl)?;
+        window.navigate(url)?;
+        return Ok(window);
+    }
+    backend_window(app, "main", WebviewUrl::App(page.into())).build()
+}
+
 /// Shows window `setup` with the reason it opened: first-run, unreachable, refused or manage.
+#[cfg(desktop)]
 pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
     let page = format!("setup.html?why={why}");
     if let Some(window) = app.get_webview_window("setup") {
@@ -555,7 +655,8 @@ pub fn grant(app: &AppHandle, origin: &str) {
             origin: origin.to_string(),
         }]
     };
-    for name in BRIDGE_COMMANDS {
+    // Only what this system's shell does: on a phone that leaves out the token commands.
+    for name in OFFERED {
         capability = capability.permission_scoped(allow(name), granted(), Vec::<Granted>::new());
     }
     #[cfg(debug_assertions)]
@@ -588,6 +689,12 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                 popout_frame_ok(main_origin(&app).as_deref(), &url)
             };
             if ok {
+                // A phone's `main` that goes to the setup screen has nothing to go back to.
+                #[cfg(mobile)]
+                if own_page(&url) {
+                    lock(&shell.marks).insert(label, Mark::default());
+                    return;
+                }
                 if label == "main" && matches!(url.scheme(), "http" | "https") {
                     // `main` committed a listed page, so every popout off its origin goes,
                     // blank ones too. This runs on the main frame only: wry's navigation
@@ -620,13 +727,17 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                         if let Err(err) = open_setup(&app, "refused") {
                             eprintln!("canopy could not open the setup screen: {err}");
                         }
-                        // destroy, not close: a close request on `main` only hides it.
+                        // destroy, not close: a close request on `main` only hides it. A
+                        // phone's one window stays, on the setup screen.
+                        #[cfg(desktop)]
                         let _ = window.destroy();
                     }
                 }
             });
         }
         PageLoadEvent::Finished => {
+            #[cfg(mobile)]
+            LOADED.store(true, Ordering::SeqCst);
             if lock(&shell.config).lists(&origin_of(&url)) {
                 let mut marks = lock(&shell.marks);
                 let mark = marks.entry(label).or_default();
@@ -642,6 +753,7 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     }
 }
 
+#[cfg(desktop)]
 fn on_setup_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     #[cfg(debug_assertions)]
     if payload.event() == PageLoadEvent::Finished {
@@ -676,7 +788,9 @@ pub use debug::watch_ask_file;
 /// Hooks that let a script check the app without a person. Debug builds only.
 #[cfg(debug_assertions)]
 mod debug {
+    #[cfg(desktop)]
     use std::sync::Arc;
+    #[cfg(desktop)]
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -691,8 +805,17 @@ mod debug {
     /// <key>" does what a click on the notification with that key does, and "frame-wait <ms>"
     /// makes every frame answer (`frame.rs`) wait that long from then on.
     pub fn watch_ask_file(app: &AppHandle) {
-        let Some(path) = std::env::var_os("CANOPY_APP_ASK_FILE") else {
-            return;
+        let path = match std::env::var_os("CANOPY_APP_ASK_FILE") {
+            Some(path) => std::path::PathBuf::from(path),
+            // A script cannot hand an Android app its environment. A debug build there looks
+            // for `ask` in the app's own cache folder, which only the app and `run-as` reach.
+            #[cfg(target_os = "android")]
+            None => match app.path().app_cache_dir() {
+                Ok(dir) => dir.join("ask"),
+                Err(_) => return,
+            },
+            #[cfg(not(target_os = "android"))]
+            None => return,
         };
         let app = app.clone();
         std::thread::spawn(move || {
@@ -766,6 +889,7 @@ mod debug {
         r#"location.href + " | " + (document.body ? document.body.innerText : "").slice(0, 160)"#;
 
     /// Reads the setup screen's address and text once it has drawn its list.
+    #[cfg(desktop)]
     const SETUP_TEXT: &str = r#"document.body.dataset.ready === "yes" ? location.href + "\n" + document.body.innerText : """#;
 
     /// Evaluates the file named by CANOPY_APP_EVAL_FILE in window `main`.
@@ -777,6 +901,7 @@ mod debug {
 
     /// When CANOPY_APP_SETUP_EVAL_FILE names a file, prints APP-SETUP and the setup
     /// screen's text once the screen has drawn its list, then evaluates the file there.
+    #[cfg(desktop)]
     pub fn report_setup(window: WebviewWindow) {
         if std::env::var_os("CANOPY_APP_SETUP_EVAL_FILE").is_none() {
             return;

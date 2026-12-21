@@ -10,7 +10,7 @@
 import type { PendingPair } from "../../src/core/types";
 import { kindOfLabel, KIND_RIGHTS, needs, type CallerKind, type PairKind, type Right } from "../../src/core/callers";
 import type { Me } from "../../src/core/people";
-import { inApp, tokenStore } from "./appshell";
+import { keepsTokens, tokenStore } from "./appshell";
 
 /** the header a token rides in */
 export const TOKEN_HEADER = "X-Canopy-Token";
@@ -77,8 +77,9 @@ const pageStorage = (): Kept | null => {
  *  keeps this page's sign-ins. A Mac app from before the shell reached
  *  https pages kept them there. The shell's store never takes them in: only
  *  a new sign-in fills it, and the page offers to remove these once it has
- *  one. Empty in a browser, where that storage is the store itself. */
-export function leftTokens(inShell: boolean = inApp(), storage: Kept | null = pageStorage()): string[] {
+ *  one. Empty in a browser and in a phone's app, where that storage is the
+ *  store itself. */
+export function leftTokens(inShell: boolean = keepsTokens(), storage: Kept | null = pageStorage()): string[] {
   if (!inShell || !storage) return [];
   try {
     const out: string[] = [];

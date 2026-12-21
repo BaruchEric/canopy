@@ -9,6 +9,7 @@ use tauri::ipc::{CommandScope, Request};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::addr::origin_of;
+#[cfg(desktop)]
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::tokens::{Vault, VaultError, put};
@@ -29,6 +30,14 @@ const BODY_MAX: usize = 400;
 const FROM_MAX: usize = 64;
 /// The longest notification key the shell hands the system, in characters.
 const NOTE_KEY_MAX: usize = 300;
+
+/// The commands this system's shell does, as `hello` names them. A phone's shell keeps no
+/// tokens, and has no window to show and no count or notification of its own yet, so it
+/// names none of those and a page offers none of what they do.
+#[cfg(desktop)]
+pub const OFFERED: &[&str] = BRIDGE_COMMANDS;
+#[cfg(mobile)]
+pub const OFFERED: &[&str] = &["hello", "show_backends"];
 
 /// The operating system the app runs on.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -120,13 +129,13 @@ pub fn caller(app: &AppHandle, scope: &CommandScope<Granted>) -> Result<String, 
 /// The answer to `hello` for a page origin. A vault that fails gives no tokens.
 pub fn hello_for(v: &dyn Vault, page: &str, notes: &str) -> Hello {
     let (tokens, vault) = match v.read(page) {
-        Ok(tokens) => (tokens, "ok"),
+        Ok(tokens) => (tokens, v.word()),
         Err(_) => (BTreeMap::new(), "unavailable"),
     };
     Hello {
         version: APP_VERSION,
         platform: PLATFORM,
-        commands: BRIDGE_COMMANDS,
+        commands: OFFERED,
         tokens,
         vault,
         notes: notes.to_string(),
@@ -185,6 +194,7 @@ pub enum Call {
     NotifyAsk {},
     NotifyState {},
     ShowWindow {},
+    ShowBackends {},
 }
 
 /// Does a command for the page origin its frame named, in the window with this label. Each
@@ -220,6 +230,10 @@ pub async fn framed(
             windows::show(app, &window);
             Ok(Value::Null)
         }
+        Call::ShowBackends {} => {
+            open_backends(app)?;
+            Ok(Value::Null)
+        }
     }
 }
 
@@ -244,9 +258,12 @@ pub async fn hello(
 ) -> Result<Hello, String> {
     // On macOS a popout shares `main`'s message handler, so on the postMessage path Tauri
     // runs the answer in `main`'s page, which may be another origin's. A page that fakes
-    // the header there gives away only its own entry, which it could do anyway. Linux,
-    // Windows and Android use postMessage as the normal path on some of them, and need
-    // their own answer when their apps are built.
+    // the header there gives away only its own entry, which it could do anyway. Android
+    // always takes the postMessage path: wry names the frame that sent a message by its own
+    // origin (WebView's message listener), and Tauri runs the answer in the page the one
+    // window shows by then. A phone's hello holds no tokens (`tokens::PageKept`), so that
+    // answer gives nothing away. Linux and Windows need their own answer when their apps
+    // are built.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     over_custom_protocol(request.headers())?;
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -405,6 +422,20 @@ pub async fn show_window(
     caller(&app, &scope)?;
     windows::show(&app, &window);
     Ok(())
+}
+
+/// Opens the app's own backends screen, where the person adds, opens and removes backends.
+/// A phone's page offers it, because a phone has no menu bar item to offer it from.
+#[tauri::command]
+pub async fn show_backends(app: AppHandle, scope: CommandScope<Granted>) -> Result<(), String> {
+    caller(&app, &scope)?;
+    open_backends(&app)
+}
+
+fn open_backends(app: &AppHandle) -> Result<(), String> {
+    windows::open_setup(app, "manage")
+        .map(drop)
+        .map_err(|err| err.to_string())
 }
 
 /// Sets or removes one key in a page origin's entry, while the vault is locked, if the list
@@ -598,6 +629,13 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_hello_from_a_shell_that_keeps_no_tokens_says_the_page_keeps_them() {
+        let h = hello_for(&crate::tokens::PageKept, "http://127.0.0.1:7850", "denied");
+        assert_eq!(h.vault, "page");
+        assert!(h.tokens.is_empty());
     }
 
     #[test]

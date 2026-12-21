@@ -4,6 +4,7 @@
   "description": "The setup screen's commands, for the app's own pages in window setup.",
   "local": true,
   "windows": ["setup"],
+  "platforms": ["macOS", "windows", "linux"],
   "permissions": [
     "allow-backend-add",
     "allow-backend-list",

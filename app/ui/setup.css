@@ -68,3 +68,29 @@ button {
 #backends .state {
   opacity: 0.7;
 }
+
+/* A finger needs more room than a pointer, and a narrow screen gives an address a line of its own. */
+@media (pointer: coarse) {
+  input,
+  button {
+    box-sizing: border-box;
+    min-height: 44px;
+  }
+
+  button {
+    padding: 0 0.9rem;
+  }
+
+  #backends li {
+    flex-wrap: wrap;
+    padding: 0.7rem 0;
+  }
+
+  #backends .origin {
+    flex-basis: 100%;
+  }
+
+  #backends .state {
+    flex: 1;
+  }
+}

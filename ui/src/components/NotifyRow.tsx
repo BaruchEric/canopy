@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { askNotes, noteState, onNotesChanged, refreshNotes } from "../appshell";
+import { appInfo, askNotes, noteState, onNotesChanged, refreshNotes } from "../appshell";
 import { pushWhyNot, PUSH_WORDS } from "../push";
 import { disablePush, enablePush, pushPlace, pushState, subscribePush, testPush } from "../pushclient";
 import { useStore } from "../store";
@@ -14,11 +14,16 @@ const permissionNow = (): Permission => noteState() ?? (typeof Notification === 
 /** asks the app's shell, else the browser, to let this page notify */
 const askPermission = (): Promise<NotificationPermission> => (noteState() !== null ? askNotes() : Notification.requestPermission());
 
+/** in an app whose shell names no notifications of its own */
+export const APP_NONE = "This canopy app has no system notifications yet.";
+
 /** why notifications cannot show, in a line, or null when they can (or the
  *  setting is off, when there is nothing to explain) */
 function whyNot(on: boolean, permission: Permission): string | null {
   if (!on) return null;
   if (permission === "none") {
+    // an app whose shell has no notifications yet, as on a phone
+    if (appInfo() !== null) return APP_NONE;
     return typeof window !== "undefined" && !window.isSecureContext
       ? "This page is on plain http, and browsers give notifications only to https or localhost. The tab title still counts what waits."
       : "This browser has no system notifications. The tab title still counts what waits.";

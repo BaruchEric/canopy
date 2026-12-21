@@ -1,4 +1,5 @@
-//! The commands the setup screen calls. Each one refuses a call from any window but `setup`.
+//! The commands the setup screen calls. Each one refuses a call from any window but `setup`,
+//! or on a phone from window `main` while it shows anything but the app's own pages.
 
 use std::collections::BTreeMap;
 
@@ -143,12 +144,14 @@ pub async fn offer_local(app: AppHandle, window: WebviewWindow) -> Result<bool, 
         .map_err(|err| err.to_string())
 }
 
+/// The setup screen is window `setup` on a desktop. A phone has one window, `main`, and the
+/// setup screen is that window while it shows one of the app's own pages.
 fn from_setup(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() == "setup" {
-        Ok(())
-    } else {
-        Err(NOT_SETUP.into())
-    }
+    #[cfg(desktop)]
+    let ok = window.label() == "setup";
+    #[cfg(mobile)]
+    let ok = window.label() == "main" && window.url().is_ok_and(|url| windows::own_page(&url));
+    if ok { Ok(()) } else { Err(NOT_SETUP.into()) }
 }
 
 fn origin_from(text: &str) -> Result<String, String> {
@@ -159,5 +162,10 @@ fn origin_from(text: &str) -> Result<String, String> {
 
 fn show_main(app: &AppHandle, setup: &WebviewWindow, url: &str) -> Result<(), String> {
     windows::open_main(app, url).map_err(|err| err.to_string())?;
-    setup.close().map_err(|err| err.to_string())
+    // On a phone the setup screen was window `main` itself, which has just left it.
+    #[cfg(desktop)]
+    setup.close().map_err(|err| err.to_string())?;
+    #[cfg(mobile)]
+    let _ = setup;
+    Ok(())
 }

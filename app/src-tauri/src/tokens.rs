@@ -1,4 +1,6 @@
-//! The page's sign-in tokens, kept in the OS keychain with one entry per page origin.
+//! The page's sign-in tokens, kept in the OS keychain with one entry per page origin. A phone's
+//! shell keeps none: there a page keeps its own, in the web view's storage, which is private
+//! to the app.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +15,7 @@ use crate::lock;
 pub const TOKEN_PREFIX: &str = "canopy.token.";
 
 /// The keychain service that holds the tokens.
+#[cfg(desktop)]
 const SERVICE: &str = "ca.beric.canopy";
 const KEY_MAX: usize = 300;
 const VALUE_MAX: usize = 512;
@@ -50,17 +53,25 @@ pub trait Vault: Send + Sync {
     fn read(&self, page: &str) -> Result<BTreeMap<String, String>, VaultError>;
     /// Replaces all tokens of one page origin. An empty map deletes its entry.
     fn write(&self, page: &str, all: &BTreeMap<String, String>) -> Result<(), VaultError>;
+    /// What `hello` tells a page about a store that answered: `ok` when the store keeps the
+    /// page's tokens, `page` when the page keeps its own.
+    fn word(&self) -> &'static str {
+        "ok"
+    }
 }
 
 /// The OS keychain: one entry per page origin, holding a JSON object of key to token.
+#[cfg(desktop)]
 pub struct Keychain;
 
+#[cfg(desktop)]
 impl Keychain {
     fn entry(page: &str) -> Result<keyring::Entry, VaultError> {
         keyring::Entry::new(SERVICE, page).map_err(|_| VaultError::Unavailable)
     }
 }
 
+#[cfg(desktop)]
 impl Vault for Keychain {
     fn read(&self, page: &str) -> Result<BTreeMap<String, String>, VaultError> {
         match Self::entry(page)?.get_password() {
@@ -122,17 +133,45 @@ impl Vault for NoVault {
     }
 }
 
-/// The keychain. A debug build uses the memory vault when CANOPY_APP_VAULT is memory, because
-/// macOS asks for the keychain again after every unsigned rebuild, and a vault that always
-/// fails when it is blocked. A release build never reads it.
+/// The store of a shell that keeps no tokens, as on a phone: it has none to give, takes none,
+/// and tells the page to keep its own. Clearing an origin's entry succeeds, since there is
+/// nothing to clear.
+pub struct PageKept;
+
+impl Vault for PageKept {
+    fn read(&self, _page: &str) -> Result<BTreeMap<String, String>, VaultError> {
+        Ok(BTreeMap::new())
+    }
+
+    fn write(&self, _page: &str, all: &BTreeMap<String, String>) -> Result<(), VaultError> {
+        if all.is_empty() {
+            Ok(())
+        } else {
+            Err(VaultError::Unavailable)
+        }
+    }
+
+    fn word(&self) -> &'static str {
+        "page"
+    }
+}
+
+/// The keychain on a desktop, and on a phone the store that keeps nothing. A debug build
+/// uses the memory vault when CANOPY_APP_VAULT is memory, because macOS asks for the keychain
+/// again after every unsigned rebuild, a vault that always fails when it is blocked, and the
+/// phone's store when it is page. A release build never reads it.
 pub fn vault_from_env() -> Box<dyn Vault> {
     #[cfg(debug_assertions)]
     match std::env::var("CANOPY_APP_VAULT").as_deref() {
         Ok("memory") => return Box::new(MemVault::default()),
         Ok("blocked") => return Box::new(NoVault),
+        Ok("page") => return Box::new(PageKept),
         _ => {}
     }
-    Box::new(Keychain)
+    #[cfg(desktop)]
+    return Box::new(Keychain);
+    #[cfg(mobile)]
+    return Box::new(PageKept);
 }
 
 /// True for the prefix followed by an http or https origin, at most 300 characters in all.
@@ -173,6 +212,29 @@ pub fn put(v: &dyn Vault, page: &str, key: &str, value: Option<&str>) -> Result<
         }
     }
     v.write(page, &all)
+}
+
+#[cfg(test)]
+mod page_kept {
+    use std::collections::BTreeMap;
+
+    use super::{PageKept, Vault, VaultError, put};
+
+    #[test]
+    fn a_shell_that_keeps_no_tokens_gives_none_and_takes_none() {
+        let v = PageKept;
+        let page = "http://127.0.0.1:7850";
+        assert_eq!(v.word(), "page");
+        assert!(v.read(page).unwrap().is_empty());
+        // a removed backend's entry clears without error, since there is none
+        assert_eq!(v.write(page, &BTreeMap::new()), Ok(()));
+        let key = format!("canopy.token.{page}");
+        assert_eq!(
+            put(&v, page, &key, Some("cnp_test")),
+            Err(VaultError::Unavailable)
+        );
+        assert!(v.read(page).unwrap().is_empty());
+    }
 }
 
 #[cfg(test)]

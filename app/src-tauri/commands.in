@@ -20,6 +20,7 @@ pub const BRIDGE_COMMANDS: &[&str] = &[
     "notify_ask",
     "notify_state",
     "show_window",
+    "show_backends",
 ];
 
 /// The commands that exist only in a debug build.

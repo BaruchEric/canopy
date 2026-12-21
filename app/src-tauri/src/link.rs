@@ -124,6 +124,20 @@ pub fn arrived(app: &AppHandle, link: &str) {
         *waiting = Some(link.to_string());
         return;
     }
+    // Android hands the app its link on the main thread, and a phone's web view tells its
+    // address only to another thread: asked from the main thread it waits ten seconds for
+    // itself, and its late answer panics (wry 0.58.2, android/main_pipe.rs). The link that
+    // started the app can also arrive here once startup is over and before the window has
+    // loaded anything, when the first page's own load would undo the link's.
+    #[cfg(mobile)]
+    {
+        let (app, link) = (app.clone(), link.to_string());
+        std::thread::spawn(move || {
+            windows::wait_for_first_page();
+            follow(&app, &link);
+        });
+    }
+    #[cfg(desktop)]
     follow(app, link);
 }
 
@@ -134,6 +148,10 @@ pub fn started(app: &AppHandle) {
         Startup::Done => None,
     };
     if let Some(link) = waiting {
+        // A link that started a phone's app waits for the first page, since the window has
+        // no web view to send anywhere before it. Startup runs on a thread of its own.
+        #[cfg(mobile)]
+        windows::wait_for_first_page();
         follow(app, &link);
     }
 }

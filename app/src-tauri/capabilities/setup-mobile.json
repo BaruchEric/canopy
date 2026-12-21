@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "setup-mobile",
+  "description": "The setup screen's commands on a phone, for the app's own pages in the one window, main.",
+  "local": true,
+  "windows": ["main"],
+  "platforms": ["android", "iOS"],
+  "permissions": [
+    "allow-backend-add",
+    "allow-backend-list",
+    "allow-backend-remove",
+    "allow-backend-open",
+    "allow-offer-local"
+  ]
+}

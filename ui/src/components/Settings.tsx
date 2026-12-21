@@ -26,6 +26,8 @@ import { RangerRow } from "./Ranger";
 import { AwakeRow } from "./AwakeRow";
 import { SweepRow } from "./Sweep";
 import { NotifyRow } from "./NotifyRow";
+import { AppRow } from "./AppRow";
+import { appInfo } from "../appshell";
 import { InstallRow } from "./InstallRow";
 import { HARNESS_SHARE, harnessShareMaxOf, type Palette } from "../settings";
 
@@ -527,6 +529,9 @@ export function SettingsMenu() {
           words: "tooling share harness warning line percent costs canopy itself inbox",
           node: <HarnessShareRow />,
         },
+        ...(appInfo() !== null
+          ? [{ tab: "device" as const, key: "app", words: "app canopy native shell backends backend address switch android phone desktop mac", node: <AppRow /> }]
+          : []),
         {
           tab: "device",
           key: "install",

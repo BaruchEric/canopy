@@ -2,8 +2,10 @@
    shell puts `__TAURI__` on the page, and this module is the only page file
    that reads it. It asks the shell `hello` once, before the page starts, and
    keeps what it answered: the shell's version, its platform, the commands it
-   offers and this backend's tokens. In the app the page's tokens live in the
-   shell's store, not in localStorage. The shell tells the page things by a
+   offers and this backend's tokens. In a desktop app the page's tokens live
+   in the shell's store, not in localStorage. A phone's shell keeps none and
+   says so (`vault: "page"`): there the page keeps its own, in the web
+   view's storage, which is private to the app. The shell tells the page things by a
    `canopy-shell` event on its window, since Tauri's own events do not reach
    a window the page opened. In a browser there is no shell, and every
    answer here says so. On an https backend the Mac app's shell is reached
@@ -50,8 +52,9 @@ interface Hello {
   platform: AppPlatform;
   commands: string[];
   tokens: Record<string, string>;
-  /** whether the shell reached its token store */
-  vault: "ok" | "unavailable";
+  /** whether the shell reached its token store, or `page` when the shell
+   *  keeps no tokens and the page keeps its own, as on a phone */
+  vault: "ok" | "unavailable" | "page";
   notes: NoteState;
 }
 
@@ -108,7 +111,7 @@ function helloOf(v: unknown): Hello | null {
   if (typeof version !== "number" || !isPlatform(platform) || typeof given !== "object" || given === null) return null;
   const tokens: Record<string, string> = {};
   for (const [k, t] of Object.entries(given)) if (typeof t === "string") tokens[k] = t;
-  return { version, platform, commands: strings(commands), tokens, vault: vault === "unavailable" ? "unavailable" : "ok", notes: noteOf(notes) };
+  return { version, platform, commands: strings(commands), tokens, vault: vault === "unavailable" || vault === "page" ? vault : "ok", notes: noteOf(notes) };
 }
 
 /** This page's own id, made once at load. Its writes carry it, and the shell
@@ -237,6 +240,10 @@ export const noBridge = (): boolean => refused && tauri() !== null;
  *  its own storage, and offers to try again. */
 export const bridgeBarred = (): boolean => barred && tauri() !== null;
 
+/** In the app, and the shell keeps this page's sign-ins. False on a phone,
+ *  where the shell says the page keeps its own. */
+export const keepsTokens = (): boolean => inApp() && hello?.vault !== "page";
+
 /** in the app, and the shell could not reach its token store: sign-ins
  *  last until the window closes */
 export const vaultDown = (): boolean => inApp() && hello?.vault === "unavailable";
@@ -271,10 +278,11 @@ const store: Store = {
   },
 };
 
-/** The page's token store in the app, null in a browser. A page whose
- *  reply handlers gave no hello gets it too, with nothing behind it, so
- *  its sign-ins never land in the page's own storage. */
-export const tokenStore = (): Store | null => (inApp() || bridgeBarred() ? store : null);
+/** The page's token store in an app whose shell keeps tokens, null in a
+ *  browser and on a phone, where the page's own storage is the store. A
+ *  page whose reply handlers gave no hello gets it too, with nothing behind
+ *  it, so its sign-ins never land in the page's own storage. */
+export const tokenStore = (): Store | null => (keepsTokens() || bridgeBarred() ? store : null);
 
 /** Calls `cb` when another window of this backend kept or dropped a token,
  *  with its storage key, after the store holds the change. */
@@ -305,8 +313,19 @@ export function showWindow(): void {
   d.call("show_window").catch(() => {});
 }
 
-/** the shell's notification permission in the app, null in a browser */
-export const noteState = (): NoteState | null => (inApp() && hello ? hello.notes : null);
+/** Asks the shell for the app's own backends screen, where the person adds,
+ *  opens and removes backends. On a phone that screen takes this page's
+ *  place. A browser, or a shell without the command, gets nothing. */
+export function showBackends(): void {
+  const d = door();
+  if (!d || !has("show_backends")) return;
+  d.call("show_backends").catch(() => {});
+}
+
+/** The shell's notification permission in an app whose shell notifies. Null
+ *  in a browser, and in an app whose shell names no `notify`, as a phone's
+ *  does until it has notifications of its own. */
+export const noteState = (): NoteState | null => (has("notify") && hello ? hello.notes : null);
 
 /** Keeps a permission the shell answered, and tells the page when it changed. */
 function keepNotes(notes: NoteState): void {
