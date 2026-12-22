@@ -7,7 +7,8 @@
     python3 app/scripts/check-android-release.py
 
 A release build has no ask file, so this drives it with touches and reads the screen. It
-signs the build with a key it makes and throws away, installs it in place of the debug app,
+signs the build with a key it makes and throws away (or takes the signed one that
+`--apk FILE` names, as release-android.sh leaves it), installs it in place of the debug app,
 adds a scratch backend over plain http, and waits for that backend's sign-in screen. That
 takes the two things only a release build has: its rule for plain http, and code R8 has
 shrunk, where the Kotlin plugins are found by name. With a Firebase key on this machine and
@@ -85,7 +86,16 @@ def push(phone, server, work: Path) -> None:
     check(droid.until_true(lambda: "test" in droid.notices(), 30), "and a push through Google shows", droid.notices())
 
 
+def given() -> Path | None:
+    """The APK `--apk` names, which keeps the signature it has."""
+    args = sys.argv[1:]
+    return Path(args[args.index("--apk") + 1]).resolve() if "--apk" in args else None
+
+
 def signed(work: Path) -> Path:
+    apk = given()
+    if apk:
+        return apk
     tools = sorted((Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir())[-1]
     key, out = work / "throwaway.jks", work / "release.apk"
     for command in (
@@ -98,7 +108,7 @@ def signed(work: Path) -> Path:
 
 
 def main() -> int:
-    if not APK.exists() or "ANDROID_HOME" not in os.environ:
+    if not (given() or APK).exists() or "ANDROID_HOME" not in os.environ:
         raise SystemExit("build the release APK first; the header of this file says how")
     if shell("getprop ro.kernel.qemu").strip() != "1":
         raise SystemExit(f"{droid.SERIAL} does not say it is an emulator")

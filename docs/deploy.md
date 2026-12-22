@@ -1788,6 +1788,28 @@ gcloud iam service-accounts keys create ~/.config/canopy/push/fcm.json --iam-acc
 
 Delete the old key once each backend has the new one.
 
+## A signed Android release
+
+```bash
+bash app/scripts/release-android.sh          # builds, signs and checks the APK
+python3 app/scripts/check-android-release.py --apk app/src-tauri/target/release-android/canopy-<version>-arm64.apk
+```
+
+The second command drives that same APK on canopy's emulator, a push through Google included (start it with `android-emulator.sh start`). The APK is for arm64 phones. Nothing is published by either.
+
+Every release is signed with one key, for good. Android refuses an update signed by another, so with the key lost each person has to remove the app, and their sign-in with it, before a new one goes on. The key (`release.p12`) and its password are in `~/.config/canopy/signing/android` on the Mac, mode 600, and never in the repository, which is public. The certificate's fingerprint is public and in `app/android-release-cert.sha256`; the script stops when the APK's signer is any other.
+
+- **The version.** Android puts an update on only over a lower number, which Tauri makes from `version` in `app/src-tauri/tauri.conf.json` (0.1.0 is 1000). Raise it for each release and tag the commit `app-v<version>`. The script stops when that tag is there already.
+- **The backup.** `release-android.sh backup FILE...` seals the key and password with age to the homelab's offline recipient and writes them to each file. Before it writes, it opens the sealed file with an identity made for the moment and compares the certificate with the pinned one. Copies from 2026-12-21 are in Google Drive (`Backups/canopy-signing/`) and on the NAS (`/share/Arik/backups/canopy-signing/`).
+- **The restore.** Take the homelab's age identity from the break-glass bundle, then:
+
+```bash
+umask 077; mkdir -p ~/.config/canopy/signing/android
+age -d -i <identity file> canopy-android-signing-<date>.tar.age | tar -C ~/.config/canopy/signing/android -xf -
+```
+
+Google has begun to ask developers of apps installed from outside its store to register and be verified. By its own pages (read 2026-12-21) that is in force in Brazil, Indonesia, Singapore and Thailand and comes to the rest of the world in 2027 or later. No date for the United States was found. adb still installs an app from a developer who has not registered.
+
 ## Caller tokens
 
 Every call to the API carries a caller token (`docs/architecture.md`, "Callers and tokens"). `CANOPY_CALLERS` sets what the backend does about it: `off` checks nothing, `log` (the default, and what an empty or unknown value reads as) lets every call through and counts the ones `enforce` would refuse, `enforce` answers them 401 or 403. Set it where the backend's environment lives:

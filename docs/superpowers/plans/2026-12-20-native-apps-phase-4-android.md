@@ -40,8 +40,9 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 
 ## Open
 
-- [ ] Push that follows the person, which has to come before anyone but Eric gets the app, and invite links from the public origin (design, phase 4).
-- [ ] A signed release: a signing key kept off the repository.
+- [x] Push that follows the person, built 2026-12-21 (docs/architecture.md, "Push follows the person"). Push check on the emulator: 35 of 35.
+- [ ] Invite links from the public origin (design, phase 4).
+- [x] A signed release: `release-android.sh`, with a signing key kept off the repository and backed up sealed, 2026-12-21. The signed APK passes `check-android-release.py --apk`, 13 of 13, push included. It is not published.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Hand it over before the load starts.
 - [ ] The microphone for voice, the file picker and a paste of a picture.
