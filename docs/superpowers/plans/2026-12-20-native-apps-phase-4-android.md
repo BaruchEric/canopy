@@ -49,5 +49,6 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 - [ ] The microphone for voice, the file picker and a paste of a picture.
 - [ ] Android destroying the activity while the process lives, and a second window after it.
 - [ ] The bars follow the page's own theme setting. They follow the system's light or dark scheme today.
-- [ ] A pass on Eric's Fold, folded and unfolded. The signed APK is installed there since 2026-12-21.
+- [x] A pass on Eric's Fold (SM-F971U1, Android 17), 2026-12-21, by hand with the signed APK: it signs in to the mini over Tailscale, the board and Settings fit the cover screen, push subscribes once Android's prompt is allowed, two test pushes arrived with the app's process gone (one read about two seconds after the send), and a tap on the notice starts the app. The inner screen shows the wide layout and the app keeps its process across both switches. The inner screen was switched on with `cmd device_state state 3` while the phone was folded, not by opening it.
+- [ ] On the Fold's inner screen the top bar shows one "sign in" button per backend with no name on it, so two look the same.
 - [x] iOS on the simulator has its own plan: [phase 7](2026-12-20-native-apps-phase-7-ios.md).
