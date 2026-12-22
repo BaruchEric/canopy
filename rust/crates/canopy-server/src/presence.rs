@@ -147,6 +147,15 @@ impl Presence {
         devices_of(streams.values())
     }
 
+    /// Whether a page of this person's is open. A stream that names nobody is the owner's.
+    pub fn on(&self, person: &str) -> bool {
+        self.streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|s| s.person.as_deref().unwrap_or(crate::people::OWNER_ID) == person)
+    }
+
     /// Keeps the stream until its key is dropped.
     pub fn open(&self, s: Stream) -> u64 {
         let key = self.next.fetch_add(1, Ordering::SeqCst);

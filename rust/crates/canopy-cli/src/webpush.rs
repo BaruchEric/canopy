@@ -1,5 +1,5 @@
-//! `canopy push test | ls` (`src/cli/push.ts`, FR-042): one push to every
-//! browser subscribed on a backend, and the list of those browsers, over
+//! `canopy push test | ls` (`src/cli/push.ts`, FR-042): one push to each
+//! browser and phone of the caller's subscribed on a backend, and the list of those browsers, over
 //! the backend's API. `canopy push <repo>` is git's push and lives in
 //! main.rs; a repo folder named test or ls is pushed as ./test or ./ls.
 //!
@@ -81,8 +81,13 @@ pub fn push_lines(list: &Value, now: f64) -> Vec<String> {
         } else {
             "ok".into()
         };
+        // another person's device says whose it is
+        let whose = match e.get("name") {
+            Some(name) if truthy(Some(name)) => format!(", {}'s", template(Some(name))),
+            _ => String::new(),
+        };
         out.push(format!(
-            "{} {} used {} {standing}",
+            "{} {} used {} {standing}{whose}",
             pad_end(&who, 24),
             pad_end(&template(e.get("backend")), 10),
             pad_end(&when(arith(e.get("usedAt")), now), 8),
@@ -100,7 +105,7 @@ pub fn test_line(t: &Value) -> String {
     );
     let total = sent + failed + gone;
     if total == 0.0 {
-        return "no browser or phone has turned push on".into();
+        return "no browser or phone of yours has push on".into();
     }
     let mut parts = vec![format!(
         "sent to {} of {}",
@@ -177,6 +182,10 @@ mod tests {
                 "no browser or phone has turned push on"
             ]
         );
+        let mut guests = entry();
+        guests["name"] = json!("Guest");
+        let list = json!({"vapid": true, "subject": "mailto:a@b", "entries": [guests]});
+        assert!(push_lines(&list, 1_000_000.0)[1].ends_with(" ok, Guest's"));
         let mut other = entry();
         other["client"] = json!("fedcba9876543210");
         other["device"] = json!("");
@@ -208,7 +217,7 @@ mod tests {
     fn counts_what_went_where() {
         assert_eq!(
             test_line(&json!({"sent": 0, "failed": 0, "gone": 0, "entries": []})),
-            "no browser or phone has turned push on"
+            "no browser or phone of yours has push on"
         );
         assert_eq!(
             test_line(&json!({"sent": 2, "failed": 0, "gone": 0, "entries": []})),

@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { appInfo, askNotes, inApp, noteState, offersPush, onNotesChanged, refreshNotes, type AppPlatform } from "../appshell";
+import { lacks } from "../callerToken";
 import { pushWhyNot, PUSH_WORDS } from "../push";
 import { disablePush, enablePush, pushPlace, pushState, subscribePush, testPush } from "../pushclient";
 import { useStore } from "../store";
@@ -78,6 +79,8 @@ export function NotifyRow() {
     return stop;
   }, []);
   const why = whyNot(on, permission);
+  // a test push is the admin's to send
+  const mayTest = useStore((s) => !lacks(s.authByBackend[s.home], "admin"));
   const push = useSyncExternalStore(subscribePush, pushState);
   const pushWhy = pushWhyNot(pushPlace(pushOn, push));
   const subscribed = pushOn && push.mine !== null && pushWhy === null;
@@ -128,7 +131,7 @@ export function NotifyRow() {
       {subscribed && push.mine && (
         <p className="settings-hint">
           Subscribed as {push.mine.device || "this device"} on {push.mine.backend}.{" "}
-          <button type="button" className="mini" disabled={push.busy} onClick={() => { void testPush(); }}>send a test</button>
+          {mayTest && <button type="button" className="mini" disabled={push.busy} onClick={() => { void testPush(); }}>send a test</button>}
           {push.tested && <> {push.tested}.</>}
         </p>
       )}

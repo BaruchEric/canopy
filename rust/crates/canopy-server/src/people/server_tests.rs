@@ -1135,3 +1135,57 @@ async fn server_people_hashes_invites_expires_them_and_renames_owner() {
         "that invite is not one: it was used, has expired, or was typed wrong"
     );
 }
+
+#[tokio::test]
+async fn a_viewers_page_has_push_of_its_own_until_they_are_turned_off() {
+    let server = Server::new().await;
+    server.state.push.set_app(Arc::downgrade(&server.state));
+    server.state.push.start().await;
+    let (guest, avery, owner) = (
+        &server.tokens.guest,
+        &server.tokens.avery,
+        &server.tokens.owner,
+    );
+    let at = "/api/push/subscribe?client=0123456789abcdef";
+    let body = json!({
+        "client": "0123456789abcdef",
+        "device": "Guest's phone",
+        "subscription": {
+            "endpoint": "https://push.example.net/send/1",
+            "keys": { "p256dh": "BCVx", "auth": "BTBZ" },
+        },
+    });
+    let (status, made) = server
+        .call("POST", "/api/push/subscribe", Some(body), Some(guest))
+        .await;
+    assert_eq!(
+        (status, &made["entry"]["person"]),
+        (StatusCode::OK, &json!(GUEST))
+    );
+
+    let key = "/api/push/key?client=0123456789abcdef";
+    let (_, seen) = server.call("GET", key, None, Some(guest)).await;
+    assert_eq!(seen["mine"]["device"], "Guest's phone");
+    let (_, seen) = server.call("GET", key, None, Some(avery)).await;
+    assert_eq!(seen["mine"], Value::Null);
+    let (status, gone) = server.call("DELETE", at, None, Some(avery)).await;
+    assert_eq!((status, &gone["removed"]), (StatusCode::OK, &json!(false)));
+    let (status, _) = server
+        .call("POST", "/api/push/test", None, Some(guest))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (_, list) = server.call("GET", "/api/push", None, Some(owner)).await;
+    assert_eq!(list["entries"][0]["name"], "Guest");
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/people/set",
+            Some(json!({ "id": GUEST, "off": true })),
+            Some(owner),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = server.call("GET", "/api/push", None, Some(owner)).await;
+    assert_eq!(list["entries"], json!([]));
+}

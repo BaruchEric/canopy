@@ -18,8 +18,8 @@ describe("needs", () => {
   });
 
   test("the push routes (FR-042): a browser subscribes with operate, the list and a test push are the admin's, the key is a read", () => {
-    expect(needs("POST", "/api/push/subscribe")).toBe("operate");
-    expect(needs("DELETE", "/api/push/subscribe")).toBe("operate");
+    expect(needs("POST", "/api/push/subscribe")).toBe("read");
+    expect(needs("DELETE", "/api/push/subscribe")).toBe("read");
     expect(needs("POST", "/api/push/test")).toBe("admin");
     expect(needs("GET", "/api/push")).toBe("admin");
     expect(needs("GET", "/api/push/key")).toBe("read");

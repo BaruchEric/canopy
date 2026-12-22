@@ -239,7 +239,7 @@ struct State {
 
 /// The id of the built-in caller the loopback-auth bypass speaks as. It lives
 /// in memory only and matches no token.
-const LOOPBACK_ID: &str = "loopback";
+pub const LOOPBACK_ID: &str = "loopback";
 const CODE_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// a session of a person is over after this long unused
@@ -584,6 +584,14 @@ impl CallerBook {
             .iter()
             .find(|c| c.caller.id == id)
             .map(|c| c.caller.clone())
+    }
+
+    /// `by_id` for a caller whose session is not over: a page or cli session unused for 30
+    /// days is, though its token stays in the book until someone tries it.
+    pub fn live(&self, id: &str) -> Option<Caller> {
+        let at = (self.now)();
+        self.by_id(id)
+            .filter(|c| !is_session(c.kind) || at - c.used <= SESSION_IDLE)
     }
 
     /// The person a shell's token is held for: None for the owner's, and for

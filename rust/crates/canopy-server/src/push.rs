@@ -9,17 +9,19 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use canopy_auth::rights::CallerKind;
+use canopy_auth::{Caller, CallerBook, CallerKind};
 use canopy_core::{
     fcm::{self, FcmAccess, FcmKey},
     health::ProbeResult,
     pathx::join,
+    people::OWNER_ID,
     push::{
         PUSH_BYTES, PUSH_DEBOUNCE, PUSH_PRESENT_HOLD, PUSH_PRESENT_WINDOW, PUSH_QUIET, PUSH_SUBS,
-        PUSH_TTL, PushEntryView, PushGuard, PushInput, PushNote, PushSubscription, PushTo,
-        after_send, entry_view, is_stale, parse_subscribe, push_due, push_guard, push_payload,
-        push_snapshot, test_note, with_subscription,
+        PUSH_TTL, PushEntryView, PushGuard, PushInput, PushNote, PushSnapshot, PushSubscription,
+        PushTo, after_send, entry_view, is_stale, parse_subscribe, push_due, push_guard,
+        push_payload, push_snapshot, test_note, with_subscription,
     },
+    scope::ScopeView,
     types::now_ms,
     webpush::{
         Jwk, PushOutcome, VapidPair, b64url, build_push, generate_vapid, outcome_of, raw_public_key,
@@ -29,7 +31,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
@@ -109,6 +111,43 @@ fn is_valid_vapid(v: &Value) -> bool {
         && o.get("createdAt").and_then(Value::as_f64).is_some()
 }
 
+/// Whose device a caller speaks for: the owner's, for one that names nobody.
+pub(crate) fn person_of(caller: Option<&Caller>) -> &str {
+    caller.and_then(|c| c.user.as_deref()).unwrap_or(OWNER_ID)
+}
+
+/// The backend's lists a push can come from.
+#[derive(Default, Clone)]
+struct Waiting {
+    asks: Vec<Value>,
+    runs: Vec<Value>,
+    flows: Vec<Value>,
+    landing: Vec<Value>,
+    notices: Vec<Value>,
+    prs: Vec<Value>,
+    triggers: Vec<Value>,
+}
+
+impl Waiting {
+    /// What a page behind this folder wall can show: the runs and flows of its repos. The
+    /// other kinds are closed to it, and a new one is until it is named here.
+    fn behind(self, wall: Option<&impl ScopeView>) -> Waiting {
+        let Some(view) = wall else {
+            return self;
+        };
+        let inside = |v: &Value| {
+            v.get("repoId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| view.repo(id))
+        };
+        Waiting {
+            runs: self.runs.into_iter().filter(inside).collect(),
+            flows: self.flows.into_iter().filter(inside).collect(),
+            ..Waiting::default()
+        }
+    }
+}
+
 struct Inner {
     vapid: Option<VapidFile>,
     key_error: Option<String>,
@@ -118,11 +157,13 @@ struct Inner {
     last_error: Option<String>,
     /// Google's access token, with the key it was given for.
     fcm_access: Option<(FcmKey, FcmAccess)>,
-    page_at: i64,
+    /// when a page of each person's last asked for something
+    page_at: HashMap<String, i64>,
     stopped: bool,
     poke_task: Option<JoinHandle<()>>,
     event_task: Option<JoinHandle<()>>,
-    due: HashMap<String, (PushNote, JoinHandle<()>)>,
+    /// what waits to go out, by the person it is for and the item's key
+    due: HashMap<(String, String), JoinHandle<()>>,
 }
 
 pub struct PushHub {
@@ -135,8 +176,13 @@ pub struct PushHub {
     cap: usize,
     fetch: PushFetchFn,
     app: Mutex<Weak<AppState>>,
+    /// the sign-ins, which a subscription does not outlive
+    book: Mutex<Option<Arc<CallerBook>>>,
     inner: Mutex<Inner>,
     chain: tokio::sync::Mutex<()>,
+    /// What a test says is waiting, in place of the server's own lists.
+    #[cfg(test)]
+    set: Mutex<Option<Waiting>>,
 }
 
 fn default_fetch() -> PushFetchFn {
@@ -241,6 +287,7 @@ impl PushHub {
             cap,
             fetch,
             app: Mutex::new(app),
+            book: Mutex::new(None),
             inner: Mutex::new(Inner {
                 vapid: None,
                 key_error: None,
@@ -249,18 +296,37 @@ impl PushHub {
                 epoch: 0,
                 last_error: None,
                 fcm_access: None,
-                page_at: 0,
+                page_at: HashMap::new(),
                 stopped: false,
                 poke_task: None,
                 event_task: None,
                 due: HashMap::new(),
             }),
             chain: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            set: Mutex::new(None),
         })
     }
 
     pub fn set_app(&self, app: Weak<AppState>) {
         *self.app.lock().unwrap_or_else(|e| e.into_inner()) = app;
+    }
+
+    pub fn set_book(&self, book: Arc<CallerBook>) {
+        *self.book.lock().unwrap_or_else(|e| e.into_inner()) = Some(book);
+    }
+
+    /// Whether the sign-in that made a subscription is still that person's.
+    fn signed_in(&self, sub: &PushSubscription) -> bool {
+        let Some(id) = &sub.session else {
+            return true;
+        };
+        let book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        // with no book to ask nobody is taken off; the server sets one before it answers
+        book.as_ref().is_none_or(|b| {
+            b.live(id)
+                .is_some_and(|c| person_of(Some(&c)) == sub.person())
+        })
     }
 
     fn app_state(&self) -> Option<Arc<AppState>> {
@@ -352,8 +418,14 @@ impl PushHub {
         raw_public_key(&vf.public_key).ok().map(|b| b64url(&b))
     }
 
-    pub fn saw_page(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).page_at = now_ms();
+    pub fn saw_page(&self, person: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match inner.page_at.get_mut(person) {
+            Some(at) => *at = now_ms(),
+            None => {
+                inner.page_at.insert(person.to_string(), now_ms());
+            }
+        }
     }
 
     pub fn reseed(&self) {
@@ -419,47 +491,33 @@ impl PushHub {
         }));
     }
 
-    fn present(&self) -> bool {
-        let streams = self
-            .app_state()
-            .map(|s| s.presence.devices().len())
-            .unwrap_or(0);
-        let page_at = self.inner.lock().unwrap_or_else(|e| e.into_inner()).page_at;
-        streams > 0 || (now_ms() - page_at) < PUSH_PRESENT_WINDOW
+    /// Whether this person has a page of theirs in front of them. Another person's says
+    /// nothing about them.
+    fn present(&self, person: &str) -> bool {
+        self.app_state().is_some_and(|s| s.presence.on(person)) || {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let at = inner.page_at.get(person).copied().unwrap_or(0);
+            now_ms() - at < PUSH_PRESENT_WINDOW
+        }
     }
 
-    async fn take_snapshot(&self) -> canopy_core::push::PushSnapshot {
+    /// What waits, as this person's page can show it: everything, or for a person behind a
+    /// folder wall the runs and flows of their teams' repos and nothing else.
+    async fn snapshot_for(&self, person: &str) -> PushSnapshot {
+        match self.app_state() {
+            Some(state) => {
+                let wall = crate::scope::view_of(&state, person).await;
+                self.take_snapshot(wall).await
+            }
+            None => PushSnapshot::new(),
+        }
+    }
+
+    async fn take_snapshot(&self, wall: Option<crate::scope::View>) -> PushSnapshot {
         let Some(state) = self.app_state() else {
-            return canopy_core::push::PushSnapshot::new();
+            return PushSnapshot::new();
         };
-        let asks = state.asks.list_json();
-        let runs: Vec<Value> = state
-            .runs
-            .runner
-            .list()
-            .into_iter()
-            .filter_map(|r| serde_json::to_value(r).ok())
-            .collect();
-        let flows: Vec<Value> = state
-            .flows
-            .flows
-            .list()
-            .into_iter()
-            .map(Value::Object)
-            .collect();
-        let landing_info = state.landing.info();
-        let landing = landing_info
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let notices = landing_info
-            .get("notices")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let prs = state.prs.info();
-        let triggers = state.triggers.list();
+        let waiting = self.waiting(&state).behind(wall.as_ref());
         let repos = state.result.read().await.repos.clone();
         let name_of = |id: &str| -> String {
             repos
@@ -469,98 +527,160 @@ impl PushHub {
                 .unwrap_or_default()
         };
         push_snapshot(&PushInput {
-            asks: &asks,
-            runs: &runs,
-            flows: &flows,
-            landing: &landing,
-            notices: &notices,
-            prs: &prs,
-            triggers: &triggers,
+            asks: &waiting.asks,
+            runs: &waiting.runs,
+            flows: &waiting.flows,
+            landing: &waiting.landing,
+            notices: &waiting.notices,
+            prs: &waiting.prs,
+            triggers: &waiting.triggers,
             ranger: None,
             name_of: &name_of,
         })
+    }
+
+    fn waiting(&self, state: &AppState) -> Waiting {
+        #[cfg(test)]
+        if let Some(set) = &*self.set.lock().unwrap() {
+            return set.clone();
+        }
+        let landing = state.landing.info();
+        let list = |name: &str| {
+            landing
+                .get(name)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        Waiting {
+            asks: state.asks.list_json(),
+            runs: state
+                .runs
+                .runner
+                .list()
+                .into_iter()
+                .filter_map(|r| serde_json::to_value(r).ok())
+                .collect(),
+            flows: state
+                .flows
+                .flows
+                .list()
+                .into_iter()
+                .map(Value::Object)
+                .collect(),
+            landing: list("entries"),
+            notices: list("notices"),
+            prs: state.prs.info(),
+            triggers: state.triggers.list(),
+        }
     }
 
     pub async fn pass(self: &Arc<Self>) {
         if self.inner.lock().unwrap_or_else(|e| e.into_inner()).stopped {
             return;
         }
-        let snap = self.take_snapshot().await;
-        let now = now_ms();
-        let present = self.present();
-        let to_schedule: Vec<(PushNote, u64)> = {
+        // One guard for the backend: a person who has just been given a team is not pushed
+        // everything that already waited in it.
+        let snap = self.take_snapshot(None).await;
+        let (notes, people) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.stopped {
                 return;
             }
-            let (next_guard, notes) =
-                push_guard(inner.guard.as_ref(), snap, inner.epoch, now, self.quiet_ms);
+            let (next_guard, notes) = push_guard(
+                inner.guard.as_ref(),
+                snap,
+                inner.epoch,
+                now_ms(),
+                self.quiet_ms,
+            );
             inner.guard = Some(next_guard);
-            let mut out = Vec::new();
-            for note in notes {
-                if inner.due.contains_key(&note.key) {
+            let people: BTreeSet<String> =
+                inner.subs.iter().map(|s| s.person().to_string()).collect();
+            (notes, people)
+        };
+        if notes.is_empty() {
+            return;
+        }
+        for person in people {
+            let theirs = self.snapshot_for(&person).await;
+            let present = self.present(&person);
+            let now = now_ms();
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.stopped {
+                return;
+            }
+            for note in notes.iter().filter(|n| theirs.contains_key(&n.key)) {
+                let slot = (person.clone(), note.key.clone());
+                if inner.due.contains_key(&slot) {
                     continue;
                 }
                 let at = push_due(note.until, present, now, self.hold_ms);
-                let wait = (at - now).max(0) as u64;
-                out.push((note, wait));
+                let wait = Duration::from_millis((at - now).max(0) as u64);
+                let hub = Arc::clone(self);
+                // Started and kept under one lock, so the task cannot look for itself before
+                // it is there.
+                let task = tokio::spawn({
+                    let (person, key) = slot.clone();
+                    async move {
+                        tokio::time::sleep(wait).await;
+                        hub.fire(&person, &key).await;
+                    }
+                });
+                inner.due.insert(slot, task);
             }
-            out
-        };
-        for (note, wait) in to_schedule {
-            let key = note.key.clone();
-            let hub = Arc::clone(self);
-            let key_for_task = key.clone();
-            let handle = tokio::spawn(async move {
-                if wait > 0 {
-                    tokio::time::sleep(Duration::from_millis(wait)).await;
-                }
-                hub.fire(&key_for_task).await;
-            });
-            self.inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .due
-                .insert(key, (note, handle));
         }
     }
 
-    async fn fire(&self, key: &str) {
-        let held = {
+    async fn fire(&self, person: &str, key: &str) {
+        {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.stopped {
+            let slot = (person.to_string(), key.to_string());
+            if inner.stopped || inner.due.remove(&slot).is_none() {
                 return;
             }
-            inner.due.remove(key)
-        };
-        if held.is_none() {
-            return;
         }
-        let snap = self.take_snapshot().await;
+        // Read again: the item can be over by now, or the person's teams changed.
+        let snap = self.snapshot_for(person).await;
         let Some(live) = snap.get(key).cloned() else {
             return;
         };
-        let _ = self.send_all(live, snap.len()).await;
+        let _ = self.send_to(person, live, snap.len()).await;
     }
 
-    pub async fn test_push(&self) -> Value {
-        let count = self.take_snapshot().await.len();
-        self.send_all(test_note(), count).await
+    /// The test push, to the devices of the person who asks for it.
+    pub async fn test_push(&self, person: &str) -> Value {
+        let count = self.snapshot_for(person).await.len();
+        self.send_to(person, test_note(), count).await
     }
 
-    async fn send_all(&self, note: PushNote, count: usize) -> Value {
+    /// One push to each device of a person's, less those whose sign-in has ended: they go.
+    async fn send_to(&self, person: &str, note: PushNote, count: usize) -> Value {
         let _lock = self.chain.lock().await;
         let (vapid, subs_snapshot) = {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (inner.vapid.clone(), inner.subs.clone())
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.subs.retain(|s| self.signed_in(s));
+            let theirs: Vec<PushSubscription> = inner
+                .subs
+                .iter()
+                .filter(|s| s.person() == person)
+                .cloned()
+                .collect();
+            (inner.vapid.clone(), theirs)
         };
         let mut sent = 0u64;
         let mut failed = 0u64;
         let mut gone = 0u64;
         if subs_snapshot.is_empty() {
+            self.save_subs().await;
+            self.report();
             return json!({ "sent": 0, "failed": 0, "gone": 0, "entries": [] });
         }
         for sub in &subs_snapshot {
+            // signed out while an earlier device's push was on its way
+            if !self.signed_in(sub) {
+                continue;
+            }
             let outcome = match (&sub.to, &vapid) {
                 (PushTo::Phone { .. }, _) => self.send_phone(sub, &note, count).await,
                 (PushTo::Web { .. }, Some(vf)) => self.send_one(vf, sub, &note, count, false).await,
@@ -570,7 +690,7 @@ impl PushHub {
             let now = now_ms();
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                inner.subs = after_send(&inner.subs, &sub.client, outcome, now);
+                inner.subs = after_send(&inner.subs, &sub.to, outcome, now);
             }
             match outcome {
                 PushOutcome::Sent => sent += 1,
@@ -586,6 +706,7 @@ impl PushHub {
             .unwrap_or_else(|e| e.into_inner())
             .subs
             .iter()
+            .filter(|s| s.person() == person)
             .map(entry_view)
             .collect();
         json!({ "sent": sent, "failed": failed, "gone": gone, "entries": entries })
@@ -850,7 +971,20 @@ impl PushHub {
 
     pub fn list(&self) -> Value {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let entries: Vec<PushEntryView> = inner.subs.iter().map(entry_view).collect();
+        let roster = self.app_state().map(|s| s.people.file());
+        let entries: Vec<Value> = inner
+            .subs
+            .iter()
+            .map(|s| {
+                let mut e = json!(entry_view(s));
+                // the owner's go unnamed, so a backend of one person reads as it did
+                if s.person() != OWNER_ID {
+                    let who = roster.as_ref().and_then(|r| r.by_id(s.person()));
+                    e["name"] = json!(who.map_or(s.person().to_string(), |p| p.name));
+                }
+                e
+            })
+            .collect();
         let mut out = json!({
             "vapid": inner.vapid.is_some(),
             "subject": self.subject,
@@ -862,7 +996,7 @@ impl PushHub {
         out
     }
 
-    pub fn key_info(&self, client: Option<&str>) -> Value {
+    pub fn key_info(&self, client: Option<&str>, caller: Option<&Caller>) -> Value {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let key = inner
             .vapid
@@ -882,20 +1016,55 @@ impl PushHub {
             out["why"] = Value::String(err.clone());
         }
         if let Some(c) = client.filter(|s| !s.is_empty()) {
-            let mine = inner.subs.iter().find(|s| s.client == c).map(entry_view);
+            // An entry an earlier sign-in or another person made is not this page's: it posts
+            // its own, which takes that one's place.
+            let session = self.session_of(caller);
+            let mine = inner
+                .subs
+                .iter()
+                .find(|s| s.client == c && s.person() == person_of(caller) && s.session == session)
+                .map(entry_view);
             out["mine"] = json!(mine);
         }
         out
     }
 
+    /// The sign-in a caller is, as a subscription keeps it. The loopback page's caller is
+    /// made anew at each start, so it names none.
+    fn session_of(&self, caller: Option<&Caller>) -> Option<String> {
+        caller
+            .filter(|c| c.id != canopy_auth::book::LOOPBACK_ID)
+            .map(|c| c.id.clone())
+    }
+
+    /// Takes the devices of ended sign-ins off: a sign-out, a revoke, a person turned off.
+    pub fn drop_sessions(self: &Arc<Self>, ids: &[String]) {
+        let ended = |s: &PushSubscription| s.session.as_ref().is_some_and(|id| ids.contains(id));
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let before = inner.subs.len();
+            inner.subs.retain(|s| !ended(s));
+            if inner.subs.len() == before {
+                return;
+            }
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let hub = Arc::clone(self);
+        rt.spawn(async move {
+            let _lock = hub.chain.lock().await;
+            hub.save_subs().await;
+            hub.report();
+        });
+    }
+
     pub async fn subscribe(
         &self,
         body: &Value,
-        caller_kind: Option<CallerKind>,
+        caller: Option<&Caller>,
     ) -> Result<Value, (StatusCode, String)> {
-        if let Some(kind) = caller_kind
-            && kind != CallerKind::Page
-        {
+        if caller.is_some_and(|c| c.kind != CallerKind::Page) {
             return Err((
                 StatusCode::FORBIDDEN,
                 "only canopy's page subscribes itself to push".into(),
@@ -918,9 +1087,13 @@ impl PushHub {
             }
         }
         let _lock = self.chain.lock().await;
+        let person = person_of(caller);
         let entry = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let held = inner.subs.iter().find(|s| s.client == parsed.client);
+            let held = inner
+                .subs
+                .iter()
+                .find(|s| s.client == parsed.client && s.person() == person);
             if let Some(h) = held
                 && h.to != parsed.to
                 && !parsed.replace
@@ -943,6 +1116,8 @@ impl PushHub {
                 created_at,
                 used_at: now,
                 failures: 0,
+                person: Some(person.to_string()),
+                session: self.session_of(caller),
             };
             inner.subs = with_subscription(&inner.subs, entry.clone(), self.cap);
             entry
@@ -952,7 +1127,13 @@ impl PushHub {
         Ok(json!({ "ok": true, "entry": entry_view(&entry) }))
     }
 
-    pub async fn unsubscribe(&self, client: &str) -> Result<Value, (StatusCode, String)> {
+    /// Takes a browser or phone of the caller's off. Another person's stays: its id is in the
+    /// devices list for anyone to read.
+    pub async fn unsubscribe(
+        &self,
+        client: &str,
+        caller: Option<&Caller>,
+    ) -> Result<Value, (StatusCode, String)> {
         if client.len() != 16
             || !client
                 .bytes()
@@ -967,7 +1148,9 @@ impl PushHub {
         let had = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let before = inner.subs.len();
-            inner.subs.retain(|s| s.client != client);
+            inner
+                .subs
+                .retain(|s| s.client != client || s.person() != person_of(caller));
             inner.subs.len() != before
         };
         if had {
@@ -986,7 +1169,7 @@ impl PushHub {
         if let Some(t) = inner.event_task.take() {
             t.abort();
         }
-        for (_, (_, h)) in inner.due.drain() {
+        for (_, h) in inner.due.drain() {
             h.abort();
         }
     }
@@ -1019,31 +1202,41 @@ async fn get_list(State(s): State<Arc<AppState>>) -> Response {
     push_json(StatusCode::OK, s.push.list())
 }
 
-async fn get_key(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
+type Asker = Option<Extension<GateCaller>>;
+
+async fn get_key(State(s): State<Arc<AppState>>, caller: Asker, uri: Uri) -> Response {
     let client = param(&uri, "client");
-    push_json(StatusCode::OK, s.push.key_info(client.as_deref()))
+    let info = s
+        .push
+        .key_info(client.as_deref(), crate::runs::caller_of(&caller).as_ref());
+    push_json(StatusCode::OK, info)
 }
 
-async fn post_test(State(s): State<Arc<AppState>>) -> Response {
-    push_json(StatusCode::OK, s.push.test_push().await)
+async fn post_test(State(s): State<Arc<AppState>>, caller: Asker) -> Response {
+    let caller = crate::runs::caller_of(&caller);
+    let person = person_of(caller.as_ref());
+    push_json(StatusCode::OK, s.push.test_push(person).await)
 }
 
-async fn post_subscribe(
-    State(s): State<Arc<AppState>>,
-    caller: Option<Extension<GateCaller>>,
-    body: Bytes,
-) -> Response {
+async fn post_subscribe(State(s): State<Arc<AppState>>, caller: Asker, body: Bytes) -> Response {
     let val: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let kind = crate::runs::caller_of(&caller).map(|c| c.kind);
-    match s.push.subscribe(&val, kind).await {
+    match s
+        .push
+        .subscribe(&val, crate::runs::caller_of(&caller).as_ref())
+        .await
+    {
         Ok(v) => push_json(StatusCode::OK, v),
         Err((status, error)) => push_json(status, json!({ "error": error })),
     }
 }
 
-async fn delete_subscribe(State(s): State<Arc<AppState>>, uri: Uri) -> Response {
+async fn delete_subscribe(State(s): State<Arc<AppState>>, caller: Asker, uri: Uri) -> Response {
     let client = param(&uri, "client").unwrap_or_default();
-    match s.push.unsubscribe(&client).await {
+    match s
+        .push
+        .unsubscribe(&client, crate::runs::caller_of(&caller).as_ref())
+        .await
+    {
         Ok(v) => push_json(StatusCode::OK, v),
         Err((status, error)) => push_json(status, json!({ "error": error })),
     }
@@ -1058,6 +1251,19 @@ mod tests {
     const TEST_P256DH: &str =
         "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
     const TEST_AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
+
+    fn caller_as(kind: CallerKind) -> Caller {
+        Caller {
+            id: "s1".into(),
+            kind,
+            label: String::new(),
+            created: 0,
+            used: 0,
+            term: None,
+            run: None,
+            user: None,
+        }
+    }
 
     fn answer(status: u16, body: &str) -> PushAnswer {
         PushAnswer {
@@ -1136,7 +1342,7 @@ mod tests {
         // Without a key a phone is refused, and the page is told why.
         let no = hub.subscribe(&phone, None).await.unwrap_err();
         assert_eq!(no, (StatusCode::SERVICE_UNAVAILABLE, NO_FCM.to_string()));
-        assert_eq!(hub.key_info(None)["phone"]["ready"], false);
+        assert_eq!(hub.key_info(None, None)["phone"]["ready"], false);
         // A key others can read is refused too.
         let file = push.join("fcm.json");
         std::fs::write(&file, key_file()).unwrap();
@@ -1149,7 +1355,7 @@ mod tests {
                 .contains("chmod 600")
         );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(hub.key_info(None)["phone"]["ready"], true);
+        assert_eq!(hub.key_info(None, None)["phone"]["ready"], true);
 
         // A push goes out even when the backend has no web push key.
         hub.inner.lock().unwrap().vapid = None;
@@ -1160,7 +1366,7 @@ mod tests {
                 detail: Some("1 phone".into())
             }
         );
-        assert_eq!(hub.test_push().await["sent"], 1);
+        assert_eq!(hub.test_push(OWNER_ID).await["sent"], 1);
         {
             let sent = sent.lock().unwrap();
             assert_eq!(sent.len(), 2);
@@ -1173,7 +1379,7 @@ mod tests {
             assert_eq!(message["message"]["data"]["key"], "test");
         }
         // The access token is kept, and asked for again once Google refuses it.
-        assert_eq!(hub.test_push().await["sent"], 1);
+        assert_eq!(hub.test_push(OWNER_ID).await["sent"], 1);
         {
             let sent = sent.lock().unwrap();
             assert_eq!(sent.len(), 5);
@@ -1181,12 +1387,12 @@ mod tests {
             assert_eq!(sent[4].1["authorization"], "Bearer access-4");
         }
         // A 404 that does not name the phone counts as a failure and keeps the entry.
-        let t = hub.test_push().await;
+        let t = hub.test_push(OWNER_ID).await;
         assert_eq!((&t["failed"], &t["gone"]), (&json!(1), &json!(0)));
         assert!(!hub.list().to_string().contains("SENTINEL"));
         let kept = hub.inner.lock().unwrap().last_error.clone().unwrap();
         assert_eq!(kept, "Fold: Firebase answered 404 NOT_FOUND");
-        assert_eq!(hub.test_push().await["gone"], 1);
+        assert_eq!(hub.test_push(OWNER_ID).await["gone"], 1);
         assert_eq!(hub.list()["entries"], json!([]));
 
         // A phone whose backend lost its key shows in the health check.
@@ -1232,7 +1438,7 @@ mod tests {
             }
         });
         assert_eq!(
-            hub.subscribe(&sub_body, Some(CallerKind::Shell))
+            hub.subscribe(&sub_body, Some(&caller_as(CallerKind::Shell)))
                 .await
                 .unwrap_err()
                 .0,
@@ -1240,7 +1446,7 @@ mod tests {
         );
 
         let res = hub
-            .subscribe(&sub_body, Some(CallerKind::Page))
+            .subscribe(&sub_body, Some(&caller_as(CallerKind::Page)))
             .await
             .unwrap();
         assert_eq!(res["ok"], true);
@@ -1251,7 +1457,7 @@ mod tests {
         let mut alt = sub_body.clone();
         alt["subscription"]["endpoint"] = json!("https://push.example.net/send/2");
         assert_eq!(
-            hub.subscribe(&alt, Some(CallerKind::Page))
+            hub.subscribe(&alt, Some(&caller_as(CallerKind::Page)))
                 .await
                 .unwrap_err()
                 .0,
@@ -1259,17 +1465,326 @@ mod tests {
         );
 
         // First test push succeeds (201)
-        let t1 = hub.test_push().await;
+        let t1 = hub.test_push(OWNER_ID).await;
         assert_eq!(t1["sent"], 1);
         assert_eq!(t1["gone"], 0);
 
         // Second test push gets 410 Gone and removes subscription
-        let t2 = hub.test_push().await;
+        let t2 = hub.test_push(OWNER_ID).await;
         assert_eq!(t2["gone"], 1);
         assert_eq!(t2["entries"].as_array().unwrap().len(), 0);
         assert_eq!(
             hub.probe(),
             ProbeResult::off_why("no browser or phone has turned push on")
         );
+    }
+
+    const MEMBER: &str = "p-membermm";
+    const REPO: &str = "repo-in";
+
+    /// A hub on a real app with one member behind a wall, a book of sign-ins, and the
+    /// item keys it sent, each with the phone it went to.
+    struct House {
+        hub: Arc<PushHub>,
+        state: Arc<AppState>,
+        book: Arc<CallerBook>,
+        sent: Arc<Mutex<Vec<(String, String)>>>,
+        root: tempfile::TempDir,
+    }
+
+    impl House {
+        async fn new(hold_ms: i64) -> House {
+            use crate::app::{Setup, about};
+            let root = tempdir().unwrap();
+            let config = root.path().join("config");
+            std::fs::create_dir_all(config.join("push")).unwrap();
+            let file = config.join("push/fcm.json");
+            std::fs::write(&file, key_file()).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let shop = root.path().join("shop").to_string_lossy().into_owned();
+            let roster = json!({
+                "owner": { "name": "Owner" },
+                "people": [{ "id": MEMBER, "name": "Member", "role": "member", "teams": ["t-aaaaaaaa"], "created": 1 }],
+                "teams": [{ "id": "t-aaaaaaaa", "name": "Shop", "folders": [shop], "created": 1 }],
+            });
+            std::fs::write(config.join("people.json"), roster.to_string()).unwrap();
+            let config = config.to_string_lossy().into_owned();
+            let state = AppState::start(Setup {
+                root: root.path().to_string_lossy().into_owned(),
+                config_dir: config.clone(),
+                about: about("/r"),
+                config: Box::new(|| Ok(canopy_core::store::CanopyConfig::default())),
+                harnesses: Box::new(|| vec!["claude"]),
+                people: Arc::new(crate::people::People::new(&config)),
+                gates: crate::gated::Gates {
+                    tmux: false,
+                    chan: false,
+                    voice: false,
+                    evaluator: false,
+                },
+            })
+            .await
+            .unwrap();
+            let state = Arc::new(state);
+            for (id, path) in [
+                (REPO, format!("{shop}/till")),
+                ("repo-out", "/elsewhere/x".into()),
+            ] {
+                state
+                    .result
+                    .write()
+                    .await
+                    .repos
+                    .push(canopy_core::types::Repo {
+                        id: id.into(),
+                        name: id.into(),
+                        path,
+                        ..Default::default()
+                    });
+            }
+            let sent: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+            let log = Arc::clone(&sent);
+            let fetch: PushFetchFn = Arc::new(move |url, _, body| {
+                if url != fcm::TOKEN_URL {
+                    let v: Value = serde_json::from_slice(&body).unwrap();
+                    let m = &v["message"];
+                    let field = |v: &Value| v.as_str().unwrap().to_string();
+                    log.lock().unwrap().push((
+                        field(&m["token"]).split(':').next().unwrap().into(),
+                        field(&m["data"]["key"]),
+                    ));
+                }
+                Box::pin(async { Ok(answer(200, r#"{"access_token":"a","expires_in":3600}"#)) })
+            });
+            let hub = PushHub::with_options(
+                format!("{config}/push"),
+                "mailto:test@example.com".into(),
+                "mac".into(),
+                Arc::downgrade(&state),
+                fetch,
+                1,
+                hold_ms,
+                0,
+                PUSH_SUBS,
+            );
+            hub.start().await;
+            let book = Arc::new(CallerBook::open(root.path().join("callers.json")));
+            hub.set_book(book.clone());
+            let house = House {
+                hub,
+                state,
+                book,
+                sent,
+                root,
+            };
+            house.waits(Waiting::default());
+            house.hub.pass().await; // the first pass only learns what waits
+            house
+        }
+
+        fn sign_in(&self, user: Option<&str>) -> Caller {
+            let mut opts = canopy_auth::MintOpts::label("page");
+            opts.user = user.map(str::to_string);
+            self.book.mint(CallerKind::Page, opts).caller
+        }
+
+        async fn turn_on(&self, name: &str, client: char, caller: Option<&Caller>) {
+            let body = json!({
+                "client": client.to_string().repeat(16),
+                "device": name,
+                "replace": true,
+                "subscription": { "fcm": {
+                    "token": format!("{name}:0123456789012345678901"),
+                    "page": "0".repeat(32),
+                }},
+            });
+            self.hub.subscribe(&body, caller).await.unwrap();
+        }
+
+        fn waits(&self, w: Waiting) {
+            *self.hub.set.lock().unwrap() = Some(w);
+        }
+
+        async fn sent_after(&self, ms: u64) -> Vec<(String, String)> {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            let mut got = std::mem::take(&mut *self.sent.lock().unwrap());
+            got.sort();
+            got
+        }
+
+        fn devices(&self) -> Vec<String> {
+            let mut all: Vec<String> = self.hub.list()["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["device"].as_str().unwrap().to_string())
+                .collect();
+            all.sort();
+            all
+        }
+    }
+
+    fn failed(id: &str, repo: &str) -> Value {
+        json!({ "id": id, "repoId": repo, "status": "failed", "action": "ask" })
+    }
+
+    fn went(to: &str, key: &str) -> (String, String) {
+        (to.into(), key.into())
+    }
+
+    #[tokio::test]
+    async fn a_push_goes_to_the_people_whose_page_can_show_its_item() {
+        let h = House::new(0).await;
+        let (owner, member) = (h.sign_in(None), h.sign_in(Some(MEMBER)));
+        h.turn_on("ownerphone", 'a', Some(&owner)).await;
+        h.turn_on("memberphone", 'b', Some(&member)).await;
+        h.waits(Waiting {
+            asks: vec![json!({ "id": "q", "state": "open", "title": "t" })],
+            runs: vec![
+                failed("in", REPO),
+                failed("out", "repo-out"),
+                json!({ "id": "none", "status": "failed" }),
+            ],
+            flows: vec![json!({ "id": "f", "repoId": REPO, "status": "gated", "workflow": "w" })],
+            landing: vec![json!({ "id": "l", "repoId": REPO, "state": "red", "branch": "b" })],
+            notices: vec![json!({ "kind": "held", "entry": "h", "repoId": REPO, "branch": "b" })],
+            prs: vec![json!({
+                "id": "p", "repoId": REPO, "number": 1,
+                "state": { "status": "open", "checks": [{ "name": "ci", "state": "fail" }] },
+            })],
+            triggers: vec![json!({ "id": "t", "status": "failed", "repoId": REPO })],
+        });
+        h.hub.pass().await;
+        let sent = h.sent_after(300).await;
+        let theirs =
+            |who: &str| -> Vec<_> { sent.iter().filter(|s| s.0 == who).cloned().collect() };
+        assert_eq!(
+            theirs("memberphone"),
+            [
+                went("memberphone", "failed:run:in"),
+                went("memberphone", "inbox:flow:f"),
+            ]
+        );
+        assert_eq!(theirs("ownerphone").len(), 9);
+        // The number a push carries for the badge is that person's own too.
+        assert_eq!(h.hub.snapshot_for(MEMBER).await.len(), 2);
+        assert_eq!(h.hub.snapshot_for(OWNER_ID).await.len(), 9);
+        assert_eq!(h.hub.snapshot_for("p-goneaway").await.len(), 0);
+
+        // A test push is the asking person's own.
+        assert_eq!(h.hub.test_push(MEMBER).await["sent"], 1);
+        assert_eq!(h.sent_after(0).await, [went("memberphone", "test")]);
+        // The list says whose a device is, and names nobody where it is the owner's.
+        let list = h.hub.list();
+        assert_eq!(list["entries"][0].get("name"), None);
+        assert_eq!(list["entries"][1]["name"], "Member");
+    }
+
+    #[tokio::test]
+    async fn a_page_holds_back_only_its_own_persons_push() {
+        let h = House::new(600).await;
+        let (owner, member) = (h.sign_in(None), h.sign_in(Some(MEMBER)));
+        h.turn_on("ownerphone", 'a', Some(&owner)).await;
+        h.turn_on("memberphone", 'b', Some(&member)).await;
+        h.hub.saw_page(MEMBER);
+        h.waits(Waiting {
+            runs: vec![failed("one", REPO)],
+            ..Waiting::default()
+        });
+        h.hub.pass().await;
+        assert_eq!(
+            h.sent_after(250).await,
+            [went("ownerphone", "failed:run:one")]
+        );
+        assert_eq!(
+            h.sent_after(700).await,
+            [went("memberphone", "failed:run:one")]
+        );
+
+        // An open stream counts the same, and the wall is read again when the hold is over.
+        let stream = |person: &str| crate::presence::Stream {
+            person: Some(person.into()),
+            ..crate::presence::parse_stream("client=0123456789abcdef", "a", 1.0).unwrap()
+        };
+        h.state.presence.open(stream(MEMBER));
+        assert!(!h.hub.present(OWNER_ID));
+        assert!(h.hub.present(MEMBER));
+        h.waits(Waiting {
+            runs: vec![failed("one", REPO), failed("two", REPO)],
+            ..Waiting::default()
+        });
+        h.hub.pass().await;
+        let file = h.root.path().join("config/people.json");
+        let mut roster: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        roster["teams"][0]["folders"] = json!(["/moved"]);
+        std::fs::write(&file, roster.to_string()).unwrap();
+        assert_eq!(
+            h.sent_after(1000).await,
+            [went("ownerphone", "failed:run:two")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subscription_goes_with_the_sign_in_that_made_it() {
+        let h = House::new(0).await;
+        let (first, second) = (h.sign_in(Some(MEMBER)), h.sign_in(Some(MEMBER)));
+        h.turn_on("one", 'a', Some(&first)).await;
+        h.turn_on("two", 'b', Some(&second)).await;
+        // the loopback page signs in with nothing, so its entry names no sign-in
+        h.turn_on("loop", 'c', Some(&h.book.local_caller())).await;
+        // a revoke the hub was told of
+        h.book.revoke(&first.id).unwrap();
+        h.hub.drop_sessions(std::slice::from_ref(&first.id));
+        assert_eq!(h.devices(), ["loop", "two"]);
+        // one it was not told of, found at the next send
+        h.book.revoke(&second.id).unwrap();
+        assert_eq!(h.hub.test_push(MEMBER).await["sent"], 0);
+        assert_eq!(h.devices(), ["loop"]);
+        assert!(h.sent_after(0).await.is_empty());
+
+        // What the file holds after that is what a restart reads.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let again = PushHub::with_options(
+            h.hub.dir.clone(),
+            String::new(),
+            "mac".into(),
+            Weak::new(),
+            default_fetch(),
+            1,
+            0,
+            0,
+            PUSH_SUBS,
+        );
+        again.start().await;
+        again.set_book(Arc::new(CallerBook::open(h.root.path().join("none.json"))));
+        let kept = again.inner.lock().unwrap().subs.clone();
+        assert_eq!((kept.len(), kept[0].person()), (1, OWNER_ID));
+        assert!(again.signed_in(&kept[0]));
+    }
+
+    #[tokio::test]
+    async fn a_page_reads_takes_off_and_takes_over_only_what_is_its_own() {
+        let h = House::new(0).await;
+        let (owner, member) = (h.sign_in(None), h.sign_in(Some(MEMBER)));
+        let client = "a".repeat(16);
+        let mine = |c: &Caller| h.hub.key_info(Some(&client), Some(c))["mine"].clone();
+        h.turn_on("phone", 'a', Some(&owner)).await;
+        assert_eq!(mine(&owner)["device"], "phone");
+        assert_eq!(mine(&member), Value::Null);
+        // The owner's next sign-in has none yet either, so its page posts its own.
+        assert_eq!(mine(&h.sign_in(None)), Value::Null);
+        // The id is in the devices list, so knowing it takes nobody's push away.
+        let gone = h.hub.unsubscribe(&client, Some(&member)).await.unwrap();
+        assert_eq!(gone["removed"], false);
+        h.turn_on("other", 'a', Some(&member)).await;
+        assert_eq!(h.devices(), ["other", "phone"]);
+        // The same phone under the member's sign-in is the member's.
+        h.turn_on("phone", 'a', Some(&member)).await;
+        assert_eq!(h.devices(), ["phone"]);
+        assert_eq!(mine(&owner), Value::Null);
+        assert_eq!(mine(&member)["person"], MEMBER);
+        let gone = h.hub.unsubscribe(&client, Some(&member)).await.unwrap();
+        assert_eq!(gone["removed"], true);
     }
 }

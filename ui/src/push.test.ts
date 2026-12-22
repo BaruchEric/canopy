@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { isOpenMessage, notificationUrl, parsePushPayload, pickClient, PUSH_WORDS, pushTarget, pushWhyNot, type PushPlace } from "./push";
+import { isOpenMessage, notificationUrl, parsePushPayload, pickClient, PUSH_WORDS, pushSession, pushTarget, pushWhyNot, type PushPlace } from "./push";
 
 const ok: PushPlace = { on: true, secure: true, dev: false, hasPush: true, ios: false, standalone: false, permission: "granted", key: "BPub", keyWhy: null, mine: { stale: false }, app: null, phone: undefined };
+
+describe("pushSession", () => {
+  test("a sign-in's id, nothing to name where none is asked for, and null until the page signs in", () => {
+    expect(pushSession({ mode: "enforce", you: "page", youId: "c1" })).toBe("c1");
+    expect(pushSession({ mode: "enforce", you: "none", youId: null })).toBeNull();
+    expect(pushSession({ mode: "log", you: "none", youId: null })).toBe("");
+    // a backend from before callers says nothing
+    expect(pushSession(undefined)).toBe("");
+  });
+});
 
 describe("pushWhyNot", () => {
   test("nothing to say when the setting is off, or when everything is in place", () => {

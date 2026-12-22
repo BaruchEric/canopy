@@ -42,7 +42,12 @@ impl ScopeView for View {
 }
 
 pub(crate) async fn view(state: &AppState, caller: &Caller) -> Option<View> {
-    let user = caller.user.as_ref()?;
+    view_of(state, caller.user.as_deref()?).await
+}
+
+/// What a person's page can show: None for everything, and a view of no folders for a person
+/// who is off or gone.
+pub(crate) async fn view_of(state: &AppState, user: &str) -> Option<View> {
     let roster = state.people.file();
     let (teams, folders) = match roster.person_of(Some(user)) {
         Some(person) => {
@@ -52,7 +57,7 @@ pub(crate) async fn view(state: &AppState, caller: &Caller) -> Option<View> {
         None => (vec![], vec![]),
     };
     let mut view = View {
-        person: user.clone(),
+        person: user.to_string(),
         teams,
         folders,
         repos: HashMap::new(),

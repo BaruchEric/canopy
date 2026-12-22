@@ -65,6 +65,15 @@ export function pushWhyNot(p: PushPlace): string | null {
   return null;
 }
 
+/** Whose sign-in this page's push stands under: the sign-in's id, "" where the backend asks
+ *  for none, or null when the page has to sign in first. A push subscription belongs to a
+ *  sign-in, so the page posts its own again whenever this changes. */
+export function pushSession(auth: { mode: string; you: string; youId: string | null } | undefined): string | null {
+  if (!auth) return "";
+  if (auth.youId !== null) return auth.youId;
+  return auth.mode === "enforce" && auth.you === "none" ? null : "";
+}
+
 /** what a push carries, as `core/push.ts` writes it; the worker shows it
  *  as is, so nothing here is a token, a key or a command */
 export interface PushPayload {

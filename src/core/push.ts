@@ -256,6 +256,10 @@ export interface PushSubscription {
 /** an entry as `GET /api/push` shows it: never the keys or the endpoint */
 export interface PushEntryView {
   client: string;
+  /** whose device it is; a backend from before 2026-12-21 says nothing */
+  person?: string;
+  /** that person's name, in the list, unless it is the owner */
+  name?: string;
   device: string;
   backend: string;
   createdAt: number;
@@ -355,5 +359,5 @@ export interface PushTestResult {
   entries: PushEntryView[];
 }
 
-/** the test push every entry gets from `canopy push test` and the device tab */
+/** the test push a person's own devices get from `canopy push test` and the device tab */
 export const TEST_NOTE: PushNote = { key: "test", title: "canopy", body: "A test push. The page is closed and you still heard this.", url: "/", urgency: "normal" };

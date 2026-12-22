@@ -1842,7 +1842,7 @@ export const api = {
   pushSubscribe: (body: { subscription: { endpoint: string; keys: { p256dh: string; auth: string } } | { fcm: { token: string; page: string } }; client: string; device: string; replace: boolean }) =>
     req<{ ok: true; entry: PushEntryView }>(homeName(), "/api/push/subscribe", { method: "POST", body: JSON.stringify(body) }),
   pushUnsubscribe: (client: string) => req<{ ok: true; removed: boolean }>(homeName(), `/api/push/subscribe?client=${encodeURIComponent(client)}`, { method: "DELETE" }),
-  /** one push to every browser and phone subscribed on the home backend */
+  /** one push to each browser and phone this person has push on for, on the home backend */
   pushTest: () => req<PushTestResult>(homeName(), "/api/push/test", { method: "POST" }),
   pushList: () => req<PushListInfo>(homeName(), "/api/push"),
 };

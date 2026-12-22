@@ -1175,9 +1175,11 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         state.library_sync.set_library(library.clone());
     }
     let stream_state = Arc::downgrade(&state);
+    state.push.set_book(keeper.gate.book.clone());
     keeper.gate.book.set_on_drop(Arc::new(move |ids| {
         if let Some(s) = stream_state.upgrade() {
             s.caller_streams.revoke(ids);
+            s.push.drop_sessions(ids);
             s.helpers.revoke(ids, &s.events);
         }
     }));

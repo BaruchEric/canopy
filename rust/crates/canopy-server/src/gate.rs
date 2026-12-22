@@ -327,11 +327,10 @@ pub async fn check(
     {
         caller = Some(book.local_caller());
     }
-    if caller
-        .as_ref()
-        .is_some_and(|c| c.kind == canopy_auth::CallerKind::Page)
+    if let Some(c) = &caller
+        && c.kind == canopy_auth::CallerKind::Page
     {
-        state.push.saw_page();
+        state.push.saw_page(crate::push::person_of(Some(c)));
     }
     if let Some(r) = keeper.gate.lane(&areq, caller.as_ref(), &addr, on_lane) {
         return reply(r);

@@ -204,10 +204,10 @@ const RULES: readonly Rule[] = [
   { methods: ["GET"], paths: ["tailchan", "tailchan/read", "tailchan/blob"], right: "operate" },
   { methods: POST, paths: ["asks/answer", "presence", "presence/beat", "layouts/reset", "rescan", "preview"], right: "operate" },
   // a browser subscribes itself to push (FR-042) with its own page token; the
-  // handler also wants the token's kind to be page, since shells and the
-  // ranger hold operate too. The list and a test push are the admin's;
+  // handler also wants the token's kind to be page. A viewer may: a push shows
+  // them only what their page does. The list and a test push are the admin's;
   // push/key is a plain read.
-  { methods: POST_DEL, paths: ["push/subscribe"], right: "operate" },
+  { methods: POST_DEL, paths: ["push/subscribe"], right: "read" },
   { methods: POST, paths: ["push/test"], right: "admin" },
   { methods: ["GET"], paths: ["push"], right: "admin" },
   // a voice session is billed by the minute on the backend's key, and a

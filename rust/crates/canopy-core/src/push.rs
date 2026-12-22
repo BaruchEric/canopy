@@ -4,6 +4,7 @@
 
 use crate::js::{encode_uri_component, slice_units};
 use crate::pathx::{js_len, js_trim};
+use crate::people::OWNER_ID;
 use crate::webpush::{PushOutcome, PushUrgency};
 use indexmap::IndexMap;
 use regex::Regex;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
+/// The most devices one person can have push on.
 pub const PUSH_SUBS: usize = 20;
 pub const PUSH_FAILS: u64 = 3;
 pub const PUSH_DEBOUNCE: u64 = 2_000;
@@ -561,12 +563,26 @@ pub struct PushSubscription {
     pub created_at: i64,
     pub used_at: i64,
     pub failures: u64,
+    /// Whose device it is. An entry from before people were kept has none and is the owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    /// The sign-in that made it, by its caller id: the entry goes when that ends. None for
+    /// the loopback page, which signs in with nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl PushSubscription {
+    pub fn person(&self) -> &str {
+        self.person.as_deref().unwrap_or(OWNER_ID)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushEntryView {
     pub client: String,
+    pub person: String,
     pub device: String,
     pub backend: String,
     pub created_at: i64,
@@ -582,6 +598,7 @@ pub fn is_stale(s: &PushSubscription) -> bool {
 pub fn entry_view(s: &PushSubscription) -> PushEntryView {
     PushEntryView {
         client: s.client.clone(),
+        person: s.person().to_string(),
         device: s.device.clone(),
         backend: s.backend.clone(),
         created_at: s.created_at,
@@ -679,6 +696,9 @@ pub fn parse_subscribe(b: &Value) -> Result<SubscribeBody, String> {
     })
 }
 
+/// The list with `entry` in it. It takes the place of the same person's older entry for that
+/// browser, and of anyone's that goes to the same device, so a second person who signs in
+/// there takes it over. Past the cap the same person's oldest goes, never another's.
 pub fn with_subscription(
     list: &[PushSubscription],
     entry: PushSubscription,
@@ -686,38 +706,37 @@ pub fn with_subscription(
 ) -> Vec<PushSubscription> {
     let mut kept: Vec<PushSubscription> = list
         .iter()
-        .filter(|s| s.client != entry.client)
+        .filter(|s| s.to != entry.to && (s.client != entry.client || s.person() != entry.person()))
         .cloned()
         .collect();
+    let person = entry.person().to_string();
     kept.push(entry);
-    while kept.len() > cap {
-        let mut oldest = 0;
-        for i in 1..kept.len() {
-            if kept[i].used_at < kept[oldest].used_at {
-                oldest = i;
-            }
+    loop {
+        let theirs = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.person() == person);
+        if theirs.clone().count() <= cap {
+            return kept;
         }
-        kept.remove(oldest);
+        if let Some((oldest, _)) = theirs.min_by_key(|(_, s)| s.used_at) {
+            kept.remove(oldest);
+        }
     }
-    kept
 }
 
 pub fn after_send(
     list: &[PushSubscription],
-    client: &str,
+    to: &PushTo,
     outcome: PushOutcome,
     now: i64,
 ) -> Vec<PushSubscription> {
     if outcome == PushOutcome::Gone {
-        return list
-            .iter()
-            .filter(|s| s.client != client)
-            .cloned()
-            .collect();
+        return list.iter().filter(|s| s.to != *to).cloned().collect();
     }
     list.iter()
         .map(|s| {
-            if s.client != client {
+            if s.to != *to {
                 return s.clone();
             }
             let mut next = s.clone();
@@ -966,6 +985,8 @@ mod tests {
             created_at: used_at,
             used_at,
             failures: 0,
+            person: None,
+            session: None,
         };
         let mut list = Vec::new();
         for i in 0..PUSH_SUBS {
@@ -980,17 +1001,60 @@ mod tests {
         let a = mk_sub("a", 1);
         let b = mk_sub("b", 1);
         assert_eq!(
-            after_send(&[a.clone(), b.clone()], &a.client, PushOutcome::Gone, 9).len(),
+            after_send(&[a.clone(), b.clone()], &a.to, PushOutcome::Gone, 9).len(),
             1
         );
         let mut failed = vec![a.clone(), b];
         for _ in 0..PUSH_FAILS {
-            failed = after_send(&failed, &a.client, PushOutcome::Failed, 9);
+            failed = after_send(&failed, &a.to, PushOutcome::Failed, 9);
         }
         assert!(is_stale(&failed[0]));
-        let sent = after_send(&failed, &a.client, PushOutcome::Sent, 42);
+        let sent = after_send(&failed, &a.to, PushOutcome::Sent, 42);
         assert_eq!(sent[0].failures, 0);
         assert_eq!(sent[0].used_at, 42);
+    }
+
+    #[test]
+    fn a_device_changes_hands_and_one_person_cannot_push_anothers_out() {
+        let sub = |client: &str, to: &str, person: Option<&str>, used_at: i64| PushSubscription {
+            client: client.into(),
+            to: PushTo::Phone {
+                fcm: FcmTarget {
+                    token: to.into(),
+                    page: "p".into(),
+                },
+            },
+            device: String::new(),
+            backend: "mac".into(),
+            created_at: used_at,
+            used_at,
+            failures: 0,
+            person: person.map(str::to_string),
+            session: None,
+        };
+        let owners = sub("c1", "t1", None, 1);
+        assert_eq!(owners.person(), OWNER_ID);
+        let clients = |list: &[PushSubscription]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|s| (s.client.clone(), s.person().to_string()))
+                .collect()
+        };
+        // the same device under another person's sign-in: theirs now
+        let list = with_subscription(
+            std::slice::from_ref(&owners),
+            sub("c1", "t1", Some("a"), 2),
+            2,
+        );
+        assert_eq!(clients(&list), [("c1".into(), "a".into())]);
+        // the same id with an address of its own is no reason to drop the owner's
+        let mut list = with_subscription(&[owners], sub("c1", "t2", Some("a"), 2), 2);
+        assert_eq!(list.len(), 2);
+        // past the cap a person's own oldest goes
+        list = with_subscription(&list, sub("c3", "t3", Some("a"), 3), 2);
+        list = with_subscription(&list, sub("c4", "t4", Some("a"), 4), 2);
+        let kept: Vec<String> = list.iter().map(|s| s.client.clone()).collect();
+        assert_eq!(kept, ["c1", "c3", "c4"]);
+        assert_eq!(list[0].person(), OWNER_ID);
     }
 
     #[test]

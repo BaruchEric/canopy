@@ -9,7 +9,7 @@ import { unb64url } from "../../src/core/webpush";
 import { api } from "./api";
 import { askNotes, inApp, noteState, offersPush, shellPushOff, shellPushOn } from "./appshell";
 import { clientId, myDeviceName, myPlatform } from "./client";
-import { isOpenMessage, pushTarget, type PushPermission, type PushPlace } from "./push";
+import { isOpenMessage, pushSession, pushTarget, type PushPermission, type PushPlace } from "./push";
 import { useStore, waitingCount } from "./store";
 
 export interface PushState {
@@ -99,6 +99,19 @@ async function subscribePhone(): Promise<void> {
   publish({ mine: entry });
 }
 
+/** Hands the browser's subscription to the home backend. */
+async function postBrowser(sub: PushSubscription): Promise<void> {
+  const json = sub.toJSON();
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) throw new Error("the browser's subscription has no endpoint or keys");
+  const { entry } = await api.pushSubscribe({
+    subscription: { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
+    client: clientId(),
+    device: myDeviceName(useStore.getState().settings.device),
+    replace: true,
+  });
+  publish({ mine: entry });
+}
+
 /** Subscribe this browser and tell the backend; `fresh` drops the browser's
  *  current subscription first, which is what "resubscribe" means after the
  *  backend marked it stale. The permission ask has to come from a click,
@@ -132,15 +145,7 @@ export async function enablePush(fresh = false): Promise<void> {
       sub = null;
     }
     sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64url(info.key) });
-    const json = sub.toJSON();
-    if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) throw new Error("the browser's subscription has no endpoint or keys");
-    const { entry } = await api.pushSubscribe({
-      subscription: { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
-      client: clientId(),
-      device: myDeviceName(useStore.getState().settings.device),
-      replace: true,
-    });
-    publish({ mine: entry });
+    await postBrowser(sub);
   } catch (err) {
     publish({ error: words(err) });
   } finally {
@@ -173,7 +178,7 @@ export async function disablePush(): Promise<void> {
   }
 }
 
-/** One push to every subscribed browser and phone, this one included. */
+/** One push to each browser and phone of this person's, this one included. */
 export async function testPush(): Promise<void> {
   publish({ busy: true, error: null, tested: null });
   try {
@@ -207,8 +212,10 @@ export function openFromPush(url: string): void {
 
 /** With the setting on, the browser's subscription has to still be there:
  *  a browser drops one when its push service rotates it or the site data
- *  is cleared, and the backend would keep pushing into the void. */
-async function syncOnLoad(): Promise<void> {
+ *  is cleared, and the backend would keep pushing into the void. The
+ *  backend's entry goes with the sign-in that made it, so this runs once
+ *  for each sign-in. */
+export async function syncPush(): Promise<void> {
   const s = useStore.getState();
   if (!s.settings.push) return;
   // Google gives an app a new token now and then, and the backend drops one that no longer
@@ -222,6 +229,8 @@ async function syncOnLoad(): Promise<void> {
   const sub = await reg.pushManager.getSubscription();
   if (sub) {
     await refreshPush();
+    // The entry went with an earlier sign-in, or is another person's: this one makes its own.
+    if (snapshot.mine === null && snapshot.key) await postBrowser(sub);
     return;
   }
   s.setSetting("push", false);
@@ -248,11 +257,12 @@ export function startPush(): void {
     if (document.hasFocus() && waitingCount(useStore.getState()) === 0) void clearBadge();
   };
   window.addEventListener("focus", clearWhenIdle);
-  let synced = false;
+  let synced: string | null = null;
   const onState = (s: ReturnType<typeof useStore.getState>): void => {
-    if (s.loaded && !synced) {
-      synced = true;
-      void syncOnLoad().catch((err: unknown) => publish({ error: words(err) }));
+    const session = s.loaded ? pushSession(s.authByBackend[s.home]) : null;
+    if (session !== null && session !== synced) {
+      synced = session;
+      void syncPush().catch((err: unknown) => publish({ error: words(err) }));
     }
     if (s.loaded) clearWhenIdle();
   };

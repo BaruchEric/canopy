@@ -44,8 +44,8 @@ mod needs_table {
 
     #[test]
     fn the_push_routes() {
-        assert_eq!(n("POST", "/api/push/subscribe"), "operate");
-        assert_eq!(n("DELETE", "/api/push/subscribe"), "operate");
+        assert_eq!(n("POST", "/api/push/subscribe"), "read");
+        assert_eq!(n("DELETE", "/api/push/subscribe"), "read");
         assert_eq!(n("POST", "/api/push/test"), "admin");
         assert_eq!(n("GET", "/api/push"), "admin");
         assert_eq!(n("GET", "/api/push/key"), "read");
