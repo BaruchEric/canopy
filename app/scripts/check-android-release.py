@@ -10,14 +10,17 @@ A release build has no ask file, so this drives it with touches and reads the sc
 signs the build with a key it makes and throws away, installs it in place of the debug app,
 adds a scratch backend over plain http, and waits for that backend's sign-in screen. That
 takes the two things only a release build has: its rule for plain http, and code R8 has
-shrunk, where the Kotlin plugins are found by name. Then it removes the backend, which
-needs one of those plugins to answer. The app is uninstalled at the end.
+shrunk, where the Kotlin plugins are found by name. With a Firebase key on this machine and
+an app built with Firebase it signs in, turns push on and has a test push sent, through
+Google. Then it removes the backend, which needs one of those plugins to answer. The app is
+uninstalled at the end.
 """
 
 import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,6 +34,52 @@ _spec.loader.exec_module(droid)
 mac, check, adb, shell = droid.mac, droid.check, droid.adb, droid.shell
 
 APK = droid.REPO / "app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+
+
+KEY = Path.home() / ".config/canopy/push/fcm.json"
+
+
+def tap_box() -> bool:
+    """Taps the text box on the screen."""
+    dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
+    box = re.search(r'class="android.widget.EditText"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump)
+    if box:
+        left, top, right, bottom = map(int, box.groups())
+        shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+    return box is not None
+
+
+def reach(phone, words: str) -> bool:
+    """Scrolls down until these words are on the screen, and taps them."""
+    for _ in range(12):
+        if phone.tap(words, 1):
+            return True
+        shell("input swipe 540 2000 540 1500 300")
+        time.sleep(0.5)
+    return False
+
+
+def push(phone, server, work: Path) -> None:
+    """Turns push on by touch and has the page send a test."""
+    into = server.dir / "config/push/fcm.json"
+    shutil.copyfile(KEY, into)
+    into.chmod(0o600)
+    shell(f"pm grant {droid.PACKAGE} android.permission.POST_NOTIFICATIONS")
+    phone.tap("Sign in to")
+    droid.until_true(lambda: "first code from" in phone.screen(), 10)
+    tap_box()
+    shell(f"input text {server.code()}")
+    shell("input keyevent 66")
+    check(phone.tap("Settings", 30, whole=True), "the first code signs it in", phone.screen())
+    time.sleep(1.5)
+    shell("input swipe 900 1181 560 1181 300")  # the tabs, whose "this device" is past the edge
+    time.sleep(1)
+    phone.tap("this device", whole=True)
+    check(reach(phone, "push when canopy is closed"), "Settings offers push", phone.screen())
+    time.sleep(6)
+    phone.shot(work / "push.png")
+    check(reach(phone, "send a test"), "it subscribes", phone.screen())
+    check(droid.until_true(lambda: "test" in droid.notices(), 30), "and a push through Google shows", droid.notices())
 
 
 def signed(work: Path) -> Path:
@@ -50,6 +99,7 @@ def main() -> int:
         raise SystemExit("build the release APK first; the header of this file says how")
     if shell("getprop ro.kernel.qemu").strip() != "1":
         raise SystemExit(f"{droid.SERIAL} does not say it is an emulator")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("ended early"))
     work = Path(tempfile.mkdtemp(prefix="canopy-android-release-"))
     port = mac.free_port()
     server = mac.Server(work, "a", [f"http://127.0.0.1:{port}"], port)
@@ -63,16 +113,15 @@ def main() -> int:
         phone.start()
         seen = lambda words, wait=30: droid.until_true(lambda: words in phone.screen(), wait)
         check(seen("Connect"), "it starts on the setup screen", phone.screen())
-        dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
-        box = re.search(r'class="android.widget.EditText"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump)
-        check(box is not None, "which has the address box")
-        if box:
-            left, top, right, bottom = map(int, box.groups())
-            shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
-            shell(f"input text 127.0.0.1:{port}")
-            shell("input keyevent 66")
+        check(tap_box(), "which has the address box")
+        shell(f"input text 127.0.0.1:{port}")
+        shell("input keyevent 66")
         check(seen("sign", 40) or seen("Sign", 1), "a backend over plain http loads its page", phone.screen())
         phone.shot(work / "release.png")
+        if KEY.exists() and droid.PUSH:
+            push(phone, server, work)
+        else:
+            print("SKIP push: it needs the key and an app built with Firebase", flush=True)
         # With the backend out of reach, a start shows the setup screen with its row. The
         # emulator's port would still take a connection with only the server stopped.
         adb("reverse", "--remove", f"tcp:{port}")
@@ -91,7 +140,8 @@ def main() -> int:
         adb("uninstall", droid.PACKAGE)
         adb("reverse", "--remove", f"tcp:{port}")
         server.stop()
-        if mac.failed:
+        (server.dir / "config/push/fcm.json").unlink(missing_ok=True)
+        if mac.failed or "--keep" in sys.argv[1:]:
             print(f"kept {work}")
         else:
             shutil.rmtree(work, ignore_errors=True)

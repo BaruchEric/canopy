@@ -22,6 +22,10 @@ export interface PushPlace {
   keyWhy: string | null;
   /** this browser's entry on the backend, when it has one */
   mine: { stale: boolean } | null;
+  /** inside a canopy app: whether its shell can take a push. Null in a browser */
+  app: { push: boolean } | null;
+  /** whether the home backend can push to a phone; undefined before it answered */
+  phone: { ready: boolean; why?: string } | undefined;
 }
 
 export const PUSH_WORDS = {
@@ -33,12 +37,23 @@ export const PUSH_WORDS = {
   asked: "The browser has no answer for this site yet: turn this off and on again and answer its prompt, which Chrome on a phone hides after a few seconds. If no prompt shows, allow notifications in the site's settings.",
   noKey: "The backend has no push key (its config dir is read-only)",
   stale: "stale: the last 3 pushes failed",
+  app: "This canopy app has no push.",
+  appDenied: "The system blocks notifications for canopy. Allow them in the system's settings, then turn this off and on again.",
+  appAsked: "The system has no answer for canopy yet. Turn this off and on again and answer its prompt.",
+  appNoKey: "The home backend cannot push to a phone",
 } as const;
 
 /** why a push cannot reach this browser, in a line, or null when it can
  *  (or the setting is off, when there is nothing to explain) */
 export function pushWhyNot(p: PushPlace): string | null {
   if (!p.on) return null;
+  if (p.app) {
+    if (!p.app.push) return PUSH_WORDS.app;
+    if (p.permission === "denied") return PUSH_WORDS.appDenied;
+    if (p.permission === "default") return PUSH_WORDS.appAsked;
+    if (p.phone && !p.phone.ready) return p.phone.why ? `${PUSH_WORDS.appNoKey}: ${p.phone.why}` : PUSH_WORDS.appNoKey;
+    return p.mine?.stale ? PUSH_WORDS.stale : null;
+  }
   if (!p.secure) return PUSH_WORDS.http;
   if (p.dev) return PUSH_WORDS.dev;
   if (p.ios && !p.standalone) return PUSH_WORDS.ios;

@@ -44,6 +44,7 @@ pub mod evidence;
 pub mod exec;
 pub mod explain;
 pub mod export;
+pub mod fcm;
 pub mod filekind;
 pub mod finder;
 pub mod firebase;

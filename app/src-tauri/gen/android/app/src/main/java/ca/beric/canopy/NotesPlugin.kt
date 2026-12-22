@@ -1,15 +1,10 @@
 package ca.beric.canopy
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.webkit.WebView
-import androidx.core.app.NotificationChannelCompat
-import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -37,10 +32,6 @@ class ClicksArgs {
   lateinit var handler: Channel
 }
 
-private const val CHANNEL = "waiting"
-private const val ACTION = "ca.beric.canopy.NOTE"
-private const val KEY = "ca.beric.canopy.key"
-private const val LINK = "ca.beric.canopy.link"
 private const val ASK = "notes"
 
 // The numbers notes.rs reads: not asked yet, refused, allowed.
@@ -64,13 +55,7 @@ class NotesPlugin(private val activity: Activity) : Plugin(activity) {
   // MainActivity has emptied one that was opened before.
   override fun load(webView: WebView) {
     super.load(webView)
-    notes.createNotificationChannel(
-      NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_HIGH)
-        .setName(activity.getString(R.string.notes_channel))
-        .setDescription(activity.getString(R.string.notes_channel_about))
-        .setShowBadge(true)
-        .build()
-    )
+    Notices.channel(activity)
     tapped(activity.intent)
   }
 
@@ -78,9 +63,9 @@ class NotesPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Hands a tap on a notice to the shell, or keeps it until the shell listens. */
   private fun tapped(intent: Intent?) {
-    if (intent?.action != ACTION) return
-    val key = intent.getStringExtra(KEY) ?: return
-    val link = intent.getStringExtra(LINK) ?: return
+    if (intent?.action != Notices.ACTION) return
+    val key = intent.getStringExtra(Notices.KEY) ?: return
+    val link = intent.getStringExtra(Notices.LINK) ?: return
     val click = JSObject()
     click.put("key", key)
     click.put("link", link)
@@ -122,9 +107,7 @@ class NotesPlugin(private val activity: Activity) : Plugin(activity) {
    */
   private fun now(): Int {
     if (notes.areNotificationsEnabled()) {
-      val off = notes.getNotificationChannelCompat(CHANNEL)?.importance ==
-        NotificationManagerCompat.IMPORTANCE_NONE
-      return if (off) DENIED else GRANTED
+      return if (Notices.channelOff(notes)) DENIED else GRANTED
     }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return DENIED
     return when (getPermissionState(ASK)) {
@@ -140,9 +123,6 @@ class NotesPlugin(private val activity: Activity) : Plugin(activity) {
 
   // The page asks only while it is hidden. A call that comes with the app in front was made
   // while Android had the app stopped, and it is dropped.
-  //
-  // The shell asks for the state first, and `now` covers the permission lint looks for.
-  @SuppressLint("MissingPermission")
   @Command
   fun show(invoke: Invoke) {
     val note = invoke.parseArgs(NoteArgs::class.java)
@@ -150,28 +130,7 @@ class NotesPlugin(private val activity: Activity) : Plugin(activity) {
       invoke.resolve()
       return
     }
-    // Android tells two pending intents apart by the intent's data and not by its extras, so
-    // the key goes into the data too. Without it every notice would open the newest one's item.
-    val open = Intent(activity, MainActivity::class.java)
-      .setAction(ACTION)
-      .setData(Uri.fromParts("canopy-note", note.key, null))
-      .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-      .putExtra(KEY, note.key)
-      .putExtra(LINK, note.link)
-    val tap = PendingIntent.getActivity(
-      activity, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-    )
-    val shown = NotificationCompat.Builder(activity, CHANNEL)
-      .setSmallIcon(R.drawable.ic_note)
-      .setContentTitle(note.title)
-      .setContentText(note.body)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(note.body))
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
-      .setContentIntent(tap)
-      .setAutoCancel(true)
-      .build()
-    // The key is the tag, so a newer notice with the same key replaces the older one.
-    notes.notify(note.key, 1, shown)
+    Notices.show(activity, note.title, note.body, note.key, note.link, once = false)
     invoke.resolve()
   }
 }

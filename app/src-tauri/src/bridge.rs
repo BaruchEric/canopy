@@ -55,6 +55,10 @@ pub const OFFERED: &[&str] = &[
     "notify_ask",
     "notify_state",
     "show_backends",
+    #[cfg(canopy_push)]
+    "push_on",
+    #[cfg(canopy_push)]
+    "push_off",
 ];
 
 /// The operating system the app runs on.
@@ -437,6 +441,46 @@ pub async fn notify_state(
 ) -> Result<&'static str, String> {
     caller(&app, &scope)?;
     off_main(|| notes::word(notes::state())).await
+}
+
+/// Turns push on for the caller's backend and answers what it needs to push here: the
+/// phone's token and the id the phone knows this backend by. Only an Android build with a
+/// Firebase app of its own offers it.
+#[tauri::command]
+pub async fn push_on(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+) -> Result<serde_json::Value, String> {
+    let page = caller(&app, &scope)?;
+    #[cfg(target_os = "android")]
+    {
+        let asked = page.clone();
+        let target = off_main(move || crate::push::on(&asked)).await??;
+        // A backend removed while Google answered must not keep its id.
+        if !lock(&app.state::<Shell>().config).lists(&page) {
+            let _ = off_main(move || crate::push::off(&page)).await;
+            return Err(NOBODY.into());
+        }
+        serde_json::to_value(target).map_err(|err| err.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = page;
+        Err(NOT_OFFERED.into())
+    }
+}
+
+/// Turns push off for the caller's backend.
+#[tauri::command]
+pub async fn push_off(app: AppHandle, scope: CommandScope<Granted>) -> Result<(), String> {
+    let page = caller(&app, &scope)?;
+    #[cfg(target_os = "android")]
+    return off_main(move || crate::push::off(&page)).await?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = page;
+        Err(NOT_OFFERED.into())
+    }
 }
 
 /// A click on a notification, from any thread. When window `main` shows the backend the

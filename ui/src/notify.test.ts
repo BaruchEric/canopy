@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Run } from "../../src/core/types";
 import type { InboxItem } from "./inbox";
-import { notePath, QUIET, snapshot, titled, transitions, watch, type SnapshotInput } from "./notify";
+import { pushKeyOf, notePath, QUIET, snapshot, titled, transitions, watch, type SnapshotInput } from "./notify";
 import type { FailedRow, TurnRow } from "./waiting";
 
 const run = (id: string, status: Run["status"]): Run => ({
@@ -124,4 +124,9 @@ test("a picked group is one ordinary waiting transition with a group sheet targe
   const picked = snapshot({ turns: [{ kind: "group", id: "remote|g", repoId: "remote|r", what: "best of 2: repair", at: 1 }], inbox: [], failed: [], runs: [] }, () => "repo");
   expect(transitions(before, picked)).toEqual([{ key: "turn:group:remote|g", title: "Your turn · repo", body: "best of 2: repair", repoId: "remote|r", groupId: "remote|g" }]);
   expect(transitions(picked, picked)).toEqual([]);
+});
+
+test("a notice's key matches the push for the same thing", () => {
+  // the keys push_snapshot in canopy-core writes
+  expect(["inbox:ask:1", "inbox:run:1", "inbox:flow:1", "inbox:landing:1", "inbox:pr:1", "inbox:trigger:1", "failed:run:1", "turn:agent:1"].map(pushKeyOf)).toEqual(["inbox:ask:1", "inbox:run:1", "inbox:flow:1", "landing:1", "pr:1", "trigger:1", "failed:run:1", "turn:agent:1"]);
 });

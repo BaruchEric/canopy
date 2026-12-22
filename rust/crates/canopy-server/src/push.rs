@@ -1,4 +1,5 @@
-//! Web Push hub and `/api/push*` routes (`src/server/push.ts`, FR-042).
+//! The push hub and `/api/push*` routes: web push to a browser (FR-042) and FCM to the
+//! Android app (FR-093).
 
 use axum::{
     Extension, Router,
@@ -10,13 +11,14 @@ use axum::{
 };
 use canopy_auth::rights::CallerKind;
 use canopy_core::{
+    fcm::{self, FcmAccess, FcmKey},
     health::ProbeResult,
     pathx::join,
     push::{
         PUSH_BYTES, PUSH_DEBOUNCE, PUSH_PRESENT_HOLD, PUSH_PRESENT_WINDOW, PUSH_QUIET, PUSH_SUBS,
-        PUSH_TTL, PushEntryView, PushGuard, PushInput, PushNote, PushSubscription, after_send,
-        entry_view, is_stale, parse_subscribe, push_due, push_guard, push_payload, push_snapshot,
-        test_note, with_subscription,
+        PUSH_TTL, PushEntryView, PushGuard, PushInput, PushNote, PushSubscription, PushTo,
+        after_send, entry_view, is_stale, parse_subscribe, push_due, push_guard, push_payload,
+        push_snapshot, test_note, with_subscription,
     },
     types::now_ms,
     webpush::{
@@ -42,12 +44,39 @@ use crate::{app::AppState, gate::GateCaller, routes::param};
 const RETRY_MAX_MS: u64 = 60_000;
 pub(crate) const PUSH_CHECK: &str = "canopy:push";
 
+/// What a push service, or Google's token endpoint, answered a POST. The body can hold an
+/// access token, so it has no Debug.
+pub struct PushAnswer {
+    pub status: u16,
+    pub retry_after: Option<String>,
+    pub body: String,
+}
+
+/// What a backend without the Firebase key says to a phone, and in its health check.
+const NO_FCM: &str = "this backend has no Firebase key (push/fcm.json in its config dir)";
+
+/// The Firebase key, or why there is none to use. It is read for each use, so a key put
+/// there later needs no restart.
+fn read_fcm(path: &str) -> Result<FcmKey, String> {
+    let mode = match std::fs::metadata(path) {
+        Ok(meta) => meta.permissions().mode(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(NO_FCM.into()),
+        Err(err) => return Err(format!("the Firebase key could not be read: {err}")),
+    };
+    if mode & 0o077 != 0 {
+        return Err("the Firebase key is open to others: chmod 600 push/fcm.json".into());
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("the Firebase key could not be read: {err}"))?;
+    fcm::parse_key(&text).map_err(|why| format!("the Firebase key is no use: {why}"))
+}
+
 pub type PushFetchFn = Arc<
     dyn Fn(
             String,
             BTreeMap<String, String>,
             Vec<u8>,
-        ) -> Pin<Box<dyn Future<Output = Result<(u16, Option<String>), String>> + Send>>
+        ) -> Pin<Box<dyn Future<Output = Result<PushAnswer, String>> + Send>>
         + Send
         + Sync,
 >;
@@ -87,6 +116,8 @@ struct Inner {
     guard: Option<PushGuard>,
     epoch: u64,
     last_error: Option<String>,
+    /// Google's access token, with the key it was given for.
+    fcm_access: Option<(FcmKey, FcmAccess)>,
     page_at: i64,
     stopped: bool,
     poke_task: Option<JoinHandle<()>>,
@@ -119,17 +150,30 @@ fn default_fetch() -> PushFetchFn {
             for (k, v) in headers {
                 req = req.header(&k, &v);
             }
-            let res = req.send().await.map_err(|e| e.to_string())?;
+            let res = req.send().await.map_err(|e| e.without_url().to_string())?;
             let status = res.status().as_u16();
             let retry_after = res
                 .headers()
                 .get("retry-after")
                 .and_then(|h| h.to_str().ok())
                 .map(str::to_string);
-            let _ = res.bytes().await;
-            Ok((status, retry_after))
+            let body = res.text().await.unwrap_or_default();
+            Ok(PushAnswer {
+                status,
+                retry_after,
+                body,
+            })
         })
     })
+}
+
+/// How long a service asked to wait before one more try, at most a minute.
+fn wait_of(retry_after: Option<&str>) -> Duration {
+    let secs = retry_after
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .unwrap_or(1.0);
+    Duration::from_millis(((secs * 1000.0) as u64).min(RETRY_MAX_MS))
 }
 
 fn write_private_json(path: &str, data: &impl Serialize) -> Result<(), String> {
@@ -204,6 +248,7 @@ impl PushHub {
                 guard: None,
                 epoch: 0,
                 last_error: None,
+                fcm_access: None,
                 page_at: 0,
                 stopped: false,
                 poke_task: None,
@@ -228,6 +273,10 @@ impl PushHub {
 
     fn subs_file(&self) -> String {
         join(&self.dir, "subscriptions.json")
+    }
+
+    fn fcm_key(&self) -> Result<FcmKey, String> {
+        read_fcm(&join(&self.dir, "fcm.json"))
     }
 
     pub async fn start(&self) {
@@ -508,15 +557,16 @@ impl PushHub {
         let mut sent = 0u64;
         let mut failed = 0u64;
         let mut gone = 0u64;
-        let Some(vf) = vapid else {
-            let entries: Vec<PushEntryView> = subs_snapshot.iter().map(entry_view).collect();
-            return json!({ "sent": sent, "failed": failed, "gone": gone, "entries": entries });
-        };
         if subs_snapshot.is_empty() {
             return json!({ "sent": 0, "failed": 0, "gone": 0, "entries": [] });
         }
         for sub in &subs_snapshot {
-            let outcome = self.send_one(&vf, sub, &note, count, false).await;
+            let outcome = match (&sub.to, &vapid) {
+                (PushTo::Phone { .. }, _) => self.send_phone(sub, &note, count).await,
+                (PushTo::Web { .. }, Some(vf)) => self.send_one(vf, sub, &note, count, false).await,
+                // A backend with no push key of its own has nothing to say about a browser.
+                (PushTo::Web { .. }, None) => continue,
+            };
             let now = now_ms();
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -541,6 +591,102 @@ impl PushHub {
         json!({ "sent": sent, "failed": failed, "gone": gone, "entries": entries })
     }
 
+    /// Keeps why a push to this entry failed, for the health check.
+    fn note_error(&self, sub: &PushSubscription, why: &str) {
+        let who = if sub.device.is_empty() {
+            &sub.client
+        } else {
+            &sub.device
+        };
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_error = Some(format!("{who}: {why}"));
+    }
+
+    /// Google's access token for this key: the one held while it lasts, else a new one.
+    async fn fcm_access(&self, key: &FcmKey) -> Result<String, String> {
+        {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((held, access)) = &inner.fcm_access
+                && held == key
+                && access.until > now_ms()
+            {
+                return Ok(access.token.clone());
+            }
+        }
+        let form = fcm::token_request(key, now_ms())?;
+        let headers = BTreeMap::from([(
+            "content-type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        )]);
+        let answer = (self.fetch)(fcm::TOKEN_URL.into(), headers, form.into_bytes()).await?;
+        let access = fcm::token_answer(answer.status, &answer.body, now_ms())?;
+        let token = access.token.clone();
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fcm_access = Some((key.clone(), access));
+        Ok(token)
+    }
+
+    /// One push to the Android app. It tries once more when Google says to wait, or when it
+    /// no longer takes an access token this hub held.
+    async fn send_phone(
+        &self,
+        sub: &PushSubscription,
+        note: &PushNote,
+        count: usize,
+    ) -> PushOutcome {
+        match self.try_phone(sub, note, count).await {
+            Ok(outcome) => outcome,
+            Err(why) => {
+                self.note_error(sub, &why);
+                PushOutcome::Failed
+            }
+        }
+    }
+
+    async fn try_phone(
+        &self,
+        sub: &PushSubscription,
+        note: &PushNote,
+        count: usize,
+    ) -> Result<PushOutcome, String> {
+        let PushTo::Phone { fcm: to } = &sub.to else {
+            return Err("not a phone".into());
+        };
+        let key = self.fcm_key()?;
+        let body = fcm::message(&to.token, &to.page, note, count).to_string();
+        let mut again = true;
+        loop {
+            let access = self.fcm_access(&key).await?;
+            let headers = BTreeMap::from([
+                ("authorization".to_string(), format!("Bearer {access}")),
+                ("content-type".to_string(), "application/json".to_string()),
+            ]);
+            let answer =
+                (self.fetch)(fcm::send_url(&key), headers, body.clone().into_bytes()).await?;
+            let outcome = fcm::outcome_of(answer.status, &answer.body);
+            if answer.status == 401 && again {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .fcm_access = None;
+            } else if outcome == PushOutcome::Retry && again {
+                tokio::time::sleep(wait_of(answer.retry_after.as_deref())).await;
+            } else if matches!(outcome, PushOutcome::Sent | PushOutcome::Gone) {
+                return Ok(outcome);
+            } else {
+                let code = fcm::error_code(&answer.body).unwrap_or_default();
+                return Err(format!("Firebase answered {} {code}", answer.status)
+                    .trim_end()
+                    .to_string());
+            }
+            again = false;
+        }
+    }
+
     fn send_one<'a>(
         &'a self,
         vf: &'a VapidFile,
@@ -555,10 +701,13 @@ impl PushHub {
                 private_key: vf.private_key.clone(),
             };
             let payload = push_payload(note, count, PUSH_BYTES);
+            let PushTo::Web { endpoint, keys } = &sub.to else {
+                return PushOutcome::Failed;
+            };
             let req = match build_push(
-                &sub.endpoint,
-                &sub.keys.p256dh,
-                &sub.keys.auth,
+                endpoint,
+                &keys.p256dh,
+                &keys.auth,
                 &payload,
                 &pair,
                 &vf.subject,
@@ -569,20 +718,16 @@ impl PushHub {
             ) {
                 Ok(r) => r,
                 Err(err) => {
-                    let who = if sub.device.is_empty() {
-                        &sub.client
-                    } else {
-                        &sub.device
-                    };
-                    self.inner
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .last_error = Some(format!("{who}: {err}"));
+                    self.note_error(sub, &err);
                     return PushOutcome::Failed;
                 }
             };
             match (self.fetch)(req.url, req.headers, req.body).await {
-                Ok((status, retry_after)) => {
+                Ok(PushAnswer {
+                    status,
+                    retry_after,
+                    ..
+                }) => {
                     let outcome = outcome_of(status);
                     if outcome == PushOutcome::TooBig && !note.body.is_empty() {
                         let mut small = note.clone();
@@ -590,26 +735,11 @@ impl PushHub {
                         return self.send_one(vf, sub, &small, count, retried).await;
                     }
                     if outcome == PushOutcome::Retry && !retried {
-                        let secs = retry_after
-                            .as_deref()
-                            .and_then(|s| s.parse::<f64>().ok())
-                            .filter(|n| n.is_finite() && *n >= 0.0)
-                            .unwrap_or(1.0);
-                        let ms = ((secs * 1000.0) as u64).min(RETRY_MAX_MS);
-                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        tokio::time::sleep(wait_of(retry_after.as_deref())).await;
                         return self.send_one(vf, sub, note, count, true).await;
                     }
                     if outcome != PushOutcome::Sent && outcome != PushOutcome::Gone {
-                        let who = if sub.device.is_empty() {
-                            &sub.client
-                        } else {
-                            &sub.device
-                        };
-                        self.inner
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .last_error =
-                            Some(format!("{who}: the push service answered {status}"));
+                        self.note_error(sub, &format!("the push service answered {status}"));
                     }
                     if outcome == PushOutcome::Retry {
                         PushOutcome::Failed
@@ -618,15 +748,7 @@ impl PushHub {
                     }
                 }
                 Err(err) => {
-                    let who = if sub.device.is_empty() {
-                        &sub.client
-                    } else {
-                        &sub.device
-                    };
-                    self.inner
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .last_error = Some(format!("{who}: {err}"));
+                    self.note_error(sub, &err);
                     PushOutcome::Failed
                 }
             }
@@ -662,6 +784,19 @@ impl PushHub {
 
     pub fn probe(&self) -> ProbeResult {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let phones = inner
+            .subs
+            .iter()
+            .filter(|s| matches!(s.to, PushTo::Phone { .. }))
+            .count();
+        if phones > 0
+            && let Err(why) = self.fcm_key()
+        {
+            return ProbeResult::Down {
+                why: format!("a phone has push on, and {why}"),
+                detail: inner.last_error.clone(),
+            };
+        }
         if let Some(err) = &inner.key_error {
             return ProbeResult::Down {
                 why: err.clone(),
@@ -669,7 +804,7 @@ impl PushHub {
             };
         }
         if inner.subs.is_empty() {
-            return ProbeResult::off_why("no browser has turned push on");
+            return ProbeResult::off_why("no browser or phone has turned push on");
         }
         let stale = inner.subs.iter().filter(|s| is_stale(s)).count();
         if stale == inner.subs.len() {
@@ -679,18 +814,29 @@ impl PushHub {
                 "pushes"
             };
             return ProbeResult::Down {
-                why: format!("every subscribed browser is stale: the last {word} failed"),
+                why: format!("every subscribed device is stale: the last {word} failed"),
                 detail: inner.last_error.clone(),
             };
         }
-        let plural = if inner.subs.len() == 1 { "" } else { "s" };
+        let counted = |n: usize, what: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {what}")),
+            n => Some(format!("{n} {what}s")),
+        };
+        let devices: Vec<String> = [
+            counted(inner.subs.len() - phones, "browser"),
+            counted(phones, "phone"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let stale_tail = if stale > 0 {
             format!(", {stale} stale")
         } else {
             String::new()
         };
         ProbeResult::Ok {
-            detail: Some(format!("{} browser{plural}{stale_tail}", inner.subs.len())),
+            detail: Some(format!("{}{stale_tail}", devices.join(", "))),
         }
     }
 
@@ -723,9 +869,14 @@ impl PushHub {
             .as_ref()
             .and_then(|v| raw_public_key(&v.public_key).ok())
             .map(|b| b64url(&b));
+        let phone = match self.fcm_key() {
+            Ok(_) => json!({ "ready": true }),
+            Err(why) => json!({ "ready": false, "why": why }),
+        };
         let mut out = json!({
             "key": key,
             "subject": self.subject,
+            "phone": phone,
         });
         if let Some(err) = &inner.key_error {
             out["why"] = Value::String(err.clone());
@@ -750,7 +901,11 @@ impl PushHub {
                 "only canopy's page subscribes itself to push".into(),
             ));
         }
-        {
+        let parsed = parse_subscribe(body).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        if matches!(parsed.to, PushTo::Phone { .. }) {
+            self.fcm_key()
+                .map_err(|why| (StatusCode::SERVICE_UNAVAILABLE, why))?;
+        } else {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.vapid.is_none() {
                 return Err((
@@ -762,13 +917,12 @@ impl PushHub {
                 ));
             }
         }
-        let parsed = parse_subscribe(body).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let _lock = self.chain.lock().await;
         let entry = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let held = inner.subs.iter().find(|s| s.client == parsed.client);
             if let Some(h) = held
-                && h.endpoint != parsed.endpoint
+                && h.to != parsed.to
                 && !parsed.replace
             {
                 return Err((
@@ -778,13 +932,12 @@ impl PushHub {
             }
             let now = now_ms();
             let created_at = held
-                .filter(|h| h.endpoint == parsed.endpoint)
+                .filter(|h| h.to == parsed.to)
                 .map(|h| h.created_at)
                 .unwrap_or(now);
             let entry = PushSubscription {
                 client: parsed.client,
-                endpoint: parsed.endpoint,
-                keys: parsed.keys,
+                to: parsed.to,
                 device: parsed.device,
                 backend: self.backend.clone(),
                 created_at,
@@ -906,6 +1059,142 @@ mod tests {
         "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
     const TEST_AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
 
+    fn answer(status: u16, body: &str) -> PushAnswer {
+        PushAnswer {
+            status,
+            retry_after: Some("0".into()),
+            body: body.into(),
+        }
+    }
+
+    /// A key file as Google writes one, around canopy-core's test key.
+    fn key_file() -> String {
+        json!({
+            "type": "service_account",
+            "project_id": "canopy-test",
+            "client_email": "push@canopy-test.iam.gserviceaccount.com",
+            "private_key": include_str!("../../canopy-core/src/testdata/fcm-test-key.b64"),
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_phone_is_pushed_to_through_firebase_and_leaves_only_when_unregistered() {
+        let dir = tempdir().unwrap();
+        let push = dir.path().join("push");
+        type Sent = Arc<Mutex<Vec<(String, BTreeMap<String, String>, String)>>>;
+        let sent: Sent = Arc::default();
+        // What the send endpoint answers, in turn. The token endpoint always gives a token.
+        let answers = Arc::new(Mutex::new(vec![
+            (200, "{}"),
+            (401, "{}"),
+            (200, "{}"),
+            (404, r#"{"error":{"status":"NOT_FOUND"}}"#),
+            (
+                404,
+                r#"{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}"#,
+            ),
+        ]));
+        let (log, next) = (Arc::clone(&sent), Arc::clone(&answers));
+        let fetch: PushFetchFn = Arc::new(move |url, headers, body| {
+            let body = String::from_utf8(body).unwrap();
+            log.lock().unwrap().push((url.clone(), headers, body));
+            let (log, next) = (Arc::clone(&log), Arc::clone(&next));
+            Box::pin(async move {
+                if url == fcm::TOKEN_URL {
+                    let n = log.lock().unwrap().len();
+                    return Ok(answer(
+                        200,
+                        &format!(r#"{{"access_token":"access-{n}","expires_in":3600}}"#),
+                    ));
+                }
+                let (status, body) = next.lock().unwrap().remove(0);
+                Ok(answer(status, body))
+            })
+        });
+        let hub = PushHub::with_options(
+            push.to_string_lossy().into_owned(),
+            "mailto:test@example.com".into(),
+            "mac".into(),
+            Weak::new(),
+            fetch,
+            10,
+            50,
+            50,
+            PUSH_SUBS,
+        );
+        hub.start().await;
+        let phone = json!({
+            "client": "0123456789abcdef",
+            "device": "Fold",
+            "subscription": { "fcm": {
+                "token": "SENTINEL-token:APA91b0123456789",
+                "page": "0123456789abcdef0123456789abcdef",
+            }},
+        });
+
+        // Without a key a phone is refused, and the page is told why.
+        let no = hub.subscribe(&phone, None).await.unwrap_err();
+        assert_eq!(no, (StatusCode::SERVICE_UNAVAILABLE, NO_FCM.to_string()));
+        assert_eq!(hub.key_info(None)["phone"]["ready"], false);
+        // A key others can read is refused too.
+        let file = push.join("fcm.json");
+        std::fs::write(&file, key_file()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            hub.subscribe(&phone, None)
+                .await
+                .unwrap_err()
+                .1
+                .contains("chmod 600")
+        );
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(hub.key_info(None)["phone"]["ready"], true);
+
+        // A push goes out even when the backend has no web push key.
+        hub.inner.lock().unwrap().vapid = None;
+        hub.subscribe(&phone, None).await.unwrap();
+        assert_eq!(
+            hub.probe(),
+            ProbeResult::Ok {
+                detail: Some("1 phone".into())
+            }
+        );
+        assert_eq!(hub.test_push().await["sent"], 1);
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 2);
+            assert_eq!(
+                sent[1].0,
+                "https://fcm.googleapis.com/v1/projects/canopy-test/messages:send"
+            );
+            assert_eq!(sent[1].1["authorization"], "Bearer access-1");
+            let message: Value = serde_json::from_str(&sent[1].2).unwrap();
+            assert_eq!(message["message"]["data"]["key"], "test");
+        }
+        // The access token is kept, and asked for again once Google refuses it.
+        assert_eq!(hub.test_push().await["sent"], 1);
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 5);
+            assert_eq!(sent[2].1["authorization"], "Bearer access-1");
+            assert_eq!(sent[4].1["authorization"], "Bearer access-4");
+        }
+        // A 404 that does not name the phone counts as a failure and keeps the entry.
+        let t = hub.test_push().await;
+        assert_eq!((&t["failed"], &t["gone"]), (&json!(1), &json!(0)));
+        assert!(!hub.list().to_string().contains("SENTINEL"));
+        let kept = hub.inner.lock().unwrap().last_error.clone().unwrap();
+        assert_eq!(kept, "Fold: Firebase answered 404 NOT_FOUND");
+        assert_eq!(hub.test_push().await["gone"], 1);
+        assert_eq!(hub.list()["entries"], json!([]));
+
+        // A phone whose backend lost its key shows in the health check.
+        hub.subscribe(&phone, None).await.unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(hub.probe(), ProbeResult::Down { why, .. } if why.contains("fcm.json")));
+    }
+
     #[tokio::test]
     async fn push_hub_creates_vapid_subscribes_sends_handles_gone_and_persists() {
         let dir = tempdir().unwrap();
@@ -913,13 +1202,7 @@ mod tests {
         let calls_c = Arc::clone(&calls);
         let fetch: PushFetchFn = Arc::new(move |_url, _headers, _body| {
             let n = calls_c.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                if n == 0 {
-                    Ok((201, None))
-                } else {
-                    Ok((410, None))
-                }
-            })
+            Box::pin(async move { Ok(answer(if n == 0 { 201 } else { 410 }, "")) })
         });
         let hub = PushHub::with_options(
             dir.path().join("push").to_string_lossy().into_owned(),
@@ -936,7 +1219,7 @@ mod tests {
         assert!(hub.public_key().is_some());
         assert_eq!(
             hub.probe(),
-            ProbeResult::off_why("no browser has turned push on")
+            ProbeResult::off_why("no browser or phone has turned push on")
         );
 
         // Non-page caller refused
@@ -986,7 +1269,7 @@ mod tests {
         assert_eq!(t2["entries"].as_array().unwrap().len(), 0);
         assert_eq!(
             hub.probe(),
-            ProbeResult::off_why("no browser has turned push on")
+            ProbeResult::off_why("no browser or phone has turned push on")
         );
     }
 }

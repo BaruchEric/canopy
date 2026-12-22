@@ -14,7 +14,7 @@
 //! - `canopy:gone` is ok at the start and, after each rescan, down while a
 //!   card is left for a local checkout that is gone.
 //! - `canopy:prs` is ok at start and updated after each PR poll tick.
-//! - `canopy:push` is off while no browser has turned push on.
+//! - `canopy:push` is off while no browser or phone has turned push on.
 //! - `canopy:library-sync` is off while `librarySync` is.
 //! - `canopy:callers` reads the gate's mode and refusals every 30 seconds.
 //! - `canopy:tmux` runs `list-sessions` on canopy's tmux server every 30

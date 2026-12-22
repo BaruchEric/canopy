@@ -401,6 +401,40 @@ export function showAppNote(n: { title: string; body: string; key: string; path?
   return true;
 }
 
+/** What a backend needs to push to this phone: its token, and the id the
+ *  phone knows this backend by. */
+export interface PushTarget {
+  token: string;
+  page: string;
+}
+
+/** the shell can turn push on: the Android app, built with Firebase */
+export const offersPush = (): boolean => has("push_on");
+
+/** Turns push on in the shell for this backend. Throws in the shell's own
+ *  words when Google gives the phone no token. */
+export async function shellPushOn(): Promise<PushTarget> {
+  const d = door();
+  if (!d || !offersPush()) throw new Error("this canopy app has no push");
+  let got: unknown;
+  try {
+    got = await d.call("push_on");
+  } catch (err) {
+    // Tauri rejects with the command's own text, which is no Error.
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+  const { token, page } = (got ?? {}) as Record<string, unknown>;
+  if (typeof token !== "string" || typeof page !== "string") throw new Error("the app gave no push token");
+  return { token, page };
+}
+
+/** Turns push off in the shell for this backend. The phone drops its pushes
+ *  from then on, whatever the backend still sends. */
+export async function shellPushOff(): Promise<void> {
+  const d = door();
+  if (d && has("push_off")) await d.call("push_off");
+}
+
 /** Calls `cb` with the key of a shell notification the person clicked and
  *  the path of its item, after the shell has shown this window. */
 export function onNoteClick(cb: (key: string, path: string | null) => void): void {

@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { appInfo, askNotes, noteState, onNotesChanged, refreshNotes, type AppPlatform } from "../appshell";
+import { appInfo, askNotes, inApp, noteState, offersPush, onNotesChanged, refreshNotes, type AppPlatform } from "../appshell";
 import { pushWhyNot, PUSH_WORDS } from "../push";
 import { disablePush, enablePush, pushPlace, pushState, subscribePush, testPush } from "../pushclient";
 import { useStore } from "../store";
@@ -23,7 +23,7 @@ export const APP_ASKED = "The system has no answer for canopy yet. Turn this off
 /** The switch's words, and how long notices keep coming once the person has
  *  left. A phone has no tab, and its system stops an app that is not in
  *  front; the times are measured (docs/architecture.md, "Native apps"). */
-export function awayWords(platform: AppPlatform | null): { label: string; stops: string | null } {
+export function awayWords(platform: AppPlatform | null, pushed = false): { label: string; stops: string | null } {
   if (platform === "ios") {
     return {
       label: "notify me when I leave canopy, and count what waits on its icon",
@@ -33,7 +33,9 @@ export function awayWords(platform: AppPlatform | null): { label: string; stops:
   if (platform === "android") {
     return {
       label: "notify me when I leave canopy",
-      stops: "Android stops canopy about a minute after you leave it. Nothing new reaches you after that until you open it again.",
+      stops: pushed
+        ? "Android stops canopy about a minute after you leave it. From then on push brings you what waits."
+        : "Android stops canopy about a minute after you leave it. Nothing new reaches you after that until you open it again, unless push is on.",
     };
   }
   return { label: "notify me while this tab is hidden, and count what waits in its title", stops: null };
@@ -76,10 +78,10 @@ export function NotifyRow() {
     return stop;
   }, []);
   const why = whyNot(on, permission);
-  const away = awayWords(appInfo()?.platform ?? null);
   const push = useSyncExternalStore(subscribePush, pushState);
   const pushWhy = pushWhyNot(pushPlace(pushOn, push));
   const subscribed = pushOn && push.mine !== null && pushWhy === null;
+  const away = awayWords(appInfo()?.platform ?? null, subscribed);
 
   const toggle = (next: boolean) => {
     setSetting("notify", next);
@@ -111,10 +113,11 @@ export function NotifyRow() {
       {why && <p className="settings-hint">{why}</p>}
       <label className="settings-line">
         <input type="checkbox" checked={pushOn} disabled={push.busy} onChange={(e) => togglePush(e.target.checked)} />
-        push when the page is closed
+        push when {inApp() ? "canopy" : "the page"} is closed
       </label>
       <p className="settings-hint">
-        A new ask, a run that failed, a branch sent back, a check that gave up, a trigger that needs you: the home backend pushes it to this browser when no page of yours is open. A push carries a title and a link, never a token.
+        A new ask, a run that failed, a branch sent back, a check that gave up, a trigger that needs you: the home backend pushes it to this {offersPush() ? "phone" : "browser"} when no page of yours is open. A push carries a title and a link, never a token.
+        {offersPush() && " It goes through Google, which can read the title and the text. If canopy is also installed from the browser on this phone, turn push off there, or each one comes twice."}
       </p>
       {pushWhy && (
         <p className="settings-hint">
@@ -124,7 +127,7 @@ export function NotifyRow() {
       )}
       {subscribed && push.mine && (
         <p className="settings-hint">
-          Subscribed as {push.mine.device || "this browser"} on {push.mine.backend}.{" "}
+          Subscribed as {push.mine.device || "this device"} on {push.mine.backend}.{" "}
           <button type="button" className="mini" disabled={push.busy} onClick={() => { void testPush(); }}>send a test</button>
           {push.tested && <> {push.tested}.</>}
         </p>

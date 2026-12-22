@@ -108,6 +108,12 @@ pub async fn backend_remove(
     let (handle, gone) = (app.clone(), origin.clone());
     let _ = tauri::async_runtime::spawn_blocking(move || {
         windows::after_remove(&handle, &gone);
+        // Its pushes stop too. Google may take its time over the token, so nothing waits.
+        #[cfg(target_os = "android")]
+        {
+            let gone = gone.clone();
+            std::thread::spawn(move || crate::push::off(&gone));
+        }
         // A phone's page keeps its own sign-in, and it goes with the backend.
         #[cfg(mobile)]
         if let Err(why) = crate::forget::origin(&gone) {

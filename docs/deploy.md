@@ -1772,6 +1772,16 @@ With both keys set, the panel offers the other engine and the browser keeps the 
 
 The page needs a secure context for the mic: https or `localhost`. A plain-http tailnet address shows the button disabled. Minting is `operate`, so a page must be signed in where caller tokens are enforced. Billing is ElevenLabs' per-minute Agents rate plus the model's tokens, and a session ends itself after ten minutes. GPT-Live bills $0.05 a minute of session plus the backend model's tokens, and each start bills 15 seconds up front, credited once the session runs.
 
+## Push to the Android app
+
+A backend that the Android app calls home needs a Firebase key to push to it: a service account's JSON key at `push/fcm.json` in the backend's config dir, mode 600. The backend reads it when it needs it, so nothing is restarted. canopy's Firebase project is `canopy-beric`, and its service account `canopy-push` can send messages and do nothing else. From the Mac, whose own copy is `~/.config/canopy/push/fcm.json`, the key goes to the mini on standard input, so it is in no command line:
+
+```bash
+ssh macmini-ts 'docker exec -i canopy-canopy-1 sh -c "umask 077; cat > /config/push/fcm.json"' < ~/.config/canopy/push/fcm.json
+```
+
+The mini and the Mac have it. De Soto does not, and needs it only when a phone calls it home. The `web push` health check reads down when a phone has push on and the key is missing, open to others or no use. A new key is `gcloud iam service-accounts keys create --iam-account=canopy-push@canopy-beric.iam.gserviceaccount.com`; delete the old one once each backend has the new.
+
 ## Caller tokens
 
 Every call to the API carries a caller token (`docs/architecture.md`, "Callers and tokens"). `CANOPY_CALLERS` sets what the backend does about it: `off` checks nothing, `log` (the default, and what an empty or unknown value reads as) lets every call through and counts the ones `enforce` would refuse, `enforce` answers them 401 or 403. Set it where the backend's environment lives:

@@ -17,6 +17,12 @@ export interface Note {
  *  the page itself for one with no repo. */
 export const notePath = (n: Note): string => (n.repoId ? `/?repo=${encodeURIComponent(n.repoId)}` : "/");
 
+/** A notice's key as a push for the same thing carries it (`push_snapshot` in
+ *  canopy-core). In the Android app both may come, the page's own first and
+ *  the push once the hold is over. With one key the push takes the page's
+ *  place instead of landing beside it. */
+export const pushKeyOf = (key: string): string => key.replace(/^inbox:(?=(?:landing|pr|trigger):)/, "");
+
 /** What the page last saw: everything waiting on the human by key, and
  *  each run's status, so a run that finished is told from one that was
  *  already done. */

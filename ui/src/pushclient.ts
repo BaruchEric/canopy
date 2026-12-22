@@ -1,11 +1,13 @@
-/** This browser's push subscription (FR-042). The device tab's switch
+/** This browser's push subscription (FR-042), or the Android app's (FR-093).
+ * In the app the shell holds the phone's token and the rest is the same. The device tab's switch
  * turns it on and off, the page keeps the backend's copy in step on load,
  * and a notification click the worker relays lands on the item. Browser
  * globals are read only inside the functions main and the row call, so
  * the module loads under bun test. */
-import type { PushEntryView } from "../../src/core/push";
+import type { PushEntryView, PushKeyInfo, PushPhone } from "../../src/core/push";
 import { unb64url } from "../../src/core/webpush";
 import { api } from "./api";
+import { askNotes, inApp, noteState, offersPush, shellPushOff, shellPushOn } from "./appshell";
 import { clientId, myDeviceName, myPlatform } from "./client";
 import { isOpenMessage, pushTarget, type PushPermission, type PushPlace } from "./push";
 import { useStore, waitingCount } from "./store";
@@ -17,6 +19,8 @@ export interface PushState {
   /** the home backend's key: undefined until asked, null when it has none */
   key: string | null | undefined;
   keyWhy: string | null;
+  /** whether the home backend can push to a phone: undefined until asked */
+  phone: PushPhone | undefined;
   /** this browser's entry on the backend, once it answered */
   mine: PushEntryView | null;
   error: string | null;
@@ -24,9 +28,17 @@ export interface PushState {
   tested: string | null;
 }
 
-const permissionNow = (): PushPermission => (typeof Notification === "undefined" ? "none" : Notification.permission);
+const permissionNow = (): PushPermission => noteState() ?? (typeof Notification === "undefined" ? "none" : Notification.permission);
 
-let snapshot: Readonly<PushState> = Object.freeze<PushState>({ busy: false, permission: "none", key: undefined, keyWhy: null, mine: null, error: null, tested: null });
+/** what the backend answered about its keys and this device's entry */
+const keyState = (info: PushKeyInfo): Pick<PushState, "key" | "keyWhy" | "phone" | "mine"> => ({
+  key: info.key,
+  keyWhy: info.why ?? null,
+  phone: info.phone ?? { ready: false, why: "it runs a canopy from before phones had push" },
+  mine: info.mine ?? null,
+});
+
+let snapshot: Readonly<PushState> = Object.freeze<PushState>({ busy: false, permission: "none", key: undefined, keyWhy: null, phone: undefined, mine: null, error: null, tested: null });
 const listeners = new Set<() => void>();
 
 function publish(patch: Partial<PushState>): void {
@@ -56,6 +68,8 @@ export function pushPlace(on: boolean, s: Readonly<PushState>): PushPlace {
     key: s.key,
     keyWhy: s.keyWhy,
     mine: s.mine,
+    app: inApp() ? { push: offersPush() } : null,
+    phone: s.phone,
   };
 }
 
@@ -68,10 +82,21 @@ async function registration(): Promise<ServiceWorkerRegistration | null> {
 export async function refreshPush(): Promise<void> {
   try {
     const info = await api.pushKey(clientId());
-    publish({ key: info.key, keyWhy: info.why ?? null, mine: info.mine ?? null, permission: permissionNow() });
+    publish({ ...keyState(info), permission: permissionNow() });
   } catch (err) {
     publish({ error: words(err), permission: permissionNow() });
   }
+}
+
+/** Hands the phone's token to the home backend, when it can use one. */
+async function subscribePhone(): Promise<void> {
+  const info = await api.pushKey(clientId());
+  const state = keyState(info);
+  publish(state);
+  if (!state.phone?.ready) return;
+  const fcm = await shellPushOn();
+  const { entry } = await api.pushSubscribe({ subscription: { fcm }, client: clientId(), device: myDeviceName(useStore.getState().settings.device), replace: true });
+  publish({ mine: entry });
 }
 
 /** Subscribe this browser and tell the backend; `fresh` drops the browser's
@@ -81,6 +106,13 @@ export async function refreshPush(): Promise<void> {
 export async function enablePush(fresh = false): Promise<void> {
   publish({ busy: true, error: null, tested: null });
   try {
+    if (inApp()) {
+      if (!offersPush()) return;
+      const allowed = noteState() === "default" ? await askNotes() : noteState();
+      publish({ permission: permissionNow() });
+      if (allowed === "granted") await subscribePhone();
+      return;
+    }
     if (!hasPush()) return;
     let permission = permissionNow();
     if (permission === "default") permission = await Notification.requestPermission();
@@ -92,7 +124,7 @@ export async function enablePush(fresh = false): Promise<void> {
       return;
     }
     const info = await api.pushKey(clientId());
-    publish({ key: info.key, keyWhy: info.why ?? null, mine: info.mine ?? null });
+    publish(keyState(info));
     if (info.key === null) return;
     let sub = await reg.pushManager.getSubscription();
     if (sub && fresh) {
@@ -120,9 +152,12 @@ export async function enablePush(fresh = false): Promise<void> {
 export async function disablePush(): Promise<void> {
   publish({ busy: true, error: null, tested: null });
   try {
-    const reg = await registration();
-    const sub = await reg?.pushManager.getSubscription();
-    if (sub) await sub.unsubscribe();
+    if (inApp()) await shellPushOff();
+    else {
+      const reg = await registration();
+      const sub = await reg?.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+    }
     await api.pushUnsubscribe(clientId());
     publish({ mine: null });
   } catch (err) {
@@ -132,12 +167,12 @@ export async function disablePush(): Promise<void> {
   }
 }
 
-/** One push to every subscribed browser, this one included. */
+/** One push to every subscribed browser and phone, this one included. */
 export async function testPush(): Promise<void> {
   publish({ busy: true, error: null, tested: null });
   try {
     const r = await api.pushTest();
-    const parts = [`sent to ${r.sent} browser${r.sent === 1 ? "" : "s"}`];
+    const parts = [`sent to ${r.sent} device${r.sent === 1 ? "" : "s"}`];
     if (r.failed > 0) parts.push(`${r.failed} failed`);
     if (r.gone > 0) parts.push(`${r.gone} gone`);
     publish({ tested: parts.join(", "), mine: r.entries.find((e) => e.client === clientId()) ?? snapshot.mine });
@@ -170,6 +205,12 @@ export function openFromPush(url: string): void {
 async function syncOnLoad(): Promise<void> {
   const s = useStore.getState();
   if (!s.settings.push) return;
+  // Google gives an app a new token now and then, and the backend drops one that no longer
+  // works. So the app sends what it holds on every load.
+  if (inApp()) {
+    if (offersPush()) await subscribePhone();
+    return;
+  }
   const reg = await registration();
   if (!reg) return;
   const sub = await reg.pushManager.getSubscription();

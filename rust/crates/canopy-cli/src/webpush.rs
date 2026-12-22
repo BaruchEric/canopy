@@ -59,7 +59,7 @@ pub fn push_lines(list: &Value, now: f64) -> Vec<String> {
     };
     let entries = list_at(list, "entries");
     if entries.is_empty() {
-        return vec![head, "no browser has turned push on".into()];
+        return vec![head, "no browser or phone has turned push on".into()];
     }
     let mut out = vec![head];
     for e in entries {
@@ -100,7 +100,7 @@ pub fn test_line(t: &Value) -> String {
     );
     let total = sent + failed + gone;
     if total == 0.0 {
-        return "no browser has turned push on".into();
+        return "no browser or phone has turned push on".into();
     }
     let mut parts = vec![format!(
         "sent to {} of {}",
@@ -174,7 +174,7 @@ mod tests {
             ),
             [
                 "push key: ready (mailto:a@b)",
-                "no browser has turned push on"
+                "no browser or phone has turned push on"
             ]
         );
         let mut other = entry();
@@ -208,7 +208,7 @@ mod tests {
     fn counts_what_went_where() {
         assert_eq!(
             test_line(&json!({"sent": 0, "failed": 0, "gone": 0, "entries": []})),
-            "no browser has turned push on"
+            "no browser or phone has turned push on"
         );
         assert_eq!(
             test_line(&json!({"sent": 2, "failed": 0, "gone": 0, "entries": []})),
@@ -273,7 +273,7 @@ mod tests {
             o.printed(),
             [
                 "push key: ready (mailto:x)",
-                "no browser has turned push on"
+                "no browser or phone has turned push on"
             ]
         );
         assert!(!o.failed);

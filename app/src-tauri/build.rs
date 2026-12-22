@@ -37,9 +37,20 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
+    // An Android build has push when it has the Firebase app's ids, which the repository does
+    // not hold.
+    println!("cargo:rustc-check-cfg=cfg(canopy_push)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        let ids = "gen/android/app/google-services.json";
+        println!("cargo:rerun-if-changed={ids}");
+        if std::path::Path::new(ids).exists() {
+            println!("cargo:rustc-cfg=canopy_push");
+        }
+    }
     let names: Vec<&'static str> = SCREEN_COMMANDS
         .iter()
         .chain(BRIDGE_COMMANDS)
+        .chain(PUSH_COMMANDS)
         .chain(DEBUG_COMMANDS)
         .copied()
         .collect();

@@ -54,6 +54,8 @@ APK = REPO / "app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/ap
 SERIAL = "emulator-5584"
 PACKAGE = "ca.beric.canopy"
 OWN = "http://tauri.localhost"
+# A build has push when the Firebase app's ids were there. check-android-push.py checks push.
+PUSH = ["push_off", "push_on"] if (APK.parents[5] / "google-services.json").exists() else []
 
 # The scratch servers, the checks' tally and the page helpers are the Mac live check's.
 _spec = importlib.util.spec_from_file_location("check_https_bridge", HERE / "check-https-bridge.py")
@@ -122,14 +124,18 @@ class Phone(mac.App):
         dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
         return " | ".join(text for text in re.findall(r'text="([^"]*)"', dump) if text)
 
-    def tap(self, words: str, timeout: float = 10, whole: bool = False) -> bool:
+    def tap(self, words: str, timeout: float = 10, whole: bool = False, still: bool = False) -> bool:
         """Taps the first thing on the screen whose text starts with these words, or is just
-        them, as uiautomator reads it."""
+        them, as uiautomator reads it. `still` waits until it is at one place twice in a row."""
         rest = "" if whole else r'[^"]*'
+        last = None if still else ()
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
             found = re.search(rf'text="{re.escape(words)}{rest}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump)
+            if found and last not in ((), found.groups()):
+                last = found.groups()
+                continue
             if found:
                 left, top, right, bottom = map(int, found.groups())
                 adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
@@ -138,11 +144,24 @@ class Phone(mac.App):
         return False
 
     def tap_notice(self, title: str) -> bool:
-        """Pulls the shade down and taps the notice with this title."""
+        """Pulls the shade down and taps the notice whose title starts with these words. Android
+        may fold an app's notices into one group, where each is one line, the title and then the
+        text beside it. A tap there opens the app and clears them all, so the group is
+        pulled open first. The notices also move while the shade opens, and a tap that comes too
+        soon lands on something else."""
         shell("cmd statusbar expand-notifications")
-        time.sleep(1)
-        if self.tap(title):
-            return True
+        for _ in range(8):
+            time.sleep(1)
+            dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
+            seen = re.findall(r'text="([^"]+)"[^>]*bounds="\[(\d+),(\d+)\]', dump)
+            at = next((n for n, node in enumerate(seen) if node[0].startswith(title)), None)
+            if at is None:
+                continue
+            after = seen[at + 1] if at + 1 < len(seen) else ("•", 0, 0)
+            if after[0] == "•" or abs(int(after[2]) - int(seen[at][2])) > 15:
+                return self.tap(title, still=True)
+            x, y = int(seen[at][1]) + 40, int(seen[at][2]) + 10
+            shell(f"input swipe {x} {y} {x} {y + 500} 400")
         shell("cmd statusbar collapse")
         return False
 
@@ -324,7 +343,7 @@ def main() -> int:
         check(mac.on(phone, a), "a backend added by its loopback address opens in the window", phone.href())
         hello = phone.call("main", SUMMARY)
         check(
-            hello == {"ok": True, "v": {"version": 1, "platform": "android", "vault": "page", "notes": "default", "commands": ["hello", "notify", "notify_ask", "notify_state", "show_backends"], "tokens": {}}},
+            hello == {"ok": True, "v": {"version": 1, "platform": "android", "vault": "page", "notes": "default", "commands": ["hello", "notify", "notify_ask", "notify_state", *PUSH, "show_backends"], "tokens": {}}},
             "hello names android, a store the page keeps, no token, and only the commands a phone's shell does",
             hello,
         )
@@ -441,6 +460,7 @@ def main() -> int:
         phone.ask("eval main location.href='https://example.com/canopy-check'")
         away = until_true(lambda: PACKAGE not in front(), 20)
         check(away, "an address outside the backend opens in the system browser", front())
+        time.sleep(3)  # a browser that starts for the first time puts a second screen up
         phone.start()
         check(until_true(lambda: PACKAGE in front(), 10) and mac.on(phone, a), "and canopy still shows its backend's page when it comes back", front())
         check(phone.until("main", "document.querySelector('.app')", 30) and phone.value("main", "JSON.stringify(Boolean(document.querySelector('.signin-first')))") is False, "still signed in")

@@ -4,3 +4,5 @@
 /tauri.build.gradle.kts
 /proguard-tauri.pro
 /tauri.properties
+# The Firebase app's ids, which app/scripts/firebase-config.sh fetches.
+/google-services.json

@@ -337,6 +337,14 @@ export interface PushKeyInfo {
   subject: string;
   why?: string;
   mine?: PushEntryView | null;
+  /** whether the backend can push to the Android app, which takes its Firebase key; a
+   *  backend from before that says nothing */
+  phone?: PushPhone;
+}
+
+export interface PushPhone {
+  ready: boolean;
+  why?: string;
 }
 
 /** `POST /api/push/test`: how the test push went, per outcome */

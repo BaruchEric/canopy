@@ -24,6 +24,7 @@ python3 app/scripts/check-https-bridge.py   # the same bridge in a debug app wit
 bash app/scripts/android-emulator.sh start   # canopy's own Android emulator, headless (stop, adb <args>, env); never a real phone
 python3 app/scripts/check-android-emulator.py   # the Android app on that emulator; its header says what to build first
 python3 app/scripts/check-android-release.py   # the release build there, by touch; never beside another check or a build
+python3 app/scripts/check-android-push.py   # push to the Android app there, through the real Firebase; needs the key, about three minutes
 bash app/scripts/ios-simulator.sh start   # canopy's own iOS simulator, headless (build, stop, udid, touch "<words>", simctl <args>); never a real iPhone
 python3 app/scripts/check-ios-simulator.py   # the iOS app on that simulator, after ios-simulator.sh build; never two checks at once
 ```

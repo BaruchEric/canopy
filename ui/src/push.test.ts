@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { isOpenMessage, notificationUrl, parsePushPayload, pickClient, PUSH_WORDS, pushTarget, pushWhyNot, type PushPlace } from "./push";
 
-const ok: PushPlace = { on: true, secure: true, dev: false, hasPush: true, ios: false, standalone: false, permission: "granted", key: "BPub", keyWhy: null, mine: { stale: false } };
+const ok: PushPlace = { on: true, secure: true, dev: false, hasPush: true, ios: false, standalone: false, permission: "granted", key: "BPub", keyWhy: null, mine: { stale: false }, app: null, phone: undefined };
 
 describe("pushWhyNot", () => {
   test("nothing to say when the setting is off, or when everything is in place", () => {
@@ -23,6 +23,17 @@ describe("pushWhyNot", () => {
     expect(pushWhyNot({ ...ok, key: null })).toBe(PUSH_WORDS.noKey);
     expect(pushWhyNot({ ...ok, key: null, keyWhy: "EACCES on vapid.json" })).toBe(`${PUSH_WORDS.noKey}. EACCES on vapid.json`);
     expect(pushWhyNot({ ...ok, mine: { stale: true } })).toBe(PUSH_WORDS.stale);
+  });
+
+  test("in the app nothing of the browser's counts, only the shell, the permission and the backend's Firebase key", () => {
+    const phone: PushPlace = { ...ok, secure: false, hasPush: false, key: null, app: { push: true }, phone: { ready: true } };
+    expect(pushWhyNot(phone)).toBeNull();
+    expect(pushWhyNot({ ...phone, phone: undefined })).toBeNull();
+    expect(pushWhyNot({ ...phone, app: { push: false } })).toBe(PUSH_WORDS.app);
+    expect(pushWhyNot({ ...phone, permission: "denied" })).toBe(PUSH_WORDS.appDenied);
+    expect(pushWhyNot({ ...phone, permission: "default" })).toBe(PUSH_WORDS.appAsked);
+    expect(pushWhyNot({ ...phone, phone: { ready: false, why: "no key" } })).toBe(`${PUSH_WORDS.appNoKey}: no key`);
+    expect(pushWhyNot({ ...phone, mine: { stale: true } })).toBe(PUSH_WORDS.stale);
   });
 });
 

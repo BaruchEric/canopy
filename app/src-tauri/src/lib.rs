@@ -8,6 +8,8 @@ pub mod link;
 pub mod notes;
 #[cfg(target_os = "android")]
 mod old;
+#[cfg(target_os = "android")]
+mod push;
 pub mod screens;
 pub mod tokens;
 pub mod tray;
@@ -88,7 +90,10 @@ pub fn run() {
         windows::focus_existing(app);
     }));
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(notes::plugin()).plugin(forget::plugin());
+    let builder = builder
+        .plugin(notes::plugin())
+        .plugin(forget::plugin())
+        .plugin(push::plugin());
     let builder = builder
         // Takes canopy:// links. No window is granted the plugin's commands.
         .plugin(tauri_plugin_deep_link::init())
@@ -168,6 +173,8 @@ pub fn run() {
         bridge::notify_state,
         bridge::show_window,
         bridge::show_backends,
+        bridge::push_on,
+        bridge::push_off,
         report,
     ]);
     #[cfg(not(debug_assertions))]
@@ -186,6 +193,8 @@ pub fn run() {
         bridge::notify_state,
         bridge::show_window,
         bridge::show_backends,
+        bridge::push_on,
+        bridge::push_off,
     ]);
 
     builder

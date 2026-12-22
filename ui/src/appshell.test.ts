@@ -725,3 +725,38 @@ describe("the page's door to the app shell", () => {
     });
   });
 });
+
+describe("push in the Android app", () => {
+  const phone = { ...HELLO, platform: "android", vault: "page", tokens: {}, commands: ["hello", "notify", "push_on", "push_off"] };
+
+  test("a shell that names the commands gives the phone's token and the page's id", async () => {
+    fake({ hello: phone, give: { push_on: { token: "tok", page: "p1" } } });
+    const shell = await load();
+    await shell.appReady();
+    expect(shell.offersPush()).toBe(true);
+    expect(await shell.shellPushOn()).toEqual({ token: "tok", page: "p1" });
+    await shell.shellPushOff();
+    expect(calls.map((c) => c.cmd)).toContain("push_off");
+  });
+
+  test("a refusal keeps the shell's words, and half an answer is no token", async () => {
+    fake({ hello: phone, refuse: ["push_on"] });
+    const refused = await load();
+    await refused.appReady();
+    await expect(refused.shellPushOn()).rejects.toThrow("push_on refused");
+    fake({ hello: phone, give: { push_on: { token: "tok" } } });
+    const half = await load();
+    await half.appReady();
+    await expect(half.shellPushOn()).rejects.toThrow("no push token");
+  });
+
+  test("a build without Firebase offers none and is asked for none", async () => {
+    fake({ hello: { ...phone, commands: ["hello", "notify"] } });
+    const shell = await load();
+    await shell.appReady();
+    expect(shell.offersPush()).toBe(false);
+    await expect(shell.shellPushOn()).rejects.toThrow("no push");
+    await shell.shellPushOff();
+    expect(calls.filter((c) => c.cmd.startsWith("push_"))).toEqual([]);
+  });
+});

@@ -55,7 +55,7 @@ import {
 import { heldShellUrl, isOwnWindow, openChatWindow, openElsewhere, openItemWindow, openShellElsewhere, parseRoute, popOutItem, popOutWindow, popShell, soloUrl } from "./routes";
 import { poppedOf, poppedOut, without } from "./panes";
 import { loadSettings, saveSettings, SCREEN_SETTINGS, shellPlace, type Settings, type ShellPlace } from "./settings";
-import { notePath, snapshot, watch, type Note as Notice, type Watch } from "./notify";
+import { notePath, pushKeyOf, snapshot, watch, type Note as Notice, type Watch } from "./notify";
 import { setTitleCount } from "./title";
 import { TERM_FONT, PANEL_TERM_ROWS, adoptLabels, adoptPlaces, adoptPoppedTerms, adoptTerms, cleanLabel, loadFocusSize, loadTermTabs, needsPanelShell, nextStripTab, panelShellStart, reconcileTerms, renameTab, rowsPx, swapTabs, termId, type FocusSize, type TermTab } from "./term";
 import { benchHolds, clearTask, frontForTab, frontForTask, keepFront, projectFront, withSolo, type BenchPane, type Front } from "./front";
@@ -95,7 +95,7 @@ import { flatAgent, hasRouting, NO_ROUTES } from "./agents";
 import { cleanKey, keyTestOf, readAnswerKey, writeAnswerKey, type KeyTest } from "./answerKey";
 import { loadNotes, noteId, notesPrompt, updateNotes, withNote, withoutNotes, type Note, REVIEW_NOTES_STORE } from "./reviewnotes";
 import { originOf, pairLabel, readPair, readToken, readsAdmin, tokenKey, writePair, writeToken, type AuthInfo, type BackendAuth, type SignIn } from "./callerToken";
-import { noteState, onNoteClick, onTokenChanged, refreshNotes, showAppNote, showWindow, type NoteState } from "./appshell";
+import { noteState, offersPush, onNoteClick, onTokenChanged, refreshNotes, showAppNote, showWindow, type NoteState } from "./appshell";
 import { deviceName } from "../../src/core/presence";
 import { listedTask } from "../../src/core/tasks";
 import { startsDev } from "./tasks";
@@ -6997,8 +6997,9 @@ onNoteClick((key, path) => {
 /** A system notification whose click brings this window up on the repo:
  *  the app's shell shows it when it can, else the browser does. */
 function showNote(n: Notice): void {
-  if (showAppNote({ ...n, path: notePath(n) })) {
-    keepNote(appNotes, n);
+  const key = offersPush() ? pushKeyOf(n.key) : n.key;
+  if (showAppNote({ ...n, key, path: notePath(n) })) {
+    keepNote(appNotes, { ...n, key });
     return;
   }
   if (typeof Notification === "undefined") return;

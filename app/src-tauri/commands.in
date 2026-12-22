@@ -23,5 +23,8 @@ pub const BRIDGE_COMMANDS: &[&str] = &[
     "show_backends",
 ];
 
+/// The commands a page calls to turn push on and off, on Android alone.
+pub const PUSH_COMMANDS: &[&str] = &["push_on", "push_off"];
+
 /// The commands that exist only in a debug build.
 pub const DEBUG_COMMANDS: &[&str] = &["report"];

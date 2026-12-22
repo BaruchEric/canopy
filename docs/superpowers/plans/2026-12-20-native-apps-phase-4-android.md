@@ -35,11 +35,12 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] Removing a backend clears what its page kept, its sign-in included, and leaves another backend on the same host signed in.
 - [x] The release build reaches a backend over plain http. Android cannot list the tailnet's address range, so the build allows http and the shell's own rules limit it.
 - [x] `python3 app/scripts/check-android-emulator.py`: 76 of 76, and `python3 app/scripts/check-android-release.py`: 9 of 9, on 2026-12-21.
+- [x] Push with the app closed, through FCM beside the web push of FR-042, in the Firebase project `canopy-beric` (architecture.md, "Native apps"). A build without `google-services.json` is the same app with no push.
+- [x] `python3 app/scripts/check-android-push.py`, through the real Firebase: 35 of 35, and the release check with push in it: 13 of 13, on 2026-12-21.
 
 ## Open
 
-- [ ] Push with the app closed, through FCM beside the web push of FR-042. It needs a Firebase project, and which Google account owns it is Eric's decision (design, "Open decisions").
-- [ ] Push that follows the person, and invite links from the public origin (design, phase 4).
+- [ ] Push that follows the person, which has to come before anyone but Eric gets the app, and invite links from the public origin (design, phase 4).
 - [ ] A signed release: a signing key kept off the repository.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Hand it over before the load starts.

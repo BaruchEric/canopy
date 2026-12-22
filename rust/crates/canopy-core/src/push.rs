@@ -27,6 +27,9 @@ static SAFE_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$").unwrap());
 static CLIENT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{16}$").unwrap());
 static B64URL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]+$").unwrap());
+static FCM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_:-]{20,1024}$").unwrap());
+static PAGE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{32}$").unwrap());
 static HTTPS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^https://\S{1,2048}$").unwrap());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,12 +531,31 @@ pub struct PushKeys {
     pub auth: String,
 }
 
+/// The Android app on one phone: its FCM token, and the id the phone made for this backend's
+/// page. The phone keeps which backend an id stands for, so no address goes through Google,
+/// and it drops a push whose id it no longer knows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FcmTarget {
+    pub token: String,
+    pub page: String,
+}
+
+/// Where a push goes: a browser's push service, or the Android app through FCM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PushTo {
+    Web { endpoint: String, keys: PushKeys },
+    Phone { fcm: FcmTarget },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushSubscription {
     pub client: String,
-    pub endpoint: String,
-    pub keys: PushKeys,
+    /// Its fields sit beside the others in the file, so an entry from before phones reads as
+    /// it is.
+    #[serde(flatten)]
+    pub to: PushTo,
     pub device: String,
     pub backend: String,
     pub created_at: i64,
@@ -572,8 +594,7 @@ pub fn entry_view(s: &PushSubscription) -> PushEntryView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscribeBody {
     pub client: String,
-    pub endpoint: String,
-    pub keys: PushKeys,
+    pub to: PushTo,
     pub device: String,
     pub replace: bool,
 }
@@ -581,7 +602,7 @@ pub struct SubscribeBody {
 pub fn parse_subscribe(b: &Value) -> Result<SubscribeBody, String> {
     let Some(o) = b.as_object() else {
         return Err(
-            "a subscription is {subscription: {endpoint, keys: {p256dh, auth}}, client, device}"
+            "a subscription is {subscription: {endpoint, keys: {p256dh, auth}} or {fcm: {token, page}}, client, device}"
                 .into(),
         );
     };
@@ -595,6 +616,31 @@ pub fn parse_subscribe(b: &Value) -> Result<SubscribeBody, String> {
     let Some(sub) = o.get("subscription").and_then(Value::as_object) else {
         return Err("subscription must be the browser's PushSubscription".into());
     };
+    let device = o
+        .get("device")
+        .and_then(Value::as_str)
+        .map(|d| slice_units(js_trim(d), 0, Some(60)))
+        .unwrap_or_default();
+    let replace = o.get("replace").and_then(Value::as_bool) == Some(true);
+    if let Some(fcm) = sub.get("fcm") {
+        let field = |name: &str, re: &Regex| {
+            fcm.get(name)
+                .and_then(Value::as_str)
+                .filter(|v| re.is_match(v))
+                .map(str::to_string)
+        };
+        let (Some(token), Some(page)) = (field("token", &FCM_RE), field("page", &PAGE_RE)) else {
+            return Err("a phone's subscription is an FCM token and the page's id".into());
+        };
+        return Ok(SubscribeBody {
+            client: client.to_string(),
+            to: PushTo::Phone {
+                fcm: FcmTarget { token, page },
+            },
+            device,
+            replace,
+        });
+    }
     let Some(endpoint) = sub
         .get("endpoint")
         .and_then(Value::as_str)
@@ -619,20 +665,17 @@ pub fn parse_subscribe(b: &Value) -> Result<SubscribeBody, String> {
     else {
         return Err("the subscription's keys must be base64url p256dh and auth".into());
     };
-    let device = o
-        .get("device")
-        .and_then(Value::as_str)
-        .map(|d| slice_units(js_trim(d), 0, Some(60)))
-        .unwrap_or_default();
     Ok(SubscribeBody {
         client: client.to_string(),
-        endpoint: endpoint.to_string(),
-        keys: PushKeys {
-            p256dh: p256dh.to_string(),
-            auth: auth.to_string(),
+        to: PushTo::Web {
+            endpoint: endpoint.to_string(),
+            keys: PushKeys {
+                p256dh: p256dh.to_string(),
+                auth: auth.to_string(),
+            },
         },
         device,
-        replace: o.get("replace").and_then(Value::as_bool) == Some(true),
+        replace,
     })
 }
 
@@ -887,12 +930,36 @@ mod tests {
         assert!(!parsed.replace);
         assert!(parse_subscribe(&json!({ "client": "nope" })).is_err());
 
+        let phone = |token: &str, page: &str| {
+            parse_subscribe(&json!({
+                "client": "0123456789abcdef",
+                "device": "Fold",
+                "subscription": { "fcm": { "token": token, "page": page } },
+            }))
+        };
+        let page = "0123456789abcdef0123456789abcdef";
+        let token = "d0abcDEF_-:APA91bExample-token_0123";
+        assert_eq!(
+            phone(token, page).unwrap().to,
+            PushTo::Phone {
+                fcm: FcmTarget {
+                    token: token.into(),
+                    page: page.into(),
+                },
+            }
+        );
+        assert!(phone("short", page).is_err());
+        assert!(phone(&format!("{token}\n"), page).is_err());
+        assert!(phone(token, "http://100.64.0.1:7850").is_err());
+
         let mk_sub = |c: &str, used_at: i64| PushSubscription {
             client: format!("{c:0>16}"),
-            endpoint: format!("https://p/{c}"),
-            keys: PushKeys {
-                p256dh: "B".into(),
-                auth: "A".into(),
+            to: PushTo::Web {
+                endpoint: format!("https://p/{c}"),
+                keys: PushKeys {
+                    p256dh: "B".into(),
+                    auth: "A".into(),
+                },
             },
             device: "d".into(),
             backend: "mac".into(),
@@ -924,5 +991,34 @@ mod tests {
         let sent = after_send(&failed, &a.client, PushOutcome::Sent, 42);
         assert_eq!(sent[0].failures, 0);
         assert_eq!(sent[0].used_at, 42);
+    }
+
+    #[test]
+    fn a_file_from_before_phones_still_reads_and_a_phone_reads_back() {
+        let old = json!({
+            "client": "0123456789abcdef", "endpoint": "https://p/1",
+            "keys": { "p256dh": "B", "auth": "A" }, "device": "d", "backend": "mac",
+            "createdAt": 1, "usedAt": 2, "failures": 0,
+        });
+        let sub: PushSubscription = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(&sub.to, PushTo::Web { endpoint, .. } if endpoint == "https://p/1"));
+        assert_eq!(serde_json::to_value(&sub).unwrap(), old);
+
+        let phone = PushSubscription {
+            to: PushTo::Phone {
+                fcm: FcmTarget {
+                    token: "t".into(),
+                    page: "p".into(),
+                },
+            },
+            ..sub
+        };
+        let kept = serde_json::to_value(&phone).unwrap();
+        assert_eq!(kept["fcm"], json!({ "token": "t", "page": "p" }));
+        assert_eq!(
+            serde_json::from_value::<PushSubscription>(kept).unwrap(),
+            phone
+        );
+        assert!(!json!(entry_view(&phone)).to_string().contains("token"));
     }
 }

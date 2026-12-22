@@ -172,7 +172,7 @@ The secret store's passkey is bound to `https://canopy.beric.ca`, the default of
 
 Web push cannot reach a web view, so phones get native push, and it sits beside VAPID in the code that exists.
 
-- The Android app uses `tauri-plugin-notifications` with its `push-notifications` feature, the plugin the spike proved. It needs a Firebase project and that project's `google-services.json` at build time.
+- The Android app uses Firebase's own messaging library behind a small Kotlin plugin of the shell's (built 2026-12-21). The spike proved `tauri-plugin-notifications`, which the shell dropped for notices already. It needs a Firebase project and that project's `google-services.json` at build time.
 - The page's `pushclient.ts` gets one more branch. In the app on a phone it asks the bridge for the device token and posts it to `/api/push/subscribe` as a new kind of subscription.
 - canopy-core's push code gets an FCM sender next to the web push one. The same snapshot, transitions, guard and payload functions in `push.rs` decide what to send and when. Only the last hop differs.
 - The app registers where the page registers today, with its home backend only, and a backend pushes for its own items. So a backend needs the Firebase service account only when a phone calls it home, which today is the mini. The file sits under `push/` in that backend's config dir with mode 600. A backend without the file sends no FCM and says so in its push health check.
@@ -300,7 +300,7 @@ The four questions the first version asked, with his line: "1. Family or invited
 
 - The Apple Developer Program, 99 dollars a year, before phase 2 can sign a Mac app for anyone else. It is the same membership iOS needs.
 - A Windows signing certificate or service, if he wants the Windows warning gone. Phase 6 brings the price.
-- Which Google account owns the Firebase project for push, at phase 4.
+- Settled on 2026-12-21: the Firebase project for push is `canopy-beric`, under the Google account Eric named.
 - An iPhone or iPad to build for, at phase 7.
 - Letting each invited person through the edge gate, held to canopy's hosts, before their invite can work off the tailnet.
 
