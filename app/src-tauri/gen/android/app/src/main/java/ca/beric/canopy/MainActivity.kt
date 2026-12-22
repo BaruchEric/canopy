@@ -1,5 +1,6 @@
 package ca.beric.canopy
 
+import android.content.Intent
 import android.os.Bundle
 import android.system.Os
 import android.view.View
@@ -22,6 +23,14 @@ class MainActivity : TauriActivity() {
     if (tooOld) {
       Os.setenv("CANOPY_APP_OLD_WEBVIEW", "1", true)
     }
+    // Android gives an activity it makes again, after it ended the app in the background or
+    // from the list of recent apps, the intent of its first start. The link or the notice in
+    // it was opened back then, so it must not be opened again. A new one comes to onNewIntent.
+    val again = savedInstanceState != null ||
+      intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+    if (again) {
+      intent = Intent(Intent.ACTION_MAIN)
+    }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // Android draws an app under the status bar, the navigation bar and the keyboard. The
@@ -38,5 +47,12 @@ class MainActivity : TauriActivity() {
       view.setPadding(clear.left, clear.top, clear.right, clear.bottom)
       WindowInsetsCompat.CONSUMED
     }
+  }
+
+  // An activity made again gets its new link or notice here before the shell has registered
+  // the plugins that read it. They then take it from the activity's intent.
+  override fun onNewIntent(intent: Intent) {
+    setIntent(intent)
+    super.onNewIntent(intent)
   }
 }

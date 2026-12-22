@@ -55,7 +55,7 @@ import {
 import { heldShellUrl, isOwnWindow, openChatWindow, openElsewhere, openItemWindow, openShellElsewhere, parseRoute, popOutItem, popOutWindow, popShell, soloUrl } from "./routes";
 import { poppedOf, poppedOut, without } from "./panes";
 import { loadSettings, saveSettings, SCREEN_SETTINGS, shellPlace, type Settings, type ShellPlace } from "./settings";
-import { snapshot, watch, type Note as Notice, type Watch } from "./notify";
+import { notePath, snapshot, watch, type Note as Notice, type Watch } from "./notify";
 import { setTitleCount } from "./title";
 import { TERM_FONT, PANEL_TERM_ROWS, adoptLabels, adoptPlaces, adoptPoppedTerms, adoptTerms, cleanLabel, loadFocusSize, loadTermTabs, needsPanelShell, nextStripTab, panelShellStart, reconcileTerms, renameTab, rowsPx, swapTabs, termId, type FocusSize, type TermTab } from "./term";
 import { benchHolds, clearTask, frontForTab, frontForTask, keepFront, projectFront, withSolo, type BenchPane, type Front } from "./front";
@@ -6985,15 +6985,19 @@ export async function passNotes(
 /** the notices the app's shell showed, by key, so a click finds its item */
 const appNotes = new Map<string, Notice>();
 
-onNoteClick((key) => {
+// A notice can outlive the page that showed it: a phone ends an app it has
+// in the background, and the person can reload. The page there now opens the
+// item's own address.
+onNoteClick((key, path) => {
   const n = appNotes.get(key);
   if (n) openNote(n);
+  else if (path !== null) window.location.assign(path);
 });
 
 /** A system notification whose click brings this window up on the repo:
  *  the app's shell shows it when it can, else the browser does. */
 function showNote(n: Notice): void {
-  if (showAppNote(n)) {
+  if (showAppNote({ ...n, path: notePath(n) })) {
     keepNote(appNotes, n);
     return;
   }

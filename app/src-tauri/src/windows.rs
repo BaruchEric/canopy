@@ -251,6 +251,16 @@ pub fn show_main(app: &AppHandle) {
     });
 }
 
+/// The listed origin window `main` shows, once a page of it has finished loading. None while
+/// the app starts, on the app's own pages and while `main` is on its way elsewhere. It asks
+/// no window for its address, so any thread may call it.
+pub fn main_shows(app: &AppHandle) -> Option<String> {
+    let shell = app.state::<Shell>();
+    let marks = lock(&shell.marks);
+    let mark = marks.get("main").filter(|mark| mark.settled)?;
+    mark.last.as_ref().map(origin_of)
+}
+
 /// Shows and focuses a window, and the app with it. A phone's one window is on screen
 /// whenever its app is, so there is nothing to do there.
 pub fn show(app: &AppHandle, window: &WebviewWindow) {
@@ -818,8 +828,9 @@ mod debug {
     /// that window's address and text, "eval <label> <script>" runs the script in that window's
     /// page, "value <label> <script>" runs it and prints APP-VALUE with the label and what the
     /// script gave as JSON, "menu <id>" does what the menu row with that id does, "note-click
-    /// <key>" does what a click on the notification with that key does, and "frame-wait <ms>"
-    /// makes every frame answer (`frame.rs`) wait that long from then on.
+    /// <key> <link>" does what a click on the notification with that key and link does,
+    /// "notes" prints the notices the system still shows, where the shell can ask (`notes.m`),
+    /// and "frame-wait <ms>" makes every frame answer (`frame.rs`) wait that long from then on.
     pub fn watch_ask_file(app: &AppHandle) {
         let path = match std::env::var_os("CANOPY_APP_ASK_FILE") {
             Some(path) => std::path::PathBuf::from(path),
@@ -880,8 +891,13 @@ mod debug {
                     } else if let Some(id) = line.strip_prefix("menu ") {
                         let (handle, id) = (app.clone(), id.to_string());
                         let _ = app.run_on_main_thread(move || crate::tray::pick(&handle, &id));
-                    } else if let Some(key) = line.strip_prefix("note-click ") {
-                        crate::bridge::note_clicked(&app, key);
+                    } else if let Some((key, link)) = line
+                        .strip_prefix("note-click ")
+                        .and_then(|rest| rest.rsplit_once(' '))
+                    {
+                        crate::bridge::note_clicked(&app, key, link);
+                    } else if line == "notes" {
+                        println!("APP-NOTES {}", crate::notes::delivered());
                     }
                 }
             }

@@ -23,7 +23,7 @@ bash app/scripts/check-frame-answers.sh   # the Mac app's reply handlers for htt
 python3 app/scripts/check-https-bridge.py   # the same bridge in a debug app with real TLS; its header says what to build first
 bash app/scripts/android-emulator.sh start   # canopy's own Android emulator, headless (stop, adb <args>, env); never a real phone
 python3 app/scripts/check-android-emulator.py   # the Android app on that emulator; its header says what to build first
-bash app/scripts/ios-simulator.sh start   # canopy's own iOS simulator, headless (build, stop, udid, simctl <args>); never a real iPhone
+bash app/scripts/ios-simulator.sh start   # canopy's own iOS simulator, headless (build, stop, udid, touch "<words>", simctl <args>); never a real iPhone
 python3 app/scripts/check-ios-simulator.py   # the iOS app on that simulator, after ios-simulator.sh build; never two checks at once
 ```
 

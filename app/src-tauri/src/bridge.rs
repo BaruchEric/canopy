@@ -13,7 +13,7 @@ use crate::addr::origin_of;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::tokens::{Vault, VaultError, put};
-use crate::{Shell, frame, lock, notes, tray, windows};
+use crate::{Shell, frame, link, lock, notes, tray, windows};
 
 /// The bridge's version. A page compares it with the version it needs.
 pub const APP_VERSION: u32 = 1;
@@ -34,12 +34,28 @@ const FROM_MAX: usize = 64;
 const NOTE_KEY_MAX: usize = 300;
 
 /// The commands this system's shell does, as `hello` names them. A phone's shell keeps no
-/// tokens, and has no window to show and no count or notification of its own yet, so it
-/// names none of those and a page offers none of what they do.
+/// tokens and has no window to show, so it names none of those and a page offers none of
+/// what they do. Android gives an app no count of its own on its icon: the launcher counts
+/// the notices, or draws a dot. So only an iPhone's shell takes the count.
 #[cfg(desktop)]
 pub const OFFERED: &[&str] = BRIDGE_COMMANDS;
-#[cfg(mobile)]
-pub const OFFERED: &[&str] = &["hello", "show_backends"];
+#[cfg(target_os = "ios")]
+pub const OFFERED: &[&str] = &[
+    "hello",
+    "set_count",
+    "notify",
+    "notify_ask",
+    "notify_state",
+    "show_backends",
+];
+#[cfg(target_os = "android")]
+pub const OFFERED: &[&str] = &[
+    "hello",
+    "notify",
+    "notify_ask",
+    "notify_state",
+    "show_backends",
+];
 
 /// The operating system the app runs on.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -72,8 +88,13 @@ pub enum ShellEvent {
     /// A page of this origin kept or dropped a token. `from` is that page's own id, so the
     /// page that made the change knows to ignore it.
     TokenChanged { key: String, from: Option<String> },
-    /// The person clicked the notification with this key.
-    NoteClicked { key: String },
+    /// The person clicked the notification with this key. `path` is where its item is on
+    /// the backend, for a page that no longer knows the key.
+    NoteClicked {
+        key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
 }
 
 /// The script that hands an event to a page: it dispatches `canopy-shell` on the page's
@@ -192,6 +213,7 @@ pub enum Call {
         title: String,
         body: String,
         key: String,
+        path: Option<String>,
     },
     NotifyAsk {},
     NotifyState {},
@@ -242,8 +264,13 @@ pub async fn framed(
             tray::set_count(app, count);
             Ok(Value::Null)
         }
-        Call::Notify { title, body, key } => {
-            show_note(title, body, key).await?;
+        Call::Notify {
+            title,
+            body,
+            key,
+            path,
+        } => {
+            show_note(page.to_string(), title, body, key, path).await?;
             Ok(Value::Null)
         }
         Call::NotifyAsk {} => Ok(off_main(|| notes::word(notes::ask())).await?.into()),
@@ -336,7 +363,8 @@ pub async fn set_count(
 }
 
 /// Shows a system notification when the system allows it, and does nothing when it
-/// does not. A click on it goes to window `main`.
+/// does not. A click on it goes to window `main`. `path` is where the notice's item is on
+/// the caller's backend.
 #[tauri::command]
 pub async fn notify(
     app: AppHandle,
@@ -344,14 +372,22 @@ pub async fn notify(
     title: String,
     body: String,
     key: String,
+    path: Option<String>,
 ) -> Result<(), String> {
-    caller(&app, &scope)?;
-    show_note(title, body, key).await
+    let page = caller(&app, &scope)?;
+    show_note(page, title, body, key, path).await
 }
 
 /// Shows a notification, cut to the lengths the shell hands the system, when the system
-/// allows one.
-async fn show_note(title: String, body: String, key: String) -> Result<(), String> {
+/// allows one. The notice carries a `canopy://` link to its item, which the shell writes
+/// itself from the caller's origin and the path. A path a link may not carry is left out.
+async fn show_note(
+    page: String,
+    title: String,
+    body: String,
+    key: String,
+    path: Option<String>,
+) -> Result<(), String> {
     off_main(move || {
         if notes::state() != notes::GRANTED {
             return;
@@ -360,6 +396,7 @@ async fn show_note(title: String, body: String, key: String) -> Result<(), Strin
             &cut(&title, TITLE_MAX),
             &cut(&body, BODY_MAX),
             &cut(&key, NOTE_KEY_MAX),
+            &link::to(&page, path.as_deref()),
         );
     })
     .await
@@ -402,21 +439,36 @@ pub async fn notify_state(
     off_main(|| notes::word(notes::state())).await
 }
 
-/// A click on a notification, from any thread: shows and focuses window `main` and hands
-/// its page the key. With no `main`, starts it as the app does at startup.
+/// A click on a notification, from any thread. When window `main` shows the backend the
+/// notice came from, it comes to the front and its page gets the key. Otherwise the notice's
+/// own link opens the item, as any `canopy://` link does: when the click started the app,
+/// and when `main` shows another backend or the app's own page. A notice whose link is no
+/// longer good, as when its backend was removed, only brings the app up.
 /// Only `main`: a popout's commands run as `main`, so the shell cannot tell which asked.
-pub fn note_clicked(app: &AppHandle, key: &str) {
+pub fn note_clicked(app: &AppHandle, key: &str, link: &str) {
+    let listed = lock(&app.state::<Shell>().config).backends.clone();
+    let target = link::parse(link, &listed).ok();
+    let shown = windows::main_shows(app);
+    if let Some(target) = &target
+        && shown.as_ref() != Some(&target.origin)
+    {
+        link::arrived(app, link);
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         windows::show_main(app);
         return;
     };
     windows::show(app, &window);
-    send(
-        &window,
-        &ShellEvent::NoteClicked {
-            key: key.to_string(),
-        },
-    );
+    if let Some(target) = target {
+        send(
+            &window,
+            &ShellEvent::NoteClicked {
+                key: key.to_string(),
+                path: Some(target.path),
+            },
+        );
+    }
 }
 
 /// The first `max` characters of a text.
@@ -586,10 +638,16 @@ mod tests {
             detail,
             serde_json::json!({ "type": "token-changed", "key": key, "from": "p1" })
         );
-        let click = event_script(&ShellEvent::NoteClicked { key: "k".into() });
+        let click = |path: Option<&str>| {
+            event_script(&ShellEvent::NoteClicked {
+                key: "k".into(),
+                path: path.map(str::to_string),
+            })
+        };
+        assert!(click(None).contains(r#"{"type":"note-clicked","key":"k"}"#));
         assert!(
-            click.contains(r#"{"type":"note-clicked","key":"k"}"#),
-            "{click}"
+            click(Some("/?repo=a"))
+                .contains(r#"{"type":"note-clicked","key":"k","path":"/?repo=a"}"#)
         );
     }
 
@@ -611,6 +669,7 @@ mod tests {
                 title: text(),
                 body: text(),
                 key: text(),
+                path: None,
             },
             Call::NotifyAsk {},
             Call::NotifyState {},
@@ -672,6 +731,7 @@ mod tests {
             "token_set" => serde_json::json!({ "key": "k", "value": "v", "from": "p1" }),
             "token_remove" => serde_json::json!({ "key": "k" }),
             "set_count" => serde_json::json!({ "count": 3 }),
+            // A page from before notices had a path sends none.
             "notify" => serde_json::json!({ "title": "t", "body": "b", "key": "k" }),
             _ => serde_json::json!({}),
         };

@@ -146,7 +146,7 @@ const missed = new Set<string | null>();
 const changed: ((key: string | null) => void)[] = [];
 let ready: Promise<void> | null = null;
 /** the callbacks for a click on a shell notification */
-const clicked: ((key: string) => void)[] = [];
+const clicked: ((key: string, path: string | null) => void)[] = [];
 /** the callbacks for a change of the shell's notification permission */
 const notesWatch = new Set<() => void>();
 /** the read of the permission on its way, so reads that land together share it */
@@ -209,7 +209,10 @@ function heard(door: Door, detail: unknown): void {
   if (typeof detail !== "object" || detail === null || !("type" in detail)) return;
   const d = detail as Record<string, unknown>;
   if (d.type === "token-changed" && d.from !== me) void follow(door, d.key);
-  else if (d.type === "note-clicked" && typeof d.key === "string") for (const cb of clicked) cb(d.key);
+  else if (d.type === "note-clicked" && typeof d.key === "string") {
+    const path = typeof d.path === "string" && d.path.startsWith("/") && !d.path.startsWith("//") ? d.path : null;
+    for (const cb of clicked) cb(d.key, path);
+  }
 }
 
 /** Resolves at once in a browser, and after the shell's hello in the app.
@@ -294,7 +297,7 @@ export function onTokenChanged(cb: (key: string | null) => void): void {
 let counted: number | null = null;
 
 /** Tells the shell how many things wait on the person, for the menu bar
- *  item and the dock badge. The count goes as a whole number of at least 0.
+ *  item and the badge on the dock or on an iPhone's app icon. The count goes as a whole number of at least 0.
  *  A browser, or a shell without the command, gets nothing. */
 export function setCount(n: number): void {
   const d = door();
@@ -324,7 +327,7 @@ export function showBackends(): void {
 
 /** The shell's notification permission in an app whose shell notifies. Null
  *  in a browser, and in an app whose shell names no `notify`, as a phone's
- *  does until it has notifications of its own. */
+ *  did before it had notifications of its own. */
 export const noteState = (): NoteState | null => (has("notify") && hello ? hello.notes : null);
 
 /** Keeps a permission the shell answered, and tells the page when it changed. */
@@ -386,18 +389,20 @@ export async function askNotes(): Promise<NoteState> {
 }
 
 /** Hands a notice to the shell, which shows it as a system notification.
+ *  `path` is where its item is on this backend, which a click opens when
+ *  this page is gone by then. A shell from before paths ignores it.
  *  True when the shell took it; false in a browser, in a shell without the
  *  command, or while the permission is not granted. */
-export function showAppNote(n: { title: string; body: string; key: string }): boolean {
+export function showAppNote(n: { title: string; body: string; key: string; path?: string }): boolean {
   const d = door();
   if (!d || !has("notify") || noteState() !== "granted") return false;
-  const { title, body, key } = n;
-  d.call("notify", { title, body, key }).catch(() => {});
+  const { title, body, key, path } = n;
+  d.call("notify", path === undefined ? { title, body, key } : { title, body, key, path }).catch(() => {});
   return true;
 }
 
-/** Calls `cb` with the key of a shell notification the person clicked,
- *  after the shell has shown this window. */
-export function onNoteClick(cb: (key: string) => void): void {
+/** Calls `cb` with the key of a shell notification the person clicked and
+ *  the path of its item, after the shell has shown this window. */
+export function onNoteClick(cb: (key: string, path: string | null) => void): void {
   clicked.push(cb);
 }

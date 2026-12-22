@@ -13,11 +13,11 @@ shares with the Mac, and one behind an https address of this Mac's tailnet name 
 drives the app through its ask file: the first start's setup screen, an address the
 app refuses, the http backend added and signed in to with its first code, what the
 shell tells the page, where the sign-in is kept, the commands a page may not call,
-the https backend and what its frame handler answers, the backends screen asked for
-from a page, a step back with history.back() in place of the swipe, a stop and a
-start again, the backends screen opened from the page's Settings, canopy:// links to
-a running app and to one that is not, and a backend removed while its page is one
-step back.
+notifications and the icon's count, the https backend and what its frame handler
+answers, the backends screen asked for from a page, a step back with history.back() in
+place of the swipe, a stop and a start again, the backends screen opened from the
+page's Settings, canopy:// links to a running app and to one that is not, and a backend
+removed while its page is one step back.
 
 Every simctl call names the UDID that `ios-simulator.sh udid` prints, so no other
 simulator and no real iPhone or iPad is touched. The app on the simulator is a Mac
@@ -27,6 +27,11 @@ which an app that a link starts gets too, and they are unset when the check ends
 The app's output is the os_log of its subsystem, where Tauri writes its stdout and
 stderr; `log stream` inside the simulator hands it to this check line by line.
 Tokens are compared by their SHA-256 inside the page, and that output must hold none.
+
+For notifications it presses the system's own prompt, notices and home screen with
+`ios-simulator.sh touch`, a UI test that stands in for a finger, since simctl presses
+nothing. A tap on a notice is tried with the page still there, with another backend's
+page in the window, and after the app was stopped.
 
 A canopy:// link that simctl openurl hands over can make the system ask "Open in
 canopy?" first, and nothing here presses that. The preflight runs
@@ -44,6 +49,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -69,6 +75,12 @@ INVOKE = droid.INVOKE
 ROWS = droid.ROWS
 ERROR = droid.ERROR
 APP_ROW = droid.APP_ROW
+NOTIFY_ROW = droid.NOTIFY_ROW
+NOTIFY_WORDS = droid.NOTIFY_WORDS
+open_device_tab = droid.open_device_tab
+flip_notify = droid.flip_notify
+notice_soon = droid.notice_soon
+until_true = droid.until_true
 FIT = droid.FIT
 SUMMARY = droid.SUMMARY
 connect = droid.connect
@@ -80,7 +92,7 @@ FRAME_SUMMARY = SUMMARY.replace(f"{INVOKE}('hello')", mac.HELLO)
 assert FRAME_SUMMARY != SUMMARY
 
 # What a phone's shell says to a page, http or https.
-PHONE_HELLO = {"version": 1, "platform": "ios", "vault": "page", "notes": "denied", "commands": ["hello", "show_backends"], "tokens": {}}
+PHONE_HELLO = {"version": 1, "platform": "ios", "vault": "page", "notes": "default", "commands": ["hello", "notify", "notify_ask", "notify_state", "set_count", "show_backends"], "tokens": {}}
 
 SIGNED_IN = "document.querySelector('.app')&&!document.querySelector('.signin-first')"
 
@@ -160,6 +172,25 @@ class Sim(mac.App):
     def open_link(self, link: str) -> None:
         """Hands the simulator's system a link, as a tap on one does."""
         simctl("openurl", link)
+
+    def touch(self, words: str) -> tuple[bool, str]:
+        """Presses something on the simulator's screen (ios-touch/Touch.swift): whether it went, and what it said."""
+        done = subprocess.run(["bash", str(SIM), "touch", words], capture_output=True, text=True, timeout=180, check=False)
+        if done.returncode != 0 and words.startswith("note "):
+            self.start()  # a list of notices left open holds the app suspended
+        return done.returncode == 0, (done.stdout + done.stderr).strip()
+
+    def leave(self) -> None:
+        """Goes to the home screen, and waits until the page knows it is hidden: a moment after."""
+        self.touch("home")
+        self.until("main", "document.hidden", 8)
+
+    def notices(self) -> dict[str, str]:
+        """The title of each notice of canopy's that iOS holds, by its key. The app must not be suspended."""
+        since = self.mark()
+        self.ask("notes")
+        found = self.line(r"^APP-NOTES (.*)$", since, 3)
+        return dict(row.split(" ", 1) for row in json.loads(found.group(1))) if found else {}
 
     def href(self) -> str:
         return self.value("main", "JSON.stringify(location.href)") or ""
@@ -275,13 +306,52 @@ def main() -> int:
             got = phone.call("main", f"{INVOKE}('{cmd}',{args})")
             check(got.get("ok") is False, f"a backend's page may not call {cmd}", got)
 
+        # Notifications: the setting, and the system's own prompt.
+        check(open_device_tab(phone), "Settings has a row for notifications")
+        words = phone.value("main", NOTIFY_WORDS) or ""
+        check("when I leave canopy" in words and "about 30 seconds" in words, "which says when notices come on an iPhone", words)
+        flip_notify(phone)
+        time.sleep(1)
+        phone.shot(work / "6-prompt.png")
+        went, said = phone.touch("alert Allow")
+        check(went, "turning it on raises the system's prompt, and Allow is pressed", said)
+        granted = phone.call("main", f"{INVOKE}('notify_state')")
+        check(granted == {"ok": True, "v": "granted"}, "the shell says notifications are allowed", granted)
+        check("no answer for canopy yet" not in (phone.value("main", NOTIFY_WORDS) or ""), "and the row asks for nothing more")
+
+        # Something that waits while the app is off the screen. The page holds its tongue for
+        # its first 10 seconds.
+        phone.until("main", "performance.now()>12000", 15)
+        phone.call("main", f"{INVOKE}('notify',{{title:'In front',body:'b',key:'check:front',path:'/'}})")
+        time.sleep(1)
+        check("check:front" not in phone.notices(), "a notice that comes with the app in front is dropped", phone.notices())
+        phone.ask("eval main window.__here='kept'")
+        phone.leave()
+        since = phone.mark()
+        sa.ask_to_sign_in()
+        check(phone.line(r"^APP-COUNT 1$", since, 10) is not None, "something that starts to wait with the app off the screen is counted")
+        check(until_true(lambda: any(t.startswith("Waiting on you") for t in phone.notices().values()), 6), "and raises a notice", phone.notices())
+        went, said = phone.touch("badge")
+        check(went and re.search(r"TOUCH-BADGE .*\b1\b", said) is not None, "the icon on the home screen wears the count", said)
+        phone.shot(work / "7-home.png")
+        went, said = phone.touch("note Waiting on you")
+        check(went, "the notice is in the system's list, and is pressed", said)
+        back = phone.until("main", "!document.hidden&&window.__here==='kept'", 10)
+        check(back, "which brings the same page back", phone.href())
+        notice_soon(phone, "Check the path", "check:path", "/?view=shells")
+        phone.leave()
+        until_true(lambda: "check:path" in phone.notices(), 6)
+        went, said = phone.touch("note Check the path")
+        check(went and phone.until("main", "location.search==='?view=shells'", 15), "a tap on a notice the page does not know by its key opens its path", {"said": said, "href": phone.href()})
+        phone.until("main", SIGNED_IN, 30)
+
         # An https backend, added on the setup screen.
         show_backends(phone)
         check(phone.setup("manage"), "show_backends from the http page puts the backends screen in the window", phone.href())
         connect(phone, s)
         check(mac.on(phone, s), "an https backend added on the setup screen opens in the window", phone.href())
         hello = phone.call("main", FRAME_SUMMARY)
-        check(hello == {"ok": True, "v": PHONE_HELLO}, "its hello comes through the frame handler, with the same answer as over http", hello)
+        check(hello == {"ok": True, "v": {**PHONE_HELLO, "notes": "granted"}}, "its hello comes through the frame handler, with the same answer as over http", hello)
         check(mac.sign_in(phone, "main", codes[1]), "the https page signs in with its first code")
         kept = phone.value("main", mac.KEPT)
         check(kept == [f"canopy.token.{s}"], "and keeps the sign-in in its own storage", kept)
@@ -292,7 +362,8 @@ def main() -> int:
         check(phone.setup("manage"), "show_backends through canopyCall puts the backends screen in the window", phone.href())
         phone.shot(work / "4-backends.png")
 
-        # There is no back key. history.back() stands in for the swipe.
+        # There is no back key, and a swipe a UI test draws does not go back in the
+        # simulator's own Safari either, so history.back() stands in for it.
         phone.ask("eval main history.back()")
         check(mac.on(phone, s) and phone.until("main", SIGNED_IN, 30), "a step back leaves the backends screen for the https page, still signed in", phone.href())
 
@@ -303,9 +374,7 @@ def main() -> int:
         check(phone.until("main", SIGNED_IN, 30), "and the page is still signed in")
 
         # The backends screen, the way a person gets there: Settings, this device, the app's row.
-        phone.ask("eval main document.querySelector('button[aria-label=\"Settings\"]').click()")
-        phone.until("main", "document.querySelector('[role=tab][id$=\"-tab-device\"]')", 10)
-        phone.ask("eval main document.querySelector('[role=tab][id$=\"-tab-device\"]').click()")
+        open_device_tab(phone)
         shown = phone.until("main", APP_ROW, 10)
         words = phone.value("main", f"JSON.stringify(({APP_ROW})?.querySelector('.settings-hint')?.textContent??'')") or ""
         check(shown and "an iPhone or iPad" in words, "Settings has a row for the app that says it is an iPhone or iPad", words)
@@ -337,6 +406,24 @@ def main() -> int:
             phone.shot(work / "link-start.png")
         check(took, "a link that starts the app opens it on the link's backend and path", phone.href())
         check(phone.until("main", SIGNED_IN, 30), "signed in as before")
+
+        # Taps on notices of the https backend, asked for through the frame handler, with the
+        # http one's page in the window and after the app was stopped.
+        for title, key in (("Check another", "check:other"), ("Check a start", "check:cold")):
+            notice_soon(phone, title, key, "/?view=grove", lambda note: mac.call_of("notify", note))
+        phone.leave()
+        both = until_true(lambda: {"check:other", "check:cold"} <= set(phone.notices()), 10)
+        check(both, "two notices of the https backend show", phone.notices())
+        phone.open_link(link_to(a, "/"))
+        mac.on(phone, a)
+        went, said = phone.touch("note Check another")
+        check(went and mac.on(phone, s) and phone.until("main", "location.search==='?view=grove'", 10), "a tap on one with the http backend's page in the window goes to the notice's backend and path", {"said": said, "href": phone.href()})
+        phone.open_link(link_to(a, "/"))
+        mac.on(phone, a)
+        phone.terminate()
+        went, said = phone.touch("note Check a start")
+        check(went and mac.on(phone, s) and phone.until("main", "location.search==='?view=grove'", 10), "a tap on the other with the app stopped starts it on the notice's backend and path", {"said": said, "href": phone.href()})
+        phone.until("main", SIGNED_IN, 30)
 
         # A backend removed while its page is one step back.
         show_backends(phone)

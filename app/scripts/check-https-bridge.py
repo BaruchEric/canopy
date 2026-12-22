@@ -100,6 +100,7 @@ class Server:
             stderr=subprocess.STDOUT,
         )
         self.http = f"http://127.0.0.1:{self.port}"
+        self.asks: list[subprocess.Popen[bytes]] = []
         for _ in range(120):
             if subprocess.run(["curl", "-sf", "-o", "/dev/null", self.http + "/"], check=False).returncode == 0:
                 return
@@ -115,7 +116,20 @@ class Server:
             time.sleep(0.25)
         raise SystemExit("the scratch server printed no first sign-in code")
 
+    def ask_to_sign_in(self) -> None:
+        """Raises one thing that waits on the person: a CLI that asks to be let in. The server
+        holds three such requests at most."""
+        home = self.dir / f"cli{len(self.asks)}"
+        home.mkdir()
+        env = {"HOME": str(home), "CANOPY_CONFIG_DIR": str(home), "PATH": "/usr/bin:/bin"}
+        self.asks.append(
+            subprocess.Popen([str(SERVER), "auth", "login", "--backend", self.http], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        )
+
     def stop(self) -> None:
+        for ask in self.asks:
+            ask.kill()
+            ask.wait()
         self.proc.terminate()
         try:
             self.proc.wait(5)

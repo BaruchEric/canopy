@@ -1,5 +1,6 @@
 //! The menu bar item: the count of what waits on the person, and a menu of the listed backends.
-//! A phone has no menu bar, so there every call here does nothing but `pick`'s backends row.
+//! A phone has no menu bar. There `set_count` sets the badge on an iPhone's app icon, `pick`
+//! does the backends row, and every other call does nothing.
 
 use tauri::AppHandle;
 #[cfg(desktop)]
@@ -188,15 +189,19 @@ pub fn build(_app: &AppHandle) -> tauri::Result<()> {
 #[cfg(mobile)]
 pub fn refresh(_app: &AppHandle) {}
 
-/// A phone's app icon takes no count without a notification, so the count only reaches a
-/// debug build's log.
-#[cfg(mobile)]
+/// Shows the count as the badge on an iPhone's app icon, which iOS draws once the person
+/// allowed notifications. The last count stays while iOS has the app suspended.
+#[cfg(target_os = "ios")]
 pub fn set_count(_app: &AppHandle, n: u32) {
+    crate::notes::badge(n);
     #[cfg(debug_assertions)]
-    println!("APP-COUNT {n} title=none");
-    #[cfg(not(debug_assertions))]
-    let _ = n;
+    println!("APP-COUNT {n}");
 }
+
+/// An Android app cannot set a count on its icon. The launcher draws one from the notices
+/// themselves, so the shell there offers no `set_count` (`bridge::OFFERED`).
+#[cfg(target_os = "android")]
+pub fn set_count(_app: &AppHandle, _n: u32) {}
 
 /// The one row a phone has: the backends screen.
 #[cfg(mobile)]

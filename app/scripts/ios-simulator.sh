@@ -24,6 +24,9 @@ Commands:
   app                   Print where build puts the .app.
   approve-links         Mark canopy:// links as approved for the app, so the system
                         does not ask "Open in canopy?" when simctl openurl hands one over.
+  touch "<words>"       Press or swipe on the simulator, as a finger does, and print the lines
+                        the touch reports. scripts/ios-touch/Touch.swift lists the words.
+                        The first touch builds that test, which takes about a minute.
   simctl <sub> [args]   Run xcrun simctl <sub> <udid> [args] on $DEVICE_NAME.
                         Options that start with a dash and come right after <sub>
                         go before the UDID, as simctl expects, for example
@@ -168,6 +171,9 @@ cmd_build() {
   if ! /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" "$plist" >/dev/null 2>&1; then
     (cd "$APP_DIR/src-tauri" && cargo clean -p tauri-plugin-deep-link --target aarch64-apple-ios-sim)
   fi
+  # The project is made with Tauri's own icon. canopy's are in icons/ios, made with
+  # bunx tauri icon ../ui/public/icons/canopy-maskable.svg -o <folder> --ios-color '#fafbf8'
+  cp "$APP_DIR"/src-tauri/icons/ios/*.png "$APPLE_DIR/Assets.xcassets/AppIcon.appiconset/"
   # The app's own pages go into the binary only with this feature, which tauri build
   # turns on. Without it the app asks a dev server for them.
   (cd "$APP_DIR/src-tauri" && TAURI_IOS_PROJECT_PATH="$APPLE_DIR" TAURI_IOS_APP_NAME="canopy-app" \
@@ -223,6 +229,40 @@ cmd_approve_links() {
   fi
 }
 
+TOUCH_SRC="$APP_DIR/scripts/ios-touch"
+TOUCH_DIR="$APP_DIR/src-tauri/target/ios-touch"
+
+# simctl can start and stop an app and press nothing. A UI test can press the system's own
+# prompt and notices, so the touch is a test of its own, built when its source is newer.
+cmd_touch() {
+  if [ $# -ne 1 ]; then
+    echo 'Name one touch in quotes, for example: '"$(basename "$0")"' touch "alert Allow"' >&2
+    exit 2
+  fi
+  local udid built="$TOUCH_DIR/built" log
+  udid="$(require_udid)"
+  mkdir -p "$TOUCH_DIR"
+  log="$TOUCH_DIR/touch.log"
+  if [ ! -e "$built" ] || [ "$TOUCH_SRC/Touch.swift" -nt "$built" ] || [ "$TOUCH_SRC/project.yml" -nt "$built" ]; then
+    cp "$TOUCH_SRC/Touch.swift" "$TOUCH_SRC/project.yml" "$TOUCH_DIR/"
+    if ! (cd "$TOUCH_DIR" && xcodegen generate --quiet && xcodebuild build-for-testing -project "$TOUCH_DIR/canopy-touch.xcodeproj" -scheme Touch \
+        -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$TOUCH_DIR/derived") >"$log" 2>&1; then
+      grep -E "error:" "$log" | cut -c1-300 | sort -u | head -5 >&2
+      echo "The touch test did not build. The whole log is $log" >&2
+      exit 1
+    fi
+    touch "$built"
+  fi
+  if ! TEST_RUNNER_TOUCH="$1" xcodebuild test-without-building -project "$TOUCH_DIR/canopy-touch.xcodeproj" \
+    -scheme Touch -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$TOUCH_DIR/derived" \
+    -collect-test-diagnostics never >"$log" 2>&1; then
+    grep -E "error:|TOUCH" "$log" | head -5 >&2
+    echo "The touch \"$1\" did not go through. The whole log is $log" >&2
+    exit 1
+  fi
+  grep -oE "TOUCH-.*" "$log" || true
+}
+
 cmd_simctl() {
   if [ $# -lt 1 ]; then
     echo "Name a simctl subcommand, for example: $(basename "$0") simctl io screenshot shot.png" >&2
@@ -249,6 +289,7 @@ case "${1:-help}" in
   build) cmd_build ;;
   app) echo "$BUILT_APP" ;;
   approve-links) cmd_approve_links ;;
+  touch) shift; cmd_touch "$@" ;;
   simctl) shift; cmd_simctl "$@" ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 2 ;;

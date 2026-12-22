@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Run } from "../../src/core/types";
 import type { InboxItem } from "./inbox";
-import { QUIET, snapshot, titled, transitions, watch, type SnapshotInput } from "./notify";
+import { notePath, QUIET, snapshot, titled, transitions, watch, type SnapshotInput } from "./notify";
 import type { FailedRow, TurnRow } from "./waiting";
 
 const run = (id: string, status: Run["status"]): Run => ({
@@ -100,6 +100,14 @@ describe("watch: the burst guard", () => {
     expect(r.notes.map((n) => n.key)).toEqual(["inbox:ask:b"]);
     // and the same state again is quiet
     expect(watch(r.watch, more, "1|home=online", QUIET + 1).notes).toEqual([]);
+  });
+});
+
+describe("notePath", () => {
+  test("a notice opens its repo's panel, or the page when it has none", () => {
+    const note = { key: "k", title: "t", body: "b" };
+    expect(notePath({ ...note, repoId: "mini|/home/e/a b" })).toBe("/?repo=mini%7C%2Fhome%2Fe%2Fa%20b");
+    expect(notePath({ ...note, repoId: null })).toBe("/");
   });
 });
 

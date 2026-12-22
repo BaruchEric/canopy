@@ -1,11 +1,15 @@
-// Mac notifications for the shell, through UNUserNotificationCenter.
-// notes.rs calls these functions only inside a .app bundle, because the centre
+// Mac and iPhone notifications for the shell, through UNUserNotificationCenter.
+// notes.rs calls these functions on a Mac only inside a .app bundle, because the centre
 // throws outside one. No Objective-C exception leaves this file.
 
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <UserNotifications/UserNotifications.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#endif
 
-typedef void (*canopy_clicked)(const char *key);
+typedef void (*canopy_clicked)(const char *key, const char *link);
 
 static canopy_clicked clicked_with = NULL;
 
@@ -27,8 +31,8 @@ static NSString *text_of(const char *s) {
   return text ?: @"";
 }
 
-// What the app asks the system for. macOS draws the dock badge only for an app that
-// asked to badge its icon, so the count on the dock needs the third option.
+// What the app asks the system for. macOS and iOS draw a badge only for an app that
+// asked to badge its icon, so the count there needs the third option.
 static const UNAuthorizationOptions wanted =
     UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
 
@@ -72,8 +76,8 @@ int canopy_notes_state(void) {
   }
 }
 
-// Asks the person to allow alerts, sound and the dock badge, waits at most 5 minutes
-// for the answer, then reads the permission. The only function that raises the prompt.
+// Asks the person to allow alerts, sound and the badge, waits at most 5 minutes for the
+// answer, then reads the permission. The only function that raises the prompt.
 int canopy_notes_ask(void) {
   @try {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -90,15 +94,16 @@ int canopy_notes_ask(void) {
 }
 
 // Shows one notification with the default sound. The key is the request's
-// identifier, so a newer notice with the same key replaces the older one.
-void canopy_notes_show(const char *title, const char *body, const char *key) {
+// identifier, so a newer notice with the same key replaces the older one. The notice
+// carries the link for a click on it.
+void canopy_notes_show(const char *title, const char *body, const char *key, const char *link) {
   @try {
     UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
     content.title = text_of(title);
     content.body = text_of(body);
     content.sound = [UNNotificationSound defaultSound];
     NSString *k = text_of(key);
-    content.userInfo = @{@"key" : k};
+    content.userInfo = @{@"key" : k, @"link" : text_of(link)};
     UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:k
                                                                           content:content
                                                                           trigger:nil];
@@ -108,19 +113,46 @@ void canopy_notes_show(const char *title, const char *body, const char *key) {
   }
 }
 
+#if TARGET_OS_IPHONE
+// Puts a count on the app's icon, or takes it off at 0. UIApplication's own number, which
+// Tauri sets, takes every notice out of the system's list at 0, and a page counts from 0
+// each time it loads. The centre's leaves them. It came with iOS 16.
+void canopy_notes_badge(int count) {
+  @try {
+    if (@available(iOS 16.0, *)) {
+      [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:count
+                                                    withCompletionHandler:nil];
+    } else {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication sharedApplication].applicationIconBadgeNumber = count;
+      });
+    }
+  } @catch (NSException *e) {
+  }
+}
+#endif
+
 @interface CanopyNotes : NSObject <UNUserNotificationCenterDelegate>
 @end
 
 @implementation CanopyNotes
 
-// A notice shows as a banner with sound even while the app is in front.
+// A notice shows as a banner with sound even while the Mac app is in front, since its window
+// can be hidden then. An iPhone's app in front shows its page, and the page asks for notices
+// only while it is hidden. One that comes now was asked for while iOS had the app suspended,
+// and the page already shows its item, so it is dropped.
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+#if TARGET_OS_IPHONE
+  completionHandler(UNNotificationPresentationOptionNone);
+#else
   completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+#endif
 }
 
-// A click on the notice hands its key to the shell.
+// A click on the notice hands its key and its link to the shell. A notice from an app
+// before links has none, and its click then only brings the app up.
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
     didReceiveNotificationResponse:(UNNotificationResponse *)response
              withCompletionHandler:(void (^)(void))completionHandler {
@@ -128,8 +160,10 @@ void canopy_notes_show(const char *title, const char *body, const char *key) {
     if (clicked_with &&
         [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
       id key = response.notification.request.content.userInfo[@"key"];
+      id link = response.notification.request.content.userInfo[@"link"];
       if ([key isKindOfClass:[NSString class]]) {
-        clicked_with([(NSString *)key UTF8String]);
+        BOOL linked = [link isKindOfClass:[NSString class]];
+        clicked_with([(NSString *)key UTF8String], linked ? [(NSString *)link UTF8String] : "");
       }
     }
   } @catch (NSException *e) {
@@ -142,7 +176,28 @@ void canopy_notes_show(const char *title, const char *body, const char *key) {
 // The centre holds its delegate weakly, so this keeps it.
 static CanopyNotes *delegate = nil;
 
-// Sets the centre's delegate once. `clicked` gets the key of a clicked notice.
+// Hands the identifier and title of each notice the system still shows to `each`, and
+// returns after the last one. Waits at most 2 seconds. Only a debug build calls it.
+void canopy_notes_delivered(void (*each)(const char *key, const char *title)) {
+  @try {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSArray<UNNotification *> *shown = nil;
+    [[UNUserNotificationCenter currentNotificationCenter]
+        getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *notes) {
+          shown = notes;
+          dispatch_semaphore_signal(done);
+        }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) != 0) {
+      return;
+    }
+    for (UNNotification *note in shown) {
+      each([note.request.identifier UTF8String], [note.request.content.title UTF8String]);
+    }
+  } @catch (NSException *e) {
+  }
+}
+
+// Sets the centre's delegate once. `clicked` gets the key and link of a clicked notice.
 void canopy_notes_start(canopy_clicked clicked) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{

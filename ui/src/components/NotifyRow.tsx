@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { appInfo, askNotes, noteState, onNotesChanged, refreshNotes } from "../appshell";
+import { appInfo, askNotes, noteState, onNotesChanged, refreshNotes, type AppPlatform } from "../appshell";
 import { pushWhyNot, PUSH_WORDS } from "../push";
 import { disablePush, enablePush, pushPlace, pushState, subscribePush, testPush } from "../pushclient";
 import { useStore } from "../store";
@@ -17,12 +17,34 @@ const askPermission = (): Promise<NotificationPermission> => (noteState() !== nu
 /** in an app whose shell names no notifications of its own */
 export const APP_NONE = "This canopy app has no system notifications yet.";
 
+/** in an app the person has not answered the system's prompt for */
+export const APP_ASKED = "The system has no answer for canopy yet. Turn this off and on again and answer its prompt.";
+
+/** The switch's words, and how long notices keep coming once the person has
+ *  left. A phone has no tab, and its system stops an app that is not in
+ *  front; the times are measured (docs/architecture.md, "Native apps"). */
+export function awayWords(platform: AppPlatform | null): { label: string; stops: string | null } {
+  if (platform === "ios") {
+    return {
+      label: "notify me when I leave canopy, and count what waits on its icon",
+      stops: "iOS stops canopy about 30 seconds after you leave it. Nothing new reaches you after that until you open it again.",
+    };
+  }
+  if (platform === "android") {
+    return {
+      label: "notify me when I leave canopy",
+      stops: "Android stops canopy about a minute after you leave it. Nothing new reaches you after that until you open it again.",
+    };
+  }
+  return { label: "notify me while this tab is hidden, and count what waits in its title", stops: null };
+}
+
 /** why notifications cannot show, in a line, or null when they can (or the
  *  setting is off, when there is nothing to explain) */
 function whyNot(on: boolean, permission: Permission): string | null {
   if (!on) return null;
   if (permission === "none") {
-    // an app whose shell has no notifications yet, as on a phone
+    // an app from before its shell had notifications, or on a system without them
     if (appInfo() !== null) return APP_NONE;
     return typeof window !== "undefined" && !window.isSecureContext
       ? "This page is on plain http, and browsers give notifications only to https or localhost. The tab title still counts what waits."
@@ -33,7 +55,7 @@ function whyNot(on: boolean, permission: Permission): string | null {
       ? "The system blocks notifications for canopy. Allow them in the system's settings."
       : "The browser blocks notifications for this site. Allow them in its site settings; the tab title still counts what waits.";
   }
-  if (permission === "default") return PUSH_WORDS.asked;
+  if (permission === "default") return noteState() !== null ? APP_ASKED : PUSH_WORDS.asked;
   return null;
 }
 
@@ -54,6 +76,7 @@ export function NotifyRow() {
     return stop;
   }, []);
   const why = whyNot(on, permission);
+  const away = awayWords(appInfo()?.platform ?? null);
   const push = useSyncExternalStore(subscribePush, pushState);
   const pushWhy = pushWhyNot(pushPlace(pushOn, push));
   const subscribed = pushOn && push.mine !== null && pushWhy === null;
@@ -79,11 +102,12 @@ export function NotifyRow() {
       <h3 className="panel-label">notifications</h3>
       <label className="settings-line">
         <input type="checkbox" checked={on} onChange={(e) => toggle(e.target.checked)} />
-        notify me while this tab is hidden, and count what waits in its title
+        {away.label}
       </label>
       <p className="settings-hint">
         A chat whose turn it is, an ask, a run that finished or failed. Only the main window notifies, so a pop-out never doubles one.
       </p>
+      {away.stops && <p className="settings-hint">{away.stops}</p>}
       {why && <p className="settings-hint">{why}</p>}
       <label className="settings-line">
         <input type="checkbox" checked={pushOn} disabled={push.busy} onChange={(e) => togglePush(e.target.checked)} />

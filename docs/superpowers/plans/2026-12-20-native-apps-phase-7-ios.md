@@ -23,15 +23,23 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] `canopy://open` links, to a running app and to one that is not, and a refused link.
 - [x] `python3 app/scripts/check-ios-simulator.py` drives all of it: 39 of 39 on 2026-12-20.
 
+## Built and checked on the simulator, 2026-12-21
+
+- [x] Notifications through the Mac's own `notes.m`, for http and https backends, while iOS still runs the page. A background task (`phone.m`) makes that about 30 seconds after the person leaves, where it was about 5.
+- [x] A tap on a notice opens its item: with the page still there, with another backend's page in the window, and after the app was stopped.
+- [x] The waiting count on the app's icon. It goes through the notification centre, because the call Tauri makes takes every notice out of the list when the count is 0.
+- [x] canopy's own icon in place of Tauri's. The notification list on the simulator still showed the old one from its cache.
+- [x] `ios-simulator.sh touch` presses the system's prompt, notices and home button for the check.
+- [x] `python3 app/scripts/check-ios-simulator.py`: 54 of 54 on 2026-12-21.
+
 ## Open
 
 - [ ] The simulator runtime of Xcode's own SDK version, so `bunx tauri ios build` works and the stand-in build can go. It is a download of several gigabytes from Apple, so it waits for Eric's yes.
-- [ ] Notifications and the badge. `notes.m` uses only Foundation and UserNotifications, so it should build for iOS as the frame answers did. The page's notification rows still speak of a browser there.
 - [ ] Push with the app closed, through APNs. It needs the Apple Developer Program membership that phase 2 also waits for.
 - [ ] Signing, a provisioning profile and a build for a real device.
 - [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.
 - [ ] Remove a backend's page storage when the backend is removed.
 - [ ] An address outside the backend, the keyboard over the message box, the microphone, the file picker and a paste of a picture. None is checked on the simulator yet.
 - [ ] An iPad's screen, and the app in Split View.
-- [ ] The real swipe, by a person or a touch the simulator takes.
+- [ ] The real swipe, by a person. A swipe drawn by a UI test does not go back in the simulator's own Safari either, so the check cannot show it (2026-12-21).
 - [ ] A pass on a real iPhone, when Eric says so.

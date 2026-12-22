@@ -83,13 +83,18 @@ pub fn parse(link: &str, listed: &[String]) -> Result<Target, LinkError> {
         .filter(|backend| listed.contains(backend))
         .ok_or(LinkError::UnknownBackend)?;
     let path = only(&url, "path", LinkError::BadPath)?.unwrap_or_else(|| "/".to_string());
+    target(origin, &path)
+}
+
+/// Reads a path on a listed origin.
+fn target(origin: String, path: &str) -> Result<Target, LinkError> {
     // A second slash or a backslash would make the rest a host.
     let mut chars = path.chars();
     if chars.next() != Some('/') || matches!(chars.next(), Some('/' | '\\')) {
         return Err(LinkError::BadPath);
     }
     let base = Url::parse(&origin).map_err(|_| LinkError::UnknownBackend)?;
-    let full = base.join(&path).map_err(|_| LinkError::BadPath)?;
+    let full = base.join(path).map_err(|_| LinkError::BadPath)?;
     if origin_of(&full) != origin || !full.username().is_empty() || full.password().is_some() {
         return Err(LinkError::BadPath);
     }
@@ -103,6 +108,23 @@ pub fn parse(link: &str, listed: &[String]) -> Result<Target, LinkError> {
         origin,
         path: full[Position::BeforePath..].to_string(),
     })
+}
+
+/// The longest path a link the shell writes carries, in characters.
+const PATH_MAX: usize = 2000;
+
+/// The link to a path on a listed origin, or to the backend's root when a link may not
+/// carry that path.
+pub fn to(origin: &str, path: Option<&str>) -> String {
+    let path = path
+        .filter(|path| path.chars().count() <= PATH_MAX)
+        .and_then(|path| target(origin.to_string(), path).ok())
+        .map_or_else(|| "/".to_string(), |target| target.path);
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("backend", origin)
+        .append_pair("path", &path);
+    format!("canopy://open?{}", query.finish())
 }
 
 /// The one value of a query key, or none. A key given twice is the error.
@@ -202,6 +224,33 @@ mod tests {
             .unwrap()
             .path,
             "/"
+        );
+    }
+
+    #[test]
+    fn a_link_the_shell_writes_reads_back_as_the_same_place() {
+        let listed = listed();
+        let back = |path: Option<&str>| parse(&to(&listed[0], path), &listed).unwrap().path;
+        assert_eq!(
+            back(Some("/?repo=mini%7C%2Fhome%2Fe%2Fa%20b&view=x")),
+            "/?repo=mini%7C%2Fhome%2Fe%2Fa%20b&view=x"
+        );
+        assert_eq!(back(None), "/");
+        // What a link may not carry is left out, and the link still opens the backend.
+        let long = format!("/?repo={}", "a".repeat(PATH_MAX));
+        for bad in [
+            "//evil.example/",
+            "/\\evil.example",
+            "x",
+            "",
+            "/?token=t",
+            &long,
+        ] {
+            assert_eq!(back(Some(bad)), "/", "{bad}");
+        }
+        assert_eq!(
+            parse(&to("https://gone.example", Some("/")), &listed),
+            Err(LinkError::UnknownBackend)
         );
     }
 

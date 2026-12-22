@@ -13,6 +13,10 @@ export interface Note {
   groupId?: string;
 }
 
+/** Where a notice's item is on the page's own origin: its repo's panel, or
+ *  the page itself for one with no repo. */
+export const notePath = (n: Note): string => (n.repoId ? `/?repo=${encodeURIComponent(n.repoId)}` : "/");
+
 /** What the page last saw: everything waiting on the human by key, and
  *  each run's status, so a run that finished is told from one that was
  *  already done. */

@@ -18,17 +18,23 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
     // An iPhone's web view is WebKit too, so its https pages reach the shell through the
-    // same frame answers. It has no AppKit, so the Mac's zoom keys stay out.
+    // same frame answers, and it has the Mac's notification centre. It has no AppKit, so the
+    // Mac's zoom keys stay out. Xcode links the app from this crate's static library, which
+    // carries no list of frameworks. With modules on, each object file names its own.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         println!("cargo:rerun-if-changed=src/frame.m");
         println!("cargo:rerun-if-changed=src/phone.m");
+        println!("cargo:rerun-if-changed=src/notes.m");
         cc::Build::new()
             .file("src/frame.m")
             .file("src/phone.m")
+            .file("src/notes.m")
             .flag("-fobjc-arc")
+            .flag("-fmodules")
             .compile("canopy_ios");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=UIKit");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
     let names: Vec<&'static str> = SCREEN_COMMANDS

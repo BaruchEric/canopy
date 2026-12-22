@@ -1,0 +1,26 @@
+# A UI test that stands in for a finger on canopy's own simulator (see Touch.swift). It is
+# not part of the app. `ios-simulator.sh touch` makes the Xcode project from this file, builds
+# it once and runs one touch at a time.
+name: canopy-touch
+options:
+  bundleIdPrefix: ca.beric.canopy.touch
+  deploymentTarget:
+    iOS: 15.0
+targets:
+  Touch:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Touch.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beric.canopy.touch
+        GENERATE_INFOPLIST_FILE: true
+        SWIFT_VERSION: 5.0
+        CODE_SIGNING_ALLOWED: false
+schemes:
+  Touch:
+    build:
+      targets:
+        Touch: [test]
+    test:
+      targets: [Touch]

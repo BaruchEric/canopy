@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The status bar icon of a notice: the tree of app/scripts/tray-icon.py. Android draws it in
+     one color of its own, so only the shape counts. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="44"
+    android:viewportHeight="44">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M12,14a10,10 0 1,0 20,0a10,10 0 1,0 -20,0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5.5,20.5a8,8 0 1,0 16,0a8,8 0 1,0 -16,0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M22.5,20.5a8,8 0 1,0 16,0a8,8 0 1,0 -16,0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M13,23a9,9 0 1,0 18,0a9,9 0 1,0 -18,0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M20,26h4v13h-4z" />
+</vector>

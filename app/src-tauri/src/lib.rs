@@ -85,6 +85,8 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         windows::focus_existing(app);
     }));
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(notes::plugin());
     let builder = builder
         // Takes canopy:// links. No window is granted the plugin's commands.
         .plugin(tauri_plugin_deep_link::init())

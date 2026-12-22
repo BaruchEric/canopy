@@ -394,6 +394,19 @@ describe("the page's door to the app shell", () => {
       expect(calls.at(-1)).toEqual({ cmd: "notify", args: NOTE });
     });
 
+    test("a notice carries its item's path, and a click hands the path back when it is one", async () => {
+      fake({ hello: NOTES });
+      const { appReady, showAppNote, onNoteClick } = await load();
+      await appReady();
+      expect(showAppNote({ ...NOTE, path: "/?repo=r1" })).toBe(true);
+      expect(calls.at(-1)).toEqual({ cmd: "notify", args: { ...NOTE, path: "/?repo=r1" } });
+      const got: unknown[] = [];
+      onNoteClick((key, path) => got.push([key, path]));
+      tell({ type: "note-clicked", key: "k", path: "/?repo=r1" });
+      for (const path of [undefined, 3, "//evil.example/", "https://evil.example/", "javascript:0"]) tell({ type: "note-clicked", key: "k", path });
+      expect(got).toEqual([["k", "/?repo=r1"], ...Array.from({ length: 5 }, () => ["k", null])]);
+    });
+
     test("in a browser there is no permission to read and the shell takes nothing", async () => {
       const { appReady, showAppNote, noteState } = await load();
       await appReady();

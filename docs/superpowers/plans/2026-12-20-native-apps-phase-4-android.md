@@ -25,9 +25,17 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] The "installed page" row of Settings says there is nothing to install inside the app, on the Mac and iOS too.
 - [x] `python3 app/scripts/check-android-emulator.py` drives all of it: 49 of 49 on 2026-12-20.
 
+## Built and checked on the emulator, 2026-12-21
+
+- [x] Notifications while Android still runs the page, which was 60 to 65 seconds after the home key on the emulator. The shell shows them (`NotesPlugin.kt`), asks for the permission when the person turns the switch on, and drops one that arrives with the app in front.
+- [x] A tap on a notice opens its item: with the page still there, with another backend's page in the window, and after Android ended the app.
+- [x] The count on the launcher's icon is the launcher's own, made from the notices. Android gives an app no public call for a number, so the shell offers no `set_count`.
+- [x] A link that started the app once is not followed again when Android ends the app and starts it later. The first slice did follow it.
+- [x] canopy's own icon in place of Tauri's.
+- [x] `python3 app/scripts/check-android-emulator.py`: 73 of 73 on 2026-12-21.
+
 ## Open
 
-- [ ] Notifications with the app open, and the waiting count as the launcher badge. The Android web view has no `Notification`, so the shell must show them. The page already says "This canopy app has no system notifications yet."
 - [ ] Push with the app closed, through FCM beside the web push of FR-042. It needs a Firebase project, and which Google account owns it is Eric's decision (design, "Open decisions").
 - [ ] Push that follows the person, and invite links from the public origin (design, phase 4).
 - [ ] A release build: a signing key kept off the repository, and a network security config, since Tauri's manifest allows plain http in debug builds only and Android cannot list the tailnet's address range.

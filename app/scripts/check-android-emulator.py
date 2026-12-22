@@ -12,10 +12,14 @@ reachable inside the emulator at the same loopback address with `adb reverse`.
 Then it drives the app through its ask file: the first start's setup screen, an
 address the app refuses, a backend added and signed in to with its first code,
 what the shell tells the page, where the sign-in is kept, the commands a page
-may not call, the keyboard, a force stop and a start again, the backends screen
-opened from the page's Settings, a second backend, the back key, canopy:// links
-to a running app and to one that is not, and a backend removed while its page
-is still in the window's history. A marker file in the app's cache folder makes
+may not call, notifications, the keyboard, a force stop and a start again, the
+backends screen opened from the page's Settings, a second backend, the back key,
+canopy:// links to a running app and to one that is not, and a backend removed
+while its page is still in the window's history. For notifications it answers the
+system's prompt, first with a refusal, goes to the home screen, makes something wait
+on the server, reads the notice Android holds and taps notices in the shade: with the
+page still there, with another backend's page in the window, and after Android ended
+the app. A marker file in the app's cache folder makes
 the debug build take its web view as too old to say which frame sent a message,
 and the check sees the app refuse to start there and start again once it is gone.
 
@@ -98,7 +102,9 @@ class Phone(mac.App):
         shell(f"run-as {PACKAGE} sh -c 'cat > cache/ask.new && mv cache/ask.new cache/ask'", stdin="\n".join(lines) + "\n")
 
     def start(self) -> None:
-        adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
+        # Without -W: it can wait for good when another app is still coming to the front, and
+        # every caller polls for the page anyway.
+        adb("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")
 
     def force_stop(self) -> None:
         adb("shell", "am", "force-stop", PACKAGE)
@@ -115,6 +121,35 @@ class Phone(mac.App):
         accessibility tree. Only exec-out carries the dump back: adb shell gives just its last line."""
         dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
         return " | ".join(text for text in re.findall(r'text="([^"]*)"', dump) if text)
+
+    def tap(self, words: str, timeout: float = 10, whole: bool = False) -> bool:
+        """Taps the first thing on the screen whose text starts with these words, or is just
+        them, as uiautomator reads it."""
+        rest = "" if whole else r'[^"]*'
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
+            found = re.search(rf'text="{re.escape(words)}{rest}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump)
+            if found:
+                left, top, right, bottom = map(int, found.groups())
+                adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+                return True
+            time.sleep(0.4)
+        return False
+
+    def tap_notice(self, title: str) -> bool:
+        """Pulls the shade down and taps the notice with this title."""
+        shell("cmd statusbar expand-notifications")
+        time.sleep(1)
+        if self.tap(title):
+            return True
+        shell("cmd statusbar collapse")
+        return False
+
+    def leave(self) -> None:
+        """Goes to the home screen, and waits until the page knows it is hidden: a moment after."""
+        self.key(3)
+        self.until("main", "document.hidden", 8)
 
     def href(self) -> str:
         return self.value("main", "JSON.stringify(location.href)") or ""
@@ -143,6 +178,42 @@ ROWS = "JSON.stringify([...document.querySelectorAll('#backends li')].map(li=>li
 ERROR = "JSON.stringify(document.getElementById('error').textContent)"
 # The row of the page's Settings that is about the app.
 APP_ROW = "[...document.querySelectorAll('.settings-row')].find(r=>r.querySelector('.panel-label')?.textContent==='canopy app')"
+# The row of the page's Settings that turns notifications on, and its text.
+NOTIFY_ROW = "[...document.querySelectorAll('.settings-row')].find(r=>r.querySelector('.panel-label')?.textContent==='notifications')"
+NOTIFY_WORDS = f"JSON.stringify(({NOTIFY_ROW})?.innerText??'')"
+
+
+def open_device_tab(phone) -> bool:
+    """Opens the page's Settings on the tab about this device."""
+    phone.ask("eval main document.querySelector('button[aria-label=\"Settings\"]').click()")
+    phone.until("main", "document.querySelector('[role=tab][id$=\"-tab-device\"]')", 10)
+    phone.ask("eval main document.querySelector('[role=tab][id$=\"-tab-device\"]').click()")
+    return phone.until("main", NOTIFY_ROW, 10)
+
+
+def flip_notify(phone) -> None:
+    phone.ask(f"eval main ({NOTIFY_ROW}).querySelector('input').click()")
+
+
+def notice_soon(phone, title: str, key: str, path: str, call=None) -> None:
+    """Has the page in `main` ask for a notice once the app has left the screen."""
+    note = f"{{title:{json.dumps(title)},body:'from the check',key:{json.dumps(key)},path:{json.dumps(path)}}}"
+    ask = call(note) if call else f"{INVOKE}('notify',{note})"
+    # A value, not an eval: its answer says the page listens before anyone leaves the app.
+    phone.value("main", f"(()=>{{document.addEventListener('visibilitychange',()=>{{setTimeout(()=>{{{ask}}},500)}},{{once:true}});return 'true'}})()")
+
+
+def notices() -> dict[str, str]:
+    """The title of each notice of canopy's that Android holds, by its tag."""
+    out: dict[str, str] = {}
+    for part in shell("dumpsys notification --noredact").split("NotificationRecord(")[1:]:
+        tag = re.search(rf"pkg={re.escape(PACKAGE)} .*? tag=(.*?) importance", part.split("\n", 1)[0])
+        title = re.search(r"android\.title=String \((.*)\)", part)
+        if tag and title:
+            out[tag.group(1)] = title.group(1)
+    return out
+
+
 def front() -> str:
     """The activity the emulator shows in front, as dumpsys names it."""
     lines = [line.strip() for line in shell("dumpsys activity activities").splitlines() if "topResumedActivity" in line]
@@ -244,7 +315,7 @@ def main() -> int:
         check(mac.on(phone, a), "a backend added by its loopback address opens in the window", phone.href())
         hello = phone.call("main", SUMMARY)
         check(
-            hello == {"ok": True, "v": {"version": 1, "platform": "android", "vault": "page", "notes": "denied", "commands": ["hello", "show_backends"], "tokens": {}}},
+            hello == {"ok": True, "v": {"version": 1, "platform": "android", "vault": "page", "notes": "default", "commands": ["hello", "notify", "notify_ask", "notify_state", "show_backends"], "tokens": {}}},
             "hello names android, a store the page keeps, no token, and only the commands a phone's shell does",
             hello,
         )
@@ -260,9 +331,53 @@ def main() -> int:
         phone.shot(work / "2-page.png")
 
         # What a page may not call.
-        for cmd, args in (("token_set", "{key:'canopy.token.x',value:'v'}"), ("token_remove", "{key:'canopy.token.x'}"), ("backend_list", "{}"), ("backend_add", "{input:'https://example.com'}")):
+        for cmd, args in (
+            ("token_set", "{key:'canopy.token.x',value:'v'}"),
+            ("token_remove", "{key:'canopy.token.x'}"),
+            ("backend_list", "{}"),
+            ("backend_add", "{input:'https://example.com'}"),
+            ("set_count", "{count:3}"),
+            ("plugin:canopy-notes|show", "{title:'x',body:'x',key:'x',link:'x'}"),
+            ("plugin:canopy-notes|state", "{}"),
+        ):
             got = phone.call("main", f"{INVOKE}('{cmd}',{args})")
             check(got.get("ok") is False, f"a backend's page may not call {cmd}", got)
+
+        # Notifications: the setting, and Android's own prompt answered both ways.
+        check(open_device_tab(phone), "Settings has a row for notifications")
+        words = phone.value("main", NOTIFY_WORDS) or ""
+        check("when I leave canopy" in words and "about a minute" in words, "which says when notices come on a phone", words)
+        flip_notify(phone)
+        check(phone.tap("Don’t allow"), "turning it on raises Android's prompt", phone.screen())
+        check(phone.until("main", f"({NOTIFY_ROW}).innerText.includes('has no answer for canopy yet')", 10), "after a first refusal the row says to turn it off and on again", phone.value("main", NOTIFY_WORDS))
+        flip_notify(phone)
+        time.sleep(0.5)
+        flip_notify(phone)
+        phone.shot(work / "7-prompt.png")
+        check(phone.tap("Allow", whole=True), "which raises the prompt again", phone.screen())
+        check(phone.until("main", f"!({NOTIFY_ROW}).innerText.includes('has no answer for canopy yet')", 10), "and once it is allowed that line goes", phone.value("main", NOTIFY_WORDS))
+        granted = phone.call("main", f"{INVOKE}('notify_state')")
+        check(granted == {"ok": True, "v": "granted"}, "the shell says notifications are allowed", granted)
+
+        # Something that waits while the app is off the screen. The page holds its tongue for
+        # its first 10 seconds.
+        phone.until("main", "performance.now()>12000", 15)
+        phone.call("main", f"{INVOKE}('notify',{{title:'In front',body:'b',key:'check:front',path:'/'}})")
+        check("check:front" not in notices(), "a notice asked for with the app in front is dropped", notices())
+        phone.ask("eval main window.__here='kept'")
+        phone.leave()
+        servers[0].ask_to_sign_in()
+        came = until_true(lambda: any(t.startswith("Waiting on you") for t in notices().values()), 15)
+        check(came, "something that starts to wait after the home key raises a notice", notices())
+        check(phone.tap_notice("Waiting on you"), "which is in the shade", phone.screen())
+        back = until_true(lambda: PACKAGE in front(), 10) and phone.value("main", "JSON.stringify(window.__here??null)")
+        check(back == "kept", "a tap on it brings the same page back", back)
+        check(until_true(lambda: not notices(), 5), "and takes the notice away", notices())
+        notice_soon(phone, "Check the path", "check:path", "/?view=shells")
+        phone.leave()
+        check(until_true(lambda: "check:path" in notices(), 15) and phone.tap_notice("Check the path"), "a notice the page does not know by its key shows too", notices())
+        check(phone.until("main", "location.search==='?view=shells'", 15), "and a tap on it opens its path", phone.href())
+        phone.until("main", "document.querySelector('.app')", 30)
 
         # The keyboard. A script's focus() raises no keyboard, so a tap does it. The probe
         # covers the middle of the page, where a tap at the screen's middle lands whatever
@@ -322,9 +437,7 @@ def main() -> int:
         check(phone.until("main", "document.querySelector('.app')", 30) and phone.value("main", "JSON.stringify(Boolean(document.querySelector('.signin-first')))") is False, "still signed in")
 
         # The backends screen, the way a person gets there: Settings, this device, the app's row.
-        phone.ask("eval main document.querySelector('button[aria-label=\"Settings\"]').click()")
-        phone.until("main", "document.querySelector('[role=tab][id$=\"-tab-device\"]')", 10)
-        phone.ask("eval main document.querySelector('[role=tab][id$=\"-tab-device\"]').click()")
+        open_device_tab(phone)
         shown = phone.until("main", APP_ROW, 10)
         words = phone.value("main", f"JSON.stringify(({APP_ROW})?.querySelector('.settings-hint')?.textContent??'')") or ""
         check(shown and "on Android" in words, "Settings has a row for the app that names its system", words)
@@ -360,6 +473,38 @@ def main() -> int:
         open_link(link_to(a, "/?view=shells"))
         check(mac.on(phone, a) and phone.until("main", "location.search==='?view=shells'", 10), "a link that starts the app opens it on the link's backend and path", phone.href())
         check(phone.until("main", "document.querySelector('.app')", 30), "signed in as before")
+
+        # Android ends an app in the background and keeps the link that first started it. am
+        # kill ends it as Android does.
+        phone.leave()
+        gone = until_true(lambda: not shell(f"am kill {PACKAGE}; pidof {PACKAGE}").strip(), 20)
+        phone.start()
+        check(gone and mac.on(phone, a) and phone.value("main", "JSON.stringify(location.search)") == "", "started again after Android ended it, the app does not follow the old link again", phone.href())
+
+        # Taps on notices of the second backend, with the first one's page in the window and
+        # after Android ended the app, which leaves its notices up. A force stop would take
+        # them down.
+        open_link(link_to(b, "/"))
+        mac.on(phone, b)
+        phone.until("main", "document.querySelector('.app')", 30)
+        for title, key in (("Check another", "check:other"), ("Check a start", "check:cold")):
+            notice_soon(phone, title, key, "/?view=shells")
+        phone.leave()
+        check(until_true(lambda: {"check:other", "check:cold"} <= set(notices()), 15), "two notices of the second backend show", notices())
+        open_link(link_to(a, "/"))
+        mac.on(phone, a)
+        phone.leave()
+        phone.shot(work / "8-home.png")
+        check(phone.tap_notice("Check another"), "one is tapped while the first backend's page is in the window", phone.screen())
+        check(mac.on(phone, b) and phone.until("main", "location.search==='?view=shells'", 10), "and the window goes to the notice's backend and path", phone.href())
+        phone.leave()
+        time.sleep(1)
+        gone = until_true(lambda: not shell(f"am kill {PACKAGE}; pidof {PACKAGE}").strip(), 20)
+        check(gone, "Android ends the app in the background")
+        check("check:cold" in notices() and phone.tap_notice("Check a start"), "the other notice is still in the shade", notices())
+        check(mac.on(phone, b) and phone.until("main", "location.search==='?view=shells'", 10), "and a tap on it starts the app on the notice's backend and path", phone.href())
+        open_link(link_to(a, "/?view=shells"))
+        mac.on(phone, a)
 
         # A backend removed while its page is one step back.
         phone.call("main", f"{INVOKE}('show_backends')")
