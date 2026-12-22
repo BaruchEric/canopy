@@ -1,7 +1,7 @@
 import type { RunGroup } from "../../src/core/group";
 import type { QuickNote } from "../../src/core/notes";
 import { MOST_PLACES, type Role } from "../../src/core/people";
-import { focusFor, inFocus, joinCodeIn, startsFocused, withoutJoin, type Roster } from "./people";
+import { focusFor, inFocus, joinCodeIn, startsFocused, withoutJoin, type InviteMade, type Roster } from "./people";
 import { applyClips, looksSecret, type Clip } from "../../src/core/clips";
 import type { Copied } from "./clipsink";
 import { copyText } from "./share";
@@ -1533,10 +1533,10 @@ export interface CanopyState {
   dismissJoined: () => void;
   /** ends this page's own session on a backend */
   signOut: (backend: string) => Promise<void>;
-  addPerson: (backend: string, want: { name: string; role: Role; teams: string[]; invite: boolean }) => Promise<{ name: string; invite?: { code: string; expires: number } }>;
+  addPerson: (backend: string, want: { name: string; role: Role; teams: string[]; invite: boolean }) => Promise<{ name: string; invite?: InviteMade }>;
   setPerson: (backend: string, id: string, change: { name?: string; role?: Role; teams?: string[]; off?: boolean; color?: number | null }) => Promise<void>;
   removePerson: (backend: string, id: string) => Promise<void>;
-  invitePerson: (backend: string, id: string) => Promise<{ code: string; expires: number }>;
+  invitePerson: (backend: string, id: string) => Promise<InviteMade>;
   uninvitePerson: (backend: string, id: string) => Promise<void>;
   saveTeam: (backend: string, team: { id?: string; name?: string; folders?: string[] }) => Promise<void>;
   removeTeam: (backend: string, id: string) => Promise<void>;

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PersonHere } from "../../src/core/people";
 import { holds, managesPeople, readsAdmin } from "./callerToken";
-import { expiresWords, faceOf, focusFor, grantable, inviteLink, isRoster, joinCodeIn, nameOf, othersAt, othersHere, roleLimit, startsFocused, withoutJoin, type Roster } from "./people";
+import { expiresWords, faceOf, focusFor, grantable, handOver, inviteLink, isRoster, joinCodeIn, nameOf, othersAt, othersHere, roleLimit, startsFocused, withoutJoin, type Roster } from "./people";
 
 const here = (over: Partial<PersonHere> & Pick<PersonHere, "id" | "name" | "role">): PersonHere => ({ teams: [], created: 1, devices: [], at: [], invited: 0, ...over });
 const mac = { id: "a", name: "Mac", platform: "mac" };
@@ -72,6 +72,17 @@ describe("invites", () => {
     expect(withoutJoin("https://canopy.example/?view=people&join=cnv_x#top")).toBe("/?view=people#top");
     expect(withoutJoin("https://canopy.example/?join=cnv_x")).toBe("/");
     expect(inviteLink("https://canopy.example", "cnv_x")).toBe("https://canopy.example/?join=cnv_x");
+  });
+
+  test("an invite's link is on the backend's public origin, else on this page's address for it, and says which", () => {
+    const made = { code: "cnv_x", expires: 1 };
+    const out = handOver("http://127.0.0.1:7850", { ...made, public: "https://canopy.example" }, "Avery");
+    expect(out.link).toBe("https://canopy.example/?join=cnv_x");
+    expect(out.note).toContain("Avery must be let through");
+    expect(handOver("http://127.0.0.1:7850", { ...made, public: null }, "Avery")).toEqual({ link: "http://127.0.0.1:7850/?join=cnv_x", note: "This backend has no public address, so the link works only on the machine it runs on." });
+    expect(handOver("https://box.tail1.ts.net:7849", { ...made, public: null }, "Avery").note).toBe("This backend has no public address, so the link works only where box.tail1.ts.net can be reached.");
+    // a backend from before it said so
+    expect(handOver("https://box.tail1.ts.net:7849", made, "Avery")).toEqual({ link: "https://box.tail1.ts.net:7849/?join=cnv_x", note: null });
   });
 
   test("how long an invite has left", () => {

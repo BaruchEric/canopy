@@ -51,6 +51,11 @@ fn roster() -> Value {
 
 impl Server {
     async fn new() -> Server {
+        Server::at(None).await
+    }
+
+    /// A server whose `CANOPY_PUBLIC_ORIGIN` is `public`.
+    async fn at(public: Option<&str>) -> Server {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("repo/.git")).unwrap();
         let config = root.path().join("config");
@@ -103,7 +108,10 @@ impl Server {
                 CallerGate::new(book, CallersMode::Enforce, Arc::new(|_: &str| {})),
                 people,
             ),
-            policy: OriginPolicy::default(),
+            policy: OriginPolicy {
+                public_origin: public.map(str::to_string),
+                ..OriginPolicy::default()
+            },
             beyond_loopback: false,
             loopback_wanted: false,
             people: Some(state.people.clone()),
@@ -1188,4 +1196,37 @@ async fn a_viewers_page_has_push_of_its_own_until_they_are_turned_off() {
     assert_eq!(status, StatusCode::OK);
     let (_, list) = server.call("GET", "/api/push", None, Some(owner)).await;
     assert_eq!(list["entries"], json!([]));
+}
+
+#[tokio::test]
+async fn an_invite_names_the_public_origin_its_link_is_built_on_or_null() {
+    for (set, told) in [
+        (
+            Some("https://canopy.example"),
+            json!("https://canopy.example"),
+        ),
+        (None, Value::Null),
+        // the origin gate admits neither, so no link is built on one
+        (Some("https://canopy.example/"), Value::Null),
+        (Some("http://canopy.example"), Value::Null),
+    ] {
+        let server = Server::at(set).await;
+        let owner = Some(server.tokens.owner.as_str());
+        let add = json!({ "name": "Rae", "role": "viewer", "invite": true });
+        let (status, added) = server
+            .call("POST", "/api/people/add", Some(add), owner)
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(added["invite"].get("public"), Some(&told), "{set:?}");
+        let (status, invited) = server
+            .call(
+                "POST",
+                "/api/people/invite",
+                Some(json!({ "id": AVERY })),
+                owner,
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(invited.get("public"), Some(&told), "{set:?}");
+    }
 }

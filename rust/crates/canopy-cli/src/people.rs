@@ -208,20 +208,45 @@ pub fn activity_lines(
         .collect()
 }
 
-/// `inviteWords()`: how an invite is handed over, the link a browser opens
-/// and the CLI's line.
+/// `inviteWords()`: how an invite is handed over, the link a browser opens,
+/// the CLI's line, and what to know before sending it. The link is on the
+/// backend's public origin when `made` names one, as `handOver` in
+/// `ui/src/people.ts` has it. The CLI's line stays on `home`: a sign-in in
+/// front of the public address would turn a CLI away.
 pub fn invite_words(
     home: &str,
     name: &str,
-    code: &str,
-    expires: f64,
+    made: &Value,
     when: &dyn Fn(f64) -> String,
 ) -> Vec<String> {
-    vec![
+    let code = field(made, "code");
+    let expires = num_at(made, "expires").unwrap_or(f64::NAN);
+    let public = made.get("public").and_then(Value::as_str);
+    let link = public.unwrap_or(home);
+    let mut lines = vec![
         format!("invite for {name}, good once until {}:", when(expires)),
-        format!("  in a browser   {home}/?join={code}"),
+        format!("  in a browser   {link}/?join={code}"),
         format!("  from a shell   canopy auth join {code} --backend {home}"),
-    ]
+    ];
+    if public.is_some() {
+        lines.push(format!(
+            "the link uses this backend's public address; if that has a sign-in of its own in front, {name} must be let through it first"
+        ));
+    } else if made.get("public").is_some_and(Value::is_null) {
+        let host = reqwest::Url::parse(home)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let reach = if canopy_auth::is_loopback_host(&host) {
+            "on the machine it runs on".to_string()
+        } else {
+            format!("where {host} can be reached")
+        };
+        lines.push(format!(
+            "this backend has no public address, so the link works only {reach}"
+        ));
+    }
+    lines
 }
 
 pub(crate) use canopy_core::js::number_of as js_to_number;
@@ -365,13 +390,7 @@ pub(crate) async fn people_cmd(
                 .get("invite")
                 .filter(|i| canopy_core::js::truthy(Some(i)))
             {
-                out.lines(invite_words(
-                    &home,
-                    &field(p, "name"),
-                    &field(inv, "code"),
-                    num_at(inv, "expires").unwrap_or(f64::NAN),
-                    &when,
-                ));
+                out.lines(invite_words(&home, &field(p, "name"), inv, &when));
             }
             Ok(())
         }
@@ -399,13 +418,7 @@ pub(crate) async fn people_cmd(
                 body["hours"] = json_number(h);
             }
             let r = post("/api/people/invite", body).await?;
-            out.lines(invite_words(
-                &home,
-                &field(&p, "name"),
-                &field(&r, "code"),
-                num_at(&r, "expires").unwrap_or(f64::NAN),
-                &when,
-            ));
+            out.lines(invite_words(&home, &field(&p, "name"), &r, &when));
             Ok(())
         }
         Some(verb @ ("role" | "rename" | "team")) => {

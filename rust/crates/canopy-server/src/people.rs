@@ -1036,6 +1036,27 @@ fn drop_user(book: Option<&Extension<Arc<canopy_auth::CallerBook>>>, id: &str) {
     }
 }
 
+/// The public origin an invite's link is built on, or none: the one the
+/// origin gate admits (`CANOPY_PUBLIC_ORIGIN`).
+#[derive(Debug, Clone)]
+pub(crate) struct InviteOrigin(Option<String>);
+
+impl InviteOrigin {
+    pub(crate) fn of(policy: &canopy_auth::OriginPolicy) -> InviteOrigin {
+        InviteOrigin(
+            policy
+                .public_url()
+                .map(|url| url.origin().ascii_serialization()),
+        )
+    }
+
+    /// A made invite as the routes answer it. `public` is null, not left out,
+    /// when there is none, so a caller can tell that from an older backend.
+    fn made(&self, code: &str, expires: i64) -> Value {
+        json!({ "code": code, "expires": expires, "public": self.0 })
+    }
+}
+
 /// The roster writes and activity read.  `/api/people` and `/api/people/at`
 /// remain in `routes.rs` with the first-load handlers; these are the paths
 /// that need the mutable hub and therefore live together here.
@@ -1062,6 +1083,7 @@ async fn route(
     uri: Uri,
     caller: Option<Extension<crate::gate::GateCaller>>,
     book: Option<Extension<Arc<canopy_auth::CallerBook>>>,
+    Extension(origin): Extension<InviteOrigin>,
     body: Bytes,
 ) -> Response {
     let caller = caller.and_then(|Extension(crate::gate::GateCaller(c, _))| c);
@@ -1100,10 +1122,10 @@ async fn route(
     let actor_id = actor.id.clone();
     let answer = match path {
         "/api/people/me" => route_me(&s, &body, &actor_id),
-        "/api/people/add" => route_add(&s, &body, &actor_id),
+        "/api/people/add" => route_add(&s, &body, &actor_id, &origin),
         "/api/people/set" => route_set(&s, &body, &actor_id, book.as_ref()),
         "/api/people/remove" => route_remove(&s, &body, &actor_id, book.as_ref()),
-        "/api/people/invite" => route_invite(&s, &body, &actor_id),
+        "/api/people/invite" => route_invite(&s, &body, &actor_id, &origin),
         "/api/people/uninvite" => route_uninvite(&s, &body, &actor_id),
         "/api/people/team" => route_team(&s, &body),
         "/api/people/team/remove" => route_team_remove(&s, &body),
@@ -1169,7 +1191,12 @@ fn route_me(s: &crate::app::AppState, body: &Map<String, Value>, actor_id: &str)
     Ok((StatusCode::OK, json!({ "person": person }), true))
 }
 
-fn route_add(s: &crate::app::AppState, body: &Map<String, Value>, actor_id: &str) -> RouteAnswer {
+fn route_add(
+    s: &crate::app::AppState,
+    body: &Map<String, Value>,
+    actor_id: &str,
+    origin: &InviteOrigin,
+) -> RouteAnswer {
     let name = clean_name(text(body, "name").unwrap_or_default());
     let role = match body.get("role") {
         None => Role::Member,
@@ -1244,7 +1271,7 @@ fn route_add(s: &crate::app::AppState, body: &Map<String, Value>, actor_id: &str
             let expires = now + life;
             json!({
                 "person": person_value(&person),
-                "invite": { "code": code, "expires": expires }
+                "invite": origin.made(&code, expires)
             })
         } else {
             json!({ "person": person_value(&person) })
@@ -1395,6 +1422,7 @@ fn route_invite(
     s: &crate::app::AppState,
     body: &Map<String, Value>,
     actor_id: &str,
+    origin: &InviteOrigin,
 ) -> RouteAnswer {
     let target_id = text(body, "id").unwrap_or_default().to_string();
     let life = invite_life(body.get("hours"))
@@ -1448,11 +1476,7 @@ fn route_invite(
         next.invites = live;
         Ok((next, expires))
     })?;
-    Ok((
-        StatusCode::CREATED,
-        json!({ "code": code, "expires": expires }),
-        true,
-    ))
+    Ok((StatusCode::CREATED, origin.made(&code, expires), true))
 }
 
 fn route_uninvite(

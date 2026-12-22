@@ -81,14 +81,47 @@ fn activity_names_the_person_the_repo_and_a_caller_that_was_not_a_page() {
 #[test]
 fn an_invite_is_handed_over_as_a_link_and_as_the_clis_line() {
     let when = |at: f64| format!("t{at}");
+    let words = |home: &str, made: Value| invite_words(home, "Avery", &made, &when);
+    // a backend from before it named its public address
     assert_eq!(
-        invite_words("https://canopy.example", "Avery", "cnv_abc", 5.0, &when),
+        words(
+            "https://canopy.example",
+            json!({"code": "cnv_abc", "expires": 5})
+        ),
         [
             "invite for Avery, good once until t5:",
             "  in a browser   https://canopy.example/?join=cnv_abc",
             "  from a shell   canopy auth join cnv_abc --backend https://canopy.example",
         ]
     );
+    assert_eq!(
+        words(
+            "http://127.0.0.1:7850",
+            json!({"code": "cnv_abc", "expires": 5, "public": "https://canopy.example"})
+        ),
+        [
+            "invite for Avery, good once until t5:",
+            "  in a browser   https://canopy.example/?join=cnv_abc",
+            "  from a shell   canopy auth join cnv_abc --backend http://127.0.0.1:7850",
+            "the link uses this backend's public address; if that has a sign-in of its own in front, Avery must be let through it first",
+        ]
+    );
+    let none = json!({"code": "cnv_abc", "expires": 5, "public": null});
+    for (home, reach) in [
+        ("http://127.0.0.1:7850", "on the machine it runs on"),
+        ("http://[::1]:7850", "on the machine it runs on"),
+        (
+            "https://box.tail1.ts.net:7849",
+            "where box.tail1.ts.net can be reached",
+        ),
+    ] {
+        let lines = words(home, none.clone());
+        assert_eq!(lines[1], format!("  in a browser   {home}/?join=cnv_abc"));
+        assert_eq!(
+            lines[3],
+            format!("this backend has no public address, so the link works only {reach}")
+        );
+    }
 }
 
 #[test]

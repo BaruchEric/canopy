@@ -1246,6 +1246,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .fallback_service(page)
         .with_state(state.clone())
         .layer(Extension(keeper.gate.book.clone()))
+        .layer(Extension(crate::people::InviteOrigin::of(&keeper.policy)))
         .layer(axum::middleware::from_fn_with_state(
             (keeper, state),
             gate::check,

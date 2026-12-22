@@ -397,7 +397,7 @@ only your own email) before the tunnel goes up, and leave it on.
    canopy only answers `/api` requests for a host other than a local or
    tailnet name when they match it and carry `X-Forwarded-Proto: https`,
    which Cloudflare adds. Without it, the page loads but every API call is
-   refused with `Foreign origin`.
+   refused with `Foreign origin`. Invite links are built on it too.
 3. `docker compose up -d --build`. `docker compose logs tunnel` should show
    four "Registered tunnel connection" lines.
 4. Optional, previews on the public page. That page is https, so it cannot

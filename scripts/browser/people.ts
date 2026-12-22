@@ -149,6 +149,7 @@ try {
   };
   const averyLink = await invite("Avery", "member", true);
   check(/\/\?join=cnv_[a-z2-7]{24}$/.test(averyLink), `adding a person shows their invite link once (${averyLink.replace(/cnv_.*/, "cnv_…")})`);
+  check((await text(owner, ".people-invite-note")).includes("no public address"), "a backend with no public address says where its invite link works");
   await owner.screenshot({ path: `${shots}/02-people-invite.png`, fullPage: true });
   await owner.click('.people-invite button:has-text("done")');
   const guestLink = await invite("Guest", "viewer", false);
@@ -157,6 +158,23 @@ try {
   check((await owner.locator(".people-row").count()) === 3, "the roster lists the owner and the two added");
   check((await text(owner, ".people-row:has-text('Avery')")).includes("1 invite waiting"), "a person with an invite out says so");
   await noOverflow(owner, "people view at 1400");
+
+  // the same card from a backend that has one: its answer to this invite is given a public address
+  await owner.route("**/api/people/invite", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), public: "https://canopy.example" } });
+  });
+  await owner.click(".people-row:has-text('Guest') button:has-text(\"invite\")");
+  await owner.waitForSelector(".people-invite", { timeout: 10_000 });
+  check(/^https:\/\/canopy\.example\/\?join=cnv_[a-z2-7]{24}$/.test(await text(owner, ".people-invite-link")), "an invite's link is built on the backend's public address");
+  check((await text(owner, ".people-invite-note")).includes("Guest must be let through"), "and the card says who must be let through a sign-in in front of it");
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await noOverflow(owner, "an invite's card at 390");
+  await owner.locator(".people-invite").screenshot({ path: `${shots}/02-people-invite-public-phone.png` });
+  await owner.setViewportSize(DESK.viewport);
+  await owner.locator(".people-invite").screenshot({ path: `${shots}/02-people-invite-public.png` });
+  await owner.unroute("**/api/people/invite");
+  await owner.click('.people-invite button:has-text("done")');
 
   /* ---------- the owner opens an invite link themselves: nothing is traded ---------- */
   const self = await open(ownerCtx, averyLink);

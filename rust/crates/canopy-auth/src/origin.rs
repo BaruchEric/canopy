@@ -59,6 +59,16 @@ pub struct OriginPolicy {
     pub hosts: Vec<String>,
 }
 
+impl OriginPolicy {
+    /// The public origin, when it is exactly an https origin: one with a path
+    /// or a trailing slash admits no request, so it is none.
+    pub fn public_url(&self) -> Option<Url> {
+        let public = self.public_origin.as_deref()?;
+        let url = Url::parse(public).ok()?;
+        (url.scheme() == "https" && url.origin().ascii_serialization() == public).then_some(url)
+    }
+}
+
 /// Whether a request may reach the API or the Library from where it came.
 /// A listed Origin passes even cross-site; a request with no Origin passes
 /// when its Host is a listed origin's host and it is not marked cross-site.
@@ -103,18 +113,12 @@ pub fn library_origin_allowed(req: &Req, policy: &OriginPolicy) -> bool {
     if policy.open && tailnet_host(req.hostname()) && same {
         return true;
     }
-    let Some(public) = policy.public_origin.as_deref() else {
+    let Some(configured) = policy.public_url() else {
         return false;
     };
-    let Ok(configured) = Url::parse(public) else {
-        return false;
-    };
-    let configured_origin = configured.origin().ascii_serialization();
-    configured.scheme() == "https"
-        && configured_origin == public
-        && host == url_host(&configured)
+    host == url_host(&configured)
         && req.header("x-forwarded-proto").as_deref() == Some("https")
-        && origin.is_none_or(|o| o == configured_origin)
+        && origin.is_none_or(|o| o == configured.origin().ascii_serialization())
 }
 
 /// GET routes another site sends the browser back to, which the browser marks

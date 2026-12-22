@@ -2,7 +2,7 @@ import type { RunGroup } from "../../src/core/group";
 import type { QuickNote, QuickNotesInfo } from "../../src/core/notes";
 import type { ActivityLine, Person, Role, Team } from "../../src/core/people";
 import { stagingOf } from "./files";
-import { isRoster, type Roster } from "./people";
+import { isRoster, type InviteMade, type Roster } from "./people";
 import type { Clip, ClipDevice, ClipIn, ClipSource, ClipsInfo } from "../../src/core/clips";
 import type { Dictation, LiveAnswer, VoiceContext, VoiceInfo, VoiceSession } from "../../src/core/voicewire";
 import type { CostReport } from "../../src/core/costs";
@@ -1186,12 +1186,12 @@ export const api = {
   peopleAt: (b: string, client: string, repos: string[]) => req<{ ok: true }>(b, "/api/people/at", { method: "POST", body: JSON.stringify({ client, repos }) }),
   peopleMe: (b: string, change: { name?: string; color?: number | null }) => req<{ person: Person }>(b, "/api/people/me", { method: "POST", body: JSON.stringify(change) }),
   addPerson: (b: string, want: { name: string; role: Role; teams: string[]; invite: boolean }) =>
-    req<{ person: Person; invite?: { code: string; expires: number } }>(b, "/api/people/add", { method: "POST", body: JSON.stringify(want) }),
+    req<{ person: Person; invite?: InviteMade }>(b, "/api/people/add", { method: "POST", body: JSON.stringify(want) }),
   setPerson: (b: string, id: string, change: { name?: string; role?: Role; teams?: string[]; off?: boolean; color?: number | null }) =>
     req<{ person: Person }>(b, "/api/people/set", { method: "POST", body: JSON.stringify({ id, ...change }) }),
   removePerson: (b: string, id: string) => req<{ ok: true }>(b, "/api/people/remove", { method: "POST", body: JSON.stringify({ id }) }),
   invitePerson: (b: string, id: string, hours?: number) =>
-    req<{ code: string; expires: number }>(b, "/api/people/invite", { method: "POST", body: JSON.stringify({ id, ...(hours !== undefined ? { hours } : {}) }) }),
+    req<InviteMade>(b, "/api/people/invite", { method: "POST", body: JSON.stringify({ id, ...(hours !== undefined ? { hours } : {}) }) }),
   uninvitePerson: (b: string, id: string) => req<{ dropped: number }>(b, "/api/people/uninvite", { method: "POST", body: JSON.stringify({ id }) }),
   /** makes a team, or with `id` renames it or sets its folders */
   saveTeam: (b: string, team: { id?: string; name?: string; folders?: string[] }) => req<{ team: Team }>(b, "/api/people/team", { method: "POST", body: JSON.stringify(team) }),

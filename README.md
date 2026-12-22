@@ -613,7 +613,7 @@ Under `enforce`, every call to the API needs a caller token in `X-Canopy-Token`,
 
 ## People and teams
 
-A backend takes more than one person. The owner (the first sign-in, and every session from before there were people) adds the others in the People view (`?view=people`, `g` then `u`) or with `canopy people add`, and hands each an invite: a link `https://<your canopy>/?join=cnv_…` that signs a browser in when opened, or a code for `canopy auth join` and the sign-in box. An invite works once and for 72 hours unless you say otherwise. A device that pairs the old way can be approved as someone else from the inbox card's picker.
+A backend takes more than one person. The owner (the first sign-in, and every session from before there were people) adds the others in the People view (`?view=people`, `g` then `u`) or with `canopy people add`, and hands each an invite: a link `https://<your canopy>/?join=cnv_…` that signs a browser in when opened, or a code for `canopy auth join` and the sign-in box. The link is on the backend's public address when it has one (`CANOPY_PUBLIC_ORIGIN`), wherever you made it from. With none it is on the address you reached the backend by, and canopy says where that works. A sign-in in front of the public address still has to let the person through first. An invite works once and for 72 hours unless you say otherwise. A device that pairs the old way can be approved as someone else from the inbox card's picker.
 
 A role caps what a person's tokens hold, whatever they came through:
 

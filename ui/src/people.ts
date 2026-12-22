@@ -2,6 +2,7 @@
    and a repo card's read off each backend's roster. Pure; tested. The rules
    themselves are src/core/people.ts, which the backend checks. */
 
+import { isLoopbackHost } from "../../src/core/client";
 import { colorOf, focusOf, inFocus, initials, inviteCode, type PeopleInfo, type Person, type PersonHere, type Role } from "../../src/core/people";
 import type { Right } from "../../src/core/callers";
 
@@ -76,6 +77,25 @@ export function withoutJoin(href: string): string {
 
 /** the link a person opens to sign in with an invite */
 export const inviteLink = (origin: string, code: string): string => `${origin}/?join=${code}`;
+
+/** An invite just made, as the backend answers it. `public` is the backend's
+ *  public origin, null when it has none, and left out by an older backend. */
+export interface InviteMade {
+  code: string;
+  expires: number;
+  public?: string | null;
+}
+
+/** How an invite is handed over: its link, on the backend's public origin when
+ *  it has one and else on `here`, the address this page uses for it, and what
+ *  to know before sending it. The CLI says the same (canopy-cli's people.rs). */
+export function handOver(here: string, made: InviteMade, name: string): { link: string; note: string | null } {
+  if (made.public) return { link: inviteLink(made.public, made.code), note: `The link uses this backend's public address. If that address has a sign-in of its own in front, ${name} must be let through it first.` };
+  const link = inviteLink(here, made.code);
+  if (made.public === undefined) return { link, note: null };
+  const host = new URL(here).hostname;
+  return { link, note: `This backend has no public address, so the link works only ${isLoopbackHost(host) ? "on the machine it runs on" : `where ${host} can be reached`}.` };
+}
 
 /** how long an invite still has, in the words its row shows */
 export function expiresWords(expires: number, now: number): string {

@@ -41,7 +41,7 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 ## Open
 
 - [x] Push that follows the person, built 2026-12-21 (docs/architecture.md, "Push follows the person"). Push check on the emulator: 35 of 35.
-- [ ] Invite links from the public origin (design, phase 4).
+- [x] Invite links from the public origin (design, phase 4), 2026-12-22, for the People view and `canopy people add | invite` (docs/architecture.md, "People and teams"). Someone off the tailnet can use one in a browser once the edge gate lets them in. The app still waits for phase 3 there.
 - [x] A signed release: `release-android.sh`, with a signing key kept off the repository and backed up sealed, 2026-12-21. The signed APK passes `check-android-release.py --apk`, 14 of 14, push included. It is not published.
 - [x] Sign-ins kept out of Android's backup and phone-to-phone transfer, 2026-12-21. Until then the manifest left backup on, which takes the web view's storage.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
@@ -50,5 +50,5 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 - [ ] Android destroying the activity while the process lives, and a second window after it.
 - [ ] The bars follow the page's own theme setting. They follow the system's light or dark scheme today.
 - [x] A pass on Eric's Fold (SM-F971U1, Android 17), 2026-12-21, by hand with the signed APK: it signs in to the mini over Tailscale, the board and Settings fit the cover screen, push subscribes once Android's prompt is allowed, two test pushes arrived with the app's process gone (one read about two seconds after the send), and a tap on the notice starts the app. The inner screen shows the wide layout and the app keeps its process across both switches. The inner screen was switched on with `cmd device_state state 3` while the phone was folded, not by opening it.
-- [ ] On the Fold's inner screen the top bar shows one "sign in" button per backend with no name on it, so two look the same.
+- [x] On the Fold's inner screen the top bar showed one "sign in" button per backend with no name on it, so two looked the same. Fixed 2026-12-22: two or more keep their backend's name at every width. Checked in headless Chromium from 390 to 1400 px, not on the Fold.
 - [x] iOS on the simulator has its own plan: [phase 7](2026-12-20-native-apps-phase-7-ios.md).

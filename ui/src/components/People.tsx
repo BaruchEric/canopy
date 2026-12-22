@@ -8,7 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 import { mayGrant, ROLE_WORDS, type ActivityLine, type PersonHere, type Role, type Team } from "../../../src/core/people";
 import { api } from "../api";
 import { managesPeople, originOf } from "../callerToken";
-import { expiresWords, faceOf, focusFor, grantable, inviteLink, nameOf, type Roster } from "../people";
+import { expiresWords, faceOf, focusFor, grantable, handOver, nameOf, type InviteMade, type Roster } from "../people";
 import { baseOf, qual } from "../registry";
 import { copyText } from "../share";
 import { useStore } from "../store";
@@ -50,18 +50,19 @@ function Sure({ label, title, disabled, onSure }: { label: string; title: string
 
 /** An invite just made: the link and the CLI's line, shown this once. The
  *  copy is kept off canopy's shared clipboard, which every hand reads. */
-function InviteCard({ backend, name, code, expires, onDone }: { backend: string; name: string; code: string; expires: number; onDone: () => void }) {
+function InviteCard({ backend, name, onDone, ...made }: Shown & { backend: string; onDone: () => void }) {
   const now = useNow(60_000);
-  const link = inviteLink(originOf(baseOf(backend)), code);
+  const { link, note } = handOver(originOf(baseOf(backend)), made, name);
   const [copied, setCopied] = useState(false);
   return (
     <div className="people-invite" role="status">
       <p className="people-invite-head">
-        Invite for {name}, good once, {expiresWords(expires, now)}. It is shown this once: send it to them now.
+        Invite for {name}, good once, {expiresWords(made.expires, now)}. It is shown this once: send it to them now.
       </p>
       <code className="people-invite-link">{link}</code>
+      {note && <p className="people-invite-note">{note}</p>}
       <p className="people-invite-cli">
-        or from a shell: <code>canopy auth join {code}</code>
+        or from a shell: <code>canopy auth join {made.code}</code>
       </p>
       <div className="people-row-acts">
         <button
@@ -81,10 +82,8 @@ function InviteCard({ backend, name, code, expires, onDone }: { backend: string;
   );
 }
 
-interface Shown {
+interface Shown extends InviteMade {
   name: string;
-  code: string;
-  expires: number;
 }
 
 /** one person's row: who they are, what they hold, where they are, and what an admin may do to them */
