@@ -2,7 +2,7 @@
 
 Started 2026-12-20, ahead of phases 2 and 3, on an emulator. [Scope](../specs/2026-12-19-native-apps-design.md), phase 4.
 
-Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise, no step here touches a real phone: every adb call names `emulator-5584`, canopy's own emulator, and the check stops when the device does not say it is one. The design ends each phase with a pass on a real device, which stays an open box below. No APK goes to a person before phase 3, as the design says.
+Eric said on 2026-12-20 to use emulators for the moment. No check here touches a real phone: every adb call in a script names `emulator-5584`, canopy's own emulator, and the check stops when the device does not say it is one. On 2026-12-21 Eric cleared one exception: installing the signed app on their Fold and trying it there by hand. The design ends each phase with a pass on a real device, which stays an open box below. No APK goes to a person before phase 3, as the design says.
 
 ## The emulator
 
@@ -42,11 +42,12 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 
 - [x] Push that follows the person, built 2026-12-21 (docs/architecture.md, "Push follows the person"). Push check on the emulator: 35 of 35.
 - [ ] Invite links from the public origin (design, phase 4).
-- [x] A signed release: `release-android.sh`, with a signing key kept off the repository and backed up sealed, 2026-12-21. The signed APK passes `check-android-release.py --apk`, 13 of 13, push included. It is not published.
+- [x] A signed release: `release-android.sh`, with a signing key kept off the repository and backed up sealed, 2026-12-21. The signed APK passes `check-android-release.py --apk`, 14 of 14, push included. It is not published.
+- [x] Sign-ins kept out of Android's backup and phone-to-phone transfer, 2026-12-21. Until then the manifest left backup on, which takes the web view's storage.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Hand it over before the load starts.
 - [ ] The microphone for voice, the file picker and a paste of a picture.
 - [ ] Android destroying the activity while the process lives, and a second window after it.
 - [ ] The bars follow the page's own theme setting. They follow the system's light or dark scheme today.
-- [ ] A pass on a real phone, folded and unfolded, when Eric says so.
+- [ ] A pass on Eric's Fold, folded and unfolded. The signed APK is installed there since 2026-12-21.
 - [x] iOS on the simulator has its own plan: [phase 7](2026-12-20-native-apps-phase-7-ios.md).
