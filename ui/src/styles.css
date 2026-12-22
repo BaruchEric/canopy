@@ -13739,7 +13739,8 @@ button.machine:hover {
   }
 }
 @media (max-width: 1100px) {
-  .topbar:not(.phone) .signin-to {
+  /* one chip's name goes, and two or more keep theirs: they would read the same */
+  .topbar:not(.phone) .signin-chip:not(:is(.signin-chip, .signin-strip) + *):not(:has(+ :is(.signin-chip, .signin-strip))) .signin-to {
     display: none;
   }
   /* the hairlines between runs draw closer */
@@ -20996,6 +20997,7 @@ button.people-team:hover:not(:disabled) {
   border-left: 2px solid var(--moss);
 }
 .people-invite-head,
+.people-invite-note,
 .people-invite-cli {
   margin: 0;
   font-size: var(--t-md);
