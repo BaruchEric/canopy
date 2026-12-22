@@ -148,18 +148,24 @@ export async function enablePush(fresh = false): Promise<void> {
   }
 }
 
-/** Drop the browser's subscription and the backend's entry. */
+/** Drops this device's own half: the app's token, or the browser's subscription. */
+async function dropHere(): Promise<void> {
+  if (inApp()) return shellPushOff();
+  const reg = await registration();
+  const sub = await reg?.pushManager.getSubscription();
+  if (sub) await sub.unsubscribe();
+}
+
+/** Drop the browser's subscription and the backend's entry. One failing
+ *  leaves the other done: a phone waits 30 seconds for a Google that does not
+ *  answer, and the backend must not go on sending it titles. */
 export async function disablePush(): Promise<void> {
   publish({ busy: true, error: null, tested: null });
   try {
-    if (inApp()) await shellPushOff();
-    else {
-      const reg = await registration();
-      const sub = await reg?.pushManager.getSubscription();
-      if (sub) await sub.unsubscribe();
-    }
-    await api.pushUnsubscribe(clientId());
+    const [entry, here] = await Promise.allSettled([api.pushUnsubscribe(clientId()), dropHere()]);
+    if (entry.status === "rejected") throw entry.reason;
     publish({ mine: null });
+    if (here.status === "rejected") throw here.reason;
   } catch (err) {
     publish({ error: words(err) });
   } finally {

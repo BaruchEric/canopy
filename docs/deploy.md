@@ -1780,7 +1780,13 @@ A backend that the Android app calls home needs a Firebase key to push to it: a 
 ssh macmini-ts 'docker exec -i canopy-canopy-1 sh -c "umask 077; cat > /config/push/fcm.json"' < ~/.config/canopy/push/fcm.json
 ```
 
-The mini and the Mac have it. De Soto does not, and needs it only when a phone calls it home. The `web push` health check reads down when a phone has push on and the key is missing, open to others or no use. A new key is `gcloud iam service-accounts keys create --iam-account=canopy-push@canopy-beric.iam.gserviceaccount.com`; delete the old one once each backend has the new.
+The mini and the Mac have it. De Soto does not, and needs it only when a phone calls it home. The `web push` health check reads down when a phone has push on and the key is missing, open to others or no use. A new key, from a shell where `umask 077` is set so the file is made with mode 600:
+
+```bash
+gcloud iam service-accounts keys create ~/.config/canopy/push/fcm.json --iam-account=canopy-push@canopy-beric.iam.gserviceaccount.com --project=canopy-beric --account=<the account that owns the project>
+```
+
+Delete the old key once each backend has the new one.
 
 ## Caller tokens
 

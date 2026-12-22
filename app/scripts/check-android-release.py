@@ -61,6 +61,7 @@ def reach(phone, words: str) -> bool:
 
 def push(phone, server, work: Path) -> None:
     """Turns push on by touch and has the page send a test."""
+    droid.reconnect_push()
     into = server.dir / "config/push/fcm.json"
     shutil.copyfile(KEY, into)
     into.chmod(0o600)
@@ -71,10 +72,12 @@ def push(phone, server, work: Path) -> None:
     shell(f"input text {server.code()}")
     shell("input keyevent 66")
     check(phone.tap("Settings", 30, whole=True), "the first code signs it in", phone.screen())
-    time.sleep(1.5)
-    shell("input swipe 900 1181 560 1181 300")  # the tabs, whose "this device" is past the edge
-    time.sleep(1)
-    phone.tap("this device", whole=True)
+    for _ in range(4):
+        time.sleep(1.5)
+        shell("input swipe 900 1181 560 1181 300")  # the tabs, whose "this device" is past the edge
+        phone.tap("this device", whole=True, still=True)
+        if droid.until_true(lambda: "answer key" in phone.screen(), 4):
+            break
     check(reach(phone, "push when canopy is closed"), "Settings offers push", phone.screen())
     time.sleep(6)
     phone.shot(work / "push.png")

@@ -108,6 +108,7 @@ def main() -> int:
             raise SystemExit(f"the APK did not install:\n{installed.stdout}{installed.stderr}")
         adb("shell", "pm", "clear", droid.PACKAGE)
         shell(f"pm grant {droid.PACKAGE} android.permission.POST_NOTIFICATIONS")
+        droid.reconnect_push()
         phone = droid.Phone()
         phone.start()
         phone.setup("first-run")

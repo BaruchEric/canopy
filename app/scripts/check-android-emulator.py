@@ -242,6 +242,17 @@ def notices() -> dict[str, str]:
     return out
 
 
+def reconnect_push() -> None:
+    """Has the emulator open its line to Google's push service again. It starts from a snapshot,
+    and the line it had then is dead, which Play services notices only minutes later."""
+    shell("cmd connectivity airplane-mode enable")
+    time.sleep(2)
+    shell("cmd connectivity airplane-mode disable")
+    up = lambda: re.search(r"connected=\S+[\s\S]*?connectTime=0?0:\d\d/", shell("dumpsys activity service com.google.android.gms/.gcm.GcmService"))
+    if not until_true(up, 60):
+        raise SystemExit("the emulator has no line to Google's push service")
+
+
 def front() -> str:
     """The activity the emulator shows in front, as dumpsys names it."""
     lines = [line.strip() for line in shell("dumpsys activity activities").splitlines() if "topResumedActivity" in line]
