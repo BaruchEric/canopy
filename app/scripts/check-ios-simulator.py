@@ -73,6 +73,8 @@ mac = droid.mac
 check = mac.check
 INVOKE = droid.INVOKE
 ROWS = droid.ROWS
+PLANT = droid.PLANT
+LEFT = droid.LEFT
 ERROR = droid.ERROR
 APP_ROW = droid.APP_ROW
 NOTIFY_ROW = droid.NOTIFY_ROW
@@ -258,6 +260,8 @@ def main() -> int:
         s = front.origin
         sa = mac.Server(work, "a", [a], int(a.rsplit(":", 1)[1]))
         stops.append(sa.stop)
+        near = f"http://127.0.0.1:{mac.free_port()}"
+        stops.append(mac.Server(work, "near", [near], int(near.rsplit(":", 1)[1])).stop)
         ss = mac.Server(work, "s", [s])
         stops.append(ss.stop)
         front.to(ss.port)
@@ -426,15 +430,36 @@ def main() -> int:
         phone.until("main", SIGNED_IN, 30)
 
         # A backend removed while its page is one step back.
+        phone.open_link(link_to(s, "/"))
+        mac.on(phone, s)
+        phone.call("main", PLANT)
         show_backends(phone)
         phone.setup("manage")
         press(phone, s, "Remove")
         check(phone.until("main", f"{ROWS}==='{json.dumps([a])}'", 15), "a removed backend leaves the list", phone.value("main", ROWS))
         phone.ask("eval main history.back()")
         check(phone.setup("refused"), "going back to a removed backend's page lands on the setup screen", phone.href())
+        connect(phone, s)
+        mac.on(phone, s)
+        left = phone.call("main", LEFT)
+        check(left == {"ok": True, "v": {"tokens": [], "probe": None, "dbs": []}}, "the removed backend, added again, finds nothing its page had kept", left)
+
+        # One on the other backend's host, which the systems count as the same site.
+        show_backends(phone)
+        phone.setup("manage")
+        connect(phone, near)
+        mac.on(phone, near)
+        phone.call("main", PLANT)
+        show_backends(phone)
+        phone.setup("manage")
+        press(phone, near, "Remove")
+        phone.until("main", f"{ROWS}==='{json.dumps([a, s])}'", 15)
+        phone.open_link(link_to(a, "/"))
+        check(mac.on(phone, a) and phone.value("main", mac.KEPT) == [f"canopy.token.{a}"], "a backend removed from the same host leaves the other one signed in", phone.value("main", mac.KEPT))
 
         # The first codes are there, in the echo of the asks that typed them.
         check("cnp_" not in phone.output(), "the app's output holds no token")
+        check("could not clear" not in phone.output(), "no removal left something behind")
         check("panicked" not in phone.output(), "and no panic")
     finally:
         if phone is not None:

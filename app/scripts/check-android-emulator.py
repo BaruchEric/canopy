@@ -174,6 +174,15 @@ SUMMARY = (
     "const t={};for(const k of Object.keys(v.tokens).sort())t[k]=await h(v.tokens[k]);"
     "return {version:v.version,platform:v.platform,vault:v.vault,notes:v.notes,commands:[...v.commands].sort(),tokens:t}})()"
 )
+# What a page keeps beyond its sign-in, and what is left of it all after a removal.
+PLANT = (
+    "(async()=>{localStorage.setItem('check.probe','1');"
+    "await new Promise((y,n)=>{const r=indexedDB.open('check-probe',1);r.onsuccess=()=>{r.result.close();y()};r.onerror=n});return true})()"
+)
+LEFT = (
+    "(async()=>({tokens:Object.keys(localStorage).filter(k=>k.startsWith('canopy.token.')),"
+    "probe:localStorage.getItem('check.probe'),dbs:(await indexedDB.databases()).map(d=>d.name).filter(n=>n==='check-probe')}))()"
+)
 ROWS = "JSON.stringify([...document.querySelectorAll('#backends li')].map(li=>li.querySelector('.origin').textContent))"
 ERROR = "JSON.stringify(document.getElementById('error').textContent)"
 # The row of the page's Settings that is about the app.
@@ -506,7 +515,9 @@ def main() -> int:
         open_link(link_to(a, "/?view=shells"))
         mac.on(phone, a)
 
-        # A backend removed while its page is one step back.
+        # A backend removed while its page is one step back. The other one is on the same
+        # host, which the systems count as the same site.
+        phone.call("main", PLANT)
         phone.call("main", f"{INVOKE}('show_backends')")
         phone.setup("manage")
         press(phone, a, "Remove")
@@ -515,9 +526,16 @@ def main() -> int:
         check(phone.setup("refused"), "going back to a removed backend's page lands on the setup screen", phone.href())
         gone = phone.call("main", f"{INVOKE}('backend_list')")
         check(gone.get("ok") is True and [row["origin"] for row in gone.get("v", [])] == [b], "where the app's own page may list the backends", gone)
+        connect(phone, a)
+        mac.on(phone, a)
+        left = phone.call("main", LEFT)
+        check(left == {"ok": True, "v": {"tokens": [], "probe": None, "dbs": []}}, "the removed backend, added again, finds nothing its page had kept", left)
+        open_link(link_to(b, "/"))
+        check(mac.on(phone, b) and phone.value("main", mac.KEPT) == [f"canopy.token.{b}"], "and the backend on the same host is still signed in", phone.value("main", mac.KEPT))
 
         # The first codes are there, in the echo of the asks that typed them.
         check("cnp_" not in phone.output(), "the app's output holds no token")
+        check("could not clear" not in phone.output(), "no removal left something behind")
         check("panicked" not in phone.output(), "and no panic")
     finally:
         if phone is not None:

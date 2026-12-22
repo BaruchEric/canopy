@@ -32,15 +32,16 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] The count on the launcher's icon is the launcher's own, made from the notices. Android gives an app no public call for a number, so the shell offers no `set_count`.
 - [x] A link that started the app once is not followed again when Android ends the app and starts it later. The first slice did follow it.
 - [x] canopy's own icon in place of Tauri's.
-- [x] `python3 app/scripts/check-android-emulator.py`: 73 of 73 on 2026-12-21.
+- [x] Removing a backend clears what its page kept, its sign-in included, and leaves another backend on the same host signed in.
+- [x] The release build reaches a backend over plain http. Android cannot list the tailnet's address range, so the build allows http and the shell's own rules limit it.
+- [x] `python3 app/scripts/check-android-emulator.py`: 76 of 76, and `python3 app/scripts/check-android-release.py`: 9 of 9, on 2026-12-21.
 
 ## Open
 
 - [ ] Push with the app closed, through FCM beside the web push of FR-042. It needs a Firebase project, and which Google account owns it is Eric's decision (design, "Open decisions").
 - [ ] Push that follows the person, and invite links from the public origin (design, phase 4).
-- [ ] A release build: a signing key kept off the repository, and a network security config, since Tauri's manifest allows plain http in debug builds only and Android cannot list the tailnet's address range.
+- [ ] A signed release: a signing key kept off the repository.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
-- [ ] Remove a backend's page storage when the backend is removed, so its sign-in goes with it.
 - [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Hand it over before the load starts.
 - [ ] The microphone for voice, the file picker and a paste of a picture.
 - [ ] Android destroying the activity while the process lives, and a second window after it.

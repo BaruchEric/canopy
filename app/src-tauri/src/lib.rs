@@ -1,6 +1,8 @@
 pub mod addr;
 pub mod bridge;
 pub mod config;
+#[cfg(mobile)]
+mod forget;
 pub mod frame;
 pub mod link;
 pub mod notes;
@@ -86,7 +88,7 @@ pub fn run() {
         windows::focus_existing(app);
     }));
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(notes::plugin());
+    let builder = builder.plugin(notes::plugin()).plugin(forget::plugin());
     let builder = builder
         // Takes canopy:// links. No window is granted the plugin's commands.
         .plugin(tauri_plugin_deep_link::init())

@@ -68,3 +68,58 @@ void canopy_phone_dress(void *webview) {
     NSLog(@"canopy could not dress its window");
   }
 }
+
+// Loads the page of forget.rs in a web view nobody sees, and answers once when its title says
+// how it went.
+@interface CanopyForget : NSObject
+@property(nonatomic, strong) WKWebView *view;
+@property(nonatomic, copy) void (^answer)(NSString *said);
+@end
+
+@implementation CanopyForget
+// The view keeps its observer, so this object keeps itself until the answer.
+static NSMutableSet<CanopyForget *> *forgetting;
+
+- (void)finish:(NSString *)said {
+  if (!self.answer) return;
+  void (^answer)(NSString *) = self.answer;
+  self.answer = nil;
+  [self.view removeObserver:self forKeyPath:@"title"];
+  [self.view stopLoading];
+  self.view = nil;
+  answer(said);
+  [forgetting removeObject:self];
+}
+
+- (void)observeValueForKeyPath:(NSString *)path
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+  NSString *title = self.view.title;
+  if (![title isEqualToString:@"cleared"] && ![title hasPrefix:@"failed"]) return;
+  // Not from inside the view's own callback.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self finish:title];
+  });
+}
+@end
+
+void canopy_phone_forget(const char *address, const char *page, void (*done)(void *, const char *), void *to) {
+  NSURL *base = [NSURL URLWithString:@(address)];
+  NSString *html = @(page);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!forgetting) forgetting = [NSMutableSet set];
+    CanopyForget *forget = [CanopyForget new];
+    forget.answer = ^(NSString *said) {
+      done(to, said.UTF8String);
+    };
+    [forgetting addObject:forget];
+    // A new configuration has the default data store, the one the app's window uses.
+    forget.view = [[WKWebView alloc] initWithFrame:CGRectZero configuration:[WKWebViewConfiguration new]];
+    [forget.view addObserver:forget forKeyPath:@"title" options:0 context:NULL];
+    [forget.view loadHTMLString:html baseURL:base];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      [forget finish:@"no answer in time"];
+    });
+  });
+}

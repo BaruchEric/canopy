@@ -106,8 +106,15 @@ pub async fn backend_remove(
         }
     }
     let (handle, gone) = (app.clone(), origin.clone());
-    let _ =
-        tauri::async_runtime::spawn_blocking(move || windows::after_remove(&handle, &gone)).await;
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        windows::after_remove(&handle, &gone);
+        // A phone's page keeps its own sign-in, and it goes with the backend.
+        #[cfg(mobile)]
+        if let Err(why) = crate::forget::origin(&gone) {
+            eprintln!("canopy could not clear what a removed backend's page kept: {why}");
+        }
+    })
+    .await;
     // A vault that fails does not undo the removal. Its entry stays behind.
     let _ = with_vault(&app, move |v| {
         v.write(&origin, &BTreeMap::new())

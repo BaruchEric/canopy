@@ -18,7 +18,12 @@ android {
     compileSdk = 37
     namespace = "ca.beric.canopy"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        // Backends on the tailnet answer over plain http, often at an address in 100.64.0.0/10,
+        // and a network security config can name hosts but no range of addresses. So Android
+        // allows plain http and the shell decides where it goes: addr.rs lists http only for
+        // loopback and tailnet hosts, and windows.rs holds the window to the listed origins.
+        // An https page still loads nothing over http, which is the web view's default.
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "ca.beric.canopy"
         minSdk = 24
         targetSdk = 37
@@ -27,7 +32,6 @@ android {
     }
     buildTypes {
         getByName("debug") {
-            manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false

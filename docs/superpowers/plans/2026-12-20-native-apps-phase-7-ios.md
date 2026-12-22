@@ -30,7 +30,8 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] The waiting count on the app's icon. It goes through the notification centre, because the call Tauri makes takes every notice out of the list when the count is 0.
 - [x] canopy's own icon in place of Tauri's. The notification list on the simulator still showed the old one from its cache.
 - [x] `ios-simulator.sh touch` presses the system's prompt, notices and home button for the check.
-- [x] `python3 app/scripts/check-ios-simulator.py`: 54 of 54 on 2026-12-21.
+- [x] Removing a backend clears what its page kept, its sign-in included, and leaves another backend on the same host signed in.
+- [x] `python3 app/scripts/check-ios-simulator.py`: 57 of 57 on 2026-12-21.
 
 ## Open
 
@@ -38,7 +39,6 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [ ] Push with the app closed, through APNs. It needs the Apple Developer Program membership that phase 2 also waits for.
 - [ ] Signing, a provisioning profile and a build for a real device.
 - [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.
-- [ ] Remove a backend's page storage when the backend is removed.
 - [ ] An address outside the backend, the keyboard over the message box, the microphone, the file picker and a paste of a picture. None is checked on the simulator yet.
 - [ ] An iPad's screen, and the app in Split View.
 - [ ] The real swipe, by a person. A swipe drawn by a UI test does not go back in the simulator's own Safari either, so the check cannot show it (2026-12-21).

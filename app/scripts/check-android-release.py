@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Checks the Android release build on canopy's own emulator, and on nothing else.
+
+    bash app/scripts/android-emulator.sh start
+    eval "$(bash app/scripts/android-emulator.sh env)"
+    (cd app && bunx tauri android build --target aarch64 --apk --ci)
+    python3 app/scripts/check-android-release.py
+
+A release build has no ask file, so this drives it with touches and reads the screen. It
+signs the build with a key it makes and throws away, installs it in place of the debug app,
+adds a scratch backend over plain http, and waits for that backend's sign-in screen. That
+takes the two things only a release build has: its rule for plain http, and code R8 has
+shrunk, where the Kotlin plugins are found by name. Then it removes the backend, which
+needs one of those plugins to answer. The app is uninstalled at the end.
+"""
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("droid", Path(__file__).with_name("check-android-emulator.py"))
+assert _spec and _spec.loader
+droid = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(droid)
+mac, check, adb, shell = droid.mac, droid.check, droid.adb, droid.shell
+
+APK = droid.REPO / "app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+
+
+def signed(work: Path) -> Path:
+    tools = sorted((Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir())[-1]
+    key, out = work / "throwaway.jks", work / "release.apk"
+    for command in (
+        [f"{os.environ['JAVA_HOME']}/bin/keytool", "-genkeypair", "-keystore", key, "-storepass", "throwaway", "-alias", "t", "-keyalg", "RSA", "-validity", "2", "-dname", "CN=throwaway"],
+        [tools / "zipalign", "-f", "-p", "4", APK, out],
+        [tools / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:throwaway", out],
+    ):
+        subprocess.run([str(part) for part in command], check=True, capture_output=True, timeout=60)
+    return out
+
+
+def main() -> int:
+    if not APK.exists() or "ANDROID_HOME" not in os.environ:
+        raise SystemExit("build the release APK first; the header of this file says how")
+    if shell("getprop ro.kernel.qemu").strip() != "1":
+        raise SystemExit(f"{droid.SERIAL} does not say it is an emulator")
+    work = Path(tempfile.mkdtemp(prefix="canopy-android-release-"))
+    port = mac.free_port()
+    server = mac.Server(work, "a", [f"http://127.0.0.1:{port}"], port)
+    phone = droid.Phone()
+    try:
+        adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        adb("uninstall", droid.PACKAGE)
+        done = adb("install", str(signed(work)), timeout=300)
+        check("Success" in done.stdout, "the release build installs", done.stdout + done.stderr)
+        check("DEBUGGABLE" not in shell(f"dumpsys package {droid.PACKAGE} | grep -i flags="), "and is not a debug build")
+        phone.start()
+        seen = lambda words, wait=30: droid.until_true(lambda: words in phone.screen(), wait)
+        check(seen("Connect"), "it starts on the setup screen", phone.screen())
+        dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
+        box = re.search(r'class="android.widget.EditText"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump)
+        check(box is not None, "which has the address box")
+        if box:
+            left, top, right, bottom = map(int, box.groups())
+            shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+            shell(f"input text 127.0.0.1:{port}")
+            shell("input keyevent 66")
+        check(seen("sign", 40) or seen("Sign", 1), "a backend over plain http loads its page", phone.screen())
+        phone.shot(work / "release.png")
+        # With the backend out of reach, a start shows the setup screen with its row. The
+        # emulator's port would still take a connection with only the server stopped.
+        adb("reverse", "--remove", f"tcp:{port}")
+        phone.force_stop()
+        phone.start()
+        check(phone.tap("Remove", 30), "with the backend out of reach the setup screen offers to remove it", phone.screen())
+        removed = droid.until_true(lambda: "Remove" not in phone.screen() and "Connect" in phone.screen(), 25)
+        check(removed, "and does", phone.screen())
+        time.sleep(12)  # the longest the clearing may take
+        check(removed and "could not clear" not in phone.output(), "and what its page kept was cleared, so the plugin answered", phone.output()[-400:])
+        # The crash buffer holds what killed an app, a plugin R8 took away included.
+        crashes = adb("logcat", "-b", "crash", "-d").stdout
+        check(droid.PACKAGE not in crashes, "and nothing crashed", crashes[-600:])
+    finally:
+        phone.stop()
+        adb("uninstall", droid.PACKAGE)
+        adb("reverse", "--remove", f"tcp:{port}")
+        server.stop()
+        if mac.failed:
+            print(f"kept {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    print(f"{'FAIL' if mac.failed else 'PASS'} {len(mac.passed)} of {len(mac.passed) + len(mac.failed)} checks passed", flush=True)
+    return 1 if mac.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
