@@ -1821,7 +1821,12 @@ umask 077; mkdir -p ~/.config/canopy/signing/android
 age -d -i <identity file> canopy-android-signing-<date>.tar.age | tar -C ~/.config/canopy/signing/android -xf -
 ```
 
-Google has begun to ask developers of apps installed from outside its store to register and be verified. By its own pages (read 2026-12-21) that is in force in Brazil, Indonesia, Singapore and Thailand and comes to the rest of the world in 2027 or later. No date for the United States was found. adb still installs an app from a developer who has not registered.
+**Google's registration.** `ca.beric.canopy` and the release certificate are registered with Google since 2026-12-22, under a free limited distribution account in the [Android Developer Console](https://android.google.com/developerconsole). Google says that from 2027 certified phones everywhere will install only registered apps, a downloaded APK included, unless their owner has gone through Android's advanced steps, which take a day (read 2026-12-22, no month given). adb installs any app without it.
+
+- **Each phone has to be let in, 50 at most.** Google's help says a phone that is not on the account's list can neither install nor update a registered app of this kind. Its FAQ says the checks do not reach downloaded APKs yet, so an unlisted phone should still install the app today. That was not tried.
+- **To add a phone.** In the console, Devices, Add device, name it, then scan the QR code with that phone or send its owner the link, which lasts 7 days. The phone shows the developer's name, asks its owner to agree and gives a code. Paste the code in the same dialog.
+- **A new signing key** has to be added to the package there before an APK signed with it installs on those phones.
+- **More than 50 phones** needs the full account, which costs $25 and asks for a government ID. Google's FAQ says a limited account can move up to a full one and not back.
 
 ## Caller tokens
 
