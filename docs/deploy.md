@@ -1795,7 +1795,13 @@ bash app/scripts/release-android.sh          # builds, signs and checks the APK
 python3 app/scripts/check-android-release.py --apk app/src-tauri/target/release-android/canopy-<version>-arm64.apk
 ```
 
-The second command drives that same APK on canopy's emulator, a push through Google included (start it with `android-emulator.sh start`). The APK is for arm64 phones. Nothing is published by either.
+The second command drives that same APK on canopy's emulator, a push through Google included (start it with `android-emulator.sh start`). The APK is for arm64 phones. Nothing is published by either. To publish, with the change pushed and that same file checked:
+
+```bash
+gh release create app-v<version> app/src-tauri/target/release-android/canopy-<version>-arm64.apk --target "$(git rev-parse HEAD)" --title "canopy app <version>" --notes-file <notes>
+```
+
+The repository is public, so the download is too, and the README links to the newest release. The APK holds no page, no backend address and no token, and the build script stops when it names the home folder of the Mac that built it (`rustc-no-home.sh`). It does hold the ids of the Firebase project `canopy-beric`, its API key included, as every app with Firebase does. They register a phone for push and cannot send one.
 
 Every release is signed with one key, for good. Android refuses an update signed by another, so with the key lost each person has to remove the app, and their sign-in with it, before a new one goes on. The key (`release.p12`) and its password are in `~/.config/canopy/signing/android` on the Mac, mode 600, and never in the repository, which is public. The certificate's fingerprint is public and in `app/android-release-cert.sha256`; the script stops when the APK's signer is any other.
 

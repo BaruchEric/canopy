@@ -76,11 +76,18 @@ build() {
   bun install --frozen-lockfile
   # Left alone, cargo can miss that the Firebase file has come back since the last build.
   touch src-tauri/gen/android/app/google-services.json
-  bunx tauri android build --target aarch64 --apk --ci
+  # The app is public, so its binary must not name this Mac's home folder. Rust writes the path
+  # of every source file into it, and the Tauri CLI sets the compiler's flags itself, so the
+  # flag that shortens those paths goes in through a wrapper.
+  RUSTC_WRAPPER="$PWD/scripts/rustc-no-home.sh" bunx tauri android build --target aarch64 --apk --ci
   unsigned=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
   out="$PWD/src-tauri/target/release-android/canopy-$version-arm64.apk"
   mkdir -p "$(dirname "$out")"
   rm -f "$out"
+  # Not grep -q: it would end unzip early, and pipefail would read that as nothing found.
+  if unzip -p "$unsigned" 'lib/*' | grep -aF "$HOME/" >/dev/null; then
+    fail "The build names $HOME: it reused parts of a build made without the wrapper. Remove src-tauri/target/aarch64-linux-android/release and run this again."
+  fi
   "$TOOLS/zipalign" -f -p 4 "$unsigned" "$out"
   "$TOOLS/apksigner" sign --ks "$KEY" --ks-pass "file:$PASS" --ks-key-alias canopy "$out"
   signer="$("$TOOLS/apksigner" verify --print-certs "$out" | sed -n 's/^.*certificate SHA-256 digest: //p')"
