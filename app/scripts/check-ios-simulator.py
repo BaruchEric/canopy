@@ -13,7 +13,7 @@ shares with the Mac, and one behind an https address of this Mac's tailnet name 
 drives the app through its ask file: the first start's setup screen, an address the
 app refuses, the http backend added and signed in to with its first code, what the
 shell tells the page, where the sign-in is kept, the commands a page may not call,
-notifications and the icon's count, the https backend and what its frame handler
+notifications and the icon's count, files a page saves, the https backend and what its frame handler
 answers, the backends screen asked for from a page, a step back with history.back() in
 place of the swipe, a stop and a start again, the backends screen opened from the
 page's Settings, canopy:// links to a running app and to one that is not, and a backend
@@ -242,6 +242,47 @@ def preflight() -> tuple[Path, str]:
     return app, host
 
 
+def save_from_page(phone: Sim, *names: str) -> None:
+    """Saves files the way every save on the page does: a click on a link with a download."""
+    for name in names:
+        phone.ask(
+            "eval main (()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['saved by the check']));"
+            f"a.download='{name}';document.body.append(a);a.click();a.remove()}})()"
+        )
+
+
+def in_files(name: str) -> list[Path]:
+    """Where the Files app's "On My iPhone" holds a file of this name."""
+    groups = Path.home() / f"Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Shared/AppGroup"
+    return [found for storage in groups.glob("*/File Provider Storage") for found in storage.rglob(name + "*")]
+
+
+def waiting_files() -> list[str]:
+    """The folders of saved files the app still holds in its temporary folder."""
+    data = simctl("get_app_container", BUNDLE, "data").stdout.strip()
+    return [found.name for found in Path(data, "tmp").glob("saved-*")]
+
+
+def saved_files(phone: Sim, kind: str) -> None:
+    """A page's file goes where the person says, in the system's sheet."""
+    names = [f"canopy-check-{kind}-{n}.txt" for n in ("one", "two")]
+    try:
+        save_from_page(phone, *names)
+        went, said = phone.touch("away")
+        check(went, f"a file saved on the {kind} page asks where to put it, and the sheet is pulled away", said)
+        check(until_true(lambda: len(waiting_files()) == 1, 8), "which drops the file", waiting_files())
+        went, said = phone.touch("sheet Save")
+        check(went, "the second file asks after it, and Save is pressed", said)
+        until_true(lambda: bool(in_files(names[1])), 10)
+        there = {name: [found.read_text() for found in in_files(name)] for name in names}
+        check(there == {names[0]: [], names[1]: ["saved by the check"]}, "only the saved one is in Files, whole and by its name", there)
+        check(until_true(lambda: waiting_files() == [], 5), "and the app keeps no copy of either", waiting_files())
+    finally:
+        for name in names:
+            for found in in_files(name):
+                found.unlink()
+
+
 def main() -> int:
     keep = "--keep" in sys.argv[1:]
     app_path, host = preflight()
@@ -348,6 +389,7 @@ def main() -> int:
         went, said = phone.touch("note Check the path")
         check(went and phone.until("main", "location.search==='?view=shells'", 15), "a tap on a notice the page does not know by its key opens its path", {"said": said, "href": phone.href()})
         phone.until("main", SIGNED_IN, 30)
+        saved_files(phone, "http")
 
         # An https backend, added on the setup screen.
         show_backends(phone)
@@ -359,6 +401,7 @@ def main() -> int:
         check(mac.sign_in(phone, "main", codes[1]), "the https page signs in with its first code")
         kept = phone.value("main", mac.KEPT)
         check(kept == [f"canopy.token.{s}"], "and keeps the sign-in in its own storage", kept)
+        saved_files(phone, "https")
         phone.shot(work / "3-https-page.png")
         got = phone.call("main", mac.call_of("token_set", "{key:'canopy.token.x',value:'v'}"))
         check(got.get("ok") is False and "this canopy app does not take that command" in got.get("e", ""), "token_set through canopyCall is refused in words", got)

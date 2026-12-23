@@ -15,7 +15,7 @@ mod old;
 mod push;
 #[cfg(target_os = "android")]
 mod save;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod saved;
 pub mod screens;
 pub mod tokens;

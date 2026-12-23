@@ -45,9 +45,9 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 - [x] The back key leaves the app from a setup screen that stands in for a refused page. It used to load that page again, which brought the screen back.
 - [x] The web view's cookies are written when the app leaves the screen. Ended right after a sign-in, the app had lost the session.
 
-## Built after 0.2.0, 2026-12-22
+## Version 0.3.0, 2026-12-22
 
-Not in the published 0.2.0. All of it is checked on the emulator only (`check-android-media.py`, 24 of 24, and `check-android-release.py`, 17 of 17).
+Eric said yes to publishing it the same day. All of it is checked on the emulator (`check-android-media.py`, 24 of 24, and `check-android-release.py`, 17 of 17).
 
 - [x] The microphone for voice. The manifest did not name the permissions, so the web view refused every page without asking anyone.
 - [x] The file picker and a pasted picture. Both worked already and now have a check.
@@ -66,7 +66,7 @@ Not in the published 0.2.0. All of it is checked on the emulator only (`check-an
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Android asks the app before such a load (`shouldOverrideUrlLoading`), but wry passes only the address on, not whether it is for the whole page or for a frame in it. Refusing there could break a preview's frame, so it needs a change in wry first.
 - [ ] Android destroying the activity while the process lives, and a second window after it.
-- [ ] A release with the five above in it. It asks for the microphone, which 0.2.0 does not, so it waits for Eric's yes.
+- [x] A release with the five above in it: `app-v0.3.0`. It asks for the microphone, which 0.2.0 did not.
 - [x] A pass on Eric's Fold (SM-F971U1, Android 17), 2026-12-21, by hand with the signed APK: it signs in to the mini over Tailscale, the board and Settings fit the cover screen, push subscribes once Android's prompt is allowed, two test pushes arrived with the app's process gone (one read about two seconds after the send), and a tap on the notice starts the app. The inner screen shows the wide layout and the app keeps its process across both switches. The inner screen was switched on with `cmd device_state state 3` while the phone was folded, not by opening it.
 - [x] On the Fold's inner screen the top bar showed one "sign in" button per backend with no name on it, so two looked the same. Fixed 2026-12-22: two or more keep their backend's name at every width. Checked in headless Chromium from 390 to 1400 px, not on the Fold.
 - [x] iOS on the simulator has its own plan: [phase 7](2026-12-20-native-apps-phase-7-ios.md).

@@ -4,6 +4,8 @@ import XCTest
 /// UI test can press the system's own prompt, its notices and its home screen.
 ///
 /// - `alert <button>` presses a button of the system's prompt.
+/// - `sheet <button>` presses a button of a sheet over canopy, such as Save.
+/// - `away` pulls a sheet over canopy down and off the screen, which is how one is cancelled.
 /// - `note <words>` opens the list of notices and opens canopy's whose words include these.
 /// - `home` goes to the home screen.
 /// - `badge` goes to the home screen and prints what the canopy icon's badge says.
@@ -21,6 +23,19 @@ final class Touch: XCTestCase {
     switch parts.first {
     case "alert":
       press(system.alerts.buttons[words])
+    case "sheet":
+      let canopy = XCUIApplication(bundleIdentifier: "ca.beric.canopy")
+      let button = canopy.buttons[words].firstMatch
+      XCTAssert(button.waitForExistence(timeout: 10), "nothing to press\n\(canopy.debugDescription)")
+      button.tap()
+      XCTAssert(button.waitForNonExistence(timeout: 10), "the sheet stayed\n\(canopy.debugDescription)")
+    case "away":
+      let canopy = XCUIApplication(bundleIdentifier: "ca.beric.canopy")
+      let bar = canopy.navigationBars.firstMatch
+      XCTAssert(bar.waitForExistence(timeout: 10), "no sheet\n\(canopy.debugDescription)")
+      bar.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.1)).press(
+        forDuration: 0.1, thenDragTo: canopy.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.98)),
+        withVelocity: .fast, thenHoldForDuration: 0)
     case "note":
       let notes = system.descendants(matching: .any).matching(identifier: "NotificationShortLookView")
       let named = notes.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch

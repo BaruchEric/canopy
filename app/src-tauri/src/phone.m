@@ -1,6 +1,6 @@
 // What an iPhone's one window needs beyond the page it shows: the swipe that goes back, the
 // page's own background on the strips of screen the page does not cover, and a little time in
-// the background for the page's notices.
+// the background for the page's notices. It also asks where a file the page saves should go.
 
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
@@ -121,5 +121,70 @@ void canopy_phone_forget(const char *address, const char *page, void (*done)(voi
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
       [forget finish:@"no answer in time"];
     });
+  });
+}
+
+// Asks where each file a page saves should go, in the system's own sheet, one after another.
+// The sheet copies the file there, and the app's copy goes with its folder afterwards.
+@interface CanopySave : NSObject <UIDocumentPickerDelegate>
+@property(nonatomic, strong) NSMutableArray<NSURL *> *waiting;
+@property(nonatomic, strong) NSURL *asking;
+@end
+
+@implementation CanopySave
+- (void)next {
+  if (self.asking || self.waiting.count == 0) return;
+  UIViewController *top = nil;
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (![scene isKindOfClass:UIWindowScene.class]) continue;
+    for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+      if (window.isKeyWindow || !top) top = window.rootViewController;
+    }
+  }
+  while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+    top = top.presentedViewController;
+  }
+  self.asking = self.waiting.firstObject;
+  [self.waiting removeObjectAtIndex:0];
+  if (!top) {
+    NSLog(@"canopy had no window to ask where a file goes");
+    [self done];
+    return;
+  }
+  UIDocumentPickerViewController *sheet =
+      [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ self.asking ] asCopy:YES];
+  sheet.delegate = self;
+  [top presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)done {
+  [NSFileManager.defaultManager removeItemAtURL:self.asking.URLByDeletingLastPathComponent error:nil];
+  self.asking = nil;
+  // Not while the sheet is still on its way out.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    [self next];
+  });
+}
+
+- (void)documentPicker:(__unused UIDocumentPickerViewController *)sheet
+    didPickDocumentsAtURLs:(__unused NSArray<NSURL *> *)urls {
+  [self done];
+}
+
+- (void)documentPickerWasCancelled:(__unused UIDocumentPickerViewController *)sheet {
+  [self done];
+}
+@end
+
+void canopy_phone_save(const char *path) {
+  NSURL *file = [NSURL fileURLWithPath:@(path)];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    static CanopySave *save;
+    if (!save) {
+      save = [CanopySave new];
+      save.waiting = [NSMutableArray array];
+    }
+    [save.waiting addObject:file];
+    [save next];
   });
 }

@@ -464,7 +464,7 @@ fn backend_window<'a>(
         // measured in Task 7. Linux, Windows and Android do not support this setting.
         .background_throttling(BackgroundThrottlingPolicy::Disabled);
     // Without this WebKit drops a page's download with no word.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let builder = builder.on_download(|_, event| crate::saved::on_download(event));
     #[cfg(desktop)]
     let builder = {

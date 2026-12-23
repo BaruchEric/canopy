@@ -36,6 +36,7 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 ## Checked on the simulator, 2026-12-22
 
 - [x] The sign-in at the edge gate (docs/architecture.md, "Signing in at a gate"): `python3 app/scripts/check-gate-sign-in.py --simulator`, 27 of 27. It includes a real link from the system with the app off the screen, and the session after a stop and a start.
+- [x] A file the page saves: the system's sheet asks where to put it (docs/architecture.md, "Native apps"). Until then WebKit dropped it, because the shell had no handler. `check-ios-simulator.py` saves one and cancels one, from an http and from an https page: 67 of 67.
 
 ## Open
 
@@ -44,7 +45,6 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [ ] Signing, a provisioning profile and a build for a real device.
 - [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend, the keyboard over the message box, the microphone, the file picker and a paste of a picture. None is checked on the simulator yet.
-- [ ] A file the page saves. WebKit drops the download, because the shell has no handler for one on iOS, and the app's own Downloads folder there is not one the person can see. The Mac and Android do it since 2026-12-22 (docs/architecture.md, "Native apps").
 - [ ] An iPad's screen, and the app in Split View.
 - [ ] The real swipe, by a person. A swipe drawn by a UI test does not go back in the simulator's own Safari either, so the check cannot show it (2026-12-21).
 - [ ] A pass on a real iPhone, when Eric says so.

@@ -1812,7 +1812,7 @@ gcloud services api-keys update <UID> --project=canopy-beric --account=<the same
 
 Every release is signed with one key, for good. Android refuses an update signed by another, so with the key lost each person has to remove the app, and their sign-in with it, before a new one goes on. The key (`release.p12`) and its password are in `~/.config/canopy/signing/android` on the Mac, mode 600, and never in the repository, which is public. The certificate's fingerprint is public and in `app/android-release-cert.sha256`; the script stops when the APK's signer is any other.
 
-- **The version.** Android puts an update on only over a lower number, which Tauri makes from `version` in `app/src-tauri/tauri.conf.json` (0.2.0 is 2000). Raise it for each release and tag the commit `app-v<version>`. The script stops when that tag is there already.
+- **The version.** Android puts an update on only over a lower number, which Tauri makes from `version` in `app/src-tauri/tauri.conf.json` (0.3.0 is 3000). Raise it for each release and tag the commit `app-v<version>`. The script stops when that tag is there already.
 - **The backup.** `release-android.sh backup FILE...` seals the key and password with age to the homelab's offline recipient and writes them to each file. Before it writes, it opens the sealed file with an identity made for the moment and compares the certificate with the pinned one. Copies from 2026-12-21 are in Google Drive (`Backups/canopy-signing/`) and on the NAS (`/share/Arik/backups/canopy-signing/`).
 - **The restore.** Take the homelab's age identity from the break-glass bundle, then:
 
