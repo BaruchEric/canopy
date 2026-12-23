@@ -463,6 +463,9 @@ fn backend_window<'a>(
         // notifications. WebKit otherwise stops a hidden page after about 4 minutes, as
         // measured in Task 7. Linux, Windows and Android do not support this setting.
         .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    // Without this WebKit drops a page's download with no word.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_download(|_, event| crate::saved::on_download(event));
     #[cfg(desktop)]
     let builder = {
         let handle = app.clone();
@@ -740,6 +743,8 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                 #[cfg(mobile)]
                 if own_page(&url) {
                     lock(&shell.marks).insert(label, Mark::default());
+                    #[cfg(target_os = "android")]
+                    std::thread::spawn(crate::bars::system);
                     return;
                 }
                 if label == "main" && matches!(url.scheme(), "http" | "https") {

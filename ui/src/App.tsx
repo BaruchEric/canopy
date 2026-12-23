@@ -1,6 +1,7 @@
 import { HealthView } from "./components/HealthPage";
 import { AgentsView, ClockView, CostsView, KitView, Library, ManagerView, PeopleView, PluginsView, SecretsView, SessionsView, TriggersView, WorkView, warmChunks } from "./components/LazyViews";
 import { JoinedNote } from "./components/PeopleChip";
+import { setBars } from "./appshell";
 import { AppNotes } from "./components/AppNotes";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
@@ -282,7 +283,7 @@ function ViewSwitch(props: { view: string; navigate: (next: string) => void; hel
  *  in index.html takes `--bark1` as its media's scheme paints it, or as the
  *  scheme the setting forces does. A probe with its own color-scheme is
  *  what makes `light-dark()` resolve to the side asked for. */
-function paintThemeColor(theme: Theme) {
+function paintThemeColor(theme: Theme, systemDark: boolean) {
   const probe = document.createElement("span");
   probe.style.position = "absolute";
   probe.style.visibility = "hidden";
@@ -292,6 +293,10 @@ function paintThemeColor(theme: Theme) {
     probe.style.colorScheme = theme !== "system" ? theme : meta.media.includes("dark") ? "dark" : "light";
     meta.content = getComputedStyle(probe).color;
   }
+  // the Android app's bars do not read the metas
+  const dark = theme === "system" ? systemDark : theme === "dark";
+  probe.style.colorScheme = dark ? "dark" : "light";
+  setBars(dark, getComputedStyle(probe).color);
   probe.remove();
 }
 
@@ -394,6 +399,7 @@ export function App() {
     if (signInFirst && homeYou !== undefined && homeYou !== "none") setAttempt((n) => n + 1);
   }, [signInFirst, homeYou]);
 
+  const systemDark = useMedia("(prefers-color-scheme: dark)");
   // Theme, palette, contrast and density live on <html> so the solo view
   // and the popover get them too. "system" removes the attribute and lets
   // color-scheme decide. Before paint, so a saved palette never flashes
@@ -406,8 +412,8 @@ export function App() {
     if (moreContrast) el.dataset["contrast"] = "more";
     else delete el.dataset["contrast"];
     el.dataset["density"] = density;
-    paintThemeColor(theme);
-  }, [theme, palette, moreContrast, density]);
+    paintThemeColor(theme, systemDark);
+  }, [theme, palette, moreContrast, density, systemDark]);
 
   // `?view=agents&ask=<id>`, the link an away DM carries: the inbox opens on
   // that ask once the page is up, and the link leaves the URL so a reload

@@ -1,6 +1,7 @@
 package ca.beric.canopy
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.system.Os
 import android.view.View
@@ -48,6 +49,13 @@ class MainActivity : TauriActivity() {
       view.setPadding(clear.left, clear.top, clear.right, clear.bottom)
       WindowInsetsCompat.CONSUMED
     }
+  }
+
+  // The manifest keeps the activity through a change from light to dark, so nothing else draws
+  // the bars again while they follow the system.
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    Bars.draw(this)
   }
 
   // The web view writes a new cookie to the disk only some seconds after it came. A session at

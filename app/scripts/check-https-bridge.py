@@ -8,7 +8,7 @@ It starts scratch canopy servers that enforce sign-in, puts each behind an https
 address of this machine's tailnet name with `tailscale serve` in the foreground
 (the entries go when the check ends), and drives the debug app through its ask
 file: a real sign-in on two https backends and one http backend, a reload, the
-backends window asked for from a page, a popout, a token written in one window and heard in the other, a move between
+backends window asked for from a page, a file the page saves, a popout, a token written in one window and heard in the other, a move between
 backends while an answer is on its way, a backend removed while one is, an
 address that is not listed, and a token store that fails. Tokens are compared
 by their SHA-256 inside the page, and the app's output must hold none.
@@ -193,7 +193,11 @@ class App:
             CANOPY_APP_VAULT=vault,
             CANOPY_APP_ASK_FILE=str(self.askfile),
             CANOPY_APP_OPEN="print",
+            # The app saves files in this home's Downloads. macOS asks the person before
+            # anything new reads the real one, and the app waits for that answer.
+            HOME=str(self.dir / "home"),
         )
+        (self.dir / "home/Downloads").mkdir(parents=True)
         self.proc = subprocess.Popen([str(APP)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -390,6 +394,15 @@ def main() -> int:
         app.ask("close setup")
         time.sleep(0.8)
         check(app.windows() == ["main"], "which closes and leaves main", app.windows())
+
+        # A file the page saves, the way every save on the page does it.
+        name = "canopy-check.txt"
+        landed = app.dir / "home/Downloads" / name
+        app.ask(f"eval main (()=>{{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['saved by the check']));a.download='{name}';document.body.append(a);a.click();a.remove()}})()")
+        end = time.time() + 10
+        while time.time() < end and not (landed.exists() and landed.stat().st_size):
+            time.sleep(0.2)
+        check(landed.exists() and landed.read_text() == "saved by the check", "a file the page saves lands in Downloads")
 
         # a popout: its hello and its commands come back to its own document
         app.ask("eval main window.open(location.origin+'/?view=shells','canopy:check','popup=yes,width=760,height=520,left=120,top=120')")

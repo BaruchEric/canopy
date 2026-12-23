@@ -24,6 +24,7 @@ python3 app/scripts/check-https-bridge.py   # the same bridge in a debug app wit
 python3 app/scripts/check-gate-sign-in.py   # the app's sign-in at a gate, against a stand-in one; --emulator for the Android app, --simulator for iOS
 bash app/scripts/android-emulator.sh start   # canopy's own Android emulator, headless (stop, adb <args>, env); never a real phone
 python3 app/scripts/check-android-emulator.py   # the Android app on that emulator; its header says what to build first
+python3 app/scripts/check-android-media.py   # its microphone, camera, files, clipboard and system bars there, about a minute and a half
 python3 app/scripts/check-android-release.py   # the release build there, by touch (--apk FILE for a signed one); never beside another check or a build
 bash app/scripts/release-android.sh   # builds the Android app and signs it with canopy's own key (docs/deploy.md, "A signed Android release"); publishes nothing
 python3 app/scripts/check-android-push.py   # push to the Android app there, through the real Firebase; needs the key, about three minutes

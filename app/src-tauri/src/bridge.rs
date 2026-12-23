@@ -30,6 +30,9 @@ const TITLE_MAX: usize = 120;
 const BODY_MAX: usize = 400;
 /// The longest page id `from` the shell copies into an event, in characters.
 const FROM_MAX: usize = 64;
+/// The longest name a saved file keeps, in characters.
+#[cfg(any(target_os = "android", test))]
+const FILE_NAME_MAX: usize = 120;
 /// The longest notification key the shell hands the system, in characters.
 const NOTE_KEY_MAX: usize = 300;
 
@@ -57,6 +60,8 @@ pub const OFFERED: &[&str] = &[
     "notify_state",
     "show_backends",
     "gate_sign_in",
+    "save_part",
+    "set_bars",
     #[cfg(canopy_push)]
     "push_on",
     #[cfg(canopy_push)]
@@ -493,6 +498,59 @@ pub async fn push_off(app: AppHandle, scope: CommandScope<Granted>) -> Result<()
     }
 }
 
+/// Writes one part of a file the page saves into the phone's Downloads. The first part has no
+/// `id` and its answer names one, which the parts after it carry. `part` is base64.
+#[tauri::command]
+pub async fn save_part(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+    id: Option<String>,
+    name: String,
+    part: String,
+    last: bool,
+) -> Result<String, String> {
+    caller(&app, &scope)?;
+    #[cfg(target_os = "android")]
+    return off_main(move || crate::save::part(id, file_name(&name), part, last)).await?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (id, name, part, last);
+        Err(NOT_OFFERED.into())
+    }
+}
+
+/// A page's name for a file, cut from the front so its ending stays. Android itself takes out
+/// what a file name may not hold, such as a slash.
+#[cfg(any(target_os = "android", test))]
+fn file_name(name: &str) -> String {
+    let over = name.chars().count().saturating_sub(FILE_NAME_MAX);
+    let kept: String = name.chars().skip(over).collect();
+    if kept.trim().is_empty() {
+        "file".into()
+    } else {
+        kept
+    }
+}
+
+/// Colors the system's bars as the page is: `color` is 0xRRGGBB, and `dark` gives the bars
+/// light icons.
+#[tauri::command]
+pub async fn set_bars(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+    dark: bool,
+    color: u32,
+) -> Result<(), String> {
+    caller(&app, &scope)?;
+    #[cfg(target_os = "android")]
+    return off_main(move || crate::bars::page(dark, color)).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (dark, color);
+        Err(NOT_OFFERED.into())
+    }
+}
+
 /// A click on a notification, from any thread. When window `main` shows the backend the
 /// notice came from, it comes to the front and its page gets the key. Otherwise the notice's
 /// own link opens the item, as any `canopy://` link does: when the click started the app,
@@ -640,6 +698,15 @@ mod tests {
     use crate::commands::BRIDGE_COMMANDS;
     use crate::config::Config;
     use crate::tokens::{MemVault, Vault, VaultError};
+
+    #[test]
+    fn a_saved_files_name_keeps_its_ending() {
+        assert_eq!(file_name("notes.md"), "notes.md");
+        let long = file_name(&format!("{}.tsx", "é".repeat(300)));
+        assert_eq!(long.chars().count(), FILE_NAME_MAX);
+        assert!(long.ends_with("é.tsx"));
+        assert_eq!(file_name("  "), "file");
+    }
 
     #[test]
     fn the_caller_is_the_one_listed_origin_its_call_was_granted_by() {

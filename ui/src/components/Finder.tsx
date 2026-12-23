@@ -28,6 +28,7 @@ import {
   type FinderPlace,
   type ViewerFile,
 } from "../finder";
+import { saveBytes } from "../clipfiles";
 import { backendOf } from "../registry";
 import { loadRich, type Rich } from "../rich";
 import { helperFor, useStore } from "../store";
@@ -286,14 +287,7 @@ function FileActions({ repo, path, line = 1, column, onError, onView }: { line?:
     setBusy(true);
     api
       .rawFile(repo.id, path, DOWNLOAD_MAX)
-      .then((blob) => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = baseName(path);
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      })
+      .then((blob) => saveBytes(blob, baseName(path)))
       .catch((err: unknown) => onError(errText(err)))
       .finally(() => setBusy(false));
   };

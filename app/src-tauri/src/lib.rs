@@ -1,4 +1,6 @@
 pub mod addr;
+#[cfg(target_os = "android")]
+mod bars;
 pub mod bridge;
 pub mod config;
 #[cfg(mobile)]
@@ -11,6 +13,10 @@ pub mod notes;
 mod old;
 #[cfg(target_os = "android")]
 mod push;
+#[cfg(target_os = "android")]
+mod save;
+#[cfg(target_os = "macos")]
+mod saved;
 pub mod screens;
 pub mod tokens;
 pub mod tray;
@@ -96,7 +102,9 @@ pub fn run() {
     let builder = builder
         .plugin(notes::plugin())
         .plugin(forget::plugin())
-        .plugin(push::plugin());
+        .plugin(push::plugin())
+        .plugin(save::plugin())
+        .plugin(bars::plugin());
     let builder = builder
         // Takes canopy:// links. No window is granted the plugin's commands.
         .plugin(tauri_plugin_deep_link::init())
@@ -181,6 +189,8 @@ pub fn run() {
         bridge::gate_sign_in,
         bridge::push_on,
         bridge::push_off,
+        bridge::save_part,
+        bridge::set_bars,
         report,
     ]);
     #[cfg(not(debug_assertions))]
@@ -203,6 +213,8 @@ pub fn run() {
         bridge::gate_sign_in,
         bridge::push_on,
         bridge::push_off,
+        bridge::save_part,
+        bridge::set_bars,
     ]);
 
     builder

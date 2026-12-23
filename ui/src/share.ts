@@ -1,6 +1,7 @@
 /** A gear's share row: copy a surface's text, capture it as a picture,
  *  paste into it. The clipboard API needs a secure page, which canopy over
  *  the tailnet's plain http is not, so each has a way round it there. */
+import { saveBytes } from "./clipfiles";
 import { captureName } from "./surface";
 import { noteCopied, type CopyHow } from "./clipsink";
 
@@ -113,14 +114,6 @@ export async function capture(el: HTMLElement, label: string): Promise<"clipboar
       // a browser that refuses image writes still gets the file
     }
   }
-  const blob = await shot();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = captureName(label, new Date());
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  saveBytes(await shot(), captureName(label, new Date()));
   return "download";
 }

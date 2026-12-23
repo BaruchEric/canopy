@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
+import { saveBytes } from "../clipfiles";
 import { useStore } from "../store";
 import { ago } from "../util";
 import { Section, useSectionClosed } from "./Surface";
@@ -46,12 +47,7 @@ export function RemoveButton({ busy, onRemove, what = "the diagram's folder" }: 
 /** Saves a page as a file of its own: a download, never a navigation, so
  *  its scripts do not run at canopy's origin. */
 export function savePage(html: string, file: string): void {
-  const href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-  const a = document.createElement("a");
-  a.href = href;
-  a.download = file;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  saveBytes(new Blob([html], { type: "text/html" }), file);
 }
 
 function DiagramRow({ d, on, pick }: { d: ArchifyDiagram; on: boolean; pick: () => void }) {

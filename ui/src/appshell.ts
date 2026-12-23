@@ -418,6 +418,56 @@ export function showAppNote(n: { title: string; body: string; key: string; path?
   return true;
 }
 
+/** the bytes of one part of a saved file: a multiple of 3, so each part's
+ *  base64 stands alone, and small enough for one message to the shell */
+export const SAVE_PART = 1_500_000;
+
+/** the shell writes files itself: the Android app, whose web view does
+ *  nothing with a link that has a download */
+export const savesFiles = (): boolean => has("save_part");
+
+/** Base64 of the bytes, built in runs short enough for one call's arguments. */
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(text);
+}
+
+/** Hands a file to the shell, which writes it into the phone's Downloads and
+ *  says so on the screen, and says it too when it could not. Rejects then. */
+export async function appSave(blob: Blob, name: string): Promise<void> {
+  const d = door();
+  if (!d || !savesFiles()) throw new Error("this canopy app does not save files");
+  let id: string | null = null;
+  for (let at = 0; ; at += SAVE_PART) {
+    const last = at + SAVE_PART >= blob.size;
+    const part = base64(new Uint8Array(await blob.slice(at, at + SAVE_PART).arrayBuffer()));
+    const got = await d.call("save_part", { id, name, part, last });
+    if (last) return;
+    if (typeof got !== "string") throw new Error("the app named no file");
+    id = got;
+  }
+}
+
+/** A color as the browser computes one, `rgb(…)` or `color(srgb …)`, as the
+ *  number 0xRRGGBB. Null for any other form. */
+export function colorNumber(css: string): number | null {
+  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(css);
+  const srgb = /^color\(srgb\s+([\d.e+-]+)\s+([\d.e+-]+)\s+([\d.e+-]+)/.exec(css);
+  const parts = (rgb ?? srgb)?.slice(1).map((n) => Math.round(Math.min(255, Math.max(0, Number(n) * (rgb ? 1 : 255)))));
+  if (!parts || parts.some(Number.isNaN)) return null;
+  return parts.reduce((sum, n) => sum * 256 + n, 0);
+}
+
+/** Has the system's bars take the page's color, with icons that show on it.
+ *  Only the Android app's shell does it. */
+export function setBars(dark: boolean, css: string): void {
+  const d = door();
+  const color = colorNumber(css);
+  if (!d || !has("set_bars") || color === null) return;
+  d.call("set_bars", { dark, color }).catch(() => {});
+}
+
 /** What a backend needs to push to this phone: its token, and the id the
  *  phone knows this backend by. */
 export interface PushTarget {

@@ -5,10 +5,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/notes.m");
         println!("cargo:rerun-if-changed=src/zoom.m");
+        println!("cargo:rerun-if-changed=src/saved.m");
         println!("cargo:rerun-if-changed=src/frame.m");
         cc::Build::new()
             .file("src/notes.m")
             .file("src/zoom.m")
+            .file("src/saved.m")
             .file("src/frame.m")
             .flag("-fobjc-arc")
             .compile("canopy_mac");
@@ -51,6 +53,7 @@ fn main() {
         .iter()
         .chain(BRIDGE_COMMANDS)
         .chain(PUSH_COMMANDS)
+        .chain(ANDROID_COMMANDS)
         .chain(DEBUG_COMMANDS)
         .copied()
         .collect();

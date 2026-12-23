@@ -44,6 +44,7 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [ ] Signing, a provisioning profile and a build for a real device.
 - [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend, the keyboard over the message box, the microphone, the file picker and a paste of a picture. None is checked on the simulator yet.
+- [ ] A file the page saves. WebKit drops the download, because the shell has no handler for one on iOS, and the app's own Downloads folder there is not one the person can see. The Mac and Android do it since 2026-12-22 (docs/architecture.md, "Native apps").
 - [ ] An iPad's screen, and the app in Split View.
 - [ ] The real swipe, by a person. A swipe drawn by a UI test does not go back in the simulator's own Safari either, so the check cannot show it (2026-12-21).
 - [ ] A pass on a real iPhone, when Eric says so.

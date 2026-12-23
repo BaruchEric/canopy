@@ -784,3 +784,63 @@ describe("push in the Android app", () => {
     expect(calls.filter((c) => c.cmd.startsWith("push_"))).toEqual([]);
   });
 });
+
+describe("saving a file in the Android app", () => {
+  const phone = { ...HELLO, platform: "android", vault: "page", tokens: {}, commands: ["hello", "save_part", "set_bars"] };
+  const saved = () => calls.filter((c) => c.cmd === "save_part").map((c) => c.args as { id: string | null; name: string; part: string; last: boolean });
+
+  test("a file goes over in parts that name it, and the parts make the file again", async () => {
+    fake({ hello: phone, give: { save_part: "f1" } });
+    const shell = await load();
+    await shell.appReady();
+    expect(shell.savesFiles()).toBe(true);
+    const bytes = new Uint8Array(shell.SAVE_PART * 2 + 7).map((_, n) => (n * 31) % 251);
+    await shell.appSave(new Blob([bytes]), "log.txt");
+    expect(saved().map(({ id, name, last }) => ({ id, name, last }))).toEqual([
+      { id: null, name: "log.txt", last: false },
+      { id: "f1", name: "log.txt", last: false },
+      { id: "f1", name: "log.txt", last: true },
+    ]);
+    const back = Buffer.concat(saved().map((p) => Buffer.from(p.part, "base64")));
+    expect(back.equals(Buffer.from(bytes))).toBe(true);
+  });
+
+  test("an empty file is one part, and a file of exactly one part sends no empty one after it", async () => {
+    fake({ hello: phone, give: { save_part: "f1" } });
+    const shell = await load();
+    await shell.appReady();
+    await shell.appSave(new Blob([]), "empty");
+    expect(saved()).toEqual([{ id: null, name: "empty", part: "", last: true }]);
+    calls = [];
+    await shell.appSave(new Blob([new Uint8Array(shell.SAVE_PART)]), "one");
+    expect(saved().map((p) => p.last)).toEqual([true]);
+  });
+
+  test("a refused part ends the save, and a shell without the command is asked for none", async () => {
+    fake({ hello: phone, refuse: ["save_part"] });
+    const refused = await load();
+    await refused.appReady();
+    await expect(refused.appSave(new Blob(["x"]), "x")).rejects.toThrow("save_part refused");
+    calls = [];
+    fake({ hello: { ...phone, commands: ["hello"] } });
+    const old = await load();
+    await old.appReady();
+    expect(old.savesFiles()).toBe(false);
+    await expect(old.appSave(new Blob(["x"]), "x")).rejects.toThrow("does not save");
+    old.setBars(true, "rgb(1, 2, 3)");
+    expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
+  });
+
+  test("the bars get the page's color as a number, in either form a browser computes", async () => {
+    fake({ hello: phone });
+    const shell = await load();
+    await shell.appReady();
+    shell.setBars(true, "rgb(18, 26, 20)");
+    shell.setBars(false, "color(srgb 1 0.5 0)");
+    shell.setBars(false, "transparent");
+    expect(calls.filter((c) => c.cmd === "set_bars").map((c) => c.args)).toEqual([
+      { dark: true, color: 0x121a14 },
+      { dark: false, color: 0xff8000 },
+    ]);
+  });
+});

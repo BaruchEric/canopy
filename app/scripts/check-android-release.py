@@ -13,9 +13,10 @@ signed with the release key or that debug key, so with any other the push part f
 installs the build in place of the debug app, adds a scratch backend over plain http, and
 waits for that backend's sign-in screen. That takes the two things only a release build has:
 its rule for plain http, and code R8 has shrunk, where the Kotlin plugins are found by name.
-With a Firebase key on this machine and an app built with Firebase it signs in, turns push on
-and has a test push sent, through Google. Then it removes the backend, which needs one of
-those plugins to answer. The app is uninstalled at the end.
+It signs in, saves a file from the page and sets the page to dark, which two of those plugins
+do. With a Firebase key on this machine and an app built with Firebase it turns push on and
+has a test push sent, through Google. Then it removes the backend, which needs one more
+plugin to answer. The app is uninstalled at the end.
 """
 
 import importlib.util
@@ -34,6 +35,10 @@ assert _spec and _spec.loader
 droid = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(droid)
 mac, check, adb, shell = droid.mac, droid.check, droid.adb, droid.shell
+_spec = importlib.util.spec_from_file_location("media", Path(__file__).with_name("check-android-media.py"))
+assert _spec and _spec.loader
+media = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(media)
 
 APK = droid.REPO / "app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 
@@ -61,6 +66,40 @@ def reach(phone, words: str) -> bool:
     return False
 
 
+def sign_in(phone, server) -> None:
+    phone.tap("Sign in to")
+    droid.until_true(lambda: "first code from" in phone.screen(), 10)
+    tap_box()
+    shell(f"input text {server.code()}")
+    shell("input keyevent 66")
+    check(droid.until_true(lambda: "Settings" in phone.screen(), 30), "the first code signs it in", phone.screen())
+
+
+def plugins(phone) -> None:
+    """Saves a file and darkens the page by touch. R8 could have taken away the Kotlin that
+    writes the file or colors the system's bars, and only a release build would show it."""
+    shell("cmd uimode night no")
+    media.clean()
+    droid.until_true(lambda: "Open repo" in phone.screen(), 20)
+    shell("input tap 600 580")  # the repo's card
+    phone.tap("skip tour", 6)
+    for words in ("show more", "files", "README.md"):
+        phone.tap(words, 10, still=True)
+    pressed = phone.tap("download", 10, whole=True, still=True)
+    there = droid.until_true(lambda: shell(f"cat {media.DOWNLOADS}/README.md 2>/dev/null").strip() == "# repo", 10)
+    check(pressed and there, "a file saved from the page lands in Downloads", phone.screen())
+    phone.force_stop()
+    phone.start()
+    phone.tap("Settings", 30, whole=True, still=True)
+    phone.tap("look", 10, still=True)
+    phone.tap("dark", 10, whole=True, still=True)
+    check(media.bars_are(media.DARK, True), "a page set to dark takes the system's bars with it", media.bars())
+    media.clean()
+    phone.force_stop()
+    phone.start()
+    check(droid.until_true(lambda: "Settings" in phone.screen(), 30) and media.bars_are(media.DARK, True), "and does so again after a start", media.bars())
+
+
 def push(phone, server, work: Path) -> None:
     """Turns push on by touch and has the page send a test."""
     droid.reconnect_push()
@@ -68,12 +107,7 @@ def push(phone, server, work: Path) -> None:
     shutil.copyfile(KEY, into)
     into.chmod(0o600)
     shell(f"pm grant {droid.PACKAGE} android.permission.POST_NOTIFICATIONS")
-    phone.tap("Sign in to")
-    droid.until_true(lambda: "first code from" in phone.screen(), 10)
-    tap_box()
-    shell(f"input text {server.code()}")
-    shell("input keyevent 66")
-    check(phone.tap("Settings", 30, whole=True), "the first code signs it in", phone.screen())
+    phone.tap("Settings", 30, whole=True)
     for _ in range(4):
         time.sleep(1.5)
         shell("input swipe 900 1181 560 1181 300")  # the tabs, whose "this device" is past the edge
@@ -133,6 +167,8 @@ def main() -> int:
         shell("input keyevent 66")
         check(seen("sign", 40) or seen("Sign", 1), "a backend over plain http loads its page", phone.screen())
         phone.shot(work / "release.png")
+        sign_in(phone, server)
+        plugins(phone)
         if KEY.exists() and droid.PUSH:
             push(phone, server, work)
         else:

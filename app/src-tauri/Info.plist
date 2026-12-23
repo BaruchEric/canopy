@@ -6,6 +6,8 @@
   <string>canopy uses the microphone for dictation and for voice calls you start.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>canopy connects to canopy backends on your network and tailnet.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>canopy puts the files you save from its pages in your Downloads folder.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

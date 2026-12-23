@@ -8,6 +8,7 @@
  */
 import { openable, servedType } from "../../src/core/clips";
 import { api } from "./api";
+import { appSave, savesFiles } from "./appshell";
 import { shownFile, type ShownClip } from "./clips";
 
 /** how many clips' bytes the page holds on to */
@@ -72,8 +73,14 @@ const PASTED = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** a picture as a shell's paste takes it */
 export const pasteable = async (blob: Blob): Promise<Blob> => (PASTED.has(blob.type) ? blob : pngOf(blob));
 
-/** saves the bytes as `name`, the way a link with download does */
+/** Saves the bytes as `name`, the way a link with download does. Every save
+ *  on the page goes through here: the Android app's web view does nothing
+ *  with such a link, so there the shell writes the file and says how it went. */
 export function saveBytes(blob: Blob, name: string): void {
+  if (savesFiles()) {
+    void appSave(blob, name).catch(() => {});
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

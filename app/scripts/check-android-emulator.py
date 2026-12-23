@@ -354,7 +354,7 @@ def main() -> int:
         check(mac.on(phone, a), "a backend added by its loopback address opens in the window", phone.href())
         hello = phone.call("main", SUMMARY)
         check(
-            hello == {"ok": True, "v": {"version": 1, "platform": "android", "vault": "page", "notes": "default", "commands": ["gate_sign_in", "hello", "notify", "notify_ask", "notify_state", *PUSH, "show_backends"], "tokens": {}}},
+            hello == {"ok": True, "v": {"version": 1, "platform": "android", "vault": "page", "notes": "default", "commands": ["gate_sign_in", "hello", "notify", "notify_ask", "notify_state", *PUSH, "save_part", "set_bars", "show_backends"], "tokens": {}}},
             "hello names android, a store the page keeps, no token, and only the commands a phone's shell does",
             hello,
         )
