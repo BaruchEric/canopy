@@ -1799,6 +1799,7 @@ The second command drives that same APK on canopy's emulator, a push through Goo
 
 ```bash
 gh release create app-v<version> app/src-tauri/target/release-android/canopy-<version>-arm64.apk --target "$(git rev-parse HEAD)" --title "canopy app <version>" --notes-file <notes>
+git fetch --tags   # gh makes the tag on GitHub alone, and the script looks for it here
 ```
 
 The repository is public, so the download is too, and the README links to the newest release. The APK holds no page, no backend address and no token, and the build script stops when it names the home folder of the Mac that built it (`rustc-no-home.sh`). It does hold the ids of the Firebase project `canopy-beric`, its API key included, as every app with Firebase does. They register a phone for push and cannot send one.
