@@ -33,6 +33,10 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] Removing a backend clears what its page kept, its sign-in included, and leaves another backend on the same host signed in.
 - [x] `python3 app/scripts/check-ios-simulator.py`: 57 of 57 on 2026-12-21.
 
+## Checked on the simulator, 2026-12-22
+
+- [x] The sign-in at the edge gate (docs/architecture.md, "Signing in at a gate"): `python3 app/scripts/check-gate-sign-in.py --simulator`, 27 of 27. It includes a real link from the system with the app off the screen, and the session after a stop and a start.
+
 ## Open
 
 - [ ] The simulator runtime of Xcode's own SDK version, so `bunx tauri ios build` works and the stand-in build can go. It is a download of several gigabytes from Apple, so it waits for Eric's yes.

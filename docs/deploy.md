@@ -1802,7 +1802,13 @@ gh release create app-v<version> app/src-tauri/target/release-android/canopy-<ve
 git fetch --tags   # gh makes the tag on GitHub alone, and the script looks for it here
 ```
 
-The repository is public, so the download is too, and the README links to the newest release. The APK holds no page, no backend address and no token, and the build script stops when it names the home folder of the Mac that built it (`rustc-no-home.sh`). It does hold the ids of the Firebase project `canopy-beric`, its API key included, as every app with Firebase does. They register a phone for push and cannot send one.
+The repository is public, so the download is too, and the README links to the newest release. The APK holds no page, no backend address and no token, and the build script stops when it names the home folder of the Mac that built it (`rustc-no-home.sh`). It does hold the ids of the Firebase project `canopy-beric`, its API key included, as every app with Firebase does. They register a phone for push and cannot send one. Google serves that API key only to `ca.beric.canopy` signed with the release key or with the Mac's Android debug key. A build signed on another machine gets no push until its certificate is on the list too. This command replaces the whole list, so name every certificate in it, one `--allowed-application` each:
+
+```bash
+keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA1
+gcloud services api-keys list --project=canopy-beric --account=<the account that owns the project>   # the Android key's UID
+gcloud services api-keys update <UID> --project=canopy-beric --account=<the same> --allowed-application=sha1_fingerprint=<SHA-1>,package_name=ca.beric.canopy --allowed-application=...
+```
 
 Every release is signed with one key, for good. Android refuses an update signed by another, so with the key lost each person has to remove the app, and their sign-in with it, before a new one goes on. The key (`release.p12`) and its password are in `~/.config/canopy/signing/android` on the Mac, mode 600, and never in the repository, which is public. The certificate's fingerprint is public and in `app/android-release-cert.sha256`; the script stops when the APK's signer is any other.
 

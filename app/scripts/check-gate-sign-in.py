@@ -4,6 +4,7 @@
     cd app/src-tauri && TAURI_CONFIG='{"identifier":"ca.beric.canopy.check"}' cargo build
     python3 app/scripts/check-gate-sign-in.py              the Mac app
     python3 app/scripts/check-gate-sign-in.py --emulator   the Android app on emulator-5584
+    python3 app/scripts/check-gate-sign-in.py --simulator  the iOS app on the simulator canopy-check
 
 The gate is a small server here that speaks the same protocol as the homelab's beric-gate
 (`src/app-handoff.ts` there), whose own rules let it guard names under one domain only. It
@@ -14,7 +15,9 @@ The check drives the debug app through its ask file and plays the browser itself
 start, a wrong code, a code used twice, a session that ended under an open page, a popout, an
 invite link, a page that asks for the sign-in of a second backend, and a gate that fails
 half-way. `check-android-emulator.py` says how to build the Android app and start the
-emulator. No other check may run on the emulator beside this one, and no phone is touched.
+emulator, and `check-ios-simulator.py` does for iOS. No other check may run on the emulator or
+the simulator beside this one, and no phone is touched. On iOS one sign-in comes back as a real
+link from the system, which `simctl openurl` hands over.
 """
 
 from __future__ import annotations
@@ -122,7 +125,8 @@ class Front(mac.Front):
 
 
 def main() -> int:
-    emulator = "--emulator" in sys.argv[1:]
+    emulator, simulator = "--emulator" in sys.argv[1:], "--simulator" in sys.argv[1:]
+    phone = emulator or simulator
     status = json.loads(mac.run("tailscale", "status", "--json") or "{}")
     host = (status.get("Self", {}).get("DNSName") or "").rstrip(".")
     if status.get("BackendState") != "Running" or not host:
@@ -131,7 +135,11 @@ def main() -> int:
     if droid:
         droid.mac.passed, droid.mac.failed = mac.passed, mac.failed
         droid.preflight()
-    elif not mac.APP.exists():
+    ios = load("ios", "check-ios-simulator.py") if simulator else None
+    if ios:
+        ios.mac.passed, ios.mac.failed = mac.passed, mac.failed
+        ios_app, _ = ios.preflight()
+    if not phone and not mac.APP.exists():
         raise SystemExit(f"{mac.APP} is missing; the header of this script says what to build")
 
     taken = mac.run("tailscale", "serve", "status")
@@ -141,7 +149,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="canopy-gate-"))
     stops: list = []
     app = None
-    setup = "main" if emulator else "setup"
+    setup = "main" if phone else "setup"
     call = (lambda cmd, args="{}": f"window.__TAURI__.core.invoke('{cmd}',{args})") if emulator else mac.call_of
     codes: list[str] = []
 
@@ -179,12 +187,22 @@ def main() -> int:
             check(app.setup("first-run"), "the app starts on its setup screen")
             app.ask("open-print")
             droid.connect(app, gate.backend)
+        elif ios:
+            ios.simctl("terminate", ios.BUNDLE)
+            ios.simctl("uninstall", ios.BUNDLE)
+            installed = ios.simctl("install", str(ios_app), timeout=300)
+            if installed.returncode != 0:
+                raise SystemExit(f"the app did not install on canopy-check:\n{installed.stdout}{installed.stderr}")
+            app = ios.Sim(work)
+            app.start()
+            check(app.setup("first-run"), "the app starts on its setup screen")
+            ios.connect(app, gate.backend)
         else:
             app = mac.App(work, "app", [gate.backend], "memory")
 
         # ---------- a first sign-in ----------
         check(screen("signin"), "a backend behind a gate gets the app's own sign-in screen, which names it")
-        if not emulator:
+        if not phone:
             check(app.windows() == ["setup"], "and the window that showed the gate's page is gone", app.windows())
         start = press()
         asked = parse_qs(urlsplit(start).query)
@@ -237,14 +255,28 @@ def main() -> int:
         link(gate.code(press()))
         check(shows("/?view=shells"), "and the next try goes through to the page the window was on")
 
-        if emulator:
+        if ios:
+            gate.sessions.clear()
+            app.ask("eval main location.reload()")
+            screen("signin")
+            start = press()
             app.leave()
-            app.force_stop()
+            code = gate.code(start)
+            codes.append(code)
+            app.open_link(f"canopy://signed-in?code={code}")
+            check(shows("/?view=shells"), "a real link from the system, with the app off the screen, brings it back signed in")
+
+        if phone:
+            app.leave()
+            app.terminate() if ios else app.force_stop()
             time.sleep(1)
             app.start()
             check(app.until("main", f"location.origin==='{gate.backend}'&&document.title==='backend'", 30), "the session is still there after the app left the screen and was ended")
-            app.ask("open-print")
-            app.ask(f"eval main {call('show_backends')}")
+            if ios:
+                ios.show_backends(app)
+            else:
+                app.ask("open-print")
+                app.ask(f"eval main {call('show_backends')}")
             check(app.setup("manage"), "the page opens the backends screen")
         else:
             app.ask("eval main window.open(location.origin+'/?view=x','canopy:check','popup=yes,width=500,height=400')")
@@ -298,6 +330,9 @@ def main() -> int:
             app.stop()
         if droid:
             droid.shell(f"pm clear {droid.PACKAGE}")
+        if ios:
+            ios.simctl("terminate", ios.BUNDLE)
+            ios.simctl("uninstall", ios.BUNDLE)
         for stop in reversed(stops):
             try:
                 stop()

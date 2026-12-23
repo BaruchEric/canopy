@@ -7,14 +7,15 @@
     python3 app/scripts/check-android-release.py
 
 A release build has no ask file, so this drives it with touches and reads the screen. It
-signs the build with a key it makes and throws away (or takes the signed one that
-`--apk FILE` names, as release-android.sh leaves it), installs it in place of the debug app,
-adds a scratch backend over plain http, and waits for that backend's sign-in screen. That
-takes the two things only a release build has: its rule for plain http, and code R8 has
-shrunk, where the Kotlin plugins are found by name. With a Firebase key on this machine and
-an app built with Firebase it signs in, turns push on and has a test push sent, through
-Google. Then it removes the backend, which needs one of those plugins to answer. The app is
-uninstalled at the end.
+signs the build with this machine's Android debug key, or takes the signed one that
+`--apk FILE` names, as release-android.sh leaves it. The Firebase key serves only an app
+signed with the release key or that debug key, so with any other the push part fails. It
+installs the build in place of the debug app, adds a scratch backend over plain http, and
+waits for that backend's sign-in screen. That takes the two things only a release build has:
+its rule for plain http, and code R8 has shrunk, where the Kotlin plugins are found by name.
+With a Firebase key on this machine and an app built with Firebase it signs in, turns push on
+and has a test push sent, through Google. Then it removes the backend, which needs one of
+those plugins to answer. The app is uninstalled at the end.
 """
 
 import importlib.util
@@ -97,11 +98,10 @@ def signed(work: Path) -> Path:
     if apk:
         return apk
     tools = sorted((Path(os.environ["ANDROID_HOME"]) / "build-tools").iterdir())[-1]
-    key, out = work / "throwaway.jks", work / "release.apk"
+    out = work / "release.apk"
     for command in (
-        [f"{os.environ['JAVA_HOME']}/bin/keytool", "-genkeypair", "-keystore", key, "-storepass", "throwaway", "-alias", "t", "-keyalg", "RSA", "-validity", "2", "-dname", "CN=throwaway"],
         [tools / "zipalign", "-f", "-p", "4", APK, out],
-        [tools / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:throwaway", out],
+        [tools / "apksigner", "sign", "--ks", Path.home() / ".android/debug.keystore", "--ks-pass", "pass:android", out],
     ):
         subprocess.run([str(part) for part in command], check=True, capture_output=True, timeout=60)
     return out

@@ -41,6 +41,7 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 ## Built with phase 3, 2026-12-22
 
 - [x] The sign-in at the edge gate through the browser's sheet (docs/architecture.md, "Signing in at a gate"). `check-gate-sign-in.py --emulator`: 29 of 29.
+- [x] The Firebase API key in the APK works only for `ca.beric.canopy` signed with the release key or the Mac's debug key (docs/deploy.md). Push was checked with both, and Google refuses the key to any other.
 - [x] The back key leaves the app from a setup screen that stands in for a refused page. It used to load that page again, which brought the screen back.
 - [x] The web view's cookies are written when the app leaves the screen. Ended right after a sign-in, the app had lost the session.
 
@@ -50,7 +51,7 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 - [x] Invite links from the public origin (design, phase 4), 2026-12-22, for the People view and `canopy people add | invite` (docs/architecture.md, "People and teams"). Someone off the tailnet can use one in a browser once the edge gate lets them in. The app signs in there too since phase 3, built the same day.
 - [x] A signed release: `release-android.sh`, with a signing key kept off the repository and backed up sealed, 2026-12-21. The signed APK passes `check-android-release.py --apk`, 14 of 14, push included. Published 2026-12-22, after phase 3, as version 0.2.0: the GitHub release `app-v0.2.0`.
 - [x] Sign-ins kept out of Android's backup and phone-to-phone transfer, 2026-12-21. Until then the manifest left backup on, which takes the web view's storage.
-- [ ] Google's developer verification. It says certified phones will ask for a verified developer behind every app worldwide in 2027, a downloaded APK included, with no month given (developer.android.com/developer-verification, read 2026-12-22). A limited distribution account is free, needs no government ID and covers 20 devices. Without one, each person goes through Android's advanced install steps, which include a day's wait.
+- [ ] Google's developer verification. It says certified phones will ask for a verified developer behind every app worldwide in 2027, a downloaded APK included, with no month given (developer.android.com/developer-verification, read 2026-12-22). A limited distribution account is free, needs no government ID and covers 50 devices, each let in by its owner through a link or a QR code. Its type cannot be changed later. Eric said on 2026-12-22 to register, and the form is filled up to the payments profile, which gives Google a legal name and address. Without one, each person goes through Android's advanced install steps, which include a day's wait.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
 - [ ] An address outside the backend without the reload. wry has no new-window hook on Android, so the address starts to load in `main` before the shell hands it to the system browser and puts the page back. Hand it over before the load starts.
 - [ ] The microphone for voice, the file picker and a paste of a picture.
