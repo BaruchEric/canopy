@@ -29,6 +29,7 @@ python3 app/scripts/check-android-release.py   # the release build there, by tou
 bash app/scripts/release-android.sh   # builds the Android app and signs it with canopy's own key (docs/deploy.md, "A signed Android release"); publishes nothing
 python3 app/scripts/check-android-push.py   # push to the Android app there, through the real Firebase; needs the key, about three minutes
 bash app/scripts/ios-simulator.sh start   # canopy's own iOS simulator, headless (build, stop, udid, touch "<words>", simctl <args>); never a real iPhone
+bash app/scripts/linux-box.sh build   # the Linux app in a container on the mini (then test, check; appimage builds and checks the release file); never the mini's own desktop
 python3 app/scripts/check-ios-simulator.py   # the iOS app on that simulator, after ios-simulator.sh build; never two checks at once
 ```
 
@@ -58,7 +59,7 @@ The backend is a Cargo workspace in `rust/crates/`, and the page is TypeScript i
 - `canopy-auth` is the callers book, rights, the gate and the auth routes.
 - `canopy-stage`, `canopy-egress` and `canopy-secrets` are separate processes in their own containers (the incubator's stage runner, the coordinator's egress proxy, the secret store service).
 - `ui/` is the React 19 SPA: one Zustand store in `ui/src/store.ts`, components in `ui/src/components/`, pure helpers beside the store with their own tests. It imports types and pure helpers from `src/core/`.
-- `app/` is the Mac app (FR-093, phase 1) and the start of the Android app (phase 4) and the iOS app (phase 7), both checked on an emulator only: Eric said on 2026-12-20 to use emulators for now, so every check script names `emulator-5584`, every simctl call names the `canopy-check` simulator, and no script touches a real phone. On 2026-12-21 Eric cleared one exception, installing the signed app on their Fold and trying it there by hand with `adb -s <its serial>`. The app is a Tauri 2 shell whose Rust is a Cargo workspace of its own in `app/src-tauri`, not a member of `rust/`. It opens a window on a listed backend's address and carries no copy of the page. The page reaches the shell only through `ui/src/appshell.ts`, and `docs/architecture.md`, "Native apps", has the rest.
+- `app/` is the Mac app (FR-093, phase 1), the Linux app (phase 5, `linux.rs`, which only `linux-box.sh test` compiles) and the start of the Android app (phase 4) and the iOS app (phase 7), both checked on an emulator only: Eric said on 2026-12-20 to use emulators for now, so every check script names `emulator-5584`, every simctl call names the `canopy-check` simulator, and no script touches a real phone. On 2026-12-21 Eric cleared one exception, installing the signed app on their Fold and trying it there by hand with `adb -s <its serial>`. The app is a Tauri 2 shell whose Rust is a Cargo workspace of its own in `app/src-tauri`, not a member of `rust/`. It opens a window on a listed backend's address and carries no copy of the page. The page reaches the shell only through `ui/src/appshell.ts`, and `docs/architecture.md`, "Native apps", has the rest.
 
 How the main pieces fit:
 

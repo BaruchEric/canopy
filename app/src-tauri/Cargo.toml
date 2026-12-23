@@ -32,5 +32,12 @@ sha2 = "0.11"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 
+# Linux: the page's web view as WebKitGTK has it, the keys pressed in it, and the session bus,
+# where notifications and the tray live (linux.rs, notes.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
+zbus = "5"
+
 [dev-dependencies]
 tempfile = "3"

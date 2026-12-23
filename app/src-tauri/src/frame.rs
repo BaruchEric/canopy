@@ -299,7 +299,12 @@ mod mac {
     use tauri::{AppHandle, WebviewWindow};
 
     pub fn start(_app: &AppHandle) {}
-    pub fn attach(_window: &WebviewWindow) {}
+    /// On Linux an https page may fetch Tauri's own protocol, so its answers already come
+    /// back to the frame that asked. The other way in goes (`linux::dress`).
+    pub fn attach(_window: &WebviewWindow) {
+        #[cfg(target_os = "linux")]
+        crate::linux::dress(_window);
+    }
     pub fn committed(_window: &WebviewWindow) {}
     pub fn sweep(_app: &AppHandle) {}
 }

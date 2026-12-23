@@ -327,15 +327,16 @@ pub async fn hello(
 ) -> Result<Hello, String> {
     // On macOS a popout shares `main`'s message handler, so on the postMessage path Tauri
     // runs the answer in `main`'s page, which may be another origin's. A page that fakes
-    // the header there gives away only its own entry, which it could do anyway. Android
-    // always takes the postMessage path: wry names the frame that sent a message by its own
-    // origin (WebView's message listener), and Tauri runs the answer in the page the one
-    // window shows by then. A phone's hello holds no tokens (`tokens::PageKept`), so that
-    // answer gives nothing away. Linux and Windows need their own answer when their apps
-    // are built.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // the header there gives away only its own entry, which it could do anyway. A Linux
+    // window has no message handler (`linux::dress`), so every call there comes over the
+    // protocol. Android always takes the postMessage path: wry names the frame that sent a
+    // message by its own origin (WebView's message listener), and Tauri runs the answer in
+    // the page the one window shows by then. A phone's hello holds no tokens
+    // (`tokens::PageKept`), so that answer gives nothing away. Windows needs its own answer
+    // when its app is built.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
     over_custom_protocol(request.headers())?;
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
     let _ = request;
     let page = caller(&app, &scope)?;
     let notes = off_main(|| notes::word(notes::state())).await?;

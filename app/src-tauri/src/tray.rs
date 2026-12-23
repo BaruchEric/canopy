@@ -36,6 +36,21 @@ pub fn count_title(n: u32) -> Option<String> {
     }
 }
 
+/// The last count, for a menu row where the bar may not draw a title.
+#[cfg(target_os = "linux")]
+static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The words of the menu's first row. Most Linux bars draw an icon and leave its title out,
+/// so there the row carries the count.
+#[cfg(desktop)]
+fn show_words() -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(count) = count_title(COUNT.load(std::sync::atomic::Ordering::SeqCst)) {
+        return format!("Show canopy ({count} waiting)");
+    }
+    "Show canopy".into()
+}
+
 /// The origin a backend row's menu id names.
 pub fn picked(id: &str) -> Option<&str> {
     id.strip_prefix(PICK)
@@ -44,9 +59,14 @@ pub fn picked(id: &str) -> Option<&str> {
 /// Puts the item in the menu bar with the template icon and the menu.
 #[cfg(desktop)]
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
-    TrayIconBuilder::with_id(TRAY)
-        .icon_templated(tauri::include_image!("icons/tray.png"))
-        .tooltip("canopy")
+    let icon = TrayIconBuilder::with_id(TRAY);
+    #[cfg(target_os = "macos")]
+    let icon = icon.icon_templated(tauri::include_image!("icons/tray.png"));
+    // Only macOS colors a template icon to fit its bar. Elsewhere the black one is lost on a
+    // dark bar, so the tray gets the app's own icon.
+    #[cfg(not(target_os = "macos"))]
+    let icon = icon.icon(tauri::include_image!("icons/32x32.png"));
+    icon.tooltip("canopy")
         .menu(&menu(app)?)
         .show_menu_on_left_click(true)
         .on_menu_event(on_menu)
@@ -81,6 +101,11 @@ pub fn set_count(app: &AppHandle, n: u32) {
         let _ = window.set_badge_label(title.clone());
         #[cfg(not(target_os = "macos"))]
         let _ = window.set_badge_count((n > 0).then_some(i64::from(n)));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        COUNT.store(n, std::sync::atomic::Ordering::SeqCst);
+        refresh(app);
     }
     #[cfg(debug_assertions)]
     println!("APP-COUNT {n} title={}", title.as_deref().unwrap_or("none"));
@@ -130,7 +155,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     menu.append(&MenuItem::with_id(
         app,
         SHOW,
-        "Show canopy",
+        show_words(),
         true,
         None::<&str>,
     )?)?;

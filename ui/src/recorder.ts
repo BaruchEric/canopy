@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { appInfo } from "./appshell";
+import { WavRecorder } from "./wavrecorder";
 
 /** why this page cannot record, or null when it can: the microphone needs a
  *  secure page and a browser with MediaRecorder */
@@ -28,7 +30,7 @@ export interface Recorder {
  *  stops. `onRecording` says when a recording starts and ends. The
  *  microphone is let go on stop, on a recorder error, and on unmount. */
 export function useRecorder(onClip: (file: File) => void, onRecording?: (on: boolean) => void): Recorder {
-  const rec = useRef<MediaRecorder | null>(null);
+  const rec = useRef<MediaRecorder | WavRecorder | null>(null);
   // false once the owner is gone: a permission prompt answered after that
   // must not leave the microphone on with nothing to stop it
   const alive = useRef(true);
@@ -74,11 +76,13 @@ export function useRecorder(onClip: (file: File) => void, onRecording?: (on: boo
         return;
       }
       const live = stream;
-      // Safari records mp4 only
-      const type = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
-      const r = new MediaRecorder(live, { mimeType: type });
+      // The Linux app's MediaRecorder gives an empty clip (wavrecorder.ts), and
+      // Safari records mp4 only.
+      const wav = appInfo()?.platform === "linux";
+      const type = wav ? "audio/wav" : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
+      const r = wav ? new WavRecorder(live) : new MediaRecorder(live, { mimeType: type });
       const chunks: Blob[] = [];
-      r.ondataavailable = (e) => {
+      r.ondataavailable = (e: { data: Blob }) => {
         if (e.data.size > 0) chunks.push(e.data);
       };
       r.onstop = () => {
@@ -88,7 +92,7 @@ export function useRecorder(onClip: (file: File) => void, onRecording?: (on: boo
         setRecording(false);
         told.current?.(false);
         if (chunks.length === 0) return;
-        const ext = type === "audio/webm" ? "webm" : "m4a";
+        const ext = wav ? "wav" : type === "audio/webm" ? "webm" : "m4a";
         clip.current(new File(chunks, `voice-${Date.now()}.${ext}`, { type: r.mimeType || type }));
       };
       r.onerror = () => {

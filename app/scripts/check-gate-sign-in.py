@@ -5,11 +5,13 @@
     python3 app/scripts/check-gate-sign-in.py              the Mac app
     python3 app/scripts/check-gate-sign-in.py --emulator   the Android app on emulator-5584
     python3 app/scripts/check-gate-sign-in.py --simulator  the iOS app on the simulator canopy-check
+    bash app/scripts/linux-box.sh check                    the Linux app: it runs this with --box in its container
 
 The gate is a small server here that speaks the same protocol as the homelab's beric-gate
 (`src/app-handoff.ts` there), whose own rules let it guard names under one domain only. It
 stands in front of a page of its own, so no canopy server is needed. Both are put on https
-addresses of this machine's tailnet name with `tailscale serve`, which end with the check.
+addresses of this machine's tailnet name with `tailscale serve`, which end with the check. In the
+Linux box they are on a name of that container's own.
 
 The check drives the debug app through its ask file and plays the browser itself: a first
 start, a wrong code, a code used twice, a session that ended under an open page, a popout, an
@@ -36,7 +38,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 
@@ -127,10 +129,14 @@ class Front(mac.Front):
 def main() -> int:
     emulator, simulator = "--emulator" in sys.argv[1:], "--simulator" in sys.argv[1:]
     phone = emulator or simulator
-    status = json.loads(mac.run("tailscale", "status", "--json") or "{}")
-    host = (status.get("Self", {}).get("DNSName") or "").rstrip(".")
-    if status.get("BackendState") != "Running" or not host:
-        raise SystemExit("tailscale is not running here, so there is no https address to check with")
+    box = load("box", "check-linux.py") if "--box" in sys.argv[1:] else None
+    if box:
+        host, mac.APP = "a.canopy.test", box.mac.APP
+    else:
+        status = json.loads(mac.run("tailscale", "status", "--json") or "{}")
+        host = (status.get("Self", {}).get("DNSName") or "").rstrip(".")
+        if status.get("BackendState") != "Running" or not host:
+            raise SystemExit("tailscale is not running here, so there is no https address to check with")
     droid = load("droid", "check-android-emulator.py") if emulator else None
     if droid:
         droid.mac.passed, droid.mac.failed = mac.passed, mac.failed
@@ -142,15 +148,17 @@ def main() -> int:
     if not phone and not mac.APP.exists():
         raise SystemExit(f"{mac.APP} is missing; the header of this script says what to build")
 
-    taken = mac.run("tailscale", "serve", "status")
-    ports = [p for p in random.sample(range(21000, 28999), 12) if f":{p}" not in taken][:2]
     gate = Gate()
-    gate.backend, gate.origin = (f"https://{host}:{p}" for p in ports)
     work = Path(tempfile.mkdtemp(prefix="canopy-gate-"))
     stops: list = []
+    ports: list[int] = []
+    if not box:
+        taken = mac.run("tailscale", "serve", "status")
+        ports = [p for p in random.sample(range(21000, 28999), 12) if f":{p}" not in taken][:2]
+        gate.backend, gate.origin = (f"https://{host}:{p}" for p in ports)
     app = None
     setup = "main" if phone else "setup"
-    call = (lambda cmd, args="{}": f"window.__TAURI__.core.invoke('{cmd}',{args})") if emulator else mac.call_of
+    call = (lambda cmd, args="{}": f"window.__TAURI__.core.invoke('{cmd}',{args})") if emulator or box else mac.call_of
     codes: list[str] = []
 
     def screen(why: str, timeout: float = 25) -> bool:
@@ -173,11 +181,19 @@ def main() -> int:
         return app.until("main", f"location.href==='{gate.backend}{path}'&&document.readyState==='complete'&&document.title==='backend'", 25)
 
     try:
-        for port, guarded in zip(ports, (True, False)):
+        if box:
+            stops.append(box.Desktop(work).stop)
+        fronts = []
+        for i, guarded in enumerate((True, False)):
             server = ThreadingHTTPServer(("127.0.0.1", 0), gate.handler(guarded))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stops.append(server.shutdown)
-            stops.append(Front(host, port).to(server.server_address[1]).stop)
+            if box:
+                fronts.append(box.Front("a", server.server_address[1]))
+            else:
+                stops.append(Front(host, ports[i]).to(server.server_address[1]).stop)
+        if box:
+            gate.backend, gate.origin = (front.origin for front in fronts)
 
         if droid:
             droid.adb("install", "-r", str(droid.APK))
@@ -219,7 +235,7 @@ def main() -> int:
         link(code)
         check(shows("/"), "the gate's code brings the window to the backend")
         check(app.windows() == ["main"], "and the sign-in screen is gone", app.windows())
-        hello = app.call("main", call("hello") if emulator else mac.HELLO)
+        hello = app.call("main", call("hello") if emulator or box else mac.HELLO)
         check(bool(hello.get("ok")) and "gate_sign_in" in hello["v"]["commands"], "its page reaches the shell, which can sign in at a gate", hello.get("e"))
 
         since = app.mark()

@@ -1788,6 +1788,14 @@ gcloud iam service-accounts keys create ~/.config/canopy/push/fcm.json --iam-acc
 
 Delete the old key once each backend has the new one.
 
+## The Linux AppImage
+
+```bash
+bash app/scripts/linux-box.sh appimage   # builds it in the container on the mini, checks it on X11 and Wayland, copies it to app/linux/out
+```
+
+It is for x86-64 and holds its own WebKitGTK, so the system needs glibc 2.36 or newer, a session bus and a keyring service. It is not signed and does not update itself. The first release has not been published. When it is, it goes on GitHub beside the Android app, with its `SHA256SUMS`.
+
 ## A signed Android release
 
 ```bash

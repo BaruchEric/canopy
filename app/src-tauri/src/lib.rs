@@ -8,6 +8,8 @@ mod forget;
 pub mod frame;
 pub mod gate;
 pub mod link;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod notes;
 #[cfg(target_os = "android")]
 mod old;
@@ -15,7 +17,7 @@ mod old;
 mod push;
 #[cfg(target_os = "android")]
 mod save;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod saved;
 pub mod screens;
 pub mod tokens;
@@ -143,6 +145,11 @@ pub fn run() {
             }
             for origin in &backends {
                 windows::grant(&handle, origin);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                linux::start(&handle);
+                linux::take_links(&handle);
             }
             tray::build(&handle)?;
             notes::start(&handle);

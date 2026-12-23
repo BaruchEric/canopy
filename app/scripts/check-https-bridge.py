@@ -60,7 +60,7 @@ def run(*cmd: str) -> str:
 class Server:
     """A scratch canopy server that enforces who calls, on a port of its own."""
 
-    def __init__(self, work: Path, name: str, origins: list[str], port: int | None = None):
+    def __init__(self, work: Path, name: str, origins: list[str], port: int | None = None, more: dict[str, str] | None = None):
         self.dir = work / name
         self.port = port or free_port()
         self.log = self.dir / "server.log"
@@ -91,6 +91,7 @@ class Server:
             "CANOPY_AGENT_SCAN": "0",
             "CANOPY_TAILCHAN_URL": "off",
             "CANOPY_ORIGINS": ",".join(origins),
+            **(more or {}),
         }
         self.out = open(self.log, "w")
         self.proc = subprocess.Popen(

@@ -17,6 +17,7 @@ use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
+#[cfg(not(target_os = "linux"))]
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
@@ -299,6 +300,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let _ = window.hide();
             #[cfg(debug_assertions)]
             println!("APP-WINDOW main hidden");
+            #[cfg(target_os = "linux")]
+            crate::linux::closed(window.app_handle());
         }
         WindowEvent::Destroyed => {
             let app = window.app_handle();
@@ -411,7 +414,7 @@ pub fn open_main(app: &AppHandle, url: &str) -> tauri::Result<WebviewWindow> {
 /// Builds window `main` and puts the frame answers on it (`frame.rs`) in one turn of the
 /// main thread, so the handlers are there before any page in it can run. From another
 /// thread this waits for the main thread, which must not be waiting on the caller.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 fn build_main(app: &AppHandle, url: WebviewUrl) -> tauri::Result<WebviewWindow> {
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = app.clone();
@@ -442,7 +445,7 @@ fn dress_phone(window: &WebviewWindow) {
     });
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
 fn build_main(app: &AppHandle, url: WebviewUrl) -> tauri::Result<WebviewWindow> {
     backend_window(app, "main", url).build()
 }
@@ -466,6 +469,23 @@ fn backend_window<'a>(
     // Without this WebKit drops a page's download with no word.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let builder = builder.on_download(|_, event| crate::saved::on_download(event));
+    // On Linux every window's handler hears of every window's downloads, and each would pick a
+    // name of its own. The first window's stays for the app's life and is enough.
+    #[cfg(target_os = "linux")]
+    let builder = {
+        static TAKEN: std::sync::Once = std::sync::Once::new();
+        let mut builder = Some(builder);
+        TAKEN.call_once(|| {
+            builder = builder
+                .take()
+                .map(|b| b.on_download(|_, event| crate::saved::on_download(event)));
+        });
+        builder.expect("the builder is put back")
+    };
+    #[cfg(target_os = "linux")]
+    let builder = builder
+        .initialization_script(crate::linux::PATIENT)
+        .on_permission_request(|_, kind| crate::linux::permission(kind));
     #[cfg(desktop)]
     let builder = {
         let handle = app.clone();
@@ -732,6 +752,12 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
     let label = window.label().to_string();
     match payload.event() {
         PageLoadEvent::Started => {
+            // WebKitGTK says "started" for a file the page saves too, before it turns the load
+            // into a download. The page stays, so nothing here has to bring it back.
+            #[cfg(target_os = "linux")]
+            if url.scheme() == "blob" && lock(&shell.config).lists(&origin_of(&url)) {
+                return;
+            }
             frame::committed(&window);
             let ok = if label == "main" {
                 main_frame_ok(&lock(&shell.config), &url) || gate::redeeming(&app, &url)
@@ -841,7 +867,15 @@ fn open_out(app: &AppHandle, url: &Url, with: Option<&str>) -> Result<(), ()> {
         println!("APP-OPEN {url}");
         return Ok(());
     }
-    app.opener().open_url(url.as_str(), with).map_err(|err| {
+    // The plugin starts the browser with the AppImage's own library folders.
+    #[cfg(target_os = "linux")]
+    let opened = {
+        let _ = (app, with);
+        crate::linux::open_url(url.as_str())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let opened = app.opener().open_url(url.as_str(), with);
+    opened.map_err(|err| {
         // The origin only: the path and query can carry what the page put there.
         eprintln!(
             "canopy could not open an address on {}: {err}",
