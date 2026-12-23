@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs canopy's own iOS simulators with no window for Tauri iOS work on this Mac:
-# canopy-check, or canopy-check-duo with CANOPY_IOS_SIMULATOR=duo. Every simctl call
-# that acts on a device names the UDID of the one picked, so no other simulator and no
-# real iPhone or iPad is ever touched. Simulator.app is never opened.
+# canopy-check, or with CANOPY_IOS_SIMULATOR canopy-check-27 or canopy-check-duo. Every
+# simctl call that acts on a device names the UDID of the one picked, so no other simulator
+# and no real iPhone or iPad is ever touched. Simulator.app is never opened.
 set -euo pipefail
 
 # iOS 27.1 runs on the iPhone Duo and on no other device, so it has a simulator of its own.
@@ -12,13 +12,18 @@ case "${CANOPY_IOS_SIMULATOR:-iphone}" in
     DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-16"
     RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
     ;;
+  iphone27)
+    DEVICE_NAME="canopy-check-27"
+    DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+    RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-0"
+    ;;
   duo)
     DEVICE_NAME="canopy-check-duo"
     DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
     RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-1"
     ;;
   *)
-    echo "CANOPY_IOS_SIMULATOR is iphone or duo, not $CANOPY_IOS_SIMULATOR." >&2
+    echo "CANOPY_IOS_SIMULATOR is iphone, iphone27 or duo, not $CANOPY_IOS_SIMULATOR." >&2
     exit 2
     ;;
 esac
@@ -49,8 +54,9 @@ Commands:
   help                  Show this text.
 
 The device is $DEVICE_NAME. CANOPY_IOS_SIMULATOR picks it, for this script and for the
-checks that call it: iphone (the default) is canopy-check, an iPhone 16 on iOS 26.5, and
-duo is canopy-check-duo, an iPhone Duo on iOS 27.1. Run one check at a time.
+checks that call it: iphone (the default) is canopy-check, an iPhone 16 on iOS 26.5,
+iphone27 is canopy-check-27, an iPhone 16 on iOS 27.0, and duo is canopy-check-duo, an
+iPhone Duo on iOS 27.1. Run one check at a time.
 EOF
 }
 
@@ -102,6 +108,7 @@ cmd_start() {
     echo "Creating simulator $DEVICE_NAME ($DEVICE_TYPE on $RUNTIME)."
     udid="$(xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE" "$RUNTIME")"
     echo "Created $DEVICE_NAME with UDID $udid."
+    echo "iOS goes on setting itself up for some minutes after this first boot. The app's questions about notifications can wait past their time then, and the checks on them fail."
   fi
 
   start=$(date +%s)

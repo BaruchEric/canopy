@@ -4,7 +4,7 @@
     cd app/src-tauri && TAURI_CONFIG='{"identifier":"ca.beric.canopy.check"}' cargo build
     python3 app/scripts/check-gate-sign-in.py              the Mac app
     python3 app/scripts/check-gate-sign-in.py --emulator   the Android app on emulator-5584
-    python3 app/scripts/check-gate-sign-in.py --simulator  the iOS app on the simulator canopy-check (canopy-check-duo with CANOPY_IOS_SIMULATOR=duo)
+    python3 app/scripts/check-gate-sign-in.py --simulator  the iOS app on the simulator canopy-check (CANOPY_IOS_SIMULATOR picks another)
     bash app/scripts/linux-box.sh check                    the Linux app: it runs this with --box in its container
 
 The gate is a small server here that speaks the same protocol as the homelab's beric-gate
