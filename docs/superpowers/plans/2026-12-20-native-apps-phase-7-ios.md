@@ -7,7 +7,7 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 ## The simulator
 
 - `canopy-check` is an iPhone 16 on iOS 26.5, made from a runtime already on the Mac. `bash app/scripts/ios-simulator.sh start` makes it when it is missing and boots it with no window, `stop` shuts it down, `udid` prints its UDID, and `simctl <subcommand> [args]` runs `xcrun simctl` on it.
-- `bash app/scripts/ios-simulator.sh build` builds the debug app. It does by hand what `bunx tauri ios build` does, because the Tauri CLI refuses a simulator build unless the simulator runtime of Xcode's own SDK version is installed, which is iOS 27.1 for Xcode 27.1, and the Mac holds older runtimes. cargo builds the library with `tauri/custom-protocol`, the feature that puts the app's own pages in the binary, and xcodebuild links the app with a stand-in `bun` that skips the project's Rust phase.
+- `bash app/scripts/ios-simulator.sh build` builds the debug app with `bunx tauri ios build --debug --target aarch64-sim --no-sign`. The Tauri CLI needs the simulator runtime of Xcode's own SDK version, which is iOS 27.1 for Xcode 27.1. Until that was installed on 2026-12-23, the script ran cargo and xcodebuild by hand. A new Xcode needs its own runtime: `xcodebuild -downloadPlatform iOS`, about 8 GB.
 - The iOS project is `app/src-tauri/gen/apple`, made by `cd app && bunx tauri ios init --ci --skip-targets-install` and not checked in, since nothing in it is edited by hand. init needs `xcodegen` (`brew install xcodegen`) and the Rust target `aarch64-apple-ios-sim`.
 - `approve-links` marks `canopy://` as approved for the app in the simulator's own plist, so `simctl openurl` hands a link over without the system asking "Open in canopy?".
 - The simulator shares the Mac's network, so the app reaches a server on the Mac at its loopback address and at the Mac's tailnet name.
@@ -38,9 +38,13 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 - [x] The sign-in at the edge gate (docs/architecture.md, "Signing in at a gate"): `python3 app/scripts/check-gate-sign-in.py --simulator`, 27 of 27. It includes a real link from the system with the app off the screen, and the session after a stop and a start.
 - [x] A file the page saves: the system's sheet asks where to put it (docs/architecture.md, "Native apps"). Until then WebKit dropped it, because the shell had no handler. `check-ios-simulator.py` saves one and cancels one, from an http and from an https page: 67 of 67.
 
+## Built and checked on the simulator, 2026-12-23
+
+- [x] The simulator build goes through the Tauri CLI, now that the iOS 27.1 runtime is installed (Eric said yes that day). Built twice from a project made fresh with `tauri ios init`. The first, built with the bare CLI command, came out with no `canopy://` scheme, because cargo had the deep-link plugin's output cached; `ios-simulator.sh build` cleans that output and then reads the scheme from the built app. `check-ios-simulator.py` 67 of 67 and `check-gate-sign-in.py --simulator` 27 of 27, on iOS 26.5.
+
 ## Open
 
-- [ ] The simulator runtime of Xcode's own SDK version, so `bunx tauri ios build` works and the stand-in build can go. It is a download of several gigabytes from Apple, so it waits for Eric's yes.
+- [ ] A pass on iOS 27.1. `canopy-check` stays on 26.5, and nothing has run on 27.1 yet.
 - [ ] Push with the app closed, through APNs. It needs the Apple Developer Program membership that phase 2 also waits for.
 - [ ] Signing, a provisioning profile and a build for a real device.
 - [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.

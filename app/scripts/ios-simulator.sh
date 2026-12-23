@@ -146,62 +146,33 @@ cmd_stop() {
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APPLE_DIR="$APP_DIR/src-tauri/gen/apple"
-DERIVED="$APPLE_DIR/build"
-BUILT_APP="$DERIVED/Build/Products/debug-iphonesimulator/canopy.app"
+BUILT_APP="$APPLE_DIR/build/arm64-sim/canopy.app"
 
-# Builds the debug app for the arm64 simulator without tauri ios build. The Tauri CLI
-# refuses a simulator build unless the simulator runtime of Xcode's own SDK version is
-# installed (iOS 27.1 for Xcode 27.1), and this Mac holds older runtimes. Xcode itself
-# builds for any installed runtime, so this does the CLI's two steps by hand: cargo
-# builds the Rust library, and xcodebuild links it into the app.
+# Builds the debug app for the arm64 simulator with the Tauri CLI. The CLI refuses a
+# simulator build unless the simulator runtime of Xcode's own SDK version is installed
+# (iOS 27.1 for Xcode 27.1), whatever runtime the simulator itself is on, so a new Xcode
+# needs its runtime first: xcodebuild -downloadPlatform iOS. --no-sign keeps the build
+# away from the Apple identities in the keychain, which a simulator does not ask for.
 cmd_build() {
-  local udid shim
-  udid="$(require_udid)"
   if [ ! -d "$APPLE_DIR/canopy-app.xcodeproj" ]; then
     echo "There is no iOS project. Run: cd app && bunx tauri ios init --ci --skip-targets-install" >&2
     exit 1
   fi
   # The deep-link plugin's build script writes the canopy:// scheme into the project's
-  # Info.plist, but only when it is handed the plugin's settings from tauri.conf.json
-  # and two variables that name the project, as the Tauri CLI does. Cargo does not run
-  # that script again just because the project variables appear, so when the scheme
-  # is missing the plugin's build output for this target is cleaned first.
-  local plist="$APPLE_DIR/canopy-app_iOS/Info.plist" deep_link
-  deep_link="$(plutil -extract plugins.deep-link json -o - "$APP_DIR/src-tauri/tauri.conf.json")"
-  if ! /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" "$plist" >/dev/null 2>&1; then
+  # Info.plist. Cargo does not run that script again for a new project, so when the
+  # scheme is missing the plugin's build output for this target is cleaned first.
+  local scheme="Print :CFBundleURLTypes:0:CFBundleURLSchemes:0"
+  if ! /usr/libexec/PlistBuddy -c "$scheme" "$APPLE_DIR/canopy-app_iOS/Info.plist" >/dev/null 2>&1; then
     (cd "$APP_DIR/src-tauri" && cargo clean -p tauri-plugin-deep-link --target aarch64-apple-ios-sim)
   fi
   # The project is made with Tauri's own icon. canopy's are in icons/ios, made with
   # bunx tauri icon ../ui/public/icons/canopy-maskable.svg -o <folder> --ios-color '#fafbf8'
   cp "$APP_DIR"/src-tauri/icons/ios/*.png "$APPLE_DIR/Assets.xcassets/AppIcon.appiconset/"
-  # The app's own pages go into the binary only with this feature, which tauri build
-  # turns on. Without it the app asks a dev server for them.
-  (cd "$APP_DIR/src-tauri" && TAURI_IOS_PROJECT_PATH="$APPLE_DIR" TAURI_IOS_APP_NAME="canopy-app" \
-    TAURI_DEEP_LINK_PLUGIN_CONFIG="$deep_link" \
-    cargo build --lib --target aarch64-apple-ios-sim --features tauri/custom-protocol)
-  if ! /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" "$plist" >/dev/null 2>&1; then
-    echo "The build left no URL scheme in $plist, so canopy:// links will not reach the app." >&2
+  (cd "$APP_DIR" && bunx tauri ios build --debug --target aarch64-sim --no-sign --ci)
+  if [ "$(/usr/libexec/PlistBuddy -c "$scheme" "$BUILT_APP/Info.plist" 2>/dev/null)" != "canopy" ]; then
+    echo "The built app has no canopy:// scheme, so links will not reach it: $BUILT_APP" >&2
     exit 1
   fi
-  mkdir -p "$APPLE_DIR/Externals/arm64/debug"
-  cp "$APP_DIR/src-tauri/target/aarch64-apple-ios-sim/debug/libcanopy_app_lib.a" "$APPLE_DIR/Externals/arm64/debug/libapp.a"
-  # The project's "Build Rust Code" phase runs bun tauri ios xcode-script, which only
-  # works under the Tauri CLI. The library is built already, so a stand-in bun skips
-  # that one call and passes every other one on.
-  shim="$(mktemp -d)"
-  cat > "$shim/bun" <<SHIM
-#!/usr/bin/env bash
-if [ "\${1:-}" = "tauri" ] && [ "\${2:-}" = "ios" ] && [ "\${3:-}" = "xcode-script" ]; then
-  exit 0
-fi
-exec "$(command -v bun)" "\$@"
-SHIM
-  chmod 755 "$shim/bun"
-  (cd "$APPLE_DIR" && PATH="$shim:$PATH" xcodebuild -project canopy-app.xcodeproj \
-    -scheme canopy-app_iOS -configuration debug -sdk iphonesimulator \
-    -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$DERIVED" \
-    CODE_SIGNING_ALLOWED=NO build)
-  rm -rf "$shim"
   echo "$BUILT_APP"
 }
 
