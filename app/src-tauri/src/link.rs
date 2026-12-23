@@ -152,16 +152,16 @@ pub fn arrived(app: &AppHandle, link: &str) {
     // itself, and its late answer panics (wry 0.58.2, android/main_pipe.rs). The link that
     // started the app can also arrive here once startup is over and before the window has
     // loaded anything, when the first page's own load would undo the link's.
-    #[cfg(mobile)]
-    {
-        let (app, link) = (app.clone(), link.to_string());
-        std::thread::spawn(move || {
-            windows::wait_for_first_page();
-            follow(&app, &link);
-        });
-    }
-    #[cfg(desktop)]
-    follow(app, link);
+    //
+    // macOS hands it over on the main thread too, while Tauri tells its plugins of the event
+    // and holds their lock. A new window needs that lock, so when `main` is gone, as while the
+    // app shows a sign-in screen, building it there would stop the app for good.
+    let (app, link) = (app.clone(), link.to_string());
+    std::thread::spawn(move || {
+        #[cfg(mobile)]
+        windows::wait_for_first_page();
+        follow(&app, &link);
+    });
 }
 
 /// Marks startup done once it has placed its first window, and follows the link that waited.

@@ -935,7 +935,9 @@ mod debug {
                     } else if line == "open-print" {
                         PRINT_OPENS.store(true, std::sync::atomic::Ordering::SeqCst);
                     } else if let Some(link) = line.strip_prefix("link ") {
-                        crate::link::arrived(&app, link);
+                        // On the main thread, where the system hands a link over.
+                        let (to, link) = (app.clone(), link.to_string());
+                        let _ = app.run_on_main_thread(move || crate::link::arrived(&to, &link));
                     } else if line == "windows" {
                         let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
                         labels.sort();
