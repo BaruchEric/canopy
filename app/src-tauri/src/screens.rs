@@ -10,7 +10,7 @@ use url::Url;
 use crate::addr::{AddrError, origin_of, parse_entered};
 use crate::bridge::with_vault;
 use crate::windows::{self, answers};
-use crate::{Shell, lock, tray};
+use crate::{Shell, gate, lock, tray};
 
 /// The address of this Mac's own canopy.
 const LOCAL: &str = "http://127.0.0.1:7850";
@@ -105,6 +105,7 @@ pub async fn backend_remove(
             return Err(NOT_SAVED.into());
         }
     }
+    gate::forget(&app, &origin);
     let (handle, gone) = (app.clone(), origin.clone());
     let _ = tauri::async_runtime::spawn_blocking(move || {
         windows::after_remove(&handle, &gone);
@@ -155,6 +156,13 @@ pub async fn offer_local(app: AppHandle, window: WebviewWindow) -> Result<bool, 
     tauri::async_runtime::spawn_blocking(|| answers(LOCAL))
         .await
         .map_err(|err| err.to_string())
+}
+
+/// Opens the gate's sign-in in the system browser, for the backend the screen names.
+#[tauri::command]
+pub async fn gate_open(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    from_setup(&window)?;
+    gate::open(&app)
 }
 
 /// The setup screen is window `setup` on a desktop. A phone has one window, `main`, and the

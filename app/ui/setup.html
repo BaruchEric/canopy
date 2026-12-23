@@ -15,6 +15,13 @@
         That backend sent canopy to a sign-in page it cannot open yet. Use its tailnet or local
         address for now.
       </p>
+      <section id="signin" hidden>
+        <h1>Sign in to reach <span id="signin-host"></span></h1>
+        <p id="signin-again" hidden>That sign-in did not go through. Please try again.</p>
+        <p>canopy opens the sign-in page in your browser. Then it brings you back here.</p>
+        <p><button type="button" id="signin-open">Sign in with your browser</button></p>
+        <p id="signin-words" role="status"></p>
+      </section>
       <p id="retry-row" hidden>
         <button type="button" id="retry">Retry</button>
         <span id="retry-words" role="status"></span>

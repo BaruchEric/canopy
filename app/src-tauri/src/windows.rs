@@ -23,7 +23,7 @@ use url::Url;
 use crate::addr::{granted_pattern, origin_of};
 use crate::bridge::{Granted, OFFERED};
 use crate::config::Config;
-use crate::{Shell, frame, lock, tray};
+use crate::{Shell, frame, gate, lock, tray};
 
 /// How long `answers` waits for a backend to accept a connection.
 const ANSWER_LIMIT: Duration = Duration::from_secs(3);
@@ -612,13 +612,19 @@ fn watch_popouts(app: &AppHandle) {
     });
 }
 
-/// Shows the setup screen on a phone with the reason it opened. The one window, `main`, goes
+/// Shows the setup screen with the reason it opened: first-run, unreachable, refused or
+/// manage. A gate's sign-in adds more to the query (`gate.rs`).
+pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
+    open_setup_at(app, &format!("why={why}"))
+}
+
+/// Shows the setup screen on a phone with this query. The one window, `main`, goes
 /// to the app's own page, and is built on it when the app has no window yet. The window's
 /// mark is cleared when that page starts loading (`on_backend_load`), so nothing leads back
 /// past the setup screen.
 #[cfg(mobile)]
-pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
-    let page = format!("setup.html?why={why}");
+pub fn open_setup_at(app: &AppHandle, query: &str) -> tauri::Result<WebviewWindow> {
+    let page = format!("setup.html?{query}");
     if let Some(window) = app.get_webview_window("main") {
         let url = Url::parse(OWN_PAGES)
             .and_then(|own| own.join(&page))
@@ -629,10 +635,25 @@ pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
     build_main(app, WebviewUrl::App(page.into()))
 }
 
-/// Shows window `setup` with the reason it opened: first-run, unreachable, refused or manage.
+/// Shows the setup screen in place of a page that `main` may not show, such as a sign-in
+/// page. On Android the screen also takes that page's place in the window's history. Else
+/// the back key would load the page again, which brings the screen back, and nobody could
+/// leave the app with it. The script runs in whatever page is there and holds only the
+/// address of the app's own screen.
+pub fn turn_to_setup(app: &AppHandle, query: &str) -> tauri::Result<WebviewWindow> {
+    #[cfg(target_os = "android")]
+    if let Some(window) = app.get_webview_window("main") {
+        let to = serde_json::to_string(&format!("{OWN_PAGES}setup.html?{query}"))?;
+        window.eval(format!("location.replace({to})"))?;
+        return Ok(window);
+    }
+    open_setup_at(app, query)
+}
+
+/// Shows window `setup` with this query.
 #[cfg(desktop)]
-pub fn open_setup(app: &AppHandle, why: &str) -> tauri::Result<WebviewWindow> {
-    let page = format!("setup.html?why={why}");
+pub fn open_setup_at(app: &AppHandle, query: &str) -> tauri::Result<WebviewWindow> {
+    let page = format!("setup.html?{query}");
     if let Some(window) = app.get_webview_window("setup") {
         let url = window
             .url()?
@@ -710,7 +731,7 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
         PageLoadEvent::Started => {
             frame::committed(&window);
             let ok = if label == "main" {
-                main_frame_ok(&lock(&shell.config), &url)
+                main_frame_ok(&lock(&shell.config), &url) || gate::redeeming(&app, &url)
             } else {
                 popout_frame_ok(main_origin(&app).as_deref(), &url)
             };
@@ -728,6 +749,10 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                     let (app, origin) = (app.clone(), origin_of(&url));
                     tauri::async_runtime::spawn(async move { close_popouts_off(&app, &origin) });
                 }
+                return;
+            }
+            // Before any bounce: a page whose session at the gate ended is turned away too.
+            if gate::offer(&app, &window, &url) {
                 return;
             }
             let (leave, back) = {
@@ -750,7 +775,7 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                         let _ = window.close();
                     }
                     _ => {
-                        if let Err(err) = open_setup(&app, "refused") {
+                        if let Err(err) = turn_to_setup(&app, "why=refused") {
                             eprintln!("canopy could not open the setup screen: {err}");
                         }
                         // destroy, not close: a close request on `main` only hides it. A
@@ -762,6 +787,7 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
             });
         }
         PageLoadEvent::Finished => {
+            let finished = url.clone();
             #[cfg(mobile)]
             LOADED.store(true, Ordering::SeqCst);
             if lock(&shell.config).lists(&origin_of(&url)) {
@@ -771,6 +797,7 @@ fn on_backend_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
                 mark.last = Some(url);
             }
             if window.label() == "main" {
+                gate::finished(&app, &window, &finished);
                 tray::refresh(&app);
             }
             #[cfg(debug_assertions)]
@@ -791,21 +818,31 @@ fn on_setup_load(window: WebviewWindow, payload: PageLoadPayload<'_>) {
 
 /// Gives a web address to the system browser. Other schemes are dropped.
 fn hand_out(app: &AppHandle, url: &Url) {
-    if !matches!(url.scheme(), "http" | "https") {
-        return;
+    if matches!(url.scheme(), "http" | "https") {
+        let _ = open_out(app, url, None);
     }
+}
+
+/// Opens a gate's sign-in in the system browser. On Android that is the browser's own sheet
+/// over the app, which has the browser's sign-ins and closes when the app comes back.
+pub fn browse(app: &AppHandle, url: &Url) -> Result<(), String> {
+    let sheet = cfg!(target_os = "android").then_some("inAppBrowser");
+    open_out(app, url, sheet).map_err(|()| "canopy could not open your browser.".into())
+}
+
+fn open_out(app: &AppHandle, url: &Url, with: Option<&str>) -> Result<(), ()> {
     #[cfg(debug_assertions)]
-    if std::env::var("CANOPY_APP_OPEN").as_deref() == Ok("print") {
+    if debug::prints_opens() {
         println!("APP-OPEN {url}");
-        return;
+        return Ok(());
     }
-    if let Err(err) = app.opener().open_url(url.as_str(), None::<&str>) {
+    app.opener().open_url(url.as_str(), with).map_err(|err| {
         // The origin only: the path and query can carry what the page put there.
         eprintln!(
             "canopy could not open an address on {}: {err}",
             origin_of(url)
         );
-    }
+    })
 }
 
 #[cfg(debug_assertions)]
@@ -822,6 +859,15 @@ mod debug {
 
     use tauri::{AppHandle, Manager, WebviewWindow};
 
+    /// Set by the ask file's "open-print", for a phone's app, which gets no environment.
+    static PRINT_OPENS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// True when an address for the system browser is printed as APP-OPEN and not opened.
+    pub fn prints_opens() -> bool {
+        PRINT_OPENS.load(std::sync::atomic::Ordering::SeqCst)
+            || std::env::var("CANOPY_APP_OPEN").as_deref() == Ok("print")
+    }
+
     /// When CANOPY_APP_ASK_FILE names a file, looks for it every 250 ms. When it appears, the
     /// shell removes it and does each of its lines: "close <label>" asks that window to close,
     /// as its red button does, "windows" prints the open windows' labels, "text <label>" prints
@@ -830,6 +876,8 @@ mod debug {
     /// script gave as JSON, "menu <id>" does what the menu row with that id does, "note-click
     /// <key> <link>" does what a click on the notification with that key and link does,
     /// "notes" prints the notices the system still shows, where the shell can ask (`notes.m`),
+    /// "link <link>" does what the system does with a canopy:// link, "open-print" prints
+    /// addresses for the system browser from then on instead of opening them,
     /// and "frame-wait <ms>" makes every frame answer (`frame.rs`) wait that long from then on.
     pub fn watch_ask_file(app: &AppHandle) {
         let path = match std::env::var_os("CANOPY_APP_ASK_FILE") {
@@ -884,6 +932,10 @@ mod debug {
                         }
                     } else if let Some(ms) = line.strip_prefix("frame-wait ") {
                         crate::frame::set_wait(ms.parse().unwrap_or(0));
+                    } else if line == "open-print" {
+                        PRINT_OPENS.store(true, std::sync::atomic::Ordering::SeqCst);
+                    } else if let Some(link) = line.strip_prefix("link ") {
+                        crate::link::arrived(&app, link);
                     } else if line == "windows" {
                         let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
                         labels.sort();

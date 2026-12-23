@@ -1,5 +1,6 @@
 //! Links that open the app: canopy://open?backend=<origin>&path=<path and query>.
 //! Both values are URL-encoded. A good link sends window `main` to the backend's address.
+//! The one other link, canopy://signed-in, brings a gate's sign-in back (`gate.rs`).
 
 use std::sync::Mutex;
 
@@ -7,7 +8,7 @@ use tauri::{AppHandle, Manager};
 use url::{Position, Url};
 
 use crate::addr::origin_of;
-use crate::{Shell, lock, tray, windows};
+use crate::{Shell, gate, lock, tray, windows};
 
 /// Query keys that carry an invite, a token or a sign-in code. A link never carries them.
 const SECRET_KEYS: [&str; 3] = ["join", "token", "code"];
@@ -181,6 +182,10 @@ pub fn started(app: &AppHandle) {
 /// Sends window `main` to a good link's address and shows it. A refused link is dropped
 /// with one log line that names the error and nothing from the link.
 fn follow(app: &AppHandle, link: &str) {
+    if gate::is_return(link) {
+        gate::returned(app, link);
+        return;
+    }
     let listed = lock(&app.state::<Shell>().config).backends.clone();
     let target = match parse(link, &listed) {
         Ok(target) => target,

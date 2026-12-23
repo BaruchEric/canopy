@@ -205,7 +205,11 @@ The page already knows when the gate turns one of its calls away. `ui/src/api.ts
 
 That session lasts as long as any member's, 30 days by default, so a person repeats this about once a month. The handoff is built in the gate service itself, not in the edge Worker in front of it. The edge runs in one of three modes, and in each a request the Worker does not decide falls through to the gate's own check. So the gate's own session works in every mode, and it is the one that lasts 30 days. The gate already issues a one-use ticket that lives 60 seconds for its trusted-device path, in `src/device-tickets.ts`, and the handoff's code follows that pattern. The sign-in address differs by mode, so the shell does not hard-code one. It goes by where the gate sends the window and by the address in the gate's unauthorized answer. If the homelab's ingress work ever drops the gate's check behind the edge, the handoff has to move to the edge first.
 
-How the app learns that a sign-in host offers the handoff is left to that phase's plan. None of this has been tried.
+Built 2026-12-22. The gate's half and its plan are in the homelab's beric-gate (`docs/plans/2026-12-22-canopy-app-sign-in.md` there), and the app's half is `app/src-tauri/src/gate.rs` (docs/architecture.md, "Native apps"). What the build settled or changed:
+
+- The gate's sign-in address says where the handoff starts, in a `handoff` parameter that it adds for canopy's hosts only.
+- Someone whose browser already holds a session does not pass straight through. The gate shows one button first. Without it, any page could start a sign-in for an app and have the browser hand over a code unasked.
+- "Continue from a trusted device" works for the app too, and the app's session then ends when that one would, within 12 hours.
 
 ### Releases: signing, the download page and updates
 

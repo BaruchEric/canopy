@@ -10,6 +10,7 @@
     "allow-backend-list",
     "allow-backend-remove",
     "allow-backend-open",
-    "allow-offer-local"
+    "allow-offer-local",
+    "allow-gate-open"
   ]
 }

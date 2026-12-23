@@ -4,6 +4,7 @@ pub mod config;
 #[cfg(mobile)]
 mod forget;
 pub mod frame;
+pub mod gate;
 pub mod link;
 pub mod notes;
 #[cfg(target_os = "android")]
@@ -41,6 +42,8 @@ pub struct Shell {
     pub granted: Mutex<HashSet<String>>,
     /// Each backend window's mark, by window label.
     pub marks: Mutex<HashMap<String, Mark>>,
+    /// The sign-in at a backend's gate that the app offers or has started.
+    pub gate: Mutex<Option<gate::Pending>>,
     /// The pages' tokens. The lock keeps each read and write of an entry together.
     pub vault: Mutex<Box<dyn Vault>>,
 }
@@ -114,6 +117,7 @@ pub fn run() {
                 config: Mutex::new(config),
                 granted: Mutex::new(HashSet::new()),
                 marks: Mutex::new(HashMap::new()),
+                gate: Mutex::new(None),
                 vault: Mutex::new(tokens::vault_from_env()),
             });
             let handle = app.handle().clone();
@@ -164,6 +168,7 @@ pub fn run() {
         screens::backend_remove,
         screens::backend_open,
         screens::offer_local,
+        screens::gate_open,
         bridge::hello,
         bridge::token_set,
         bridge::token_remove,
@@ -173,6 +178,7 @@ pub fn run() {
         bridge::notify_state,
         bridge::show_window,
         bridge::show_backends,
+        bridge::gate_sign_in,
         bridge::push_on,
         bridge::push_off,
         report,
@@ -184,6 +190,7 @@ pub fn run() {
         screens::backend_remove,
         screens::backend_open,
         screens::offer_local,
+        screens::gate_open,
         bridge::hello,
         bridge::token_set,
         bridge::token_remove,
@@ -193,6 +200,7 @@ pub fn run() {
         bridge::notify_state,
         bridge::show_window,
         bridge::show_backends,
+        bridge::gate_sign_in,
         bridge::push_on,
         bridge::push_off,
     ]);

@@ -325,6 +325,23 @@ export function showBackends(): void {
   d.call("show_backends").catch(() => {});
 }
 
+/** The shell can sign this window in at the gate that answered with this
+ *  login address: the shell has the command, the page is on https, and the
+ *  gate says where an app starts. */
+export function takesGate(login: string): boolean {
+  if (!has("gate_sign_in") || (globalThis as { location?: { protocol?: string } }).location?.protocol !== "https:") return false;
+  return URL.canParse(login) && new URL(login).searchParams.has("handoff");
+}
+
+/** Has the shell open that gate's sign-in in the system browser. This window
+ *  then comes back to the page it is on, signed in. Rejects when the shell
+ *  does not take the gate, as when it is no neighbour of this backend. */
+export async function gateSignIn(login: string): Promise<void> {
+  const d = door();
+  if (!d || !takesGate(login)) throw new Error("this canopy app cannot sign in there");
+  await d.call("gate_sign_in", { login });
+}
+
 /** The shell's notification permission in an app whose shell notifies. Null
  *  in a browser, and in an app whose shell names no `notify`, as a phone's
  *  did before it had notifications of its own. */

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.system.Os
 import android.view.View
+import android.webkit.CookieManager
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -47,6 +48,13 @@ class MainActivity : TauriActivity() {
       view.setPadding(clear.left, clear.top, clear.right, clear.bottom)
       WindowInsetsCompat.CONSUMED
     }
+  }
+
+  // The web view writes a new cookie to the disk only some seconds after it came. A session at
+  // a gate is one, and Android may end an app that left the screen without another word.
+  override fun onPause() {
+    super.onPause()
+    CookieManager.getInstance().flush()
   }
 
   // An activity made again gets its new link or notice here before the shell has registered

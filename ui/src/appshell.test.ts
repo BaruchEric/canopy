@@ -338,6 +338,30 @@ describe("the page's door to the app shell", () => {
     expect(calls.map((c) => c.cmd)).toEqual(["hello"]);
   });
 
+  test("the shell signs in at a gate that says where an app starts, from an https page, and nowhere else", async () => {
+    const login = "https://auth.example/_gate/login?next=https%3A%2F%2Fb.example%2Fapi%2Fauth&handoff=%2F_gate%2Fapp";
+    const able = { ...HELLO, commands: [...HELLO.commands, "gate_sign_in"] };
+    fake({ hello: able });
+    frame({ hello: able });
+    const shell = await load();
+    await shell.appReady();
+    expect(shell.takesGate(login)).toBe(true);
+    for (const no of ["https://auth.example/_gate/login?next=x", "/_gate/login?handoff=/x", ""]) expect(shell.takesGate(no)).toBe(false);
+    await shell.gateSignIn(login);
+    expect(posts.at(-1)).toEqual({ name: "canopyCall", body: { cmd: "gate_sign_in", args: { login } } });
+
+    frame({ hello: able, refuse: ["gate_sign_in"] });
+    await expect(shell.gateSignIn(login)).rejects.toThrow("refused");
+
+    frame({ hello: able, address: "http://127.0.0.1:7850/" });
+    expect(shell.takesGate(login)).toBe(false);
+    frame({ hello: HELLO });
+    const older = await load();
+    await older.appReady();
+    expect(older.takesGate(login)).toBe(false);
+    await expect(older.gateSignIn(login)).rejects.toThrow();
+  });
+
   test("a phone's shell keeps no tokens, so the page's own storage is the store", async () => {
     fake({ hello: { version: 1, platform: "android", commands: ["hello", "show_backends"], tokens: {}, vault: "page", notes: "denied" } });
     const { appReady, inApp, keepsTokens, tokenStore, vaultDown, bridgeBarred, appInfo, noteState, has } = await load();

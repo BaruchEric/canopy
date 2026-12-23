@@ -184,6 +184,13 @@ describe("signinUrl", () => {
   });
 });
 
+describe("signinUrl for the gate's own answer", () => {
+  test("replaces the API call the gate was asked for", () => {
+    const login = "https://auth.beric.ca/_gate/login?next=https%3A%2F%2Fcanopy.beric.ca%2Fapi%2Fauth&handoff=%2F_gate%2Fapp";
+    expect(new URL(signinUrl(login, "https://canopy.beric.ca")).searchParams.getAll("next")).toEqual(["https://canopy.beric.ca"]);
+  });
+});
+
 describe("hasOtherBackend", () => {
   test("a registry that lists only self has nothing to show", () => {
     expect(hasOtherBackend([{ name: "mini" }], "mini")).toBe(false);

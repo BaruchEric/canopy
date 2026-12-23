@@ -94,7 +94,7 @@ FRAME_SUMMARY = SUMMARY.replace(f"{INVOKE}('hello')", mac.HELLO)
 assert FRAME_SUMMARY != SUMMARY
 
 # What a phone's shell says to a page, http or https.
-PHONE_HELLO = {"version": 1, "platform": "ios", "vault": "page", "notes": "default", "commands": ["hello", "notify", "notify_ask", "notify_state", "set_count", "show_backends"], "tokens": {}}
+PHONE_HELLO = {"version": 1, "platform": "ios", "vault": "page", "notes": "default", "commands": ["gate_sign_in", "hello", "notify", "notify_ask", "notify_state", "set_count", "show_backends"], "tokens": {}}
 
 SIGNED_IN = "document.querySelector('.app')&&!document.querySelector('.signin-first')"
 

@@ -192,8 +192,12 @@ export const isLaunchSource = (source: string): boolean =>
 
 /** The gate's login URL with `next` set to a backend's own base, so it sends
  *  the browser back to that backend once it signs in: one shared cookie
- *  covers every backend, but the redirect target is not the page's own. */
+ *  covers every backend, but the redirect target is not the page's own. The
+ *  gate's answer already names the API call it turned away as `next`, which
+ *  would leave the browser on a page of JSON, so this one takes its place. */
 export function signinUrl(login: string, next: string): string {
-  const sep = login.includes("?") ? "&" : "?";
-  return `${login}${sep}next=${encodeURIComponent(next)}`;
+  const [path = "", query = ""] = login.split("?", 2);
+  const params = new URLSearchParams(query);
+  params.set("next", next);
+  return `${path}?${params}`;
 }

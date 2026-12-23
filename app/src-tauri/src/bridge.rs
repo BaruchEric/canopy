@@ -13,7 +13,7 @@ use crate::addr::origin_of;
 use crate::commands::BRIDGE_COMMANDS;
 use crate::config::Config;
 use crate::tokens::{Vault, VaultError, put};
-use crate::{Shell, frame, link, lock, notes, tray, windows};
+use crate::{Shell, frame, gate, link, lock, notes, tray, windows};
 
 /// The bridge's version. A page compares it with the version it needs.
 pub const APP_VERSION: u32 = 1;
@@ -47,6 +47,7 @@ pub const OFFERED: &[&str] = &[
     "notify_ask",
     "notify_state",
     "show_backends",
+    "gate_sign_in",
 ];
 #[cfg(target_os = "android")]
 pub const OFFERED: &[&str] = &[
@@ -55,6 +56,7 @@ pub const OFFERED: &[&str] = &[
     "notify_ask",
     "notify_state",
     "show_backends",
+    "gate_sign_in",
     #[cfg(canopy_push)]
     "push_on",
     #[cfg(canopy_push)]
@@ -223,6 +225,9 @@ pub enum Call {
     NotifyState {},
     ShowWindow {},
     ShowBackends {},
+    GateSignIn {
+        login: String,
+    },
 }
 
 impl Call {
@@ -237,6 +242,7 @@ impl Call {
             Call::NotifyState {} => "notify_state",
             Call::ShowWindow {} => "show_window",
             Call::ShowBackends {} => "show_backends",
+            Call::GateSignIn { .. } => "gate_sign_in",
         }
     }
 }
@@ -286,6 +292,10 @@ pub async fn framed(
         }
         Call::ShowBackends {} => {
             open_backends(app)?;
+            Ok(Value::Null)
+        }
+        Call::GateSignIn { login } => {
+            gate::from_page(app, page, &login)?;
             Ok(Value::Null)
         }
     }
@@ -551,6 +561,18 @@ pub async fn show_backends(app: AppHandle, scope: CommandScope<Granted>) -> Resu
     open_backends(&app)
 }
 
+/// Opens the sign-in of the gate that turned a call of the page away, in the system browser.
+/// `login` is the address the gate answered with. Window `main` comes back to its page.
+#[tauri::command]
+pub async fn gate_sign_in(
+    app: AppHandle,
+    scope: CommandScope<Granted>,
+    login: String,
+) -> Result<(), String> {
+    let page = caller(&app, &scope)?;
+    gate::from_page(&app, &page, &login)
+}
+
 fn open_backends(app: &AppHandle) -> Result<(), String> {
     windows::open_setup(app, "manage")
         .map(drop)
@@ -777,6 +799,7 @@ mod tests {
             "set_count" => serde_json::json!({ "count": 3 }),
             // A page from before notices had a path sends none.
             "notify" => serde_json::json!({ "title": "t", "body": "b", "key": "k" }),
+            "gate_sign_in" => serde_json::json!({ "login": "https://a.example/login" }),
             _ => serde_json::json!({}),
         };
         for name in BRIDGE_COMMANDS {

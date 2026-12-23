@@ -28,6 +28,14 @@ label {
   margin-bottom: 0.4rem;
 }
 
+#signin {
+  margin-bottom: 2rem;
+}
+
+#signin-host {
+  overflow-wrap: anywhere;
+}
+
 .row {
   display: flex;
   gap: 0.5rem;

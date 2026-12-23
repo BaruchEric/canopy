@@ -1,4 +1,5 @@
-import { hasOtherBackend, signinUrl } from "../backends";
+import { hasOtherBackend } from "../backends";
+import { GateSignIn } from "./GateSignIn";
 import { sameBuild } from "../../../src/core/version";
 import { PAGE_BUILD } from "../build";
 import { connOf, useStore } from "../store";
@@ -98,9 +99,9 @@ export function BackendsSection() {
                   </button>
                 )}
                 {shown && status.state === "signin" && status.login && (
-                  <a href={signinUrl(status.login, conn.base)} target="_blank" rel="noreferrer" className="mini">
+                  <GateSignIn login={status.login} base={conn.base} className="mini">
                     sign in
-                  </a>
+                  </GateSignIn>
                 )}
                 <label className="settings-line">
                   <input

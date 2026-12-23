@@ -68,7 +68,7 @@ import { driftLine, driftReport } from "../triggers";
 import { openView } from "../clirun";
 import { kbKey, triggerKbId } from "../kbfocus";
 import { kbRingTo } from "./KbFocus";
-import { signinUrl } from "../backends";
+import { GateSignIn } from "./GateSignIn";
 import { IdLabel } from "./IdLabel";
 import { AgentFix } from "./AgentFix";
 import { DropStale } from "./DropStale";
@@ -1667,9 +1667,9 @@ function AwayWords({
     return (
       <>
         {login ? (
-          <a href={signinUrl(login, base)} target="_blank" rel="noreferrer">
+          <GateSignIn login={login} base={base}>
             sign in to {name}
-          </a>
+          </GateSignIn>
         ) : (
           <span>sign in to {name}</span>
         )}

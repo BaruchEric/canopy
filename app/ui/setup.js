@@ -2,7 +2,8 @@
 
 const invoke = window.__TAURI__.core.invoke;
 const LOCAL = "http://127.0.0.1:7850";
-const why = new URLSearchParams(location.search).get("why") ?? "manage";
+const query = new URLSearchParams(location.search);
+const why = query.get("why") ?? "manage";
 
 const $ = (id) => document.getElementById(id);
 
@@ -70,7 +71,22 @@ async function retry() {
   }
 }
 
+async function signIn() {
+  $("signin-words").textContent = "";
+  try {
+    await invoke("gate_open");
+    $("signin-words").textContent = "Finish in your browser. You can press the button again if its page is gone.";
+  } catch (err) {
+    $("signin-words").textContent = String(err);
+  }
+}
+
 async function start() {
+  $("signin").hidden = why !== "signin" && why !== "signin-again";
+  $("signin-again").hidden = why !== "signin-again";
+  $("signin-host").textContent = query.get("host") ?? "";
+  $("signin-open").addEventListener("click", signIn);
+
   $("heading").hidden = why !== "first-run";
   $("unreachable").hidden = why !== "unreachable";
   $("retry-row").hidden = why !== "unreachable";

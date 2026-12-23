@@ -21,6 +21,7 @@ cd app/src-tauri && cargo fmt --check && cargo test && cargo clippy --all-target
 bash app/scripts/install-mac.sh   # builds, signs and installs /Applications/canopy.app; --debug for a debug build
 bash app/scripts/check-frame-answers.sh   # the Mac app's reply handlers for https pages, against real web views with no network
 python3 app/scripts/check-https-bridge.py   # the same bridge in a debug app with real TLS; its header says what to build first
+python3 app/scripts/check-gate-sign-in.py   # the app's sign-in at a gate, against a stand-in one; --emulator for the Android app
 bash app/scripts/android-emulator.sh start   # canopy's own Android emulator, headless (stop, adb <args>, env); never a real phone
 python3 app/scripts/check-android-emulator.py   # the Android app on that emulator; its header says what to build first
 python3 app/scripts/check-android-release.py   # the release build there, by touch (--apk FILE for a signed one); never beside another check or a build

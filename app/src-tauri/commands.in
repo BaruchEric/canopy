@@ -8,6 +8,7 @@ pub const SCREEN_COMMANDS: &[&str] = &[
     "backend_remove",
     "backend_open",
     "offer_local",
+    "gate_open",
 ];
 
 /// The commands a listed backend's page calls.
@@ -21,6 +22,7 @@ pub const BRIDGE_COMMANDS: &[&str] = &[
     "notify_state",
     "show_window",
     "show_backends",
+    "gate_sign_in",
 ];
 
 /// The commands a page calls to turn push on and off, on Android alone.

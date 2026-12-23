@@ -1,6 +1,6 @@
 [package]
 name = "canopy-app"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -21,6 +21,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
+# The secret and the challenge of a sign-in at a gate (gate.rs).
+base64 = "0.23"
+getrandom = "0.3"
+sha2 = "0.11"
 
 # Desktops only: a second start hands over to the running app, and tokens live in the OS keychain.
 # A phone runs one copy of an app, and its page keeps its own tokens (docs/architecture.md, "Native apps").

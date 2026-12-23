@@ -38,10 +38,16 @@ Eric said on 2026-12-20 to use emulators for the moment. No check here touches a
 - [x] Push with the app closed, through FCM beside the web push of FR-042, in the Firebase project `canopy-beric` (architecture.md, "Native apps"). A build without `google-services.json` is the same app with no push.
 - [x] `python3 app/scripts/check-android-push.py`, through the real Firebase: 35 of 35, and the release check with push in it: 13 of 13, on 2026-12-21.
 
+## Built with phase 3, 2026-12-22
+
+- [x] The sign-in at the edge gate through the browser's sheet (docs/architecture.md, "Signing in at a gate"). `check-gate-sign-in.py --emulator`: 29 of 29.
+- [x] The back key leaves the app from a setup screen that stands in for a refused page. It used to load that page again, which brought the screen back.
+- [x] The web view's cookies are written when the app leaves the screen. Ended right after a sign-in, the app had lost the session.
+
 ## Open
 
 - [x] Push that follows the person, built 2026-12-21 (docs/architecture.md, "Push follows the person"). Push check on the emulator: 35 of 35.
-- [x] Invite links from the public origin (design, phase 4), 2026-12-22, for the People view and `canopy people add | invite` (docs/architecture.md, "People and teams"). Someone off the tailnet can use one in a browser once the edge gate lets them in. The app still waits for phase 3 there.
+- [x] Invite links from the public origin (design, phase 4), 2026-12-22, for the People view and `canopy people add | invite` (docs/architecture.md, "People and teams"). Someone off the tailnet can use one in a browser once the edge gate lets them in. The app signs in there too since phase 3, built the same day.
 - [x] A signed release: `release-android.sh`, with a signing key kept off the repository and backed up sealed, 2026-12-21. The signed APK passes `check-android-release.py --apk`, 14 of 14, push included. It is not published.
 - [x] Sign-ins kept out of Android's backup and phone-to-phone transfer, 2026-12-21. Until then the manifest left backup on, which takes the web view's storage.
 - [ ] The token in the Android keystore instead of the web view's storage, if the first version's rule changes.
