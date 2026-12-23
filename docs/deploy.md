@@ -1794,7 +1794,7 @@ Delete the old key once each backend has the new one.
 bash app/scripts/linux-box.sh appimage   # builds it in the container on the mini, checks it on X11 and Wayland, copies it to app/linux/out
 ```
 
-It is for x86-64 and holds its own WebKitGTK, so the system needs glibc 2.36 or newer, a session bus and a keyring service. It is not signed and does not update itself. The first release has not been published. When it is, it goes on GitHub beside the Android app, with its `SHA256SUMS`.
+It is for x86-64 and holds its own WebKitGTK, so the system needs glibc 2.36 or newer, a session bus, a keyring service and `fusermount3` (the package `fuse3`, which Omarchy has) to mount the file. Without that one, start it with `APPIMAGE_EXTRACT_AND_RUN=1`, which is how the container starts it. It is not signed and does not update itself. The first release has not been published. When it is, it needs a version of its own, because `app-v0.3.0` is on a commit from before the Linux app, and that release needs the Android APK too, since the README sends phones to the latest release.
 
 ## A signed Android release
 

@@ -21,7 +21,7 @@ The GPD was off the network that day, so the app was built and checked on the mi
 - [x] The tray icon, its menu with the count, and a closed window: with a tray the app runs on, with none it ends.
 - [x] `canopy://` links through `xdg-open`, to the app that runs, and the sign-in at a gate, against the stand-in gate.
 - [x] Files saved to Downloads, dictation from the press on a field's mic to the words in the field (with a stand-in speech model), and the zoom keys.
-- [x] Every check passed on that day's last code: 83 on the debug app in about a minute, and 13 under X11 and 12 under Wayland on the AppImage itself (167 MB). The Mac app's two checks passed again on the same code, 62 and 27.
+- [x] Every check passed on that day's last code: 83 on the debug app in about a minute, and 13 under X11 and 12 under Wayland on the AppImage itself (167 MB). The Mac app's two checks passed again on the same code, 62 and 27. The AppImage passed once more under X11 mounted through FUSE, as a person starts it; the script starts it unpacked. Under Wayland the check covers what the page can do and never looks at the picture.
 
 ## What the check found
 
@@ -36,7 +36,7 @@ The GPD was off the network that day, so the app was built and checked on the mi
 ## Open
 
 - [ ] **The GPD.** Start the AppImage under Omarchy on it: the window on Wayland with its graphics chip, the bar's tray icon, a notice from its own bar, a sign-in in its keyring after a reboot, dictation with its microphone, and a sign-in at the gate, which comes back through a `canopy://` link from its browser.
-- [ ] **A release.** Nothing is published. `app-v0.3.0` has the Android app only. It needs Eric's yes, as the first public download for Linux.
+- [ ] **A release.** Nothing is published. `app-v0.3.0` has the Android app only. It needs Eric's yes, as the first public download for Linux, and a new version with the APK beside it (docs/deploy.md, "The Linux AppImage").
 - [ ] **Updates.** The AppImage does not update itself. Tauri's updater comes with phase 2's signing keys.
 - [ ] **arm64.** The AppImage is for x86-64.
 - Live voice calls stay out: WebKitGTK has no WebRTC, and the page says so.
