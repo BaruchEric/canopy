@@ -2,11 +2,12 @@
 
 Started 2026-12-20, ahead of its turn, on a simulator. [Scope](../specs/2026-12-19-native-apps-design.md), phase 7.
 
-Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise, no step here touches a real iPhone or iPad: every simctl call names the simulator `canopy-check` by its UDID, and nothing calls `devicectl`. The pass on a real device stays an open box below.
+Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise, no step here touches a real iPhone or iPad: every simctl call names a simulator of canopy's own, `canopy-check` or `canopy-check-duo`, by its UDID, and nothing calls `devicectl`. The pass on a real device stays an open box below.
 
 ## The simulator
 
 - `canopy-check` is an iPhone 16 on iOS 26.5, made from a runtime already on the Mac. `bash app/scripts/ios-simulator.sh start` makes it when it is missing and boots it with no window, `stop` shuts it down, `udid` prints its UDID, and `simctl <subcommand> [args]` runs `xcrun simctl` on it.
+- `canopy-check-duo` is an iPhone Duo on iOS 27.1. `CANOPY_IOS_SIMULATOR=duo` in front of the script or a check picks it. It is a second device because iOS 27.1 runs on the iPhone Duo and on no other (`restrictedToDeviceTypes` in the runtime's profile), so the iPhone 16 cannot move to it. Run one check at a time.
 - `bash app/scripts/ios-simulator.sh build` builds the debug app with `bunx tauri ios build --debug --target aarch64-sim --no-sign`. The Tauri CLI needs the simulator runtime of Xcode's own SDK version, which is iOS 27.1 for Xcode 27.1. Until that was installed on 2026-12-23, the script ran cargo and xcodebuild by hand. A new Xcode needs its own runtime: `xcodebuild -downloadPlatform iOS`, about 8 GB.
 - The iOS project is `app/src-tauri/gen/apple`, made by `cd app && bunx tauri ios init --ci --skip-targets-install` and not checked in, since nothing in it is edited by hand. init needs `xcodegen` (`brew install xcodegen`) and the Rust target `aarch64-apple-ios-sim`.
 - `approve-links` marks `canopy://` as approved for the app in the simulator's own plist, so `simctl openurl` hands a link over without the system asking "Open in canopy?".
@@ -42,9 +43,12 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 
 - [x] The simulator build goes through the Tauri CLI, now that the iOS 27.1 runtime is installed (Eric said yes that day). Built twice from a project made fresh with `tauri ios init`. The first, built with the bare CLI command, came out with no `canopy://` scheme, because cargo had the deep-link plugin's output cached; `ios-simulator.sh build` cleans that output and then reads the scheme from the built app. `check-ios-simulator.py` 67 of 67 and `check-gate-sign-in.py --simulator` 27 of 27, on iOS 26.5.
 
+- [x] A pass on iOS 27.1, on the iPhone Duo's smaller screen (466 by 678 points, where the clock and the network sit in a strip at the right and the page gets 382 by 644): `check-ios-simulator.py` 67 of 67 and `check-gate-sign-in.py --simulator` 27 of 27. The app needed no change. The touch test did: the home button does nothing on that simulator, its notice list opens as a count that a pull up unfolds, and its home screen calls no icon hittable. Both checks pass again on the iPhone 16.
+
 ## Open
 
-- [ ] A pass on iOS 27.1. `canopy-check` stays on 26.5, and nothing has run on 27.1 yet.
+- [ ] An ordinary iPhone on iOS 27. That is the iOS 27.0 runtime, another download of about 8 GB that waits for Eric's yes.
+- [ ] The iPhone Duo unfolded (669 by 951 points), and a fold while the app runs. simctl and the UI test have no way to unfold it that was found on 2026-12-23.
 - [ ] Push with the app closed, through APNs. It needs the Apple Developer Program membership that phase 2 also waits for.
 - [ ] Signing, a provisioning profile and a build for a real device.
 - [ ] The token in the Keychain instead of the web view's storage, if the first version's rule changes.

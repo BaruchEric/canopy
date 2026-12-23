@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
-# Runs the canopy-check iOS simulator with no window for Tauri iOS work on this Mac.
-# Every simctl call that acts on a device names the canopy-check UDID, so no other
-# simulator and no real iPhone or iPad is ever touched. Simulator.app is never opened.
+# Runs canopy's own iOS simulators with no window for Tauri iOS work on this Mac:
+# canopy-check, or canopy-check-duo with CANOPY_IOS_SIMULATOR=duo. Every simctl call
+# that acts on a device names the UDID of the one picked, so no other simulator and no
+# real iPhone or iPad is ever touched. Simulator.app is never opened.
 set -euo pipefail
 
-DEVICE_NAME="canopy-check"
-DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-16"
-RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+# iOS 27.1 runs on the iPhone Duo and on no other device, so it has a simulator of its own.
+case "${CANOPY_IOS_SIMULATOR:-iphone}" in
+  iphone)
+    DEVICE_NAME="canopy-check"
+    DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+    RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+    ;;
+  duo)
+    DEVICE_NAME="canopy-check-duo"
+    DEVICE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+    RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-1"
+    ;;
+  *)
+    echo "CANOPY_IOS_SIMULATOR is iphone or duo, not $CANOPY_IOS_SIMULATOR." >&2
+    exit 2
+    ;;
+esac
 BOOT_TIMEOUT=240
 
 usage() {
@@ -33,13 +48,14 @@ Commands:
                         simctl launch --stdout=/tmp/out ca.beric.canopy
   help                  Show this text.
 
-The device is an iPhone 16 on iOS 26.5. Change DEVICE_TYPE and RUNTIME at the top
-of this script to use another one; xcrun simctl list runtimes shows what is installed.
+The device is $DEVICE_NAME. CANOPY_IOS_SIMULATOR picks it, for this script and for the
+checks that call it: iphone (the default) is canopy-check, an iPhone 16 on iOS 26.5, and
+duo is canopy-check-duo, an iPhone Duo on iOS 27.1. Run one check at a time.
 EOF
 }
 
 # Prints the line simctl lists for this device, or nothing if it does not exist.
-# The match is on the exact name, so a device called canopy-check-2 does not count.
+# The match is on the exact name, so canopy-check does not match canopy-check-duo.
 device_lines() {
   xcrun simctl list devices | grep -E "^[[:space:]]+${DEVICE_NAME} \(" || true
 }
@@ -201,10 +217,12 @@ cmd_approve_links() {
 }
 
 TOUCH_SRC="$APP_DIR/scripts/ios-touch"
-TOUCH_DIR="$APP_DIR/src-tauri/target/ios-touch"
+TOUCH_DIR="$APP_DIR/src-tauri/target/ios-touch/$DEVICE_NAME"
 
 # simctl can start and stop an app and press nothing. A UI test can press the system's own
-# prompt and notices, so the touch is a test of its own, built when its source is newer.
+# prompt and notices, so the touch is a test of its own, built for each device when its
+# source is newer. The first run after a build once ran the test from before it, so the
+# device's copy is removed first.
 cmd_touch() {
   if [ $# -ne 1 ]; then
     echo 'Name one touch in quotes, for example: '"$(basename "$0")"' touch "alert Allow"' >&2
@@ -222,6 +240,7 @@ cmd_touch() {
       echo "The touch test did not build. The whole log is $log" >&2
       exit 1
     fi
+    xcrun simctl uninstall "$udid" ca.beric.canopy.touch.xctrunner
     touch "$built"
   fi
   if ! TEST_RUNNER_TOUCH="$1" xcodebuild test-without-building -project "$TOUCH_DIR/canopy-touch.xcodeproj" \

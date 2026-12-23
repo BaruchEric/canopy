@@ -19,6 +19,9 @@ place of the swipe, a stop and a start again, the backends screen opened from th
 page's Settings, canopy:// links to a running app and to one that is not, and a backend
 removed while its page is one step back.
 
+CANOPY_IOS_SIMULATOR=duo in front of all three runs it on canopy-check-duo, an iPhone Duo
+on iOS 27.1, instead.
+
 Every simctl call names the UDID that `ios-simulator.sh udid` prints, so no other
 simulator and no real iPhone or iPad is touched. The app on the simulator is a Mac
 process, so its ask file and config folder are in this check's work folder. They and

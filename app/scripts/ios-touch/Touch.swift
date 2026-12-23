@@ -42,11 +42,15 @@ final class Touch: XCTestCase {
       let ours = notes.matching(NSPredicate(format: "label BEGINSWITH[c] 'canopy,'")).firstMatch
       // One pull in a few does not open the list, so pull again.
       for _ in 0..<3 {
-        XCUIDevice.shared.press(.home)
+        home()
         drag(from: CGVector(dx: 0.3, dy: 0.002), to: CGVector(dx: 0.3, dy: 0.95))
         if ours.waitForExistence(timeout: 3) { break }
       }
       XCTAssert(ours.exists, "canopy has no notice in the list\n\(system.debugDescription)")
+      // An iPhone Duo folds the list into a count at the foot of its screen. A pull up opens it.
+      if !ours.isHittable {
+        drag(from: CGVector(dx: 0.4, dy: 0.85), to: CGVector(dx: 0.4, dy: 0.3))
+      }
       // The list starts as a pile, and an app's notices stand as one: a press opens a pile.
       // A press on a notice in this list only shows that a swipe to the right opens it.
       let canopy = XCUIApplication(bundleIdentifier: "ca.beric.canopy")
@@ -61,18 +65,31 @@ final class Touch: XCTestCase {
       }
       XCTAssertEqual(canopy.state, .runningForeground, "canopy did not come up")
     case "home":
-      XCUIDevice.shared.press(.home)
+      home()
     case "badge":
-      XCUIDevice.shared.press(.home)
+      home()
       let icon = system.icons["canopy"].firstMatch
       XCTAssert(icon.waitForExistence(timeout: 10), "no canopy icon on the home screen")
-      // An icon has a value only on the page of the home screen that shows.
-      for _ in 0..<3 where !icon.isHittable {
+      // An icon has a value only on the page of the home screen that shows. An iPhone Duo's
+      // simulator calls no icon there hittable, and past the last page is the App Library,
+      // whose icons have none, so a value ends the search too.
+      func badge() -> String { icon.value as? String ?? "" }
+      for _ in 0..<3 where badge().isEmpty && !icon.isHittable {
         system.swipeLeft()
       }
-      print("TOUCH-BADGE \(icon.value as? String ?? "none")")
+      print("TOUCH-BADGE \(badge().isEmpty ? "none" : badge())")
     default:
       XCTFail("TOUCH names no touch: \(asked)")
+    }
+  }
+
+  /// The home button does nothing on the simulator of an iPhone Duo, the one with two
+  /// screens. Bringing the home screen to the front does the same there.
+  private func home() {
+    if XCUIScreen.screens.count > 1 {
+      system.activate()
+    } else {
+      XCUIDevice.shared.press(.home)
     }
   }
 
