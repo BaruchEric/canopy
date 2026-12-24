@@ -330,8 +330,14 @@ def main() -> int:
             app.force_stop()
             app.start()
             check(screen("signin") and back_leaves(1), "the back key leaves the app from the sign-in screen, and does not load the gate's page again", droid.front())
-            app.start()
-            check(screen("signin"), "which is there when the app comes back")
+            # Opened again at once, four times: the start can meet the old process on its way out.
+            back = 0
+            for n in range(4):
+                app.start()
+                back += screen("signin")
+                if n < 3:
+                    back_leaves(1)
+            check(back == 4, "which is there when the app comes back at once, four times of four", back)
             app.ask("open-print")
             link(gate.code(press()))
             check(shows("/") and back_leaves(1), "and it leaves the app from the backend's page, with no sign-in under it", droid.front())

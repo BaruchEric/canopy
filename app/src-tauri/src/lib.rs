@@ -231,7 +231,20 @@ pub fn run() {
 }
 
 /// A click on the dock icon shows window `main`.
+///
+/// On Android the back key can end the app, and Android hands an app opened again a moment
+/// later to the same process while it lives. An ordinary exit takes a second or two and pulls
+/// down what the system's drawing thread still uses, which crashed the app under the person who
+/// had just opened it. So the process ends at once there, and Android starts a new one.
 fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    #[cfg(target_os = "android")]
+    if let tauri::RunEvent::Exit = event {
+        unsafe extern "C" {
+            fn _exit(code: std::ffi::c_int) -> !;
+        }
+        // SAFETY: it takes only the number and does not return.
+        unsafe { _exit(0) }
+    }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen { .. } = event {
         windows::show_main(app);
