@@ -146,14 +146,67 @@ pub fn forge_repo(source: &Source, api: ForgeApiRepo) -> Repo {
     }
 }
 
-pub fn link_forge_clones(repos: &mut [Repo]) {
+/// One `url.<base>.insteadOf` rule of the user's git config: git reads a
+/// url that starts with `prefix` as `base` and the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsteadOf {
+    pub base: String,
+    pub prefix: String,
+}
+
+/// The rules out of `git config -z --get-regexp`, a `key\nvalue` a record.
+pub fn parse_instead_of(out: &str) -> Vec<InsteadOf> {
+    out.split('\0')
+        .filter_map(|record| {
+            let (key, prefix) = record.split_once('\n')?;
+            // git prints the section and the variable in lowercase
+            let base = key.strip_prefix("url.")?.strip_suffix(".insteadof")?;
+            (!prefix.is_empty()).then(|| InsteadOf {
+                base: base.into(),
+                prefix: prefix.into(),
+            })
+        })
+        .collect()
+}
+
+/// The rules git applies to a remote's url on this machine; none when git
+/// has none or does not answer.
+pub async fn read_instead_of(dir: &str) -> Vec<InsteadOf> {
+    let args = ["config", "-z", "--get-regexp", r"^url\..*\.insteadof$"];
+    let r = crate::exec::git(dir, &args).await;
+    if r.code == 0 {
+        parse_instead_of(&r.stdout)
+    } else {
+        vec![]
+    }
+}
+
+/// The keys a url goes by: its own, and that of the url git makes of it. A
+/// clone may name the forge by an ssh alias the forge's API never gives,
+/// and the rule that rewrites one to the other is what ties them. The
+/// longest prefix wins, as in git.
+fn repo_keys(url: &str, rules: &[InsteadOf]) -> Vec<String> {
+    let rewritten = rules
+        .iter()
+        .filter(|r| url.starts_with(&r.prefix))
+        .max_by_key(|r| r.prefix.len())
+        .map(|r| format!("{}{}", r.base, &url[r.prefix.len()..]));
+    std::iter::once(url)
+        .chain(rewritten.as_deref())
+        .filter_map(repo_key)
+        .collect()
+}
+
+/// Ties each forge repo to the first clone of it in the scan, which takes
+/// the forge's page and description where it has none of its own.
+pub fn link_forge_clones(repos: &mut [Repo], rules: &[InsteadOf]) {
     let mut by_key = HashMap::new();
     for repo in repos.iter().filter(|r| r.forge.is_none()) {
         for key in repo
             .remotes
             .iter()
             .flatten()
-            .filter_map(|url| repo_key(url))
+            .flat_map(|url| repo_keys(url, rules))
         {
             by_key.entry(key).or_insert_with(|| repo.id.clone());
         }
@@ -168,21 +221,25 @@ pub fn link_forge_clones(repos: &mut [Repo]) {
             .and_then(Value::as_str)
             .into_iter()
             .chain(std::iter::once(repo.path.as_str()))
-            .filter_map(repo_key)
+            .flat_map(|url| repo_keys(url, rules))
             .find_map(|key| by_key.get(&key));
         if let Some(id) = id {
-            links.insert(id.clone(), repo.path.clone());
+            links.insert(id.clone(), (repo.path.clone(), repo.description.clone()));
             forge.insert("clonedAs".into(), Value::String(id.clone()));
         } else {
             forge.remove("clonedAs");
         }
     }
-    for repo in repos
-        .iter_mut()
-        .filter(|r| r.forge.is_none() && r.link.as_deref().is_none_or(str::is_empty))
-    {
-        if let Some(link) = links.get(&repo.id) {
+    let unset = |text: &Option<String>| text.as_deref().is_none_or(str::is_empty);
+    for repo in repos.iter_mut().filter(|r| r.forge.is_none()) {
+        let Some((link, description)) = links.get(&repo.id) else {
+            continue;
+        };
+        if unset(&repo.link) {
             repo.link = Some(link.clone());
+        }
+        if unset(&repo.description) {
+            repo.description.clone_from(description);
         }
     }
 }
@@ -340,15 +397,15 @@ mod tests {
             link: Some("existing".into()),
             ..Default::default()
         });
-        link_forge_clones(&mut cards);
+        link_forge_clones(&mut cards, &[]);
         assert_eq!(cards[0].forge.as_ref().unwrap()["clonedAs"], "first");
         assert_eq!(cards[2].link, Some(cards[0].path.clone()));
         cards.remove(2);
-        link_forge_clones(&mut cards);
+        link_forge_clones(&mut cards, &[]);
         assert_eq!(cards[0].forge.as_ref().unwrap()["clonedAs"], "second");
         assert_eq!(cards[2].link.as_deref(), Some("existing"));
         cards.pop();
-        link_forge_clones(&mut cards);
+        link_forge_clones(&mut cards, &[]);
         assert!(cards.iter().all(|r| {
             !r.forge
                 .as_ref()
@@ -356,6 +413,83 @@ mod tests {
                 .as_object()
                 .unwrap()
                 .contains_key("clonedAs")
+        }));
+    }
+
+    #[test]
+    fn a_clone_named_by_an_ssh_alias_is_tied_by_gits_own_rewrite_rule() {
+        let rules = parse_instead_of(
+            "url.ssh://git@forge/.insteadof\nssh://git@10.0.0.7:2222/\0\
+             url.ssh://git@wrong/.insteadof\nssh://git@10.0.0.7\0",
+        );
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].base, "ssh://git@forge/");
+        let source = Source {
+            id: "work".into(),
+            label: "Work".into(),
+            place: SourcePlace::Forgejo {
+                url: "https://forge.test".into(),
+                token_file: None,
+            },
+            launch: false,
+        };
+        let card = |name: &str| {
+            let mut row = api_row(name);
+            row["ssh_url"] = json!(format!("ssh://git@10.0.0.7:2222/Owner/{name}.git"));
+            row["description"] = json!(format!("{name} on the forge"));
+            forge_repo(
+                &source,
+                parse_repo_page(&json!([row])).unwrap().pop().unwrap(),
+            )
+        };
+        let clone = |id: &str, url: &str, description: Option<&str>| Repo {
+            id: id.into(),
+            remotes: Some(vec![url.into()]),
+            description: description.map(Into::into),
+            ..Default::default()
+        };
+        let mut cards = vec![
+            card("app"),
+            card("notes"),
+            card("other"),
+            clone("alias", "ssh://git@forge/owner/app.git", None),
+            clone(
+                "raw",
+                "ssh://git@10.0.0.7:2222/owner/notes.git",
+                Some("its own"),
+            ),
+            clone("elsewhere", "https://github.com/owner/other", None),
+        ];
+        link_forge_clones(&mut cards, &rules);
+        assert_eq!(cards[0].forge.as_ref().unwrap()["clonedAs"], "alias");
+        assert_eq!(cards[1].forge.as_ref().unwrap()["clonedAs"], "raw");
+        assert!(cards[2].forge.as_ref().unwrap().get("clonedAs").is_none());
+        assert_eq!(cards[3].link, Some(cards[0].path.clone()));
+        assert_eq!(cards[3].description.as_deref(), Some("app on the forge"));
+        assert_eq!(cards[4].description.as_deref(), Some("its own"));
+        assert_eq!(cards[5].description, None);
+        // without the rule nothing says the alias is the forge
+        link_forge_clones(&mut cards, &[]);
+        assert!(cards[0].forge.as_ref().unwrap().get("clonedAs").is_none());
+    }
+
+    #[tokio::test]
+    async fn reads_the_rewrite_rules_git_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "config",
+                "url.ssh://git@canopy-test-alias/.insteadOf",
+                "ssh://git@10.0.0.7:2222/",
+            ],
+        ] {
+            assert_eq!(crate::exec::git(path, &args).await.code, 0);
+        }
+        assert!(read_instead_of(path).await.contains(&InsteadOf {
+            base: "ssh://git@canopy-test-alias/".into(),
+            prefix: "ssh://git@10.0.0.7:2222/".into(),
         }));
     }
 

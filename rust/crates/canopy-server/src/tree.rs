@@ -279,7 +279,10 @@ pub(crate) async fn build_tree(
             .cmp(&at(&b.source))
             .then_with(|| locale_cmp(&a.id, &b.id))
     });
-    canopy_core::forge::link_forge_clones(&mut repos);
+    if repos.iter().any(|r| r.forge.is_some()) {
+        let rules = canopy_core::forge::read_instead_of(root).await;
+        canopy_core::forge::link_forge_clones(&mut repos, &rules);
+    }
     Mark::Archived.link(&mut repos, &paths_of(raw, "archived"));
     Mark::Favorite.link(&mut repos, &paths_of(raw, "favorites"));
     let harness = harness_paths(raw).unwrap_or_else(|| seeded_harness(&repos));
