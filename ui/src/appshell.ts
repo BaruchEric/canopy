@@ -151,6 +151,31 @@ const clicked: ((key: string, path: string | null) => void)[] = [];
 const notesWatch = new Set<() => void>();
 /** the read of the permission on its way, so reads that land together share it */
 let rereading: Promise<NoteState | null> | null = null;
+/** the page is asking for a permission the system may not have said yet */
+let settling = false;
+/** How long after a read the shell refused the next one goes out, and how
+ *  many go out in all: about 5 minutes, since the shell itself waits 2
+ *  seconds for the system. */
+const SETTLE = { wait: 3000, tries: 60 };
+
+/** A hello says "default" for a person who was never asked, and also while
+ *  the system has not told the shell, which can take it minutes after a
+ *  first boot. This reads the permission until the shell has an answer. A
+ *  shell without the command keeps what hello said. */
+async function settleNotes(d: Door): Promise<void> {
+  if (settling || hello?.notes !== "default" || !has("notify_state")) return;
+  settling = true;
+  for (let n = 0; n < SETTLE.tries && hello.notes === "default"; n++) {
+    if (n > 0) await new Promise((go) => setTimeout(go, SETTLE.wait));
+    try {
+      keepNotes(noteOf(await d.call("notify_state")));
+      break;
+    } catch {
+      // no answer yet
+    }
+  }
+  settling = false;
+}
 
 async function ask(d: Door): Promise<Hello | null> {
   try {
@@ -180,7 +205,10 @@ async function follow(d: Door, key: unknown): Promise<void> {
   const n = ++asks;
   const h = await ask(d);
   if (n !== asks) return;
-  if (h) seed(h);
+  if (h) {
+    seed(h);
+    void settleNotes(d);
+  }
   const keys = missed.has(null) ? [null] : [...missed];
   missed.clear();
   for (const key of keys) for (const cb of changed) cb(key);
@@ -199,6 +227,7 @@ async function start(): Promise<void> {
   }
   seed(h);
   watchNotes();
+  void settleNotes(d);
   if (typeof window !== "undefined") window.addEventListener(SHELL_EVENT, (e) => heard(d, (e as CustomEvent<unknown>).detail));
 }
 

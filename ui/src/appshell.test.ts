@@ -514,6 +514,37 @@ describe("the page's door to the app shell", () => {
       expect(refusing.noteState()).toBe("default");
     });
 
+    test("a shell with no answer yet is asked until it has one, by one loop", async () => {
+      const answers: Parameters<typeof fake>[0] = { hello: { ...NOTES, commands: [...NOTES.commands, "notify_state"], notes: "default" }, refuse: ["notify_state"], give: { notify_state: "granted" } };
+      fake(answers);
+      const { appReady, noteState, onNotesChanged } = await load();
+      const wait = globalThis.setTimeout;
+      const due: (() => void)[] = [];
+      globalThis.setTimeout = ((go: () => void) => due.push(go)) as unknown as typeof setTimeout;
+      try {
+        const reads = () => calls.filter((c) => c.cmd === "notify_state").length;
+        const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+        await appReady();
+        let told = 0;
+        onNotesChanged(() => told++);
+        await settle();
+        expect([reads(), due.length, noteState()]).toEqual([1, 1, "default"]);
+        due.shift()!();
+        await settle();
+        expect([reads(), due.length, noteState()]).toEqual([2, 1, "default"]);
+        // a second hello, after another window's write, starts no second loop
+        tell({ type: "token-changed", key: "k", from: "other" });
+        await settle();
+        expect([calls.filter((c) => c.cmd === "hello").length, reads(), due.length]).toEqual([2, 2, 1]);
+        answers.refuse = [];
+        due.shift()!();
+        await settle();
+        expect([reads(), due.length, noteState(), told]).toEqual([3, 0, "granted", 1]);
+      } finally {
+        globalThis.setTimeout = wait;
+      }
+    });
+
     test("in a browser there is nothing to read again", async () => {
       const { appReady, refreshNotes } = await load();
       await appReady();

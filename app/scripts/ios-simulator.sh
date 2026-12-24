@@ -108,7 +108,7 @@ cmd_start() {
     echo "Creating simulator $DEVICE_NAME ($DEVICE_TYPE on $RUNTIME)."
     udid="$(xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE" "$RUNTIME")"
     echo "Created $DEVICE_NAME with UDID $udid."
-    echo "iOS goes on setting itself up for some minutes after this first boot. The app's questions about notifications can wait past their time then, and the checks on them fail."
+    echo "iOS goes on setting itself up for some minutes after this first boot, and answers slowly until it is done. A check run in that time can fail on it."
   fi
 
   start=$(date +%s)

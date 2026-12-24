@@ -46,11 +46,12 @@ Eric said on 2026-12-20 to use emulators for the moment. Until he says otherwise
 
 - [x] A pass on iOS 27.1, on the iPhone Duo's smaller screen (466 by 678 points, where the clock and the network sit in a strip at the right and the page gets 382 by 644): `check-ios-simulator.py` 67 of 67 and `check-gate-sign-in.py --simulator` 27 of 27. The app needed no change. The touch test did: the home button does nothing on that simulator, its notice list opens as a count that a pull up unfolds, and its home screen calls no icon hittable. Both checks pass again on the iPhone 16.
 
-- [x] A pass on iOS 27.0, on an iPhone 16 (Eric said yes to that runtime): `check-ios-simulator.py` 67 of 67 and `check-gate-sign-in.py --simulator` 27 of 27. The first run, minutes after the simulator was made, got 56, all from one slow answer (the open box on it is below).
+- [x] A pass on iOS 27.0, on an iPhone 16 (Eric said yes to that runtime): `check-ios-simulator.py` 67 of 67 and `check-gate-sign-in.py --simulator` 27 of 27. The first run, minutes after the simulator was made, got 56, all from one slow answer (fixed since, in the box below).
+
+- [x] A slow answer from iOS about notifications no longer counts as a refusal. `check-late-notes.py` holds the answers back: 3 of 9 on the code before, 9 of 9 after.
 
 ## Open
 
-- [ ] iOS can be slow to say whether notifications are allowed. The app waits 2 seconds and then answers denied, and the page takes that as refused. On 2026-12-23 a simulator on its first boot took over a minute and a half. Not seen on a device that had been up for a while.
 - [ ] The iPhone Duo unfolded (669 by 951 points), and a fold while the app runs. simctl and the UI test have no way to unfold it that was found on 2026-12-23.
 - [ ] Push with the app closed, through APNs. It needs the Apple Developer Program membership that phase 2 also waits for.
 - [ ] Signing, a provisioning profile and a build for a real device.

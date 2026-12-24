@@ -15,14 +15,34 @@ pub const NOT_DETERMINED: i32 = 0;
 pub const DENIED: i32 = 1;
 /// Notifications may show.
 pub const GRANTED: i32 = 2;
+/// A Mac or an iPhone has not said yet. One that is busy, as after a first boot, can take
+/// minutes.
+pub const NO_ANSWER: i32 = 3;
 
-/// A permission number in the words of the browser's Notification.
+/// A permission number in the words of the browser's Notification. No answer reads as not
+/// asked yet: a page then offers to ask, and asking raises no prompt for a person who has
+/// already decided.
 pub fn word(state: i32) -> &'static str {
     match state {
         GRANTED => "granted",
-        NOT_DETERMINED => "default",
+        NOT_DETERMINED | NO_ANSWER => "default",
         _ => "denied",
     }
+}
+
+/// The same words, or an error while the system has not answered. A page that gets the error
+/// keeps what it knew.
+pub fn known(state: i32) -> Result<&'static str, String> {
+    if state == NO_ANSWER {
+        return Err("the system has not said yet whether canopy may notify".into());
+    }
+    Ok(word(state))
+}
+
+/// Whether to hand the system a notice. It drops one the person does not allow, so a notice
+/// goes to it while it has not said.
+pub fn may_show(state: i32) -> bool {
+    matches!(state, GRANTED | NO_ANSWER)
 }
 
 /// True when the app runs from a bundle, read once. Only a Mac runs an app any other way.
@@ -52,6 +72,8 @@ mod system {
         fn canopy_notes_start(clicked: extern "C" fn(*const c_char, *const c_char));
         #[cfg(target_os = "ios")]
         fn canopy_notes_badge(count: c_int);
+        #[cfg(debug_assertions)]
+        fn canopy_notes_hold(seconds: c_int);
         #[cfg(debug_assertions)]
         fn canopy_notes_delivered(each: extern "C" fn(*const c_char, *const c_char));
     }
@@ -86,6 +108,15 @@ mod system {
     }
 
     pub fn start(_app: &AppHandle) {
+        // A check can have the system's answers about the permission come late.
+        #[cfg(debug_assertions)]
+        if let Some(seconds) = std::env::var("CANOPY_APP_NOTES_HOLD")
+            .ok()
+            .and_then(|s| s.parse().ok())
+        {
+            // SAFETY: it takes only the number.
+            unsafe { canopy_notes_hold(seconds) }
+        }
         // SAFETY: `clicked` is a plain function that lives as long as the program.
         unsafe { canopy_notes_start(clicked) }
     }
@@ -444,7 +475,8 @@ fn clicked(key: &str, link: &str) {
     }
 }
 
-/// The permission the system holds for the app. Never raises the prompt. Can wait 2 seconds.
+/// The permission the system holds for the app, or `NO_ANSWER`. Never raises the prompt. Can
+/// wait 2 seconds.
 pub fn state() -> i32 {
     if bundled() { system::state() } else { DENIED }
 }
@@ -492,6 +524,17 @@ mod tests {
         assert_eq!(word(GRANTED), "granted");
         assert_eq!(word(7), "denied");
         assert_eq!(word(-1), "denied");
+    }
+
+    #[test]
+    fn no_answer_is_not_a_refusal() {
+        assert_eq!(word(NO_ANSWER), "default");
+        assert!(known(NO_ANSWER).is_err());
+        assert_eq!(known(NOT_DETERMINED), Ok("default"));
+        assert_eq!(known(DENIED), Ok("denied"));
+        assert_eq!(known(GRANTED), Ok("granted"));
+        let shown = [NOT_DETERMINED, DENIED, GRANTED, NO_ANSWER].map(may_show);
+        assert_eq!(shown, [false, false, true, true]);
     }
 
     #[cfg(target_os = "linux")]

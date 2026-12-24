@@ -288,8 +288,8 @@ pub async fn framed(
             show_note(page.to_string(), title, body, key, path).await?;
             Ok(Value::Null)
         }
-        Call::NotifyAsk {} => Ok(off_main(|| notes::word(notes::ask())).await?.into()),
-        Call::NotifyState {} => Ok(off_main(|| notes::word(notes::state())).await?.into()),
+        Call::NotifyAsk {} => Ok(off_main(|| notes::known(notes::ask())).await??.into()),
+        Call::NotifyState {} => Ok(off_main(|| notes::known(notes::state())).await??.into()),
         Call::ShowWindow {} => {
             let window = app.get_webview_window(label).ok_or(NOBODY)?;
             windows::show(app, &window);
@@ -409,7 +409,7 @@ async fn show_note(
     path: Option<String>,
 ) -> Result<(), String> {
     off_main(move || {
-        if notes::state() != notes::GRANTED {
+        if !notes::may_show(notes::state()) {
             return;
         }
         notes::show(
@@ -445,18 +445,19 @@ pub async fn notify_ask(
     scope: CommandScope<Granted>,
 ) -> Result<&'static str, String> {
     caller(&app, &scope)?;
-    off_main(|| notes::word(notes::ask())).await
+    off_main(|| notes::known(notes::ask())).await?
 }
 
 /// The permission the system holds for the app now, so a page can read it again after
-/// the person changed it in the system's settings. Never raises the prompt.
+/// the person changed it in the system's settings. Refuses while the system has not said.
+/// Never raises the prompt.
 #[tauri::command]
 pub async fn notify_state(
     app: AppHandle,
     scope: CommandScope<Granted>,
 ) -> Result<&'static str, String> {
     caller(&app, &scope)?;
-    off_main(|| notes::word(notes::state())).await
+    off_main(|| notes::known(notes::state())).await?
 }
 
 /// Turns push on for the caller's backend and answers what it needs to push here: the
