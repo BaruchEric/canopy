@@ -54,6 +54,7 @@ export function ClaudeSection({ repo }: { repo: Repo }) {
       className="claude"
       label="Claude sessions"
       head={summary}
+      detail={history && overview?.available ? `${history.sessions} session${history.sessions === 1 ? "" : "s"} · ${usd(history.costUsd)}` : summary}
       title={
         history
           ? `${history.sessions} sessions in the archive, ${usd(history.costUsd)} API-equivalent all time`

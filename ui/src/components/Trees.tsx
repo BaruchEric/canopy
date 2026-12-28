@@ -166,6 +166,8 @@ export function TreeRows({ repo, selecting }: { repo: Repo; selecting: boolean }
  *  they have. Only a repo on its backend's own disk has the section. */
 export function TreesSection({ repo }: { repo: Repo }) {
   const entry = useStore((s) => repoTrees(s.trees, repo.id));
+  // a repo with no tree has no entry, so "none kept" waits for the backend's list
+  const read = useStore((s) => s.trees[backendOf(repo.id)] !== undefined);
   const openTerm = useStore((s) => s.openTerm);
   const addTree = useStore((s) => s.addTree);
   const removeTree = useStore((s) => s.removeTree);
@@ -269,6 +271,7 @@ export function TreesSection({ repo }: { repo: Repo }) {
       className="trees-section"
       label="Worktrees"
       tab={trees.length > 0 ? trees.length : null}
+      detail={read ? <span className={headTone}>{treesHead(trees)}</span> : null}
       head={<span className={headTone}>{treesHead(trees)}</span>}
       title="Worktrees kept by hand, one per branch, each with the repo's setup run and its build caches cloned in. A shell or an agent opens inside one; sync rebases a tree onto its base, by hand or by itself whenever the base moves; merge folds a tree's branch into its base and removes it; clean up removes the trees already merged."
       copy={() => treeLines(trees)}

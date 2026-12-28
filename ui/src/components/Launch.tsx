@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../api";
 import { jobsFor, launchFor, useStore } from "../store";
-import { Section, useSectionClosed } from "./Surface";
+import { launchDetail } from "../raildetail";
+import { Section, useSectionUnread } from "./Surface";
 import { ago } from "../util";
 import { Seg } from "./Seg";
 import { WellSeam } from "./Well";
@@ -32,7 +33,8 @@ const TAIL = 14;
  * opens and on the refresh button.
  */
 export function LaunchSection({ repo }: { repo: Repo }) {
-  const closed = useSectionClosed(repo.id, "launch");
+  // a wide panel's column says how many builds there are before the section is shown
+  const unread = useSectionUnread(repo.id, "launch");
   const editLaunch = useStore((s) => s.editLaunch);
   const buildsAt = useStore((s) => s.buildsAt[repo.id]);
   const jobs = useStore(useShallow((s) => jobsFor(s, repo.id)));
@@ -43,7 +45,7 @@ export function LaunchSection({ repo }: { repo: Repo }) {
   const active = jobs.filter(isJobActive).length;
 
   useEffect(() => {
-    if (closed) return;
+    if (unread) return;
     let live = true;
     api
       .builds(repo.id)
@@ -59,7 +61,7 @@ export function LaunchSection({ repo }: { repo: Repo }) {
     return () => {
       live = false;
     };
-  }, [closed, repo.id, buildsAt, settings]);
+  }, [unread, repo.id, buildsAt, settings]);
 
   const summary = active ? `${active} going` : builds ? String(builds.length) : "…";
 
@@ -70,6 +72,7 @@ export function LaunchSection({ repo }: { repo: Repo }) {
       className="launch"
       label="Launcher"
       head={summary}
+      detail={launchDetail(active, builds?.length ?? null)}
       title="Released builds, pull requests and this checkout, launched from here"
     >
       <div className="launch-body">

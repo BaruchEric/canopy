@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { ago } from "../util";
-import { Section, useSectionClosed } from "./Surface";
+import { mapDetail } from "../raildetail";
+import { Section, useSectionClosed, useSectionUnread } from "./Surface";
 import { FullButton } from "./Floorplan";
 import { FRAME_SANDBOX, RemoveButton, savePage } from "./Archify";
 import {
@@ -68,6 +69,8 @@ function LeadRow({ lead }: { lead: DiagnosisLead }) {
  */
 export function DiagnosisMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) {
   const closed = useSectionClosed(repo.id, "map");
+  // a wide panel's column says the state before the section is shown
+  const unread = useSectionUnread(repo.id, "map");
   const [info, setInfo] = useState<DiagnosisInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"run" | "remove" | null>(null);
@@ -89,18 +92,19 @@ export function DiagnosisMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) 
     [repo.id],
   );
   useEffect(() => {
-    if (!closed) void load();
-  }, [closed, load]);
+    // and again when the section is first shown, since the column's read ages
+    if (!unread) void load();
+  }, [closed, unread, load]);
 
   // while an analysis goes, read again now and then; when it ends, once more
   useEffect(() => {
-    if (closed || running === null) return;
+    if (unread || running === null) return;
     const timer = setInterval(() => void load(), RUN_EVERY);
     return () => {
       clearInterval(timer);
       void load();
     };
-  }, [closed, running, load]);
+  }, [unread, running, load]);
 
   const report = info?.report ?? null;
   const key = report?.builtAt ?? null;
@@ -152,13 +156,15 @@ export function DiagnosisMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) 
   const changes = facts ? changesLine(facts.changes) : null;
   const others = facts ? othersLine(facts.others) : null;
   const chosen = info?.settings.language ?? null;
+  const head = diagnosisHead(info);
   return (
     <Section
       repo={repo}
       k="map"
       className="map"
       label="Map"
-      head={diagnosisHead(info)}
+      head={head}
+      detail={mapDetail("diagnosis", head, info !== null)}
       title="Architecture Diagnosis: what reading the code finds, with Archify's Code Analysis"
       noCapture={html ? "The diagnosis is a sandboxed frame, which a capture cannot see into" : undefined}
       tools={(m, setM) => (html ? <FullButton mode={m} setMode={setM} what="diagnosis" /> : null)}

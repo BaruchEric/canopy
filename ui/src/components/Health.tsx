@@ -13,6 +13,7 @@ import { useStore } from "../store";
 import { escapeCloses, keepKeys } from "../surface";
 import { ago } from "../util";
 import { AgentFix } from "./AgentFix";
+import { healthDetail } from "../raildetail";
 import { Section, useSectionClosed } from "./Surface";
 
 /** every shown backend's rows, recomputed only when one of their inputs moves */
@@ -432,6 +433,7 @@ export function HealthSection({ repo }: { repo: Repo }) {
       className="health-section"
       label="Health"
       head={word ? <span className={word.tone}>{word.text}</span> : ""}
+      detail={<span className={word?.tone}>{healthDetail(checks, word)}</span>}
       title="What canopy checks for this repo: its .canopy/health.json, and the checks added here"
       copy={() => checks.map((c) => `${c.label}  ${STATE_WORD[c.state]}${c.why ? `  ${c.why}` : ""}`).join("\n")}
       tools={

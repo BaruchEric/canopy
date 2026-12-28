@@ -3,7 +3,8 @@ import { api } from "../api";
 import { saveBytes } from "../clipfiles";
 import { useStore } from "../store";
 import { ago } from "../util";
-import { Section, useSectionClosed } from "./Surface";
+import { mapDetail } from "../raildetail";
+import { Section, useSectionClosed, useSectionUnread } from "./Surface";
 import { FullButton } from "./Floorplan";
 import { ARCHIFY_TYPES, archifyHead, archifyLine, checksWord, typeWord, type ArchifyDiagram, type ArchifyInfo, type ArchifyPick } from "../../../src/core/archify";
 import { isRunActive, type Repo } from "../../../src/core/types";
@@ -73,6 +74,8 @@ function DiagramRow({ d, on, pick }: { d: ArchifyDiagram; on: boolean; pick: () 
  */
 export function ArchifyMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) {
   const closed = useSectionClosed(repo.id, "map");
+  // a wide panel's column says the state before the section is shown
+  const unread = useSectionUnread(repo.id, "map");
   const [info, setInfo] = useState<ArchifyInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"make" | "revise" | "remove" | null>(null);
@@ -100,18 +103,19 @@ export function ArchifyMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) {
     [repo.id],
   );
   useEffect(() => {
-    if (!closed) void load();
-  }, [closed, load]);
+    // and again when the section is first shown, since the column's read ages
+    if (!unread) void load();
+  }, [closed, unread, load]);
 
   // while a run goes, read again now and then; when it ends, once more
   useEffect(() => {
-    if (closed || !going) return;
+    if (unread || !going) return;
     const timer = setInterval(() => void load(), RUN_EVERY);
     return () => {
       clearInterval(timer);
       void load();
     };
-  }, [closed, going, load]);
+  }, [unread, going, load]);
 
   const diagrams = info?.diagrams ?? [];
   const shown = diagrams.find((d) => d.id === picked) ?? diagrams[0] ?? null;
@@ -171,13 +175,15 @@ export function ArchifyMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) {
   };
 
   const html = page && page.key === key ? page.html : null;
+  const head = archifyHead(info ? { ...info, run: going ? runId : null } : null);
   return (
     <Section
       repo={repo}
       k="map"
       className="map"
       label="Map"
-      head={archifyHead(info ? { ...info, run: going ? runId : null } : null)}
+      head={head}
+      detail={mapDetail("archify", head, info !== null)}
       title="Checked, interactive diagrams of the code, drawn by Claude with Archify"
       noCapture={html ? "The diagram is a sandboxed frame, which a capture cannot see into" : undefined}
       tools={(m, setM) => (html ? <FullButton mode={m} setMode={setM} what="diagram" /> : null)}

@@ -141,6 +141,7 @@ export function LandingSection({ repo }: { repo: Repo }) {
       className="landing-section"
       label="Landing"
       head={<>{words && <span className={words.tone === "back" ? "rust" : "lichen"}>{words.text}</span>}{words && warm && " · "}{warm}</>}
+      detail={words || warm ? undefined : "nothing queued"}
       title="Branch runs and the queue that lands them on main: rebase, the repo's gates and holdout scenarios, then a fast-forward. Nothing is pushed."
       tools={
         chip && (

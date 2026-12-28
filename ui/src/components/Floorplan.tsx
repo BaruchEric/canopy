@@ -5,7 +5,8 @@ import { useStore } from "../store";
 import { previewBlocked, previewUrl } from "../preview";
 import { flipMode, type SurfaceMode } from "../surface";
 import { ago } from "../util";
-import { Section, useSectionClosed } from "./Surface";
+import { mapDetail } from "../raildetail";
+import { Section, useSectionClosed, useSectionUnread } from "./Surface";
 import { floorplanHead, floorplanLine, isUpdate, startWord, type FloorplanInfo } from "../../../src/core/floorplan";
 import { isRunActive, type Repo } from "../../../src/core/types";
 
@@ -49,6 +50,8 @@ export function FullButton({ mode, setMode, what = "map" }: { mode: SurfaceMode;
  */
 export function FloorplanMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) {
   const closed = useSectionClosed(repo.id, "map");
+  // a wide panel's column says the state before the section is shown
+  const unread = useSectionUnread(repo.id, "map");
   const backend = backendOf(repo.id);
   const home = isHome(repo.id);
   const [info, setInfo] = useState<FloorplanInfo | null>(null);
@@ -79,20 +82,21 @@ export function FloorplanMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) 
     [repo.id],
   );
   useEffect(() => {
-    if (!closed) void load();
-  }, [closed, load]);
+    // and again when the section is first shown, since the column's read ages
+    if (!unread) void load();
+  }, [closed, unread, load]);
 
   // while a run goes, read again now and then; when it ends, once more, and
   // the frame loads what it wrote
   useEffect(() => {
-    if (closed || !going) return;
+    if (unread || !going) return;
     const timer = setInterval(() => void load(), RUN_EVERY);
     return () => {
       clearInterval(timer);
       void load();
       setNonce((n) => n + 1);
     };
-  }, [closed, going, load]);
+  }, [unread, going, load]);
 
   /** starts (or finds) the map's server and puts it on a preview slot */
   const show = useCallback(async () => {
@@ -153,13 +157,15 @@ export function FloorplanMap({ repo, kinds }: { repo: Repo; kinds: ReactNode }) 
   const state = info?.state ?? "none";
   const built = state === "map" || state === "blueprint";
   const line = info ? floorplanLine(info, agoIso) : "reading the map…";
+  const head = floorplanHead(info ? { ...info, run: going ? runId : null } : null);
   return (
     <Section
       repo={repo}
       k="map"
       className="map"
       label="Map"
-      head={floorplanHead(info ? { ...info, run: going ? runId : null } : null)}
+      head={head}
+      detail={mapDetail("floorplan", head, info !== null)}
       title="A plain-English map of the code's parts, files and endpoints, drawn by Claude with Floorplan"
       noCapture={url ? "The map is another origin, which a capture cannot see into" : undefined}
       tools={(m, setM) => (url ? <FullButton mode={m} setMode={setM} /> : null)}

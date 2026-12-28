@@ -89,6 +89,7 @@ import { CommitRow } from "./Commit";
 import { DiffView } from "./DiffView";
 import { ReviewNotesStrip } from "./ReviewNotes";
 import { takesNotes, WORKING_TREE } from "../reviewnotes";
+import { changesDetail, historyDetail } from "../raildetail";
 import { baseName, branchText, changesHead, pushText, worktreeText, type HeadPart } from "../elsewhere";
 import { ElsewhereChips, PeerChips, Pulls, RemoteTipChip } from "./RemoteTip";
 import { RepoLink } from "./RepoLink";
@@ -852,6 +853,7 @@ function PeersSection({ repo }: { repo: Repo }) {
       className="peers"
       label="Peers"
       head={count}
+      detail={count > 0 ? `${count} not here` : st ? "in step" : null}
       title="What this repo's peers have that this checkout does not"
     >
       <div className="peers-body">
@@ -1032,6 +1034,7 @@ function History({ repo }: { repo: Repo }) {
       className="history"
       label="History"
       tab={log && unpushedIn(log) ? `↑${unpushedIn(log)}` : null}
+      detail={historyDetail(repo.status)}
       head={log ? `${unpushedIn(log) ? `↑${unpushedIn(log)} not pushed · ` : ""}${log.length}` : "…"}
     >
       {error ? (
@@ -1149,6 +1152,7 @@ function ChangesSection({ repo }: { repo: Repo }) {
     run: () => setSetting("fileView", v.value),
   }));
   const headParts = changesHead(st, peerWipCounts(repo.peers));
+  const detail = changesDetail(st);
 
   return (
     <Section
@@ -1157,6 +1161,7 @@ function ChangesSection({ repo }: { repo: Repo }) {
       className="changes-section"
       label="Changes"
       tab={(st?.files.length ?? 0) > 0 ? st?.files.length : null}
+      detail={detail && headLine(detail)}
       head={headLine(headParts)}
       bar={headLine(headParts.slice(1))}
       layout={views}
@@ -1329,6 +1334,7 @@ function SpecSection({ repo, state }: { repo: Repo; state: SpecState }) {
       className="spec"
       label="Spec"
       tab={null}
+      detail={<span className={`spec-state t-${SPEC_TONE[state]}`}>{SPEC_WORDS[state]}</span>}
       head={<span className={`spec-state t-${SPEC_TONE[state]}`}>{SPEC_WORDS[state]}</span>}
       title="Where this checkout stands against the shared repo spec"
     >
@@ -2983,8 +2989,8 @@ export function RepoPanel({
   const [seenTabs, setSeenTabs] = useState<readonly SectionKey[]>([]);
   if (tabShowing && !seenTabs.includes(tabShowing)) setSeenTabs([...seenTabs, tabShowing]);
   const rail = useMemo<PanelRailContext | null>(
-    () => (asTabs ? { el: railEl, active: tabShowing, pick: pickTab, add: addTab, drop: dropTab, keys: order.filter((k) => offered.includes(k)), seen: seenTabs } : null),
-    [asTabs, railEl, tabShowing, pickTab, addTab, dropTab, order, offered, seenTabs],
+    () => (asTabs ? { el: railEl, wide, active: tabShowing, pick: pickTab, add: addTab, drop: dropTab, keys: order.filter((k) => offered.includes(k)), seen: seenTabs } : null),
+    [asTabs, railEl, wide, tabShowing, pickTab, addTab, dropTab, order, offered, seenTabs],
   );
   // a narrow rail scrolls sideways: the tab showing stays in it, without
   // moving the dock the way scrollIntoView would

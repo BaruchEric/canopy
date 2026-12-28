@@ -49,6 +49,9 @@ export const SectionWindow = createContext(false);
  *  there keeps its fold. */
 export interface PanelRailContext {
   el: HTMLElement | null;
+  /** the tabs run down a wide panel's column, where a line has room for its
+   *  section's `detail` */
+  wide: boolean;
   active: string | null;
   pick: (key: SectionKey) => void;
   add: (key: SectionKey) => void;
@@ -71,6 +74,15 @@ export function useSectionClosed(repoId: string, key: string): boolean {
   const closed = useStore((s) => closedIn(s, repoId, key));
   if (lone || held) return false;
   return rail ? !rail.seen.some((k) => k === key) : closed;
+}
+
+/** Whether `key` has no need to read its state: folded, and not a line of a
+ *  wide panel's column either, which says that state before the section is
+ *  ever shown. Only for a read cheap enough to make with every wide panel. */
+export function useSectionUnread(repoId: string, key: string): boolean {
+  const closed = useSectionClosed(repoId, key);
+  const rail = useContext(PanelRail);
+  return closed && rail?.wide !== true;
 }
 
 /** true while the project's bench holds `key` open, so its fold does nothing */
@@ -463,6 +475,7 @@ export function Section({
   head,
   bar,
   tab,
+  detail,
   title,
   after,
   layout = [],
@@ -488,6 +501,9 @@ export function Section({
    *  too long to sit there; null says nothing. Left out, the tab says the
    *  head, and the section's own line does not say it again. */
   tab?: ReactNode;
+  /** what its line in a wide panel's column says instead: the same fact with
+   *  what it counts, and a word when there is nothing (`raildetail.ts`) */
+  detail?: ReactNode;
   title?: string;
   /** shown under the header whether folded or not */
   after?: ReactNode;
@@ -566,7 +582,7 @@ export function Section({
   const toolbar = !closed && (typeof tools === "function" ? tools(shown, setMode) : tools);
   const gear = <Gear label={`${word} at ${repo.name}`} groups={groups} />;
   // what the tab says after the word: the head, unless told otherwise
-  const note = tab === undefined ? head : tab;
+  const note = tabbed && rail.wide && detail !== undefined ? detail : tab === undefined ? head : tab;
   const showing = !tabbed || rail.active === k;
   return (
     <>
@@ -592,7 +608,12 @@ export function Section({
             }}
           >
             <span className="section-tab-word">{word}</span>
-            {note !== null && note !== "" && note !== "0" && note !== "…" && <span className="section-tab-note">{note}</span>}
+            {note !== null && note !== "" && note !== 0 && note !== "0" && note !== "…" && (
+              // a column drawn narrow cuts a long note, so its words are its title too
+              <span className="section-tab-note" title={typeof note === "string" && note === detail ? note : undefined}>
+                {note}
+              </span>
+            )}
           </button>,
           rail.el,
         )}

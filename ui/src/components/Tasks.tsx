@@ -15,7 +15,8 @@ import { lastRun, taskFixPrompt } from "../fixit";
 import { AgentFix } from "./AgentFix";
 import { Seg } from "./Seg";
 import { SteerBox, type SteerTarget } from "./SteerBox";
-import { Section, SectionWindow, ShellSpotHere, useSectionClosed } from "./Surface";
+import { tasksDetail } from "../raildetail";
+import { Section, SectionWindow, ShellSpotHere, useSectionClosed, useSectionUnread } from "./Surface";
 import { TermView } from "./TermDock";
 import { WellSeam } from "./Well";
 
@@ -67,12 +68,17 @@ export function TasksSection({ repo }: { repo: Repo }) {
   const [now, setNow] = useState(() => Date.now());
   const inFront = asked !== undefined;
 
+  // a wide panel's column says how many there are before the section is shown
+  const unread = useSectionUnread(repo.id, "tasks");
+  const known = useStore((s) => repo.id in s.tasks);
+  useEffect(() => {
+    if (!unread) loadTasks(repo.id).catch((e: unknown) => setError(errText(e)));
+  }, [closed, unread, repo.id, loadTasks]);
   useEffect(() => {
     if (closed) return;
-    loadTasks(repo.id).catch((e: unknown) => setError(errText(e)));
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
-  }, [closed, repo.id, loadTasks]);
+  }, [closed]);
 
   // gone (hidden, or the panel's level switched), the tasks give back the
   // task they asked the bench for; the bench itself stays
@@ -163,6 +169,7 @@ export function TasksSection({ repo }: { repo: Repo }) {
       className="tasks"
       label="Tasks"
       head={running ? `${running} running` : tasks.length ? String(tasks.length) : ""}
+      detail={known ? tasksDetail(running, tasks.length) : null}
       title="The repo's dev server, tests and builds, run and watched by canopy"
       copy={() => shown.map((t) => `${t.name}  ${STATUS_WORD[t.status]}  ${t.cmd}`).join("\n")}
       tools={

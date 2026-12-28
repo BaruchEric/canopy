@@ -7,6 +7,7 @@ import { capsFor, helperFor, tasksOf, useStore } from "../store";
 import { emulatorKey, emulatorOrder, readEmulatorKey } from "../../../src/core/emulators";
 import { devTask, quietPreview } from "../tasks";
 import { useMentions } from "./Mentions";
+import { previewDetail } from "../raildetail";
 import { Section, useSectionClosed } from "./Surface";
 import { TermGrip } from "./TermDock";
 import { flipMode, type SurfaceMode } from "../surface";
@@ -694,6 +695,7 @@ export function PreviewSection({ repo }: { repo: Repo }) {
       className="preview"
       label="Preview"
       head={summary}
+      detail={previewDetail(choice?.port ?? null, mine.length, dev, known)}
       title="The repo's dev server, running on the backend, shown here"
       noCapture={url ? "The page in the preview is another origin, which a capture cannot see into" : undefined}
       tools={(m, setM) => <SurfaceButtons mode={m} setMode={setM} inBench={inBench} />}

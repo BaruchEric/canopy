@@ -872,6 +872,7 @@ export function AgentsSection({ repo }: { repo: Repo }) {
           <span className={`reg-head-${h.state}`}>{h.text}</span>
         </Fragment>
       ))}
+      detail={head.length === 0 ? "none working" : undefined}
       title="The agents working in this repo, on any machine"
     >
       <div className="reg-body">

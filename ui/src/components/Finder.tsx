@@ -32,6 +32,7 @@ import { saveBytes } from "../clipfiles";
 import { backendOf } from "../registry";
 import { loadRich, type Rich } from "../rich";
 import { helperFor, useStore } from "../store";
+import { filesDetail } from "../raildetail";
 import { Section } from "./Surface";
 import { fileKind, type FileKind } from "../../../src/core/filekind";
 import type { DirEntry, Repo, RepoFiles } from "../../../src/core/types";
@@ -626,7 +627,7 @@ export function FinderSection({ repo }: { repo: Repo }) {
   const head = listing ? `${files.length}${listing.truncated ? "+" : ""}` : "";
 
   return (
-    <Section sectionRef={sectionRef} repo={repo} k="files" className="finder" label="This repo's files" head={head} title="Walk, search and preview the files of this checkout">
+    <Section sectionRef={sectionRef} repo={repo} k="files" className="finder" label="This repo's files" head={head} detail={listing ? filesDetail(files.length, listing.truncated) : null} title="Walk, search and preview the files of this checkout">
       <div className="finder-tools">
         <nav className="finder-crumbs" aria-label="Folder">
           {crumbs(dir, repo.name).map((c, i, all) => (

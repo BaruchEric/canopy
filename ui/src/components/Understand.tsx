@@ -4,6 +4,7 @@ import { backendOf, isHome } from "../registry";
 import { useStore } from "../store";
 import { previewBlocked, previewUrl } from "../preview";
 import { ago } from "../util";
+import { mapDetail } from "../raildetail";
 import { Section, useSectionClosed } from "./Surface";
 import { FullButton } from "./Floorplan";
 import { PREPARING_WORDS, graphRun, isWait, startWord, understandHead, understandLine, type UnderstandInfo } from "../../../src/core/understand";
@@ -185,13 +186,15 @@ export function UnderstandMap({ repo, kinds }: { repo: Repo; kinds: ReactNode })
   const failed = info?.plugin.state === "failed" ? info.plugin.error : null;
   // what happens once the prepare is done, in the notice's words
   const then = pending ? (pending.act === "open" ? "shows the graph" : pending.full ? "rebuilds the graph" : built ? "updates the graph" : "makes the graph") : null;
+  const head = understandHead(info ? { ...info, run: going ? runId : null } : null);
   return (
     <Section
       repo={repo}
       k="map"
       className="map"
       label="Map"
-      head={understandHead(info ? { ...info, run: going ? runId : null } : null)}
+      head={head}
+      detail={mapDetail("understand", head, info !== null)}
       title="A knowledge graph of the code's files, functions, classes and layers, made by Claude with Understand-Anything"
       noCapture={url ? "The graph is another origin, which a capture cannot see into" : undefined}
       tools={(m, setM) => (url ? <FullButton mode={m} setMode={setM} what="graph" /> : null)}

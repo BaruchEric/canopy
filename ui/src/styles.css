@@ -4683,9 +4683,19 @@ body.resizing-rows {
 }
 .panel-wide .section-tab {
   justify-content: space-between;
+  gap: calc(12px * var(--ui));
   padding: calc(6px * var(--ui)) var(--gutter) calc(6px * var(--ui)) 8px;
   font-size: var(--t-lg);
   border-radius: var(--r) 0 0 var(--r);
+}
+/* a line's words end at the column's edge, however narrow it is drawn */
+.panel-wide .section-tab-word {
+  flex: none;
+}
+.panel-wide .section-tab-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .panel-wide .section-tab:hover:not(.on) {
   background: var(--wash);
