@@ -3,9 +3,11 @@
    the wall does not file. The page asks no such route of it: the request
    function waits until the backend's auth answer says whether the page is
    held, then answers a closed route itself, with the refusal the backend
-   would give, and nothing goes over the wire. The table is the server's own
-   (core/scope.ts), so the two cannot drift. Pure but for the per-backend
-   state, which the request function and the auth read share; tested.
+   would give, and nothing goes over the wire. The table is core/scope.ts;
+   the backend's is canopy-core's scope.rs, and a fixture written from this
+   one (bun run scope-fixture) holds the Rust to it, so the two cannot drift
+   unseen. Pure but for the per-backend state, which the request function
+   and the auth read share; tested.
    A role is kept the same way: a route the page's own rights do not cover
    on a backend that checks them is answered here with the role's refusal,
    so a viewer's page sends nothing the backend would refuse. */

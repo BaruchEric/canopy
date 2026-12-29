@@ -7,6 +7,12 @@
 //! A scoped caller reaches only the routes filed here, each with how it is
 //! held (`Any`, `Own`, `Filter`, `Ids`), and hears only the events
 //! `scope_event` knows how to cut. Everything else is a 403.
+//!
+//! The page keeps to the TypeScript file and the backend to this one. After
+//! a change to both, `bun run scope-fixture` writes
+//! `tests/fixtures/scope.json` from the TypeScript (routes, cuts and what a
+//! scoped stream hears of every event), and `tests/scope_parity.rs` holds
+//! this file to it.
 
 use crate::people::{
     ActivityLine, OWNER_ID, PeopleFile, PeopleInfo, Person, PersonHere, Role, Team, focus_of, under,

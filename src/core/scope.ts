@@ -15,7 +15,12 @@
  *  The wall is exact for a viewer, who only reads through these routes. It
  *  is soft for a member: their agent and their shell run as canopy's OS
  *  user and can read a sibling folder. Two groups that must not reach each
- *  other's files need two backends (`canopy tenant add`). */
+ *  other's files need two backends (`canopy tenant add`).
+ *
+ *  The page keeps to this file and the backend to canopy-core's scope.rs,
+ *  which says the same in Rust. After a change to both, or a new event in
+ *  ServerEvent, `bun run scope-fixture` writes what this file answers
+ *  (routes, cuts and events) for the Rust to be checked against. */
 import { focusOf, OWNER_ID, under, type ActivityLine, type PeopleFile, type PeopleInfo, type Person } from "./people";
 import type { ScanResult, ServerEvent } from "./types";
 
