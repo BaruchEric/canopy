@@ -129,7 +129,7 @@ pub fn cards_of(repos: &[Value]) -> Vec<RepoCard> {
 
 fn share_of(harness: f64, rest: f64) -> Option<f64> {
     let total = harness + rest;
-    (total > 0.0).then(|| harness / total)
+    (total > 0.0).then_some(harness / total)
 }
 
 /// An overview's slice for a checkout, when it has one.
