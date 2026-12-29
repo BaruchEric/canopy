@@ -36,6 +36,9 @@
 // 1400 px and on a phone. And what a chat's message takes beside words
 // (FR-092): the + menu, commands and skills in a first message, files picked,
 // pasted and dropped, and the message they went with, at both sizes.
+// And quick replies (FR-094): the list changed in Settings, the chips over a
+// waiting chat's box at both sizes, a tap that sends, and "say" on a phone's
+// key bar under a shell.
 // And the page inside an app shell (FR-093): a stand-in shell's token on
 // the page's calls and none in localStorage, the line for an old shell, the
 // waiting count sent to the shell, the line for a shell that refuses hello
@@ -947,6 +950,155 @@ try {
       check(kept, `after a reload the run's sheet opens with the thread beside it ${where} (${reopened ? "the sheet opened" : parent < 0 ? `no row for the run among ${listed.length}: ${listed.join(" | ").replace(/\s+/g, " ").slice(0, 160)}` : "its sheet did not open"})`);
     }
     await page.close();
+  }
+
+  // Quick replies (FR-094). A chat that waits for its next message, made up
+  // as the runs pill's are, with /api/runs/say answered here. At 1400px the
+  // list is changed in Settings first and the chips over the box follow it;
+  // on a phone the chips are the defaults and a finger tall. A tap sends the
+  // reply as it stands and the chips go while the agent works. Then a
+  // phone's shell: "say" on its key bar opens the replies over the shell's
+  // last lines, with the screen's height as it was, and a tap goes to
+  // /api/terms/say for that shell.
+  for (const phone of [false, true]) {
+    const where = phone ? "on a phone" : "at 1400px";
+    const page = await fresh(undefined, true, phone);
+    const tree = (await (await page.request.get(`${base}/api/tree`)).json()) as { repos: { id: string; name: string }[] };
+    const repoId = (name: string) => tree.repos.find((r) => r.name === name)?.id ?? name;
+    const waiting = {
+      id: "check-quick",
+      repoId: repoId("demo"),
+      action: "chat",
+      verb: "chat",
+      progress: "",
+      expectsChange: false,
+      chat: true,
+      harness: "claude",
+      name: "tidy the README",
+      note: "Tidy the README",
+      status: "idle",
+      session: "check-quick-session",
+      startedAt: Date.now() - 60_000,
+      steps: [
+        { id: "q1", at: Date.now() - 50_000, kind: "user", text: "Tidy the README" },
+        { id: "q2", at: Date.now() - 40_000, kind: "text", text: "Done. One heading renamed." },
+      ],
+      prompt: null,
+    };
+    const runs: Record<string, unknown>[] = [waiting, { ...waiting, id: "check-quick-twin", repoId: repoId("twin"), name: "another chat" }];
+    const said: string[] = [];
+    await page.route("**/api/runs", (r) => (r.request().method() === "GET" ? r.fulfill({ json: runs }) : r.continue()));
+    await page.route("**/api/runs/say", async (r) => {
+      const body = r.request().postDataJSON() as { id?: string; text?: string };
+      said.push(`${body.id}: ${body.text}`);
+      const working = { ...waiting, status: "working", progress: "thinking", steps: [...waiting.steps, { id: "q3", at: Date.now(), kind: "user", text: body.text ?? "" }] };
+      runs[0] = working;
+      await r.fulfill({ json: working });
+    });
+    await page.goto(`${base}/`, { waitUntil: "load" });
+    await page.waitForSelector(".pill.runs", { timeout: 20_000 });
+    const want = phone ? ["continue", "do recommendations", "do it"] : ["project status", "ship it"];
+    if (!phone) {
+      await page.getByRole("button", { name: "Settings" }).first().click();
+      await page.getByRole("tab", { name: "this device" }).click({ timeout: 5000 });
+      const box = page.getByRole("textbox", { name: "Quick replies, one a line" });
+      const was = await box.inputValue({ timeout: 5000 }).catch(() => "no box");
+      await box.fill("project status\n\n  ship it  \nproject status").catch(() => undefined);
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${shots}/quick-replies-setting.png` });
+      const kept = await page.evaluate(() => (JSON.parse(localStorage.getItem("canopy.settings") ?? "{}") as { quickReplies?: string[] }).quickReplies ?? null);
+      check(
+        was === "continue\ndo recommendations\ndo it" && JSON.stringify(kept) === JSON.stringify(want),
+        `Settings, this device, lists the quick replies one a line ("${was.replace(/\n/g, " | ")}") and keeps a typed list tidied: ${JSON.stringify(kept)}`,
+      );
+      await page.keyboard.press("Escape");
+    }
+    await page.locator(".pill.runs").click();
+    const rows = page.locator('.runs-pick [role="radio"]');
+    await rows.first().waitFor({ timeout: 5000 }).catch(() => undefined);
+    const at = (await rows.allInnerTexts()).findIndex((t) => t.includes("demo"));
+    const sheet = page.locator(".sheet-back .sheet");
+    const opened = at >= 0 ? await rows.nth(at).click().then(() => sheet.locator("> .composer .composer-box").waitFor({ timeout: 5000 })).then(() => true, () => false) : false;
+    const chips = sheet.locator("> .composer .quick-reply");
+    const labels = opened ? (await chips.allInnerTexts()).map((t) => t.trim()) : [];
+    // over the box, inside the sheet's width, and a finger tall on a phone
+    const fit = opened
+      ? await sheet.evaluate((el) => {
+          const row = el.querySelector<HTMLElement>(":scope > .composer .quick-replies");
+          const box = el.querySelector<HTMLElement>(":scope > .composer .composer-box");
+          const chip = el.querySelector<HTMLElement>(":scope > .composer .quick-reply");
+          if (!row || !box || !chip) return null;
+          const r = row.getBoundingClientRect();
+          return { over: r.bottom <= box.getBoundingClientRect().top + 1, inside: r.left >= el.getBoundingClientRect().left - 1 && r.right <= el.getBoundingClientRect().right + 1, tall: Math.round(chip.getBoundingClientRect().height) };
+        })
+      : null;
+    check(
+      JSON.stringify(labels) === JSON.stringify(want) && fit !== null && fit.over && fit.inside && (!phone || fit.tall >= 36),
+      `a chat that waits shows the quick replies over its box ${where}: ${labels.join(", ") || "none"}${fit ? ` (${fit.over ? "over the box" : "not over the box"}, ${fit.inside ? "inside the sheet" : "past the sheet's edge"}, ${fit.tall}px tall)` : ""}`,
+    );
+    // the sheet settles in before its picture
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${shots}/quick-replies${phone ? "-phone" : ""}.png` });
+    if (opened && labels.length > 1) {
+      await chips.nth(1).click();
+      await page.waitForTimeout(600);
+      const gone = (await chips.count()) === 0;
+      const typed = await sheet.locator("> .composer .composer-box").inputValue().catch(() => "?");
+      check(
+        said.length === 1 && said[0] === `check-quick: ${want[1]}` && gone && typed === "",
+        `a tap on "${want[1]}" sends it as it stands ${where}, and the chips go while the agent works: sent ${JSON.stringify(said)}, ${gone ? "no chips" : "chips still shown"}, box "${typed}"`,
+      );
+    }
+    if (!phone) {
+      // the list is the browser's: a reload still has it
+      await page.reload({ waitUntil: "load" });
+      await page.waitForSelector(".pill.runs", { timeout: 20_000 });
+      const after = await page.evaluate(() => (JSON.parse(localStorage.getItem("canopy.settings") ?? "{}") as { quickReplies?: string[] }).quickReplies ?? null);
+      check(JSON.stringify(after) === JSON.stringify(want), `the list is still the browser's after a reload: ${JSON.stringify(after)}`);
+    }
+    await page.close();
+  }
+  {
+    const phone = await fresh(undefined, true, true);
+    // past the tour, whose card lies over the foot of a new browser's panel
+    await phone.addInitScript(() => {
+      if (!localStorage.getItem("canopy.settings")) localStorage.setItem("canopy.settings", JSON.stringify({ level: "advanced", onboarded: true }));
+    });
+    const typedIn: string[] = [];
+    await phone.route("**/api/terms/say", async (r) => {
+      const body = r.request().postDataJSON() as { term?: string; text?: string };
+      typedIn.push(`${body.term ? "a shell" : "no shell"}: ${body.text}`);
+      await r.fulfill({ json: { ok: true } });
+    });
+    await phone.goto(`${base}/?repo=demo`, { waitUntil: "load" });
+    const SCREEN_Q = ".term-view:not([hidden]) .term-screen";
+    const up = await phone.waitForSelector(SCREEN_Q, { timeout: 20_000 }).then(() => true, () => false);
+    await phone.waitForTimeout(1200);
+    const sayKey = phone.locator(".term-view:not([hidden]) .term-keys").getByRole("button", { name: "Quick replies" });
+    const tall = () => phone.locator(SCREEN_Q).first().evaluate((el) => Math.round(el.getBoundingClientRect().height)).catch(() => -1);
+    const before = up ? await tall() : -1;
+    const hasKey = up && (await sayKey.count()) === 1;
+    if (hasKey) await sayKey.click();
+    await phone.waitForTimeout(300);
+    const row = phone.locator(".term-view:not([hidden]) .term-says .quick-reply");
+    const offered = hasKey ? (await row.allInnerTexts()).map((t) => t.trim()) : [];
+    const during = up ? await tall() : -1;
+    const lit = hasKey ? await sayKey.getAttribute("aria-expanded") : null;
+    await phone.screenshot({ path: `${shots}/quick-replies-shell-phone.png` });
+    check(
+      hasKey && JSON.stringify(offered) === JSON.stringify(["continue", "do recommendations", "do it"]) && lit === "true" && before > 0 && during === before,
+      `a phone's key bar has "say", which opens the quick replies over the shell and leaves its screen ${before}px tall (${during}px with the row open): ${offered.join(", ") || "none"}`,
+    );
+    if (offered.length > 0) {
+      await row.first().click();
+      await phone.waitForTimeout(500);
+      const closed = (await row.count()) === 0;
+      check(
+        typedIn.length === 1 && typedIn[0] === "a shell: continue" && closed,
+        `a tap on "continue" there types it into that shell through /api/terms/say and puts the row away: ${JSON.stringify(typedIn)}, ${closed ? "row closed" : "row still open"}`,
+      );
+    }
+    await phone.close();
   }
 
   {
@@ -2047,6 +2199,27 @@ try {
         .then(() => true, () => false);
       check(!waiting && ran, `the screen's paste types the clipboard into the shell and leaves Enter to the person (${waiting ? "ran by itself" : ran ? "ran on Enter" : "never ran"})`);
     }
+
+    // "say" holds this browser's quick replies (FR-094), and a pick types
+    // one into the shell with its Enter, through the real /api/terms/say
+    const sayMenu = await rowsAt(page, SCREEN, blank);
+    await menuRow(page, /^say/).click({ timeout: 4000 }).catch(() => undefined);
+    const sayRows = page.locator('.ctx-sub [role="menuitem"]');
+    await sayRows.first().waitFor({ timeout: 3000 }).catch(() => undefined);
+    const sayList = (await sayRows.allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+    // the submenu settles in as the menu does
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${shots}/shell-menu-say.png` });
+    await sayRows.first().click({ timeout: 4000 }).catch(() => undefined);
+    // a shell outside a loop answers "continue" with a complaint that names it
+    const sayRan = await page
+      .waitForFunction(() => [...document.querySelectorAll(".xterm-rows")].some((r) => /continue: /.test(r.textContent ?? "")), null, { timeout: 10_000 })
+      .then(() => true, () => false);
+    const sayLine = await page.locator("p.said").first().innerText().catch(() => "");
+    check(
+      sayMenu.some((r) => r.startsWith("say")) && JSON.stringify(sayList) === JSON.stringify(["continue", "do recommendations", "do it"]) && sayRan && sayLine.includes("typed into the shell: continue"),
+      `the screen's "say" lists the quick replies (${sayList.join(", ") || "none"}) and a pick runs in the shell (${sayRan ? "the shell answered it" : "never ran"}, said "${sayLine}")`,
+    );
 
     // Shift gives the browser's own menu, and the menu key in a shell is the shell's
     await page.keyboard.down("Shift");

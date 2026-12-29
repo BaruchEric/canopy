@@ -26,6 +26,7 @@ import { RangerRow } from "./Ranger";
 import { AwakeRow } from "./AwakeRow";
 import { SweepRow } from "./Sweep";
 import { NotifyRow } from "./NotifyRow";
+import { QuickRepliesRow } from "./QuickReplies";
 import { AppRow } from "./AppRow";
 import { appInfo } from "../appshell";
 import { InstallRow } from "./InstallRow";
@@ -510,6 +511,12 @@ export function SettingsMenu() {
               </p>
             </section>
           ),
+        },
+        {
+          tab: "device",
+          key: "quick",
+          words: "quick replies reply chips canned usual messages continue do recommendations say one tap chat shell agent",
+          node: <QuickRepliesRow />,
         },
         {
           tab: "device",

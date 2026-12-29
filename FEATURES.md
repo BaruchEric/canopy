@@ -57,6 +57,11 @@ The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: 
 
 ## Shipped
 
+### FR-094 · Quick replies: the usual short messages as one-tap chips
+P2 · added 2026-12-28 · source: Eric ("enhance app", with the pick left to Claude; the repeat audit of 2026-11-11 counted "do recommendations" 476 times and "continue", "go", "yes", "ok" and "do it" 335 times in 120 days) · shipped 2026-12-28
+A browser keeps a short list of replies, `continue`, `do recommendations` and `do it` to start, edited one a line under "quick replies" in Settings, this device (up to 8, 200 characters each). Each is a chip that sends on one tap. The chips stand over a chat's message box while the chat waits for its next message and the box is empty; over the box that types to an agent on the agents board while that box has the focus; under "say" on the key bar a phone or tablet shows below a shell; and under "say" in the menu a right-click opens on a shell's screen. In a shell the reply is typed with its Enter through `POST /api/terms/say`, which refuses while a choice is on the screen. An emptied list turns the chips off. The design is under "Quick replies" in docs/architecture.md.
+Left out on purpose: the list is the browser's, like every other preference, so a phone and a desktop each keep their own; a chat's first message gets no chips, since it names the work, and neither does a working agent, where a reply would be a steer; a task's terminal and the ranger's have no one to answer; and no chip is edited in place, since a long press on one is the menu's and Settings is two taps away.
+
 ### FR-092 · Chat's + menu: files, photos, commands and skills
 P2 · added 2026-12-17 · source: Eric ("in chat add / commands, + for attachments, take photos etc, skills etc") · shipped 2026-12-17
 A chat's message box, and the box a chat starts from, have a `+`: photos and files, take a photo (a phone or tablet) or a screenshot (a desktop), commands, skills, a file in this repo. Pasted pictures and dropped files go the same way. Claude Code, Codex and Antigravity each get a picture as a picture. Commands work in a chat's first message, where `/` used to wait for the second, and Antigravity's `/` lists its commands and skills, which it did not at all. The design is under "Files, commands and skills in a chat" in docs/architecture.md.

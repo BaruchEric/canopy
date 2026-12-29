@@ -14,6 +14,7 @@
  * It leads the menu when the thing clicked is one of those, and follows
  * the thing's own rows when the click is on a row inside one.
  */
+import { api } from "../api";
 import { RUN_CARD, agentName } from "../allagents";
 import { machineOf } from "../agentcards";
 import { AGENT_GLYPH } from "../agentpanel";
@@ -27,6 +28,7 @@ import { runRepoName } from "../goals";
 import { ITEM_GLYPH, isReservedPanel, itemOfPanel, panelOfItem, panelOfWindow } from "../itempanel";
 import { canPaste, lastShell, screenAt, typeInto } from "../liveTerms";
 import { PHONE } from "../media";
+import { quickLabel } from "../quickreplies";
 import { backendOf } from "../registry";
 import { lacks } from "../callerToken";
 import { isOwnWindow, openElsewhere, openFileViewerWindow, openItemWindow, openSectionElsewhere, openViewWindow, parseRoute, popShell, type ItemRef } from "../routes";
@@ -757,6 +759,25 @@ function screenMenu(s: CanopyState, target: Element): Built | null {
         }
       : { kind: "run", id: "sc:paste", label: "paste", off: apple ? "use ⌘V" : "use Ctrl+Shift+V", run: () => undefined },
   ];
+  // this browser's quick replies (FR-094), typed in with Enter as the key
+  // bar's "say" does on a phone; a task's terminal and the ranger's have no
+  // one to answer
+  const replies = tab.task || tab.ranger ? [] : s.settings.quickReplies;
+  if (replies.length > 0) {
+    items.push({
+      kind: "sub",
+      id: "sc:say",
+      label: "say",
+      title: "Types a quick reply into this shell and presses Enter",
+      sub: replies.map((reply, i) => ({
+        kind: "run",
+        id: `sc:say:${i}`,
+        label: quickLabel(reply),
+        title: `Types "${reply}" into the shell and presses Enter`,
+        run: () => api.termSay(tab.id, reply).then(() => `typed into the shell: ${reply}`),
+      })),
+    });
+  }
   const repo = tab.ranger ? undefined : s.repos.find((r) => r.id === tab.repoId);
   if (repo && !target.closest(".panel[data-repo]")) items.push({ kind: "run", id: "sc:repo", label: `open ${repo.name}`, run: () => s.openRepo(repo.id) });
   const facts: CtxHead["facts"] = [{ text: tab.ranger ? "the ranger" : tab.task ? `task ${tab.task}` : "shell" }];

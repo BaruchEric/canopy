@@ -30,6 +30,7 @@ import { WorkBlock } from "./WorkBlock";
 import { SproutSheet } from "./IncubatorSheets";
 import { RunPromptForm } from "./Prompts";
 import { DictateButton } from "./Dictate";
+import { QuickReplies } from "./QuickReplies";
 import { splitSent, withSent } from "../attach";
 import { isSeedId } from "../../../src/core/sprout";
 import { AttachButton, SentFiles, useAttachments } from "./Attach";
@@ -1650,9 +1651,25 @@ function Composer({
   const stop = async () => {
     if (canStop) await deliver(mode.onStop);
   };
+  // Quick replies (FR-094) answer a chat that waits on its next message:
+  // not its first one, and not over words or files already in the box.
+  const quickOn = ready && !first && !typed && beside.to === "run";
+  const quick = async (reply: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onSend(reply);
+    } catch {
+      // it did not go: left in the box to send by hand, unless something was typed since
+      setText((now) => (now.trim() ? now : reply));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className={attached.over ? "composer over" : "composer"} hidden={hidden} {...attached.drop}>
+      {quickOn && <QuickReplies onPick={(reply) => void quick(reply)} disabled={busy} show={quiet ? "focused" : "always"} what="Sends" />}
       {beside.hint}
       {attached.chips}
       {newer && <AttachButton add={outside ? undefined : attached.add} harness={harness} offers={mentions.offers} start={mentions.start} box={box} />}

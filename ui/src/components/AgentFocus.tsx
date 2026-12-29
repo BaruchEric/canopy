@@ -334,6 +334,7 @@ function SteerBar({ card, term }: { card: AgentCard; term: string | null }) {
         sent: `typed into its shell: ${name} reads it at its next step`,
         send: (words) => api.termSay(term, words),
         escape: { title: `Escape into its terminal: stops the turn ${name} is on, as at its keyboard`, send: () => api.termEscape(term) },
+        quick: "Types into its shell and sends",
         ...closed,
       }
     : {
@@ -342,6 +343,7 @@ function SteerBar({ card, term }: { card: AgentCard; term: string | null }) {
         sendTitle: "↩ sends it as a DM over tailchan",
         sent: `sent as a DM to @${card.handle}: it reads it at its next prompt or when its turn ends`,
         send: (words) => useStore.getState().sendChan(`@${card.handle}`, words),
+        quick: "Sends as a DM",
         ...closed,
       };
   return <SteerBox target={target} />;

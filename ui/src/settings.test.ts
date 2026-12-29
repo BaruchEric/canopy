@@ -32,6 +32,18 @@ describe("loadSettings", () => {
     // one answer for the browser, not one per screen
     expect(SCREEN_SETTINGS).not.toContain("agentIn");
   });
+  test("quick replies are the defaults until the browser saves a list, and an emptied list stays empty (FR-094)", () => {
+    const read = (quickReplies: unknown) => {
+      globalThis.localStorage = { getItem: () => JSON.stringify({ quickReplies }), setItem: () => {} } as unknown as Storage;
+      return loadSettings().quickReplies;
+    };
+    expect(DEFAULT_SETTINGS.quickReplies).toEqual(["continue", "do recommendations", "do it"]);
+    expect(read(undefined)).toEqual(DEFAULT_SETTINGS.quickReplies);
+    expect(read(["project status", " ship it ", "project status", 4])).toEqual(["project status", "ship it"]);
+    expect(read([])).toEqual([]);
+    // one list for the browser, not one per screen
+    expect(SCREEN_SETTINGS).not.toContain("quickReplies");
+  });
   test("the changes list's columns and sort survive a reload, repaired", () => {
     const store = new Map<string, string>();
     (globalThis as { localStorage?: unknown }).localStorage = {

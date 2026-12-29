@@ -53,6 +53,7 @@ import { clamp } from "../util";
 import { pxWord, seamTag } from "../seamtag";
 import { clientId, myPlatform } from "../client";
 import { BAR_KEYS, NO_MODS, keyBytes, shortcutOf, withMods, type BarKey, type Mods } from "../keys";
+import { quickLabel } from "../quickreplies";
 import { osc52Text } from "../osc52";
 import { GLIDE_MIN, TAP_SLOP, dragLines, gapOf, glide, pinchFont, speedOf } from "../touch";
 import { KEY_ONLY, freeToFocus, showKeyboard } from "../softkeys";
@@ -262,6 +263,7 @@ export function TermView({
   const theme = useStore((s) => s.settings.theme);
   const palette = useStore((s) => s.settings.palette);
   const moreContrast = useStore((s) => s.settings.moreContrast);
+  const quickReplies = useStore((s) => s.settings.quickReplies);
   const endTerm = useStore((s) => s.endTerm);
   // the text size is where the shell shows: in place, filling, in front
   // or in a window of its own each keep theirs
@@ -844,6 +846,15 @@ export function TermView({
           onMods={setMods}
           onKey={tapKey}
           onKeyboard={() => showKeyboard(termRef.current?.textarea)}
+          // a task's terminal and the ranger's have no one to answer
+          replies={tab.task || tab.ranger ? [] : quickReplies}
+          onSay={(reply) => {
+            api.termSay(tab.id, reply).then(
+              () => say(`typed into the shell: ${reply}`),
+              // a choice on its screen, a shell that is gone: the server says which
+              (err: unknown) => say(err instanceof Error ? err.message : String(err), true),
+            );
+          }}
           onPaste={
             canPaste()
               ? () => {
@@ -893,6 +904,8 @@ function KeyBar({
   onKey,
   onKeyboard,
   onPaste,
+  replies,
+  onSay,
 }: {
   mods: Mods;
   onMods: (m: Mods) => void;
@@ -900,7 +913,13 @@ function KeyBar({
   onKeyboard: () => void;
   /** reads the clipboard into the shell; absent where the page cannot */
   onPaste?: () => void;
+  /** this browser's quick replies (FR-094); none leaves the "say" key out */
+  replies: readonly string[];
+  /** types a reply into the shell and presses Enter */
+  onSay: (reply: string) => void;
 }) {
+  // the replies' row, over the keys while "say" is lit; a pick closes it
+  const [saying, setSaying] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stop = () => {
     if (timer.current) clearTimeout(timer.current);
@@ -927,69 +946,111 @@ function KeyBar({
     e.preventDefault();
     onMods({ ...mods, [which]: !mods[which] });
   };
+  const pick = (reply: string) => {
+    setSaying(false);
+    onSay(reply);
+  };
   return (
-    <div className="term-keys" role="toolbar" aria-label="Terminal keys">
-      <button
-        type="button"
-        className="term-key"
-        tabIndex={-1}
-        title="Show the keyboard"
-        aria-label="Show the keyboard"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          onKeyboard();
-        }}
-        onClick={byKeyboard(onKeyboard)}
-      >
-        ⌨
-      </button>
-      {onPaste && (
-        // on click rather than pointer down: a touch grants the page the
-        // right to read the clipboard only once the finger lifts
-        <button
-          type="button"
-          className="term-key"
-          tabIndex={-1}
-          title="Paste the clipboard"
-          aria-label="Paste the clipboard"
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={onPaste}
-        >
-          paste
-        </button>
+    <div className="term-keys-box">
+      {saying && replies.length > 0 && (
+        // over the shell's last lines rather than in the column, so opening
+        // it never resizes the terminal under a full-screen agent
+        <div className="term-says" role="group" aria-label="Quick replies">
+          {replies.map((reply) => (
+            <button
+              key={reply}
+              type="button"
+              className="quick-reply"
+              tabIndex={-1}
+              title={`Types "${reply}" into the shell and presses Enter`}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => pick(reply)}
+            >
+              {quickLabel(reply)}
+            </button>
+          ))}
+        </div>
       )}
-      {(["ctrl", "alt"] as const).map((m) => (
+      <div className="term-keys" role="toolbar" aria-label="Terminal keys">
         <button
-          key={m}
-          type="button"
-          className={`term-key mod${mods[m] ? " on" : ""}`}
-          tabIndex={-1}
-          aria-pressed={mods[m]}
-          title={`${m === "ctrl" ? "Ctrl" : "Alt"} for the next key`}
-          onPointerDown={toggle(m)}
-          onClick={byKeyboard(() => onMods({ ...mods, [m]: !mods[m] }))}
-        >
-          {m}
-        </button>
-      ))}
-      {BAR_KEYS.map((k) => (
-        <button
-          key={k.key}
           type="button"
           className="term-key"
           tabIndex={-1}
-          title={k.title}
-          aria-label={k.title}
-          onPointerDown={press(k.key)}
-          onPointerUp={stop}
-          onPointerLeave={stop}
-          onPointerCancel={stop}
-          onContextMenu={(e) => e.preventDefault()}
-          onClick={byKeyboard(() => onKey(k.key))}
+          title="Show the keyboard"
+          aria-label="Show the keyboard"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onKeyboard();
+          }}
+          onClick={byKeyboard(onKeyboard)}
         >
-          {k.label}
+          ⌨
         </button>
-      ))}
+        {replies.length > 0 && (
+          <button
+            type="button"
+            className={`term-key mod${saying ? " on" : ""}`}
+            tabIndex={-1}
+            aria-expanded={saying}
+            title="Quick replies: one tap types a reply into the shell and presses Enter"
+            aria-label="Quick replies"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setSaying(!saying);
+            }}
+            onClick={byKeyboard(() => setSaying(!saying))}
+          >
+            say
+          </button>
+        )}
+        {onPaste && (
+          // on click rather than pointer down: a touch grants the page the
+          // right to read the clipboard only once the finger lifts
+          <button
+            type="button"
+            className="term-key"
+            tabIndex={-1}
+            title="Paste the clipboard"
+            aria-label="Paste the clipboard"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={onPaste}
+          >
+            paste
+          </button>
+        )}
+        {(["ctrl", "alt"] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            className={`term-key mod${mods[m] ? " on" : ""}`}
+            tabIndex={-1}
+            aria-pressed={mods[m]}
+            title={`${m === "ctrl" ? "Ctrl" : "Alt"} for the next key`}
+            onPointerDown={toggle(m)}
+            onClick={byKeyboard(() => onMods({ ...mods, [m]: !mods[m] }))}
+          >
+            {m}
+          </button>
+        ))}
+        {BAR_KEYS.map((k) => (
+          <button
+            key={k.key}
+            type="button"
+            className="term-key"
+            tabIndex={-1}
+            title={k.title}
+            aria-label={k.title}
+            onPointerDown={press(k.key)}
+            onPointerUp={stop}
+            onPointerLeave={stop}
+            onPointerCancel={stop}
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={byKeyboard(() => onKey(k.key))}
+          >
+            {k.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

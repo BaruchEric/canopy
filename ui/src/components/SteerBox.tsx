@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { steerWords } from "../../../src/core/steer";
 import { DictateButton } from "./Dictate";
+import { QuickReplies } from "./QuickReplies";
 
 const errText = (err: unknown) => String(err instanceof Error ? err.message : err);
 
@@ -33,6 +34,11 @@ export interface SteerTarget {
   escape?: { title: string; send: () => Promise<unknown> };
   /** why nothing can be sent now (it waits on a choice), shown in the box */
   closed?: string;
+  /** Offers this browser's quick replies (FR-094) while the box is empty
+   *  and has the focus, with what a tap does for a chip's hover ("Types into
+   *  its shell and sends"). An agent takes them; a task's terminal, which
+   *  has no one to answer, leaves this out. */
+  quick?: string;
 }
 
 /**
@@ -75,6 +81,16 @@ export function SteerBox({ target }: { target: SteerTarget }) {
 
   return (
     <div className="composer steer-bar" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      {target.quick !== undefined && !closed && !typed && (
+        <QuickReplies
+          onPick={(reply) => {
+            if (!busy) void run(() => target.send(reply), target.sent, false);
+          }}
+          disabled={busy}
+          show="focused"
+          what={target.quick}
+        />
+      )}
       <div className="mention-host">
         <textarea
           ref={box}
