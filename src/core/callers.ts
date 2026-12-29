@@ -97,7 +97,10 @@ const REPO_OPERATE = ["run", "file", "flow", "resume", "stage", "commit", "push"
  *  and its return, which carry no header. */
 const OPEN_READS = ["about", "auth", "going", "terms/watched", "linear/install", "linear/callback"];
 
-/** Paths are written without `/api/`. A trailing `/*` matches anything below. */
+/** Paths are written without `/api/`. A trailing `/*` matches anything below.
+ *  The same rows live in canopy-auth's rights.rs. After a change to both,
+ *  `bun run needs-fixture` writes the rows the Rust table is checked against:
+ *  it tries every double-quoted word in this file as a route. */
 const RULES: readonly Rule[] = [
   { methods: ["GET"], paths: OPEN_READS, right: "open" },
   // Removing kept transcripts is a hand's job, like the sweep's closes.

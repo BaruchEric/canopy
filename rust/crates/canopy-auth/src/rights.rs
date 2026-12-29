@@ -309,6 +309,9 @@ fn rule(methods: &'static [&'static str], paths: &[&str], need: Need) -> Rule {
 
 /// Paths are written without `/api/`. A trailing `/*` matches anything below.
 /// The comments in `src/core/callers.ts` say why each row is what it is.
+/// After a change here and there, `bun run needs-fixture` writes
+/// `tests/fixtures/needs.json` from the TypeScript, and `tests/parity.rs`
+/// holds this table to it.
 fn rules() -> Vec<Rule> {
     use Right::*;
     let open = Need::Open;

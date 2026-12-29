@@ -14,6 +14,7 @@ bun run test               # every *.test.ts under src and ui/src, 20 s a test (
 bun test src/core/git.test.ts          # one file
 bun test src/core/git.test.ts -t "name"  # one test by name
 bun run build              # vite builds of ui/ and its service worker into dist/web
+bun run needs-fixture      # after a change to the rules in src/core/callers.ts and rights.rs: writes the rows the Rust rights table is checked against (--check writes nothing)
 cd rust && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings   # the backend and CLI
 cd rust && cargo build --release -p canopy-cli   # canopy-rs, which scripts/canopy-runtime runs
 python3 scripts/rust-stage-linux-check.py /path/to/linux/canopy-stage-runner  # child identity, socket access and settings in a disposable container
@@ -73,7 +74,7 @@ How the main pieces fit:
 ## Conventions
 
 - Strict TypeScript with `noUncheckedIndexedAccess` and `verbatimModuleSyntax` in both tsconfigs. Imports are relative; there is no path alias.
-- The UI imports types and pure helpers straight from `src/core/` (`types.ts`, `peers.ts` and others). A file the UI imports must stay browser-safe: no Bun or node imports. A type the server sends lives twice, in `src/core/types.ts` for the page and in canopy-core for the server, so change both together.
+- The UI imports types and pure helpers straight from `src/core/` (`types.ts`, `peers.ts` and others). A file the UI imports must stay browser-safe: no Bun or node imports. A type the server sends lives twice, in `src/core/types.ts` for the page and in canopy-core for the server, so change both together. A route's right lives twice too, in `src/core/callers.ts` and in canopy-auth's `rights.rs`: change both, then run `bun run needs-fixture`, since a bun test fails while `needs.json` is out of step with the TypeScript and `cargo test -p canopy-auth` holds the Rust to it.
 - Styling is one stylesheet, `ui/src/styles.css`, with `light-dark()` tokens. No CSS framework, and the theme setting only flips `color-scheme`.
 - oxlint enforces `react/rules-of-hooks` as an error, so a hook after an early return fails lint.
 - Runs never use the Agent SDK or an API key. They spawn the user's installed `claude` so the user's Max login, settings and CLAUDE.md files apply (SPEC.md, 2026-08-24).
