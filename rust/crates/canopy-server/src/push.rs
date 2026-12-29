@@ -1612,6 +1612,20 @@ mod tests {
             got
         }
 
+        /// What was sent once `count` pushes are out, for a test that knows
+        /// how many to expect. A fixed wait is too short on a loaded machine:
+        /// this one polls for up to five seconds, then waits a moment more so
+        /// a push too many still shows.
+        async fn sent_when(&self, count: usize) -> Vec<(String, String)> {
+            for _ in 0..250 {
+                if self.sent.lock().unwrap().len() >= count {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.sent_after(50).await
+        }
+
         fn devices(&self) -> Vec<String> {
             let mut all: Vec<String> = self.hub.list()["entries"]
                 .as_array()
@@ -1655,7 +1669,8 @@ mod tests {
             triggers: vec![json!({ "id": "t", "status": "failed", "repoId": REPO })],
         });
         h.hub.pass().await;
-        let sent = h.sent_after(300).await;
+        // two for the member and nine for the owner
+        let sent = h.sent_when(11).await;
         let theirs =
             |who: &str| -> Vec<_> { sent.iter().filter(|s| s.0 == who).cloned().collect() };
         assert_eq!(
