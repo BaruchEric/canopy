@@ -208,6 +208,8 @@ const RULES: readonly Rule[] = [
   // them only what their page does. The list and a test push are the admin's;
   // push/key is a plain read.
   { methods: POST_DEL, paths: ["push/subscribe"], right: "read" },
+  // a person's own preference, a viewer's too; the handler takes only a page (FR-095)
+  { methods: ["PUT"], paths: ["quick-replies"], right: "read" },
   { methods: POST, paths: ["push/test"], right: "admin" },
   { methods: ["GET"], paths: ["push"], right: "admin" },
   // a voice session is billed by the minute on the backend's key, and a

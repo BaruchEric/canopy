@@ -466,6 +466,8 @@ fn rules() -> Vec<Rule> {
         // a viewer's page may be pushed to as well; the handler takes only a page, and only
         // the caller's own devices
         rule(POST_DEL, &["push/subscribe"], r(Read)),
+        // a person's own preference, a viewer's too; the handler takes only a page
+        rule(&["PUT"], &["quick-replies"], r(Read)),
         rule(POST, &["push/test"], r(Admin)),
         rule(GET, &["push"], r(Admin)),
         rule(

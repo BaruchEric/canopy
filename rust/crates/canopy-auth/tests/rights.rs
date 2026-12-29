@@ -54,6 +54,13 @@ mod needs_table {
     }
 
     #[test]
+    fn the_quick_replies_routes() {
+        assert_eq!(n("GET", "/api/quick-replies"), "read");
+        assert_eq!(n("PUT", "/api/quick-replies"), "read");
+        assert_eq!(n("POST", "/api/quick-replies"), "admin");
+    }
+
+    #[test]
     fn each_read_only_library_path_is_open() {
         for p in [
             "/api/library",

@@ -514,12 +514,6 @@ export function SettingsMenu() {
         },
         {
           tab: "device",
-          key: "quick",
-          words: "quick replies reply chips canned usual messages continue do recommendations say one tap chat shell agent",
-          node: <QuickRepliesRow />,
-        },
-        {
-          tab: "device",
           key: "answer",
           words: "answer key secret token tailchan broker ask guards presence",
           node: <AnswerKeyRow />,
@@ -529,6 +523,13 @@ export function SettingsMenu() {
           key: "notify",
           words: "notifications notify alert system desktop title count waiting hidden tab permission push closed subscribe badge",
           node: <NotifyRow />,
+        },
+        {
+          tab: "device",
+          key: "quick",
+          // below notifications, so a phone's first screen of this tab still shows the push switch
+          words: "quick replies devices sync reply chips canned usual messages continue do recommendations say one tap chat shell agent",
+          node: <QuickRepliesRow />,
         },
         {
           tab: "device",

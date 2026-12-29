@@ -144,6 +144,7 @@ import type { WorkInfo, WorkItem } from "../../src/core/work";
 import type { ProfileFields } from "../../src/core/screenlayouts";
 import type { ManagerMemory, ManagerStatus, StandingManager } from "../../src/core/standing";
 import { pickUrl, split, wsUrl, type BackendSignal } from "./backends";
+import { quickKeptOf, type QuickKept } from "./quickreplies";
 import { normalizeRoutes } from "../../src/core/route";
 import { keyHeaders } from "./answerKey";
 import { carriesToken, dialPlan, isAuthInfo, lacks, originOf, readToken, TOKEN_HEADER, tokenHeaders, type AuthInfo, type DialPlan } from "./callerToken";
@@ -911,6 +912,14 @@ export const api = {
   setSweepSettings: (patch: Record<string, unknown>) => req<SweepSettings>(homeName(), "/api/sweep/settings", { method: "POST", body: JSON.stringify(patch) }),
   /** starts a chat on a swept chat's session; it waits idle for a message */
   resumeSwept: (runId: string) => req<Run>(homeName(), "/api/sweep/resume", { method: "POST", body: JSON.stringify({ runId }) }),
+  /** the quick replies one backend keeps for the person signed in there
+   *  (FR-095); null when it keeps none. A backend from before them throws
+   *  its 404. */
+  quickReplies: async (b: string): Promise<QuickKept | null> => quickKeptOf(await req<unknown>(b, "/api/quick-replies")),
+  /** gives a backend this browser's list; the answer is what it keeps now,
+   *  which is a newer list when one reached it first */
+  quickRepliesSave: async (b: string, kept: QuickKept): Promise<QuickKept | null> =>
+    quickKeptOf(await req<unknown>(b, "/api/quick-replies", { method: "PUT", body: JSON.stringify(kept) })),
   /** one backend's notes and reminders (FR-020), by the page's ids; null
    *  for an older backend that has none */
   quickNotes: async (b: string = homeName()): Promise<QuickNote[] | null> => {

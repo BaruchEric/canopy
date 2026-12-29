@@ -31,7 +31,7 @@ import {
   type Zooms,
 } from "./surface";
 import { HARNESS_SHARE_MAX } from "../../src/core/harnessshare";
-import { DEFAULT_QUICK_REPLIES, quickRepliesOf } from "./quickreplies";
+import { DEFAULT_QUICK_REPLIES, quickAtOf, quickRepliesOf } from "./quickreplies";
 
 export const SORT_MODES = [
   "recent",
@@ -233,6 +233,10 @@ export interface Settings {
   /** the short messages offered as one-tap chips where a person answers an
    *  agent (FR-094, quickreplies.ts); empty turns the chips off */
   quickReplies: string[];
+  /** when a person last changed that list, in ms: what decides between this
+   *  browser's list and a backend's copy of it (FR-095). 0 for a list never
+   *  changed, which takes whatever a backend keeps. */
+  quickRepliesAt: number;
 }
 
 /** the inbox command block's text size, px */
@@ -305,6 +309,7 @@ export const DEFAULT_SETTINGS: Settings = {
   push: false,
   harnessShareMax: HARNESS_SHARE_MAX,
   quickReplies: [...DEFAULT_QUICK_REPLIES],
+  quickRepliesAt: 0,
 };
 
 const KEY = "canopy.settings";
@@ -513,6 +518,7 @@ export function loadSettings(): Settings {
       push: typeof saved.push === "boolean" ? saved.push : DEFAULT_SETTINGS.push,
       harnessShareMax: harnessShareMaxOf(saved.harnessShareMax),
       quickReplies: quickRepliesOf(saved.quickReplies),
+      quickRepliesAt: quickAtOf(saved.quickRepliesAt, saved.quickReplies),
       ...levelOf(saved),
     };
   } catch {

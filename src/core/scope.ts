@@ -132,6 +132,9 @@ const EXACT: Readonly<Record<string, ScopeRule>> = {
   "GET /api/push/key": ANY,
   "POST /api/push/subscribe": OWN,
   "DELETE /api/push/subscribe": OWN,
+  // the person's own list
+  "GET /api/quick-replies": OWN,
+  "PUT /api/quick-replies": OWN,
   // which agents a run can start with: profiles and models, no repo's data
   "GET /api/agents": ANY,
   "GET /api/verdict": ANY,

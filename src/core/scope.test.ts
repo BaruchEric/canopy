@@ -73,6 +73,11 @@ describe("the routes a scoped caller reaches", () => {
     }
   });
 
+  test("a person's quick replies are their own (FR-095)", () => {
+    for (const m of ["GET", "PUT"]) expect(scopeRule(m, "/api/quick-replies")).toEqual({ hold: "own" });
+    expect(scopeRule("POST", "/api/quick-replies")).toBeNull();
+  });
+
   test("the board's lists are filters, and each has a cut", () => {
     expect(scopeRule("POST", "/api/rescan")).toEqual({ hold: "filter" });
     for (const p of ["/api/tree", "/api/runs", "/api/flows", "/api/fleets", "/api/jobs", "/api/terms", "/api/terms/kept", "/api/tasks", "/api/trees", "/api/people", "/api/people/activity", "/api/devices", "/api/helpers", "/api/events"]) {

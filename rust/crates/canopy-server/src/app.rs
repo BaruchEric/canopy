@@ -127,6 +127,8 @@ pub struct AppState {
     pub peer_hub: Arc<crate::peers::PeerHub>,
     /// the screen layout profiles and their changed built-ins
     pub layouts: Arc<crate::layouts::Layouts>,
+    /// each person's quick replies, carried between their devices
+    pub quick_replies: crate::quickreplies::QuickReplies,
     /// the trigger engine (`triggers.rs`), which keeps its events while
     /// this server holds the flows lock
     pub triggers: Arc<Triggers>,
@@ -327,6 +329,7 @@ impl AppState {
         let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         let layouts = Arc::new(crate::layouts::Layouts::new(&s.config_dir, events.clone()));
+        let quick_replies = crate::quickreplies::QuickReplies::new(&s.config_dir);
         let cost_repos = Arc::new(std::sync::RwLock::new(
             result
                 .repos
@@ -587,6 +590,7 @@ impl AppState {
             pulses: Default::default(),
             peer_hub: Arc::new(crate::peers::PeerHub::new()),
             layouts,
+            quick_replies,
             triggers,
             flows_lock: std::sync::Mutex::new(None),
             incubator: RwLock::new(crate::incubator::Keeping::Starting),
@@ -1227,6 +1231,7 @@ pub fn router(state: Arc<AppState>, keeper: Arc<Gatekeeper>, web: &str) -> Route
         .merge(crate::landing::routes())
         .merge(crate::scenarios::routes())
         .merge(crate::layouts::routes())
+        .merge(crate::quickreplies::routes())
         .merge(crate::notes::routes())
         .merge(crate::managers::routes())
         .merge(crate::triggers::routes())

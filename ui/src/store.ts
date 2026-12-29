@@ -73,6 +73,7 @@ import { anchorWord } from "./goals";
 import { appendFeed, describeEvent, feedOnSide, feedPlaceOf, feedPlaceShown, sweepLine, DEFAULT_FEED_PLACE, type FeedEntry, type FeedPlace, type FeedSnapshot } from "./feed";
 import { pasteIntoAgentShell } from "./agentsend";
 import { say } from "./said";
+import { quickStamp, quickStep, type QuickKept } from "./quickreplies";
 import { convOf, isUnread, mergeMessages } from "./chan";
 import type { AdviceAccepted, AdviceOffer, AgentCard, AgentEffort, AgentKind, AgentPulse, Ask, AwakeInfo, AwakeMode, BranchTreesInfo, CapacityInfo, ChanMessage, HealthCheck, IncubatorStages, KitInfo, LandingInfo, PendingPair, Presence, PrWatch, RangerInfo, ScenarioNames, SecretsInfo, Sprout, SweepInfo, SweepOutcome, TailchanInfo, WorktreesInfo } from "../../src/core/types";
 import { askCloses, askGone, endedCards, freshEntry } from "./sweep";
@@ -1287,6 +1288,14 @@ export interface CanopyState {
   foldSections: (repoId: string, fold: boolean) => void;
   setSoloWidth: (px: number) => void;
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+  /** A person's change to the quick replies (FR-094): kept in this browser
+   *  with the time of the change, then given to every backend the page
+   *  talks to, so their other devices get it (FR-095). */
+  setQuickReplies: (replies: string[]) => void;
+  /** Brings this browser's quick replies and one backend's copy of them
+   *  into step, home's by default: the newer list wins. A list taken from
+   *  one backend is then given to the others. */
+  syncQuickReplies: (backend?: string) => Promise<void>;
   /** opens a new shell at a repo where the settings say: its panel, the
    *  strip, or a tab or window of its own; `place` overrides the setting */
   openTerm: (repoId: string, place?: ShellPlace, start?: "agent", prompt?: string, pick?: LaunchPick, label?: string, tree?: string) => void;
@@ -2423,6 +2432,10 @@ function sayPlaces(s: Pick<CanopyState, "panels" | "backendOrder" | "people">): 
  *  reboot left to restore (worked out before it listened, so never
  *  broadcast to this stream), and the helpers that dialled back in before
  *  this stream did. A failure leaves what is here until the next event. */
+/** how long a change to the quick replies rests before the backends get it */
+export const QUICK_SEND_WAIT = 600;
+let quickSend: ReturnType<typeof setTimeout> | null = null;
+
 function resync(get: () => CanopyState, set: (fn: (s: CanopyState) => Partial<CanopyState>) => void, b: string): void {
   runSyncs.set(b, (runSyncs.get(b) ?? 0) + 1);
   // a stream that drops may be a change of teams, which ends a held
@@ -2456,6 +2469,7 @@ function resync(get: () => CanopyState, set: (fn: (s: CanopyState) => Partial<Ca
   void get().loadWork(b);
   void get().loadQuickNotes(b);
   void get().loadClips(b);
+  void get().syncQuickReplies(b);
   void get().loadAuth(b);
   void get().loadPeople(b);
   // the server forgot this browser's place with its stream
@@ -3015,6 +3029,8 @@ export const useStore = create<CanopyState>((set, get) => ({
     void get().loadSecrets();
     // the screen layouts, which a backend from before them does not have
     void get().loadScreenProfiles();
+    // this person's quick replies, which their other devices may have changed (FR-095)
+    void get().syncQuickReplies(home);
     // what home runs: it names the machines, and it is the build a later
     // answer is held against to offer a reload after a redeploy
     void readAbout(get, set, home);
@@ -3227,6 +3243,7 @@ export const useStore = create<CanopyState>((set, get) => ({
     void get().loadWork(name);
     void get().loadQuickNotes(name);
     void get().loadClips(name);
+    void get().syncQuickReplies(name);
     void get().loadAuth(name);
     void get().loadPeople(name);
     void get().signIn(name, true);
@@ -4208,6 +4225,44 @@ export const useStore = create<CanopyState>((set, get) => ({
       saveSettings(settings);
       return { settings };
     }),
+  setQuickReplies: (replies) => {
+    set((s) => {
+      const settings = { ...s.settings, quickReplies: replies, quickRepliesAt: quickStamp(Date.now(), s.settings.quickRepliesAt) };
+      saveSettings(settings);
+      return { settings };
+    });
+    // the settings box saves on every key, so the backends get the list once the typing rests
+    if (quickSend) clearTimeout(quickSend);
+    quickSend = setTimeout(() => {
+      quickSend = null;
+      for (const b of get().backendOrder) void get().syncQuickReplies(b);
+    }, QUICK_SEND_WAIT);
+  },
+  syncQuickReplies: async (backend) => {
+    const b = backend ?? get().home;
+    const mine = (): QuickKept => ({ replies: get().settings.quickReplies, at: get().settings.quickRepliesAt });
+    const take = (kept: QuickKept) => {
+      set((s) => {
+        const settings = { ...s.settings, quickReplies: kept.replies, quickRepliesAt: kept.at };
+        saveSettings(settings);
+        return { settings };
+      });
+      // the other backends hold what this browser had, or less
+      for (const other of get().backendOrder) if (other !== b) void get().syncQuickReplies(other);
+    };
+    try {
+      const theirs = await api.quickReplies(b);
+      const step = quickStep(mine(), theirs);
+      if (step === "take" && theirs) take(theirs);
+      if (step !== "give") return;
+      const kept = await api.quickRepliesSave(b, mine());
+      // a newer list reached the backend while this one was on its way
+      if (kept && quickStep(mine(), kept) === "take") take(kept);
+    } catch {
+      // a backend from before FR-095, one that is away or one not signed in
+      // to: this browser's list stands, and the next sync tries again
+    }
+  },
   openTerm: (repoId, place, start, prompt, pick, label, tree) => {
     const s = get();
     const repo = s.repos.find((r) => r.id === repoId);

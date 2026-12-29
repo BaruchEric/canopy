@@ -38,7 +38,8 @@
 // pasted and dropped, and the message they went with, at both sizes.
 // And quick replies (FR-094): the list changed in Settings, the chips over a
 // waiting chat's box at both sizes, a tap that sends, and "say" on a phone's
-// key bar under a shell.
+// key bar under a shell. The list goes to the backend (FR-095), so a second
+// browser shows it and a third puts the defaults back.
 // And the page inside an app shell (FR-093): a stand-in shell's token on
 // the page's calls and none in localStorage, the line for an old shell, the
 // waiting count sent to the shell, the line for a shell that refuses hello
@@ -48,7 +49,7 @@
 // the browser folder first, where "playwright" resolves.
 //   check.ts <base url> <screenshot folder>
 import { mkdirSync } from "node:fs";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { launch } from "./launch.ts";
 
 const [base, shots] = process.argv.slice(2);
@@ -134,6 +135,16 @@ async function rowsAt(p: Page, sel: string, at?: { x: number; y: number }): Prom
   await p.locator(sel).first().click({ button: "right", ...(at ? { position: at } : {}) });
   return menuRows(p);
 }
+
+/** whether a text box comes to hold this value within a few seconds */
+const expectValue = (box: Locator, value: string): Promise<boolean> =>
+  box
+    .evaluate((el, want) => new Promise<boolean>((done) => {
+      const end = Date.now() + 8000;
+      const look = () => (el instanceof HTMLTextAreaElement && el.value === want ? done(true) : Date.now() > end ? done(false) : setTimeout(look, 100));
+      look();
+    }), value)
+    .catch(() => false);
 
 /** the open menu's rows as text; none when no menu opens */
 async function menuRows(p: Page): Promise<string[]> {
@@ -955,11 +966,13 @@ try {
   // Quick replies (FR-094). A chat that waits for its next message, made up
   // as the runs pill's are, with /api/runs/say answered here. At 1400px the
   // list is changed in Settings first and the chips over the box follow it;
-  // on a phone the chips are the defaults and a finger tall. A tap sends the
-  // reply as it stands and the chips go while the agent works. Then a
-  // phone's shell: "say" on its key bar opens the replies over the shell's
-  // last lines, with the screen's height as it was, and a tap goes to
-  // /api/terms/say for that shell.
+  // the backend is given the list (FR-095), so the phone, a second browser
+  // that never changed its own, shows the same chips, a finger tall. A tap
+  // sends the reply as it stands and the chips go while the agent works. A
+  // third browser then puts the defaults back for the checks that follow.
+  // Then a phone's shell: "say" on its key bar opens the replies over the
+  // shell's last lines, with the screen's height as it was, and a tap goes
+  // to /api/terms/say for that shell.
   for (const phone of [false, true]) {
     const where = phone ? "on a phone" : "at 1400px";
     const page = await fresh(undefined, true, phone);
@@ -997,12 +1010,14 @@ try {
     });
     await page.goto(`${base}/`, { waitUntil: "load" });
     await page.waitForSelector(".pill.runs", { timeout: 20_000 });
-    const want = phone ? ["continue", "do recommendations", "do it"] : ["project status", "ship it"];
+    const want = ["project status", "ship it"];
     if (!phone) {
       await page.getByRole("button", { name: "Settings" }).first().click();
       await page.getByRole("tab", { name: "this device" }).click({ timeout: 5000 });
       const box = page.getByRole("textbox", { name: "Quick replies, one a line" });
       const was = await box.inputValue({ timeout: 5000 }).catch(() => "no box");
+      // the backend gets the list once the typing rests
+      const given = page.waitForResponse((r) => r.request().method() === "PUT" && new URL(r.url()).pathname === "/api/quick-replies", { timeout: 8000 }).catch(() => null);
       await box.fill("project status\n\n  ship it  \nproject status").catch(() => undefined);
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${shots}/quick-replies-setting.png` });
@@ -1011,7 +1026,20 @@ try {
         was === "continue\ndo recommendations\ndo it" && JSON.stringify(kept) === JSON.stringify(want),
         `Settings, this device, lists the quick replies one a line ("${was.replace(/\n/g, " | ")}") and keeps a typed list tidied: ${JSON.stringify(kept)}`,
       );
+      const answer = await given;
+      const held = answer ? ((await answer.json().catch(() => null)) as { replies?: string[]; at?: number } | null) : null;
+      check(
+        answer?.status() === 200 && JSON.stringify(held?.replies) === JSON.stringify(want) && (held?.at ?? 0) > 0,
+        `and gives it to the backend for this person's other devices: ${answer ? `${answer.status()} ${JSON.stringify(held)}` : "no PUT to /api/quick-replies"}`,
+      );
       await page.keyboard.press("Escape");
+    } else {
+      // a browser that never changed its list takes the one the backend keeps
+      const took = await page
+        .waitForFunction(() => (JSON.parse(localStorage.getItem("canopy.settings") ?? "{}") as { quickReplies?: string[] }).quickReplies?.[0] === "project status", null, { timeout: 8000 })
+        .then(() => true, () => false);
+      const mine = await page.evaluate(() => (JSON.parse(localStorage.getItem("canopy.settings") ?? "{}") as { quickReplies?: string[] }).quickReplies ?? null);
+      check(took, `a second browser, a phone, takes the list the first one changed: ${JSON.stringify(mine)}`);
     }
     await page.locator(".pill.runs").click();
     const rows = page.locator('.runs-pick [role="radio"]');
@@ -1056,6 +1084,26 @@ try {
       const after = await page.evaluate(() => (JSON.parse(localStorage.getItem("canopy.settings") ?? "{}") as { quickReplies?: string[] }).quickReplies ?? null);
       check(JSON.stringify(after) === JSON.stringify(want), `the list is still the browser's after a reload: ${JSON.stringify(after)}`);
     }
+    await page.close();
+  }
+  {
+    // a third browser puts the defaults back, which the backend then keeps
+    // as the newest list: the checks from here on read the defaults
+    const page = await fresh(undefined, true);
+    await page.goto(`${base}/`, { waitUntil: "load" });
+    await page.waitForSelector(".pill.runs, .app", { timeout: 20_000 });
+    await page.getByRole("button", { name: "Settings" }).first().click();
+    await page.getByRole("tab", { name: "this device" }).click({ timeout: 5000 });
+    const box = page.getByRole("textbox", { name: "Quick replies, one a line" });
+    const arrived = await expectValue(box, "project status\nship it");
+    const reset = page.waitForResponse((r) => r.request().method() === "PUT" && new URL(r.url()).pathname === "/api/quick-replies", { timeout: 8000 }).catch(() => null);
+    await page.getByRole("button", { name: "back to the defaults" }).click({ timeout: 4000 }).catch(() => undefined);
+    await reset;
+    const now = (await (await page.request.get(`${base}/api/quick-replies`)).json().catch(() => null)) as { replies?: string[] } | null;
+    check(
+      arrived && JSON.stringify(now?.replies) === JSON.stringify(["continue", "do recommendations", "do it"]),
+      `Settings in a third browser shows the list from the backend (${arrived ? "shown" : "not shown"}), and "back to the defaults" there is kept by the backend: ${JSON.stringify(now?.replies ?? null)}`,
+    );
     await page.close();
   }
   {

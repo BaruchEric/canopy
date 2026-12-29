@@ -44,6 +44,18 @@ describe("loadSettings", () => {
     // one list for the browser, not one per screen
     expect(SCREEN_SETTINGS).not.toContain("quickReplies");
   });
+  test("the time a quick replies list was changed survives a reload, and a list from before times were kept counts as changed (FR-095)", () => {
+    const read = (saved: Record<string, unknown>) => {
+      globalThis.localStorage = { getItem: () => JSON.stringify(saved), setItem: () => {} } as unknown as Storage;
+      return loadSettings().quickRepliesAt;
+    };
+    expect(DEFAULT_SETTINGS.quickRepliesAt).toBe(0);
+    expect(read({})).toBe(0);
+    expect(read({ quickReplies: ["continue", "do recommendations", "do it"] })).toBe(0);
+    expect(read({ quickReplies: ["ship it"] })).toBe(1);
+    expect(read({ quickReplies: ["ship it"], quickRepliesAt: 1766990000000 })).toBe(1766990000000);
+    expect(read({ quickReplies: ["ship it"], quickRepliesAt: "soon" })).toBe(1);
+  });
   test("the changes list's columns and sort survive a reload, repaired", () => {
     const store = new Map<string, string>();
     (globalThis as { localStorage?: unknown }).localStorage = {

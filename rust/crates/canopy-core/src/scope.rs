@@ -174,6 +174,9 @@ const EXACT: &[(&str, ScopeRule)] = &[
     ("GET /api/push/key", ScopeRule::Any),
     ("POST /api/push/subscribe", ScopeRule::Own),
     ("DELETE /api/push/subscribe", ScopeRule::Own),
+    // the person's own list
+    ("GET /api/quick-replies", ScopeRule::Own),
+    ("PUT /api/quick-replies", ScopeRule::Own),
     // agents & backends
     ("GET /api/agents", ScopeRule::Any),
     ("GET /api/verdict", ScopeRule::Any),
@@ -984,6 +987,14 @@ mod tests {
         ] {
             assert_eq!(scope_rule(m, p), None, "{m} {p}");
         }
+    }
+
+    #[test]
+    fn a_persons_quick_replies_are_their_own() {
+        for m in ["GET", "PUT"] {
+            assert_eq!(scope_rule(m, "/api/quick-replies"), Some(ScopeRule::Own));
+        }
+        assert_eq!(scope_rule("POST", "/api/quick-replies"), None);
     }
 
     #[test]

@@ -1270,6 +1270,7 @@ describe("several backends", () => {
         "/api/secrets",
         "/api/notes",
         "/api/clips",
+        "/api/quick-replies",
       ].sort(),
     );
     const s = useStore.getState();

@@ -86,6 +86,7 @@ mod prscenarios;
 mod pty;
 mod pulse;
 mod push;
+mod quickreplies;
 mod ranger;
 mod registry;
 mod remembered;

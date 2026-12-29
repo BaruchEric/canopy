@@ -29,6 +29,12 @@ describe("needs", () => {
     expect(allows("shell", needs("POST", "/api/push/test"))).toBe(false);
   });
 
+  test("a person's quick replies are read and kept with read (FR-095)", () => {
+    expect(needs("GET", "/api/quick-replies")).toBe("read");
+    expect(needs("PUT", "/api/quick-replies")).toBe("read");
+    expect(needs("POST", "/api/quick-replies")).toBe("admin");
+  });
+
   test("each read-only Library path is open, since a frame's load carries no token", () => {
     for (const p of [
       "/api/library",

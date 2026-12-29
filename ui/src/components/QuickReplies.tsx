@@ -52,18 +52,26 @@ export function QuickReplies({
  * The list's row in Settings, this device: a box with one reply a line.
  * What is typed stays as typed while the list kept is its tidy reading
  * (`quickRepliesFrom`), saved on every change like every other setting, so
- * a half-typed line never jumps under the caret.
+ * a half-typed line never jumps under the caret. A list that arrives from
+ * another device (FR-095) replaces what the box shows, since the next key
+ * would otherwise write the old list over it.
  */
 export function QuickRepliesRow() {
   const replies = useStore((s) => s.settings.quickReplies);
-  const setSetting = useStore((s) => s.setSetting);
-  const [draft, setDraft] = useState(() => quickRepliesText(replies));
+  const setQuickReplies = useStore((s) => s.setQuickReplies);
+  const kept = quickRepliesText(replies);
+  const [draft, setDraft] = useState(kept);
+  const [seen, setSeen] = useState(kept);
+  if (kept !== seen) {
+    setSeen(kept);
+    if (kept !== quickRepliesText(quickRepliesFrom(draft))) setDraft(kept);
+  }
   const write = (text: string) => {
     setDraft(text);
-    setSetting("quickReplies", quickRepliesFrom(text));
+    setQuickReplies(quickRepliesFrom(text));
   };
   const lines = draft.split("\n").filter((l) => l.trim() !== "").length;
-  const isDefault = quickRepliesText(replies) === quickRepliesText(DEFAULT_QUICK_REPLIES);
+  const isDefault = kept === quickRepliesText(DEFAULT_QUICK_REPLIES);
   return (
     <section className="settings-row">
       <h3 className="panel-label">quick replies</h3>
@@ -83,9 +91,8 @@ export function QuickRepliesRow() {
         {lines > QUICK_REPLIES.max && <span className="settings-hint">only the first {QUICK_REPLIES.max} are kept</span>}
       </div>
       <p className="settings-hint">
-        One reply a line. Each is a chip that sends on one tap: over a chat's message box while the chat waits for your next
-        message, over the box that types into an agent's shell while that box has the focus, and under "say" on the key bar a
-        phone or tablet shows below a shell. An empty box turns the chips off. Kept in this browser.
+        One reply a line. Each is a chip that sends on one tap, over a chat's or an agent's message box and under "say" at a
+        shell. An empty box turns the chips off. Your other devices get the same list.
       </p>
     </section>
   );
