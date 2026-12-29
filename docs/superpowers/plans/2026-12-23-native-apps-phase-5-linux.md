@@ -36,7 +36,7 @@ The GPD was off the network that day, so the app was built and checked on the mi
 ## Open
 
 - [ ] **The GPD.** Start the AppImage under Omarchy on it: the window on Wayland with its graphics chip, the bar's tray icon, a notice from its own bar, a sign-in in its keyring after a reboot, dictation with its microphone, and a sign-in at the gate, which comes back through a `canopy://` link from its browser.
-- [ ] **A release.** Eric said yes on 2026-12-23 to publishing it after the pass on the GPD. 0.4.0 is built, with the APK beside it, and waits as a draft on GitHub. The AppImage passed 13 under X11 and 12 under Wayland, and the signed APK 17 of 17 on the emulator. To publish, see docs/deploy.md, "The Linux AppImage".
+- [x] **A release.** Published on 2026-12-29 as `app-v0.4.0`, the latest release, with the APK beside it. Eric said yes on 2026-12-23 to publishing it after the pass on the GPD, and on 2026-12-28 to publishing it before that pass, since the published Android 0.3.0 still crashed when opened again after the back key. The AppImage passed 13 under X11 and 12 under Wayland in the container, and the signed APK 17 of 17 on the emulator, again on the day it went out and against that day's page. The files anyone can download hash to the values in the release notes, which also say the Linux app has not been tried on a laptop's own desktop. The GPD box above stays open.
 - [ ] **Updates.** The AppImage does not update itself. Tauri's updater comes with phase 2's signing keys.
 - [ ] **arm64.** The AppImage is for x86-64.
 - Live voice calls stay out: WebKitGTK has no WebRTC, and the page says so.

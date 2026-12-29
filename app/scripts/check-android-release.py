@@ -56,10 +56,24 @@ def tap_box() -> bool:
     return box is not None
 
 
+def on_screen(words: str) -> bool:
+    """Whether these words are where a tap reaches them. uiautomator also lists what a web page
+    holds below the screen, with bounds past its foot or pressed flat against it, and a tap
+    there lands on nothing."""
+    dump = adb("exec-out", "uiautomator", "dump", "/dev/tty").stdout
+    found = re.search(rf'text="{re.escape(words)}[^"]*"[^>]*bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"', dump)
+    size = re.search(r"(\d+)x(\d+)\s*$", shell("wm size").strip())
+    if not found or not size:
+        return False
+    top, bottom = int(found.group(1)), int(found.group(2))
+    # clear of the gesture bar at the foot
+    return bottom - top >= 10 and (top + bottom) // 2 <= int(size.group(2)) - 120
+
+
 def reach(phone, words: str) -> bool:
     """Scrolls down until these words are on the screen, and taps them."""
     for _ in range(12):
-        if phone.tap(words, 1):
+        if on_screen(words) and phone.tap(words, 1):
             return True
         shell("input swipe 540 2000 540 1500 300")
         time.sleep(0.5)
