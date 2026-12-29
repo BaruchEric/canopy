@@ -3,8 +3,10 @@
 //! names, in seven variants and seven methods; normalPath's decoding edges;
 //! and the origin gate over a grid of hosts, Origins, Sec-Fetch-Site values,
 //! forwarded protocols and server settings. The fixtures are what the
-//! TypeScript produced; its fixture script went with it (2026-12-06), so
-//! nothing regenerates them.
+//! TypeScript produced. Its fixture script went with it (2026-12-06), so
+//! nothing regenerates the origin grid. The page still reads the route
+//! table, and `bun run needs-fixture` writes `needs.json` from it again
+//! (2026-12-29): run it after a change to the rules.
 
 use canopy_auth::{
     CallerKind, OriginPolicy, Req, coord_api_host, is_loopback, is_loopback_host, kind_rights,
