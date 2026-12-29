@@ -6,7 +6,9 @@
 //!
 //! A change holds one lock from checking the kept record through the
 //! temp-file rename, and replaces the held state only after that succeeds.
-//! No event frame is sent: a page reads the list again when it loads.
+//! A change that is kept then goes out as a frame that names the person and
+//! the time and holds no reply (FR-096). The event stream hands it only to
+//! that person's own pages, which read the list again.
 
 use crate::routes::BunJson;
 use axum::body::Bytes;
@@ -23,7 +25,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 
 use crate::app::AppState;
 use crate::gate::GateCaller;
@@ -36,6 +38,25 @@ const LONGEST: usize = 200;
 /// How far past this server's clock a change may be dated. A device's clock
 /// can run a little ahead; one far ahead would win over every later change.
 const AHEAD_MS: u64 = 86_400_000;
+
+/// How a frame about a person's list starts, for the event stream to tell
+/// it from the frames every stream hears.
+pub const FRAME: &str = r#"{"type":"quick-replies","person":"#;
+
+/// The frame for a list changed at `at`: whose it is and when, and none of
+/// the replies.
+fn frame(person: &str, at: u64) -> String {
+    format!("{FRAME}{},\"at\":{at}}}", Value::String(person.to_owned()))
+}
+
+/// Whether the stream of this caller hears a frame about a person's list:
+/// only that person's own, and the owner's where nobody is named.
+pub fn hears(data: &str, caller: Option<&Caller>) -> bool {
+    let person = serde_json::from_str::<Value>(data)
+        .ok()
+        .and_then(|frame| frame.get("person")?.as_str().map(str::to_owned));
+    person.as_deref() == Some(person_of(caller))
+}
 
 /// The replies held to the page's rules: single lines, trimmed and capped,
 /// each once, in order.
@@ -186,16 +207,18 @@ pub struct QuickReplies {
     dir: String,
     file: String,
     kept: Mutex<Kept>,
+    events: broadcast::Sender<String>,
 }
 
 impl QuickReplies {
-    pub fn new(dir: &str) -> QuickReplies {
+    pub fn new(dir: &str, events: broadcast::Sender<String>) -> QuickReplies {
         let file = join(dir, "quick-replies.json");
         let raw = jsjson::read_text(&file).ok();
         QuickReplies {
             dir: dir.into(),
             file,
             kept: Mutex::new(parse_kept(raw.as_deref())),
+            events,
         }
     }
 
@@ -216,6 +239,7 @@ impl QuickReplies {
             return Ok(kept.value());
         }
         let answer = record.value();
+        let at = record.at;
         let mut next = held.clone();
         next.insert(person.to_owned(), record);
         let text = file_text(&next);
@@ -223,6 +247,8 @@ impl QuickReplies {
         let file = self.file.clone();
         blocking(move || write_file(&dir, &file, &text)).await?;
         *held = next;
+        // an error here only means no page is listening
+        let _ = self.events.send(frame(person, at));
         Ok(answer)
     }
 
@@ -301,8 +327,13 @@ mod tests {
 
     fn scratch() -> (TempDir, QuickReplies) {
         let root = tempdir().unwrap();
-        let kept = QuickReplies::new(config(&root).as_str());
+        let kept = at_dir(config(&root).as_str());
         (root, kept)
+    }
+
+    /// A store on this folder that nothing listens to.
+    fn at_dir(dir: &str) -> QuickReplies {
+        QuickReplies::new(dir, broadcast::channel(8).0)
     }
 
     fn config(root: &TempDir) -> String {
@@ -495,7 +526,7 @@ mod tests {
         }
         // the temp file was renamed, not left beside it
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        assert_eq!(get(&QuickReplies::new(&dir), None).await, (200, body));
+        assert_eq!(get(&at_dir(&dir), None).await, (200, body));
     }
 
     #[tokio::test]
@@ -505,7 +536,7 @@ mod tests {
         let file = join(dir, "quick-replies.json");
         for text in ["", "{\"owner\":", "[]", "null"] {
             std::fs::write(&file, text).unwrap();
-            let kept = QuickReplies::new(dir);
+            let kept = at_dir(dir);
             assert!(kept.kept.lock().await.is_empty(), "{text}");
         }
         std::fs::write(
@@ -513,12 +544,63 @@ mod tests {
             r#"{"a":1,"b":{"replies":"x","at":1},"c":{"replies":["x"],"at":0},"d":{"replies":["x"]},"owner":{"replies":[" go ",2,"go"],"at":7}}"#,
         )
         .unwrap();
-        let kept = QuickReplies::new(dir);
+        let kept = at_dir(dir);
         assert_eq!(kept.kept.lock().await.len(), 1);
         assert_eq!(
             get(&kept, None).await,
             (200, json!({ "replies": ["go"], "at": 7 }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_kept_change_says_whose_list_changed_and_when_and_no_more() {
+        let root = tempdir().unwrap();
+        let (events, mut heard) = broadcast::channel(8);
+        let kept = QuickReplies::new(config(&root).as_str(), events);
+        let avery = caller_as(CallerKind::Page, Some("p-aaaaaaaa"));
+        let body = json!({ "replies": ["ship it"], "at": 7 });
+        assert_eq!(put(&kept, Some(&avery), &body).await.0, 200);
+        assert_eq!(
+            heard.try_recv().unwrap(),
+            r#"{"type":"quick-replies","person":"p-aaaaaaaa","at":7}"#
+        );
+        // a change that loses is no change, and neither is a read
+        let older = json!({ "replies": ["old"], "at": 6 });
+        assert_eq!(put(&kept, Some(&avery), &older).await.0, 200);
+        assert_eq!(get(&kept, Some(&avery)).await.0, 200);
+        assert_eq!(put(&kept, Some(&avery), &json!({ "at": 9 })).await.0, 400);
+        assert!(heard.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_a_persons_own_stream_hears_that_their_list_changed() {
+        let avery = caller_as(CallerKind::Page, Some("p-aaaaaaaa"));
+        let blake = caller_as(CallerKind::Page, Some("p-bbbbbbbb"));
+        let owner = caller_as(CallerKind::Page, None);
+        let theirs = frame("p-aaaaaaaa", 7);
+        assert!(theirs.starts_with(FRAME));
+        assert!(hears(&theirs, Some(&avery)));
+        assert!(!hears(&theirs, Some(&blake)));
+        assert!(!hears(&theirs, Some(&owner)));
+        assert!(!hears(&theirs, None));
+        // where nobody is named the list is the owner's
+        let owners = frame(canopy_core::people::OWNER_ID, 7);
+        assert!(hears(&owners, Some(&owner)));
+        assert!(hears(&owners, None));
+        assert!(!hears(&owners, Some(&avery)));
+        // a shell of the person's is theirs too: the frame holds no reply
+        assert!(hears(
+            &theirs,
+            Some(&caller_as(CallerKind::Shell, Some("p-aaaaaaaa")))
+        ));
+        // a name with a quote in it stays one JSON string
+        let odd = frame("a\"b", 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&odd).unwrap()["person"],
+            "a\"b"
+        );
+        assert!(!hears("not json", Some(&avery)));
+        assert!(!hears(r#"{"type":"quick-replies"}"#, Some(&avery)));
     }
 
     #[tokio::test]

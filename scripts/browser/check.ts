@@ -39,7 +39,8 @@
 // And quick replies (FR-094): the list changed in Settings, the chips over a
 // waiting chat's box at both sizes, a tap that sends, and "say" on a phone's
 // key bar under a shell. The list goes to the backend (FR-095), so a second
-// browser shows it and a third puts the defaults back.
+// browser shows it and a third puts the defaults back, which a fourth, left
+// open, takes with no reload (FR-096).
 // And the page inside an app shell (FR-093): a stand-in shell's token on
 // the page's calls and none in localStorage, the line for an old shell, the
 // waiting count sent to the shell, the line for a shell that refuses hello
@@ -969,13 +970,12 @@ try {
   // the backend is given the list (FR-095), so the phone, a second browser
   // that never changed its own, shows the same chips, a finger tall. A tap
   // sends the reply as it stands and the chips go while the agent works. A
-  // third browser then puts the defaults back for the checks that follow.
+  // third browser then puts the defaults back for the checks that follow,
+  // and a phone left open on the page takes them from the backend's frame.
   // Then a phone's shell: "say" on its key bar opens the replies over the
   // shell's last lines, with the screen's height as it was, and a tap goes
   // to /api/terms/say for that shell.
-  for (const phone of [false, true]) {
-    const where = phone ? "on a phone" : "at 1400px";
-    const page = await fresh(undefined, true, phone);
+  const waitingChats = async (page: Page) => {
     const tree = (await (await page.request.get(`${base}/api/tree`)).json()) as { repos: { id: string; name: string }[] };
     const repoId = (name: string) => tree.repos.find((r) => r.name === name)?.id ?? name;
     const waiting = {
@@ -999,6 +999,23 @@ try {
       prompt: null,
     };
     const runs: Record<string, unknown>[] = [waiting, { ...waiting, id: "check-quick-twin", repoId: repoId("twin"), name: "another chat" }];
+    return { waiting, runs };
+  };
+  /** the waiting chat in demo, opened from the runs pill: whether its box showed */
+  const openWaiting = async (page: Page): Promise<boolean> => {
+    await page.locator(".pill.runs").click();
+    const rows = page.locator('.runs-pick [role="radio"]');
+    await rows.first().waitFor({ timeout: 5000 }).catch(() => undefined);
+    const at = (await rows.allInnerTexts()).findIndex((t) => t.includes("demo"));
+    if (at < 0) return false;
+    await rows.nth(at).click();
+    return page.locator(".sheet-back .sheet > .composer .composer-box").waitFor({ timeout: 5000 }).then(() => true, () => false);
+  };
+  const chipsOf = async (page: Page): Promise<string[]> => (await page.locator(".sheet-back .sheet > .composer .quick-reply").allInnerTexts()).map((t) => t.trim());
+  for (const phone of [false, true]) {
+    const where = phone ? "on a phone" : "at 1400px";
+    const page = await fresh(undefined, true, phone);
+    const { waiting, runs } = await waitingChats(page);
     const said: string[] = [];
     await page.route("**/api/runs", (r) => (r.request().method() === "GET" ? r.fulfill({ json: runs }) : r.continue()));
     await page.route("**/api/runs/say", async (r) => {
@@ -1041,14 +1058,10 @@ try {
       const mine = await page.evaluate(() => (JSON.parse(localStorage.getItem("canopy.settings") ?? "{}") as { quickReplies?: string[] }).quickReplies ?? null);
       check(took, `a second browser, a phone, takes the list the first one changed: ${JSON.stringify(mine)}`);
     }
-    await page.locator(".pill.runs").click();
-    const rows = page.locator('.runs-pick [role="radio"]');
-    await rows.first().waitFor({ timeout: 5000 }).catch(() => undefined);
-    const at = (await rows.allInnerTexts()).findIndex((t) => t.includes("demo"));
     const sheet = page.locator(".sheet-back .sheet");
-    const opened = at >= 0 ? await rows.nth(at).click().then(() => sheet.locator("> .composer .composer-box").waitFor({ timeout: 5000 })).then(() => true, () => false) : false;
+    const opened = await openWaiting(page);
     const chips = sheet.locator("> .composer .quick-reply");
-    const labels = opened ? (await chips.allInnerTexts()).map((t) => t.trim()) : [];
+    const labels = opened ? await chipsOf(page) : [];
     // over the box, inside the sheet's width, and a finger tall on a phone
     const fit = opened
       ? await sheet.evaluate((el) => {
@@ -1096,14 +1109,43 @@ try {
     await page.getByRole("tab", { name: "this device" }).click({ timeout: 5000 });
     const box = page.getByRole("textbox", { name: "Quick replies, one a line" });
     const arrived = await expectValue(box, "project status\nship it");
+    // a fourth browser, a phone left open on a chat that waits: its chips
+    // change where they stand when the backend's frame comes, with no
+    // reload (FR-096). The mark on the document would go with a reload.
+    const open = await fresh(undefined, true, true);
+    const { runs } = await waitingChats(open);
+    await open.route("**/api/runs", (r) => (r.request().method() === "GET" ? r.fulfill({ json: runs }) : r.continue()));
+    await open.goto(`${base}/`, { waitUntil: "load" });
+    await open.waitForSelector(".pill.runs", { timeout: 20_000 });
+    const shows = (want: string[]): Promise<boolean> =>
+      open
+        .waitForFunction(
+          (labels) => JSON.stringify([...document.querySelectorAll(".sheet-back .sheet > .composer .quick-reply")].map((el) => el.textContent?.trim() ?? "")) === JSON.stringify(labels),
+          want,
+          { timeout: 8000 },
+        )
+        .then(() => true, () => false);
+    const had = (await openWaiting(open)) && (await shows(["project status", "ship it"]));
+    await open.evaluate(() => {
+      document.documentElement.dataset.checkOpen = "1";
+    });
     const reset = page.waitForResponse((r) => r.request().method() === "PUT" && new URL(r.url()).pathname === "/api/quick-replies", { timeout: 8000 }).catch(() => null);
     await page.getByRole("button", { name: "back to the defaults" }).click({ timeout: 4000 }).catch(() => undefined);
     await reset;
+    const defaults = ["continue", "do recommendations", "do it"];
     const now = (await (await page.request.get(`${base}/api/quick-replies`)).json().catch(() => null)) as { replies?: string[] } | null;
     check(
-      arrived && JSON.stringify(now?.replies) === JSON.stringify(["continue", "do recommendations", "do it"]),
+      arrived && JSON.stringify(now?.replies) === JSON.stringify(defaults),
       `Settings in a third browser shows the list from the backend (${arrived ? "shown" : "not shown"}), and "back to the defaults" there is kept by the backend: ${JSON.stringify(now?.replies ?? null)}`,
     );
+    const took = await shows(defaults);
+    const still = await open.evaluate(() => document.documentElement.dataset.checkOpen === "1");
+    check(
+      had && took && still,
+      `a phone left open on a chat that waits takes that change where it stands, with no reload: its chips were ${had ? "the changed list" : "not the changed list"}, then ${(await chipsOf(open)).join(", ") || "none"}${still ? "" : " (after a reload)"}`,
+    );
+    await open.screenshot({ path: `${shots}/quick-replies-open-phone.png` });
+    await open.close();
     await page.close();
   }
   {
@@ -2751,7 +2793,9 @@ try {
 
     await row("commands").click({ timeout: 4000 }).catch(() => undefined);
     const menu = p.locator(".composer .mention-menu");
-    await menu.waitFor({ timeout: 5000 }).catch(() => undefined);
+    // the menu is there before its rows are, so a row is what to wait for:
+    // on 2026-12-29 a read between the two counted none
+    await menu.locator(".mention-name").first().waitFor({ timeout: 5000 }).catch(() => undefined);
     const commands = await menu.locator(".mention-name").allInnerTexts().catch(() => []);
     const typed = await field.inputValue().catch(() => "gone");
     const cut = await menu.locator(".mention-name").evaluateAll((all) => all.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent ?? "")).catch(() => []);
@@ -2763,7 +2807,7 @@ try {
     await field.fill("");
     await plus.click({ timeout: 4000 }).catch(() => undefined);
     await row("skills").click({ timeout: 4000 }).catch(() => undefined);
-    await menu.waitFor({ timeout: 5000 }).catch(() => undefined);
+    await menu.locator(".mention-name").first().waitFor({ timeout: 5000 }).catch(() => undefined);
     const skills = await menu.locator(".mention-name").allInnerTexts().catch(() => []);
     await field.press("Enter");
     await p.waitForTimeout(300);

@@ -2133,6 +2133,10 @@ export type ServerEvent =
    *  clipboard changes (FR-054). Ids only: every stream hears an event, and
    *  reading a clip's text takes the operate right (GET /api/clips?ids=) */
   | { type: "clips"; put: string[]; gone: string[] }
+  /** a person's quick replies were changed at `at` (FR-096). It names the
+   *  person and holds no reply, and only that person's own streams hear it:
+   *  a page whose list is older reads the backend's copy (GET /api/quick-replies) */
+  | { type: "quick-replies"; person: string; at: number }
   /** every trigger event kept, whole, whenever one changes */
   | { type: "triggers"; events: TriggerEvent[]; digest?: TriggerDigest }
   /** the pair requests still waiting, whole, whenever one comes, is answered or is claimed */

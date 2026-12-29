@@ -325,6 +325,8 @@ export function qEvent(q: Q, ev: ServerEvent): ServerEvent {
     case "awake":
     // a pulse names registry cards, whose ids are the broker's, not a backend's
     case "pulse":
+    // a person's id is the backend's own and names no repo
+    case "quick-replies":
       return ev;
   }
 }

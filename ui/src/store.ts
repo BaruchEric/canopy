@@ -3958,6 +3958,12 @@ export const useStore = create<CanopyState>((set, get) => ({
       quickNotesEvents.set(b, (quickNotesEvents.get(b) ?? 0) + 1);
       set((st) => ({ quickNotes: { ...st.quickNotes, [b]: ev.notes } }));
     }
+    if (ev.type === "quick-replies") {
+      // another of this person's devices changed the list: read the
+      // backend's copy, unless the change is this page's own or an older one
+      if (ev.at > get().settings.quickRepliesAt) void get().syncQuickReplies(b);
+      return;
+    }
     if (ev.type === "clips") {
       // ids only: the gone ones drop now, the put ones are read with this
       // page's token, since every stream hears the event

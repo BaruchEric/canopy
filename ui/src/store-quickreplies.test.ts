@@ -133,3 +133,24 @@ test("a change made on a device whose clock runs behind still counts as the newe
   await new Promise((done) => setTimeout(done, QUICK_SEND_WAIT + 80));
   expect(kept["mini"]).toEqual({ replies: [], at: had + 1 });
 });
+
+test("a frame about a newer change has an open page take the list, with no reload (FR-096)", async () => {
+  here(["ship it"], 500);
+  kept["mini"] = { replies: ["from the phone"], at: 900 };
+  useStore.getState().applyEvent({ type: "quick-replies", person: "owner", at: 900 }, "mini");
+  await settled();
+  expect(mine()).toEqual({ replies: ["from the phone"], at: 900 });
+  // and the other backend is given what was taken
+  expect(kept["mac"]).toEqual({ replies: ["from the phone"], at: 900 });
+  expect(gets[0]).toBe("mini");
+});
+
+test("a frame about this page's own change, or an older one, asks the backend nothing", async () => {
+  here(["ship it"], 900);
+  useStore.getState().applyEvent({ type: "quick-replies", person: "owner", at: 900 }, "mini");
+  useStore.getState().applyEvent({ type: "quick-replies", person: "owner", at: 400 }, "mac");
+  await settled();
+  expect(gets).toEqual([]);
+  expect(puts).toEqual([]);
+  expect(mine()).toEqual({ replies: ["ship it"], at: 900 });
+});

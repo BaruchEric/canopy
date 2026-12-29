@@ -57,10 +57,16 @@ The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: 
 
 ## Shipped
 
+### FR-096 · An open page takes a quick replies change without a reload
+P3 · added 2026-12-29 · source: Eric ("do Recommendations", on the recommendation that closed FR-095's report) · shipped 2026-12-29
+FR-095 gave a person one list on every device, and a device whose page was already open got a change only on its next load or reconnect. A backend now sends a frame on its event stream when it keeps a change: `{ "type": "quick-replies", "person", "at" }`, the person's id and the time, and none of the replies. Only that person's own streams hear it, a team member's among them, so nobody learns when someone else edits a list. A page whose list is older than the frame's time reads the backend's copy and takes it, and the chips change where they stand. The page that made the change hears the frame too and does nothing, since its list is of that time.
+Left out on purpose: the frame carries no list, so a page still reads it with its own token through the route that checks who is asking; and a page that is closed or offline still catches up on its next load, as before.
+
 ### FR-095 · Quick replies follow you across devices
 P2 · added 2026-12-28 · source: Eric ("do Recommendations", on the recommendation that closed FR-094's report) · shipped 2026-12-28
 A person's quick replies are one list on every device they sign in from. Each backend keeps a copy for each person in `quick-replies.json`, behind `GET` and `PUT /api/quick-replies`, with the time the list was last changed. A page reads the copy of every backend it talks to when it loads and when a backend's stream opens again. The newer list wins: a page whose list is older takes the backend's, and a page whose list is newer gives its own, then carries a list it took from one backend to the others. A change in Settings goes to every backend 600 ms after the last key. A browser that never changed its list gives nothing, so a new phone takes the list and never puts the defaults over it. Only canopy's page may write the list, so an agent holding a token cannot change what a one-tap chip sends. The design is under "Quick replies" in docs/architecture.md.
-Left out on purpose: no event frame, so a device that is already open gets a change on its next load or reconnect and not while it sits there; no merge of two lists changed apart, where the later change wins whole; no CLI command, since the list is typed where it is used; and a backend from before this change answers 404, which the page takes as nothing kept.
+An open page gets a change at once since FR-096.
+Left out on purpose: no merge of two lists changed apart, where the later change wins whole; no CLI command, since the list is typed where it is used; and a backend from before this change answers 404, which the page takes as nothing kept.
 
 ### FR-094 · Quick replies: the usual short messages as one-tap chips
 P2 · added 2026-12-28 · source: Eric ("enhance app", with the pick left to Claude; the repeat audit of 2026-11-11 counted "do recommendations" 476 times and "continue", "go", "yes", "ok" and "do it" 335 times in 120 days) · shipped 2026-12-28

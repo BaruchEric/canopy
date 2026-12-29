@@ -329,7 +329,7 @@ impl AppState {
         let (events, _) = broadcast::channel(1024);
         let notes = Arc::new(Notes::new(&s.config_dir, events.clone()));
         let layouts = Arc::new(crate::layouts::Layouts::new(&s.config_dir, events.clone()));
-        let quick_replies = crate::quickreplies::QuickReplies::new(&s.config_dir);
+        let quick_replies = crate::quickreplies::QuickReplies::new(&s.config_dir, events.clone());
         let cost_repos = Arc::new(std::sync::RwLock::new(
             result
                 .repos
@@ -1135,6 +1135,24 @@ async fn events(
                             };
                             return Some((Ok(event), (rx, heartbeat)));
                         }
+                        if data.starts_with(crate::quickreplies::FRAME) {
+                            if matches!(current, StreamScope::Closed) {
+                                return None;
+                            }
+                            // A person's list is their own, whatever folders
+                            // the stream sees: only their streams hear of it.
+                            // A caller that left the book since the scope was
+                            // read is nobody, not the owner.
+                            let heard = match caller_id.as_deref().map(|id| book.by_id(id)) {
+                                Some(None) => false,
+                                Some(Some(who)) => crate::quickreplies::hears(&data, Some(&who)),
+                                None => crate::quickreplies::hears(&data, None),
+                            };
+                            if !heard {
+                                continue;
+                            }
+                            return Some((Ok(Event::default().data(data)), (rx, heartbeat)));
+                        }
                         let event = match current {
                             StreamScope::Whole => Event::default().data(data),
                             StreamScope::Scoped(view) => {
@@ -1864,6 +1882,72 @@ mod tests {
         let heard = String::from_utf8(heard).unwrap();
         assert!(
             heard.contains(r#""at":123"#) && !heard.contains("private group"),
+            "{heard}"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_persons_own_stream_hears_that_their_quick_replies_changed() {
+        let s = serve(CallersMode::Enforce, &[]).await;
+        let root = s._root.path();
+        let inside = root.join("a").to_string_lossy().into_owned();
+        let roster = json!({
+            "teams":[{"id":"t-aaaaaaaa","name":"Shop","folders":[inside],"created":1}],
+            "people":[{"id":"p-bbbbbbbb","name":"Ali","role":"member","teams":["t-aaaaaaaa"],"created":1}]
+        });
+        std::fs::write(root.join("config/people.json"), roster.to_string()).unwrap();
+        let page = |user: Option<&str>| {
+            s.keeper.gate.book.mint(
+                CallerKind::Page,
+                MintOpts {
+                    user: user.map(str::to_owned),
+                    ..MintOpts::label("quick replies")
+                },
+            )
+        };
+        let (owner, member) = (page(None), page(Some("p-bbbbbbbb")));
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // the member's stream, whose folders say nothing about a preference
+        let mut events = client
+            .get(format!("http://{}/api/events", s.addr))
+            .header("X-Canopy-Token", &member.token)
+            .send()
+            .await
+            .unwrap();
+        assert!(events.status().is_success());
+        let _ = tokio::time::timeout(Duration::from_secs(1), events.chunk())
+            .await
+            .unwrap()
+            .unwrap();
+        let change = async |token: &str, at: u64| {
+            client
+                .put(format!("http://{}/api/quick-replies", s.addr))
+                .header("X-Canopy-Token", token)
+                .body(json!({ "replies": ["go"], "at": at }).to_string())
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        // the owner's change first: were it sent to this stream, it would be read first
+        assert_eq!(change(&owner.token, 5).await, 200);
+        assert_eq!(change(&member.token, 7).await, 200);
+        let mut heard = String::new();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !heard.contains(r#""at":7"#) {
+                let Some(chunk) = events.chunk().await.unwrap() else {
+                    break;
+                };
+                heard.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            heard.contains(r#"{"type":"quick-replies","person":"p-bbbbbbbb","at":7}"#)
+                && !heard.contains(r#""at":5"#),
             "{heard}"
         );
     }

@@ -578,6 +578,8 @@ export function describeEvent(
     case "auth":
     // who is on and where shows as faces, and what they did has its own log (FR-074)
     case "people":
+    // a change to a person's own quick replies shows in the chips, not in the feed
+    case "quick-replies":
       return [];
   }
 }
