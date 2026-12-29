@@ -5,7 +5,7 @@ import { onBox } from "../front";
 import { peerWipCounts } from "../peers";
 import { groupRepos, sectionKey } from "../grouping";
 import { pickCount, pickState } from "../select";
-import { boardChangedAt, boardFavorite, cardOf, isFavorite, idText, multi, useStore, visibleCards, visibleRepos } from "../store";
+import { boardChangedAt, boardFavorite, cardOf, folderIfShared, isFavorite, idText, multi, useStore, visibleCards, visibleRepos } from "../store";
 import { backendOf } from "../registry";
 import { GLYPH, stateOf } from "../util";
 import { GroupHead, GroupSummary } from "./GroupHead";
@@ -25,6 +25,7 @@ const TreeItem = memo(function TreeItem({ repo }: { repo: Repo }) {
   const picked = useStore((s) => s.selected.includes(repo.id));
   const toggleSelected = useStore((s) => s.toggleSelected);
   const card = useStore((s) => (multi(s) ? cardOf(s, repo.id) : undefined));
+  const folder = useStore((s) => folderIfShared(s, repo));
   const favorite = useStore((s) => isFavorite(s, repo.id));
   const canPick = pickable(repo);
   const state = stateOf(repo);
@@ -61,6 +62,7 @@ const TreeItem = memo(function TreeItem({ repo }: { repo: Repo }) {
       )}
       <span className="glyph">{GLYPH[state]}</span>
       <span className="tree-name">{repo.name}</span>
+      {folder && <span className="tree-folder">{folder}</span>}
       {favorite && (
         <span className="tree-star" title="A favorite">
           ★

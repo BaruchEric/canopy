@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { split, type Reg } from "./backends";
-import { cardChangedAt, joinRepos, leadOf, remoteKey } from "./checkouts";
+import { cardChangedAt, joinRepos, leadOf, remoteKey, repoFolder, sharedNames } from "./checkouts";
 import type { Repo } from "../../src/core/types";
 
 const reg: Reg = { home: "mini", names: ["mini", "mac"] };
@@ -84,5 +84,33 @@ describe("leadOf and cardChangedAt", () => {
     const at = (n: number) => ({ branch: "main", files: [], ahead: 0, behind: 0, lastCommit: { at: n } }) as unknown as Repo["status"];
     const c = joinRepos([{ ...mini, status: at(10) }, { ...mac, status: at(30) }], names, sp)[0]!;
     expect(cardChangedAt(c)).toBe(30);
+  });
+});
+
+describe("sharedNames and repoFolder", () => {
+  test("two cards of one name share it, whatever the case; one card on two backends does not", () => {
+    const o = ["https://github.com/o/relay"];
+    const cards = joinRepos([repo("infra/relay", o), repo("lab/services/Relay", o), repo("mac|infra/relay", o), repo("solo"), repo("mac|solo")], names, sp);
+    expect([...sharedNames(cards)]).toEqual(["relay"]);
+  });
+  test("a kept worktree's card does not make its repo's name shared", () => {
+    const cards = joinRepos([repo("infra/relay"), repo("mac|trees:relay", [], { name: "relay", source: "mac|trees" })], names, sp);
+    expect(cards).toHaveLength(2);
+    expect(sharedNames(cards).size).toBe(0);
+  });
+  test("the folder under the launch root, on any backend", () => {
+    expect(repoFolder(repo("lab/services/relay"), sp)).toBe("lab/services/");
+    expect(repoFolder(repo("mac|infra/relay", [], { source: "mac|launch" }), sp)).toBe("infra/");
+    expect(repoFolder(repo("relay"), sp)).toBeNull();
+  });
+  test("an extra source's label comes first", () => {
+    const at = (rel: string, group: string) => repo(`mac|wsl-dev:${rel}`, [], { source: "mac|wsl-dev", group });
+    expect(repoFolder(at("apps/web/relay", "wsl:dev/apps"), sp)).toBe("wsl:dev/apps/web/");
+    expect(repoFolder(at("relay", "wsl:dev/relay"), sp)).toBe("wsl:dev/");
+    expect(repoFolder(at(".", "wsl:dev"), sp)).toBe("wsl:dev/");
+  });
+  test("a worktree's card and a forge-only repo have none", () => {
+    expect(repoFolder(repo("trees:a/relay", [], { source: "trees" }), sp)).toBeNull();
+    expect(repoFolder(repo("forge:o/relay", [], { forge: {} as Repo["forge"] }), sp)).toBeNull();
   });
 });

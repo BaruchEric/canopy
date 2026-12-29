@@ -13,6 +13,7 @@ import {
   boardFavorite,
   cardOf,
   flowFor,
+  folderIfShared,
   isOnline,
   multi,
   runFor,
@@ -71,7 +72,7 @@ function machineTitle(backend: string, state: string, reason: string | undefined
  *  order: its name, its changed count, how far it is ahead or behind. The
  *  lead is lit; a click opens that machine's checkout and makes it the
  *  card's lead. In select mode the chips only say, since a click picks. */
-function MachineStrip({ card, lead, selecting }: { card: Card; lead: string; selecting: boolean }) {
+function MachineStrip({ card, lead, folder, selecting }: { card: Card; lead: string; folder: string | null; selecting: boolean }) {
   const conns = useStore((s) => s.conns);
   const openRepo = useStore((s) => s.openRepo);
   const setPref = useStore((s) => s.setCheckoutPref);
@@ -125,7 +126,18 @@ function MachineStrip({ card, lead, selecting }: { card: Card; lead: string; sel
           </button>
         );
       })}
+      {folder && <CardFolder folder={folder} />}
     </div>
+  );
+}
+
+/** Where a card's repo is filed, for a name another card has too: at the end
+ *  of the machines' line, or on a line of its own with one backend. */
+function CardFolder({ folder }: { folder: string }) {
+  return (
+    <span className="card-folder" title={`In ${folder}. Another repo on the board has the same name.`}>
+      {folder}
+    </span>
   );
 }
 
@@ -136,6 +148,8 @@ const RepoCard = memo(function RepoCard({ repo, i }: { repo: Repo; i: number }) 
   const bringOnDouble = useStore((s) => s.bringOnDouble);
   const many = useStore(multi);
   const card = useStore((s) => (multi(s) ? cardOf(s, repo.id) : undefined));
+  const folder = useStore((s) => folderIfShared(s, repo));
+  const called = folder ? `${repo.name} in ${folder}` : repo.name;
   // a card none of whose machines answers is shown as it last was, dimmed
   const away = useStore((s) => card !== undefined && !card.checkouts.some((c) => isOnline(s, backendOf(c.id))));
   const updatedAt = useStore((s) => s.updatedAt[repo.id]);
@@ -247,11 +261,11 @@ const RepoCard = memo(function RepoCard({ repo, i }: { repo: Repo; i: number }) 
       aria-label={
         selecting
           ? canPick
-            ? `Pick ${repo.name}`
-            : `${repo.name} cannot join a fleet`
+            ? `Pick ${called}`
+            : `${called} cannot join a fleet`
           : forge
             ? `Open ${repo.name} on the forge`
-            : `Open ${repo.name}`
+            : `Open ${called}`
       }
     >
       {live === " run-working" && <span className="card-sap" aria-hidden="true" />}
@@ -307,7 +321,15 @@ const RepoCard = memo(function RepoCard({ repo, i }: { repo: Repo; i: number }) 
           </span>
         )}
       </div>
-      {many && card && <MachineStrip card={card} lead={repo.id} selecting={selecting} />}
+      {many && card ? (
+        <MachineStrip card={card} lead={repo.id} folder={folder} selecting={selecting} />
+      ) : (
+        folder && (
+          <div className="machines">
+            <CardFolder folder={folder} />
+          </div>
+        )
+      )}
       {repo.description && (
         <p className="card-desc" title={repo.description}>
           {repo.description}

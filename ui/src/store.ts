@@ -16,7 +16,7 @@ import { backendState, RETRY_FIRST, retryWait, sliceIn, split, type BackendStatu
 import { localNetworkPermission } from "./localnet";
 import { mergeHistory } from "./qualify";
 import { applyQuery, type RepoFilter } from "./filters";
-import { cardChangedAt, cardFavorite, joinRepos, leadOf, type RepoCard } from "./checkouts";
+import { cardChangedAt, cardFavorite, joinRepos, leadOf, repoFolder, sharedNames, type RepoCard } from "./checkouts";
 import { harnessNames, harnessWeeks, isHarnessCard } from "../../src/core/harnessshare";
 import { changedAt, foldGroups as foldGroupList } from "./grouping";
 import { cardState, stateIn, type BoardState } from "./boardstate";
@@ -7040,6 +7040,20 @@ useStore.subscribe((s) => {
 export function cardOf(s: CanopyState, repoId: string): RepoCard | undefined {
   allCards(s);
   return cardIndex.get(repoId);
+}
+
+let sharedIn: readonly RepoCard[] | null = null;
+let sharedOut: ReadonlySet<string> = new Set();
+
+/** The folder a repo is filed in, when another card on the board has its
+ *  name and the two would read the same; else null. */
+export function folderIfShared(s: CanopyState, repo: Repo): string | null {
+  const cards = allCards(s);
+  if (sharedIn !== cards) {
+    sharedIn = cards;
+    sharedOut = sharedNames(cards);
+  }
+  return sharedOut.has(repo.name.toLowerCase()) ? repoFolder(repo, idParts) : null;
 }
 
 let badIn: CanopyState["health"] | null = null;

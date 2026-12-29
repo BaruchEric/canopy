@@ -13505,6 +13505,24 @@ button.machine:hover {
 .machine-name {
   font-weight: 600;
 }
+/* the folder of a repo whose name another card has too */
+.card-folder,
+.tree-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-xs);
+  color: var(--ink-dim);
+}
+.card-folder {
+  padding: 0 4px;
+  line-height: 16px;
+}
+/* the name keeps its room; the folder beside it is what gives way */
+.tree-folder {
+  flex: 0 1000 auto;
+}
 .machine-dirty {
   color: var(--lichen);
 }
