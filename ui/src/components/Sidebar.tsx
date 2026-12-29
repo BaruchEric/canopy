@@ -14,6 +14,7 @@ import { Tick } from "./SelectBar";
 import type { Repo } from "../../../src/core/types";
 import { kbKey } from "../kbfocus";
 import { useKb } from "../kbring";
+import { useOpenOf } from "./useOpenOf";
 import { useStateOf } from "./useStateOf";
 
 /** One row of the tree. In select mode it picks the repo like the card
@@ -132,6 +133,7 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
 
   // the same `at` the grid groups by, so a heading means the same in both
   const stateOf = useStateOf(sort === "state");
+  const openOf = useOpenOf(sort === "open");
   const groups = useMemo(
     () => groupRepos(
         repos,
@@ -140,8 +142,9 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
         many && cards.length > 0 ? boardChangedAt(useStore.getState()) : undefined,
         many && cards.length > 0 ? boardFavorite(useStore.getState()) : undefined,
         stateOf,
+        openOf,
       ),
-    [repos, cards, many, sort, stateOf],
+    [repos, cards, many, sort, stateOf, openOf],
   );
   // the groups showing, which the gear's and Alt+click's folds act on
   const shownKeys = groups.map((g) => sectionKey(sort, g.key));

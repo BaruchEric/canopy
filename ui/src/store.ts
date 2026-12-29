@@ -19,6 +19,7 @@ import { applyQuery, type RepoFilter } from "./filters";
 import { cardChangedAt, cardFavorite, joinRepos, leadOf, repoFolder, sharedNames, type RepoCard } from "./checkouts";
 import { harnessNames, harnessWeeks, isHarnessCard } from "../../src/core/harnessshare";
 import { changedAt, foldGroups as foldGroupList } from "./grouping";
+import { cardOpen, openIn, type BoardOpen } from "./boardopen";
 import { cardState, stateIn, type BoardState } from "./boardstate";
 import { lastEnded } from "./cardlive";
 import { foldKeys, sectionsHidden, withZoom, zoomOf, ZOOM_MAX, ZOOM_MIN, type SectionKey } from "./surface";
@@ -6114,6 +6115,7 @@ export const useStore = create<CanopyState>((set, get) => ({
           many ? boardChangedAt(s) : undefined,
           many ? boardFavorite(s) : undefined,
           s.settings.sort === "state" ? stateIn(boardStates(s, Date.now())) : undefined,
+          s.settings.sort === "open" ? openIn(boardOpens(s)) : undefined,
         );
         const ids = rangeIds(order, s.selectAnchor, repoId);
         return { selected: setPick(s.selected, ids, s.selected.includes(s.selectAnchor)) };
@@ -7301,6 +7303,29 @@ export function boardStates(s: CanopyState, now: number): Record<string, BoardSt
       },
       now,
     );
+  }
+  return out;
+}
+
+/** What is open on each card in view, by the checkout it leads with, for
+ *  the board's "open" grouping (FR-097, boardopen.ts): the agents still
+ *  running on it as its section heading counts them (the registry's, and
+ *  canopy's own runs and chats no registry card names), the shells on any
+ *  of its checkouts that tmux says run an agent no registry card names
+ *  (`shellAgents`, current while `useOpenOf` is on), and the sessions
+ *  there. A new object each call: select it with useShallow, which holds
+ *  it still while no card's answer moves. */
+export function boardOpens(s: CanopyState): Record<string, BoardOpen> {
+  const many = multi(s);
+  const out: Record<string, BoardOpen> = {};
+  for (const repo of visibleRepos(s)) {
+    const card = many ? cardOf(s, repo.id) : undefined;
+    const ids = card ? card.checkouts.map((c) => c.id) : [repo.id];
+    const sessions = s.shells.filter((t) => ids.includes(t.repoId));
+    out[repo.id] = cardOpen({
+      agents: headingAgentsOn(s, repo.id).filter(isLiveAgent).length + sessions.filter((t) => !t.task && !t.ranger && s.shellAgents[t.id]).length,
+      shells: sessions,
+    });
   }
   return out;
 }

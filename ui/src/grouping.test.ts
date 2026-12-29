@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Repo, RepoStatus } from "../../src/core/types";
+import { openIn, type BoardOpen } from "./boardopen";
 import { stateIn, type BoardState } from "./boardstate";
 import { changedAt, foldGroups, groupRepos, newestEdit } from "./grouping";
 import { SORT_MODES } from "./settings";
@@ -229,6 +230,31 @@ describe("groupRepos", () => {
 
   test("state with nothing to read the cards by calls every card idle", () => {
     expect(ids(groupRepos(grove, "state", NOW)).map(([label]) => label)).toEqual(["idle"]);
+  });
+
+  test("open groups by what is open on each card, an agent before a shell, newest change first inside each", () => {
+    const opens: Record<string, BoardOpen> = { "web/alpha": "agent", "tools/gamma": "shell", "tools/beta": "shell", "web/fresh": "agent" };
+    const g = groupRepos(grove, "open", NOW, undefined, undefined, undefined, openIn(opens));
+    expect(ids(g)).toEqual([
+      ["agent open", ["alpha", "fresh"]],
+      ["shell open", ["beta", "gamma"]],
+      ["nothing open", ["zeta", "delta", "omega"]],
+    ]);
+    expect(g.map((x) => x.key)).toEqual(["agent", "shell", "none"]);
+    // every heading says what puts a card under it
+    expect(g.every((x) => Boolean(x.hint))).toBe(true);
+  });
+
+  test("open shows no group that holds nothing", () => {
+    const g = groupRepos(grove, "open", NOW, undefined, undefined, undefined, openIn({ "tools/beta": "shell" }));
+    expect(g.map((x) => [x.label, x.repos.length])).toEqual([
+      ["shell open", 1],
+      ["nothing open", grove.length - 1],
+    ]);
+  });
+
+  test("open with nothing to read the cards by says nothing is open anywhere", () => {
+    expect(ids(groupRepos(grove, "open", NOW)).map(([label]) => label)).toEqual(["nothing open"]);
   });
 
   test("empty input yields no groups in every mode", () => {

@@ -5,7 +5,9 @@
 // ticks, a card, a click, the keys from an empty message box and not from a
 // draft, and a phone's bar), a side question asked from a run's box (its
 // line, the ask, the thread beside the run and, on a phone, over it), a
-// shell that answers, the two load failures
+// shell that answers and the board grouped by what is open (FR-097: each
+// card where the backend's shells put it, and that shell's card under agent
+// open while a stand-in agent runs in it), the two load failures
 // (a view's chunk and xterm's refused), a phone: the top bar's first row
 // on the screen, an open panel's section tabs, and no field small enough for
 // iOS to zoom the page onto, and the manager: a goal kept in the run log
@@ -2236,6 +2238,62 @@ try {
       .then(() => true, () => false);
     check(answered, "a new shell loads xterm and answers a command");
     await page.screenshot({ path: `${shots}/shell.png` });
+
+    // the board grouped by what is open (FR-097), in a second browser: the
+    // card that shell is on under "shell open", and each card where the
+    // backend's own list of shells puts it (a check before this one may
+    // have left a shell on twin), with the grouping menu saying what the
+    // grouping goes by
+    {
+      const board = await fresh();
+      await board.addInitScript((saved) => localStorage.setItem("canopy.settings", JSON.stringify(saved)), { level: "advanced", onboarded: true, sort: "open" });
+      await board.goto(`${base}/`, { waitUntil: "load" });
+      await board.waitForSelector(".card", { timeout: 20_000 });
+      const tree = (await (await board.request.get(`${base}/api/tree`)).json()) as { repos: { id: string; name: string }[] };
+      const terms = (await (await board.request.get(`${base}/api/terms`)).json()) as { repoId: string; task?: string; ranger?: true }[];
+      const shelled = new Set(terms.filter((t) => t.task === undefined && !t.ranger).map((t) => t.repoId));
+      const under = (label: string, on: boolean) => {
+        const names = tree.repos.filter((r) => shelled.has(r.id) === on).map((r) => r.name).sort();
+        return names.length ? [`${label}: ${names.join(",")}`] : [];
+      };
+      const want = [...under("shell open", true), ...under("nothing open", false)].join(" | ");
+      const read = () =>
+        board.evaluate(() =>
+          [...document.querySelectorAll(".grid-group")]
+            .map((g) => `${g.querySelector(".head-name")?.textContent?.trim() ?? "?"}: ${[...g.querySelectorAll(".card-name")].map((n) => n.textContent ?? "").sort().join(",")}`)
+            .join(" | "),
+        );
+      // the shells come with the page's first load, a moment after the cards
+      for (let i = 0; i < 20 && (await read()) !== want; i++) await board.waitForTimeout(250);
+      const groups = await read();
+      check(want.startsWith("shell open: demo") && groups === want, `the board grouped by open reads "${groups}", as the backend's shells say ("${want}")`);
+
+      // An agent in that shell with no registry card to name it, which is
+      // every agent here, since the scratch server has no broker. The board
+      // asks tmux what runs in its shells while it groups by open, so demo
+      // moves under "agent open" within one round of asking. A pane titled
+      // claude with a command that is no shell stands in for the agent, as
+      // `agent_in` reads one.
+      await page.locator(".xterm:visible").first().click();
+      await page.keyboard.type("printf '\\033]2;claude\\007'; sleep 60\n");
+      const onDemo = (label: string) =>
+        board
+          .waitForFunction(
+            (label) => [...document.querySelectorAll(".grid-group")].some((g) => g.querySelector(".head-name")?.textContent?.trim() === label && [...g.querySelectorAll(".card-name")].some((n) => n.textContent === "demo")),
+            label,
+            { timeout: 30_000 },
+          )
+          .then(() => true, () => false);
+      check(await onDemo("agent open"), "a shell tmux says runs an agent puts its card under agent open, with no registry card to name it");
+      await page.keyboard.press("Control+c");
+      check(await onDemo("shell open"), "and the card goes back under shell open once the agent has gone");
+
+      await board.locator('.pick-btn[title^="Grouped by open"]').click({ timeout: 4000 }).catch(() => undefined);
+      const line = await board.locator('.pick-pop [role="radio"][aria-checked="true"]').innerText({ timeout: 4000 }).then((t) => t.replace(/\s+/g, " ").trim(), () => "");
+      check(/^open .*an agent, a shell, or neither/.test(line), `and the grouping menu says what open groups by: "${line.slice(0, 90)}"`);
+      await board.screenshot({ path: `${shots}/open-grouping.png` });
+      await board.close();
+    }
 
     // the shell's own screen has canopy's menu: the terminal's copy and a
     // paste, then the shell's window (FR-086, SPEC 2026-11-24)

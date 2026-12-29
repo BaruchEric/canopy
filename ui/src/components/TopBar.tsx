@@ -93,6 +93,7 @@ const SORT = [
   { value: "user", label: "user", title: "By the git identity each repo commits as" },
   { value: "favorites", label: "★ favorites", title: "Favorites first, then everything else, each newest change first" },
   { value: "state", label: "state", title: "By what goes on at each repo: needs you, working, unread, idle, each newest change first" },
+  { value: "open", label: "open", title: "By what is open at each repo: an agent, a shell, or neither, each newest change first" },
 ] as const;
 
 /** Live runs across the grove. Absent when nothing is going. One run opens

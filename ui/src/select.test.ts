@@ -104,6 +104,15 @@ describe("boardOrder by state", () => {
   });
 });
 
+describe("boardOrder by what is open", () => {
+  test("follows the open groups, and a folded one is left out of a range", () => {
+    const repos = [repo("a/one", "a", {}), repo("b/two", "b", {}), repo("c/three", "c", {})];
+    const open = (r: { id: string }) => (r.id === "c/three" ? "agent" : r.id === "b/two" ? "shell" : "none");
+    expect(boardOrder(repos, "open", [], undefined, undefined, undefined, open)).toEqual(["c/three", "b/two", "a/one"]);
+    expect(boardOrder(repos, "open", ["open:shell"], undefined, undefined, undefined, open)).toEqual(["c/three", "a/one"]);
+  });
+});
+
 describe("pickWhere", () => {
   test("picks the repos in one state, never a remote or unreadable one", () => {
     const repos = [

@@ -1,4 +1,5 @@
 import type { Repo } from "../../src/core/types";
+import type { BoardOpen } from "./boardopen";
 import type { BoardState } from "./boardstate";
 import { matchesFilter, REPO_FILTERS, type FilterContext, type RepoFilter } from "./filters";
 import { pickable } from "./flows";
@@ -66,8 +67,9 @@ export function boardOrder(
   at?: (r: Repo) => number,
   fav?: (r: Repo) => boolean,
   state?: (r: Repo) => BoardState,
+  open?: (r: Repo) => BoardOpen,
 ): string[] {
-  return groupRepos(repos, sort, undefined, at, fav, state)
+  return groupRepos(repos, sort, undefined, at, fav, state, open)
     .filter((g) => !collapsed.includes(sectionKey(sort, g.key)))
     .flatMap((g) => g.repos.filter(pickable).map((r) => r.id));
 }

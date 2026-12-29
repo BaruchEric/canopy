@@ -43,19 +43,23 @@ function probeNow() {
 /**
  * Keeps `shellAgents` current while any view of every agent is up: asks at
  * once, whenever the shells change, and every `SHELL_PROBE_EVERY` after.
- * One timer however many views ask.
+ * One timer however many views ask. `on` false asks nothing and follows no
+ * shell: the board passes it while it groups by anything but "open".
  */
-export function useShellProbe() {
-  const shells = useStore((s) => s.shells);
+export function useShellProbe(on = true) {
+  const shells = useStore((s) => (on ? s.shells : null));
   useEffect(() => {
+    if (!on) return;
     probing++;
     if (probing === 1) probeTimer = setInterval(probeNow, SHELL_PROBE_EVERY);
     return () => {
       probing--;
       if (probing === 0) clearInterval(probeTimer);
     };
-  }, []);
-  useEffect(() => probeNow(), [shells]);
+  }, [on]);
+  useEffect(() => {
+    if (on) probeNow();
+  }, [on, shells]);
 }
 
 /**

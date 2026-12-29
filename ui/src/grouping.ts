@@ -1,4 +1,5 @@
 import type { Repo } from "../../src/core/types";
+import type { BoardOpen } from "./boardopen";
 import type { BoardState } from "./boardstate";
 import type { SortMode } from "./settings";
 import { identities, stateOf, userKey } from "./util";
@@ -114,6 +115,14 @@ const STATE: readonly (Bucket & { key: BoardState })[] = [
   { key: "idle", label: "idle", hint: "Nothing going and nothing new" },
 ];
 
+/** What is open on each card, an agent before a shell (boardopen.ts); a
+ *  bucket's key is its `BoardOpen`. */
+const OPEN: readonly (Bucket & { key: BoardOpen })[] = [
+  { key: "agent", label: "agent open", hint: "An agent still runs here, in a shell or as a chat or a run: at work, waiting on you, or idle at its prompt. A card with a bare shell as well is here" },
+  { key: "shell", label: "shell open", hint: "A shell is open here with no agent in it, and no agent runs here" },
+  { key: "none", label: "nothing open", hint: "No agent and no shell" },
+];
+
 /** Age buckets for the last change, commit or edit; the last one holds what
  *  has neither. */
 const RECENT: readonly (Bucket & { within?: number })[] = [
@@ -159,7 +168,9 @@ export function foldGroups(collapsed: string[], keys: readonly string[], fold: b
  * several checkouts passes its newest one's. `fav` says whether a repo is
  * starred, for "favorites": a card passes whether any checkout is. `state`
  * says what goes on at a repo's card, for "state" (the store's
- * `boardStates`); without it every card is idle.
+ * `boardStates`); without it every card is idle. `open` says what is open
+ * on it, for "open" (the store's `boardOpens`); without it no card has
+ * anything open.
  */
 export function groupRepos(
   repos: Repo[],
@@ -168,6 +179,7 @@ export function groupRepos(
   at: (r: Repo) => number = changedAt,
   fav: (r: Repo) => boolean = (r) => r.favorite === true,
   state: (r: Repo) => BoardState = () => "idle",
+  open: (r: Repo) => BoardOpen = () => "none",
 ): RepoGroup[] {
   const byChange = byChangeAt(at);
   switch (mode) {
@@ -187,6 +199,8 @@ export function groupRepos(
       return bucket(repos, FAVORITES, (r) => (fav(r) ? "starred" : "rest"), byChange);
     case "state":
       return bucket(repos, STATE, state, byChange);
+    case "open":
+      return bucket(repos, OPEN, open, byChange);
     case "name":
       return bucket(
         repos,

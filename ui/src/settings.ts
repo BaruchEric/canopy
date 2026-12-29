@@ -41,6 +41,7 @@ export const SORT_MODES = [
   "user",
   "favorites",
   "state",
+  "open",
 ] as const;
 export type SortMode = (typeof SORT_MODES)[number];
 
