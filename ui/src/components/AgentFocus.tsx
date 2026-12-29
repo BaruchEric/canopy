@@ -41,10 +41,11 @@ function probeNow() {
 }
 
 /**
- * Keeps `shellAgents` current while any view of every agent is up: asks at
- * once, whenever the shells change, and every `SHELL_PROBE_EVERY` after.
- * One timer however many views ask. `on` false asks nothing and follows no
- * shell: the board passes it while it groups by anything but "open".
+ * Keeps `shellAgents` current while something that reads it is up: a view
+ * of every agent, the repo grid at cozy density (its cards' live rows) and
+ * the grid or tree grouped by "open". Asks at once, whenever the shells
+ * change, and every `SHELL_PROBE_EVERY` after. One timer however many
+ * views ask. `on` false asks nothing and follows no shell.
  */
 export function useShellProbe(on = true) {
   const shells = useStore((s) => (on ? s.shells : null));

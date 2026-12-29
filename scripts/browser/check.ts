@@ -6,8 +6,9 @@
 // draft, and a phone's bar), a side question asked from a run's box (its
 // line, the ask, the thread beside the run and, on a phone, over it), a
 // shell that answers and the board grouped by what is open (FR-097: each
-// card where the backend's shells put it, and that shell's card under agent
-// open while a stand-in agent runs in it), the two load failures
+// card where the backend's shells put it, that shell's card under agent
+// open while a stand-in agent runs in it, and the card's live row drawing
+// the shell as an agent on a board grouped by name), the two load failures
 // (a view's chunk and xterm's refused), a phone: the top bar's first row
 // on the screen, an open panel's section tabs, and no field small enough for
 // iOS to zoom the page onto, and the manager: a goal kept in the run log
@@ -2268,6 +2269,38 @@ try {
       const groups = await read();
       check(want.startsWith("shell open: demo") && groups === want, `the board grouped by open reads "${groups}", as the backend's shells say ("${want}")`);
 
+      // a third browser, grouped by name: the grid asks tmux at cozy
+      // density whatever the grouping, since a card's live row draws a
+      // shell tmux says runs an agent as an agent
+      const rows = await fresh();
+      await rows.addInitScript((saved) => localStorage.setItem("canopy.settings", JSON.stringify(saved)), { level: "advanced", onboarded: true, sort: "name" });
+      await rows.goto(`${base}/`, { waitUntil: "load" });
+      await rows.waitForSelector(".card", { timeout: 20_000 });
+      const demoCard = rows.locator(".card", { has: rows.locator(".card-name", { hasText: /^demo$/ }) });
+      /** demo's live row: its words, its marks and what a click on its first group does */
+      const rowOf = () =>
+        demoCard.evaluate((card) => {
+          const row = card.querySelector(".card-live");
+          const marks = [...(row?.querySelectorAll(".card-live-mark:not(.gone)") ?? [])].map((m) => m.className);
+          return {
+            head: row?.querySelector(".card-live-head")?.textContent?.trim() ?? "",
+            told: marks.filter((c) => c.includes("k-agent") && c.includes("is-unknown")).length,
+            shells: marks.filter((c) => c.includes("k-shell")).length,
+            tip: row?.querySelector("button.card-live-group")?.getAttribute("title") ?? "",
+            mark: row?.querySelector(".card-live-mark.k-agent")?.getAttribute("title") ?? "",
+          };
+        });
+      const rowHas = (told: number) =>
+        demoCard
+          .locator(".card-live-mark.k-agent.is-unknown:not(.gone)")
+          .first()
+          .waitFor({ state: told ? "visible" : "detached", timeout: 30_000 })
+          .then(() => true, () => false);
+      const demoShells = terms.filter((t) => t.task === undefined && !t.ranger && tree.repos.some((r) => r.id === t.repoId && r.name === "demo")).length;
+      for (let i = 0; i < 20 && (await rowOf()).shells !== demoShells; i++) await rows.waitForTimeout(250);
+      const bare = await rowOf();
+      check(bare.told === 0 && bare.shells === demoShells && /shells? open/.test(bare.head), `on a board grouped by name, demo's live row draws its ${demoShells} shells as shells ("${bare.head}")`);
+
       // An agent in that shell with no registry card to name it, which is
       // every agent here, since the scratch server has no broker. The board
       // asks tmux what runs in its shells while it groups by open, so demo
@@ -2275,6 +2308,7 @@ try {
       // claude with a command that is no shell stands in for the agent, as
       // `agent_in` reads one.
       await page.locator(".xterm:visible").first().click();
+      const agentTerm = await page.locator(".term-screen[data-term]:visible").first().getAttribute("data-term");
       await page.keyboard.type("printf '\\033]2;claude\\007'; sleep 60\n");
       const onDemo = (label: string) =>
         board
@@ -2285,8 +2319,34 @@ try {
           )
           .then(() => true, () => false);
       check(await onDemo("agent open"), "a shell tmux says runs an agent puts its card under agent open, with no registry card to name it");
+
+      // the live row says the same on the board grouped by name: that shell
+      // is an agent's mark and the words are "agent open", the other shell
+      // stays a shell, and a click brings the agent's shell up, since the
+      // repo's agents list has no row for it
+      await rowHas(1);
+      const told = await rowOf();
+      check(
+        told.told === 1 && told.shells === demoShells - 1 && told.head === "agent open" && told.mark.startsWith("claude in a shell"),
+        `and the card's live row draws that shell as an agent: "${told.head}", ${told.told} agent and ${told.shells} of ${demoShells} shells ("${told.mark}")`,
+      );
+      await demoCard.screenshot({ path: `${shots}/live-row-agent.png` });
+      check(told.tip === "Bring the agent's shell up", `its group says what a click does: "${told.tip}"`);
+      await demoCard.locator("button.card-live-group").first().click();
+      const brought = await rows
+        .locator(".term-screen[data-term]:visible")
+        .first()
+        .getAttribute("data-term", { timeout: 15_000 })
+        .catch(() => null);
+      check(agentTerm !== null && brought === agentTerm, `and the click brings the agent's shell up there (${brought === agentTerm ? "the same shell" : `${brought}, not ${agentTerm}`})`);
+
+      await page.locator(".xterm:visible").first().click();
       await page.keyboard.press("Control+c");
       check(await onDemo("shell open"), "and the card goes back under shell open once the agent has gone");
+      await rowHas(0);
+      const back = await rowOf();
+      check(back.told === 0 && back.shells === demoShells && /shells? open/.test(back.head), `and its live row draws a shell again ("${back.head}")`);
+      await rows.close();
 
       await board.locator('.pick-btn[title^="Grouped by open"]').click({ timeout: 4000 }).catch(() => undefined);
       const line = await board.locator('.pick-pop [role="radio"][aria-checked="true"]').innerText({ timeout: 4000 }).then((t) => t.replace(/\s+/g, " ").trim(), () => "");

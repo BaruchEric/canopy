@@ -146,6 +146,63 @@ describe("the marks", () => {
     expect(states(liveMarks(input({ agents: [ended], shells: [shell({ id: "t1" })] })))).toEqual(["shell:held"]);
   });
 
+  test("a shell tmux says runs an agent is an agent's mark, last among the agents, and no shell's", () => {
+    const idle = agent({ state: "idle" });
+    const marks = liveMarks(
+      input({
+        agents: [idle],
+        shells: [shell({ id: "t1", startedAt: 10 }), shell({ id: "t2", startedAt: 20, label: "fix" }), shell({ id: "mini|t3", repoId: "mini|app", startedAt: 30 })],
+        running: { t1: "claude", t2: null, "mini|t3": "codex" },
+      }),
+    );
+    expect(states(marks)).toEqual(["agent:idle", "agent:unknown", "agent:unknown", "shell:held"]);
+    // the newest first, as shells come; a click brings its shell up, since the registry has no row for it
+    expect(marks[1]).toMatchObject({ id: "agent:shell:mini|t3", term: "mini|t3", repoId: "mini|app", since: null, title: "codex in a shell on mini: no hook, so only tmux says it runs" });
+    expect(marks[2]).toMatchObject({ id: "agent:shell:t1", term: "t1", repoId: "app", title: "claude in a shell: no hook, so only tmux says it runs" });
+    expect(shellsOf(marks).map((m) => m.term)).toEqual(["t2"]);
+    expect(liveGlyph(marks[1] as LiveMark)).toBe("✦");
+    // a named shell says so
+    expect(liveMarks(input({ shells: [shell({ id: "t2", label: "fix" })], running: { t2: "antigravity" } }))[0]?.title).toBe("antigravity in the shell fix: no hook, so only tmux says it runs");
+  });
+
+  test("tmux's word adds nothing to a shell a live card names, a task's session or the ranger's", () => {
+    const inShell = agent({ state: "working", where: { os: "darwin", container: false, pid: 4, term: null, canopy: { backend: "mac", term: "t1" } } });
+    const marks = liveMarks(
+      input({
+        agents: [inShell],
+        shells: [shell({ id: "t1" }), shell({ id: "t3", task: "dev" }), shell({ id: "t4", ranger: true })],
+        running: { t1: "claude", t3: "claude", t4: "claude" },
+      }),
+    );
+    expect(states(marks)).toEqual(["agent:working"]);
+    // once that agent has ended, tmux's word is all there is
+    expect(states(liveMarks(input({ agents: [{ ...inShell, state: "ended" }], shells: [shell({ id: "t1" })], running: { t1: "claude" } })))).toEqual(["agent:unknown"]);
+  });
+
+  test("a live scan card that saw the same agent stands for it: same harness, the shell's folder, started in the shell's life", () => {
+    const scan = (over: Partial<AgentCard>) => agent({ origin: "scan", handle: "", state: "working", cwd: "/dev/app", ...over });
+    const seen = scan({ startedAt: 50 });
+    const one = liveMarks(input({ agents: [seen], shells: [shell({ id: "t1", startedAt: 10 })], running: { t1: "claude" } }));
+    // the scan measured its work, so its mark is the one drawn, and the shell is its shell
+    expect(one.map((m) => `${m.id}:${m.state}`)).toEqual([`agent:${seen.id}:working`]);
+
+    // not one that started before the shell, sits in another folder, is another harness or has ended
+    for (const other of [scan({ startedAt: 5 }), scan({ startedAt: 50, cwd: "/dev/other" }), scan({ startedAt: 50, harness: "codex" })]) {
+      expect(states(liveMarks(input({ agents: [other], shells: [shell({ id: "t1", startedAt: 10 })], running: { t1: "claude" } })))).toEqual(["agent:working", "agent:unknown"]);
+    }
+    expect(states(liveMarks(input({ agents: [scan({ startedAt: 50, state: "ended" })], shells: [shell({ id: "t1", startedAt: 10 })], running: { t1: "claude" } })))).toEqual(["agent:unknown"]);
+    // nor a hooked card, which names its own shell when it has one
+    expect(states(liveMarks(input({ agents: [agent({ startedAt: 50 })], shells: [shell({ id: "t1", startedAt: 10 })], running: { t1: "claude" } })))).toEqual(["agent:working", "agent:unknown"]);
+
+    // one card to a shell, the newest shell choosing first: the scan from between the two is the older shell's
+    const early = scan({ startedAt: 15 });
+    const late = scan({ startedAt: 25 });
+    const two = { shells: [shell({ id: "t1", startedAt: 10 }), shell({ id: "t2", startedAt: 20 })], running: { t1: "claude", t2: "claude" } as const };
+    expect(states(liveMarks(input({ agents: [late, early], ...two })))).toEqual(["agent:working", "agent:working"]);
+    expect(states(liveMarks(input({ agents: [early], ...two })))).toEqual(["agent:working", "agent:unknown"]);
+    expect(liveMarks(input({ agents: [early], ...two }))[1]).toMatchObject({ term: "t2" });
+  });
+
   test("a glyph for each state", () => {
     const glyphs = liveMarks(
       input({
@@ -172,6 +229,10 @@ describe("the groups", () => {
     expect(groups.map((g) => g.words)).toEqual(["3 agents: 1 waiting on you, 2 working", "2 tasks: test failed, dev running", "2 shells, 1 on a screen"]);
     expect(groups.map((g) => g.more)).toEqual([0, 0, 0]);
     expect(liveGroups(liveMarks(input({ shells: [shell()] })), [])[0]?.words).toBe("1 shell, on no screen");
+    // an agent only tmux told of is counted with the agents, and says what is not known
+    const told = liveGroups(liveMarks(input({ agents: [agent({ state: "idle" })], shells: [shell({ id: "t1" }), shell({ id: "t2" })], running: { t1: "claude" } })), []);
+    expect(told.map((g) => g.words)).toEqual(["2 agents: 1 idle, 1 in a shell, state unknown", "1 shell, on no screen"]);
+    expect(told[0]?.first).toMatchObject({ kind: "agent", state: "idle" });
   });
 
   test("past the cap the rest is a count", () => {
@@ -220,6 +281,14 @@ describe("the headline", () => {
     expect(head({ ...all, agents: [idle], tasks: [running] })).toEqual({ tone: "calm", text: "up 3h" });
     expect(head({ agents: [idle], shells: [sh] })).toEqual({ tone: "calm", text: "idle" });
     expect(head({ shells: [sh] })).toEqual({ tone: "calm", text: "shell open 2d" });
+  });
+
+  test("an agent only tmux told of is agent open: after an idle one, before a bare shell, with no how long", () => {
+    const told = { shells: [shell({ id: "t1", startedAt: 10 * H - 2 * H }), shell({ id: "t2", startedAt: 10 * H - 3 * H })], running: { t1: "claude" } as const };
+    expect(head(told)).toEqual({ tone: "calm", text: "agent open" });
+    expect(head({ ...told, running: { t1: "claude", t2: "codex" } })).toEqual({ tone: "calm", text: "2 agents open" });
+    expect(head({ ...told, agents: [agent({ state: "idle" })] })).toEqual({ tone: "calm", text: "idle" });
+    expect(head({ ...told, running: {} })).toEqual({ tone: "calm", text: "2 shells open" });
   });
 
   test("a session at its prompt is idle, or in the background while its shells and monitors run; one that stalls holds", () => {

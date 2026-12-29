@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { isLiveAgent, type Repo } from "../../../src/core/types";
+import { isLiveAgent, type AgentKind, type Repo } from "../../../src/core/types";
 import { durationWord, type TrailMark } from "../agentcards";
 import {
   LINGER_MS,
@@ -126,6 +126,10 @@ const OPENS: Record<LiveGroup["kind"], string> = {
   shell: "Bring its shell up",
 };
 
+/** the same for the mark the click acts on: an agent only tmux told of has
+ *  no row among the repo's agents, so its shell comes up instead */
+const opens = (m: LiveMark): string => (m.kind === "agent" && m.term !== undefined ? "Bring the agent's shell up" : OPENS[m.kind]);
+
 function Mark({ shown, now }: { shown: ShownMark; now: number }) {
   const m = shown.mark;
   const lasted = m.since !== null && now - m.since >= 60_000 ? `, for ${durationWord(now - m.since)}` : "";
@@ -189,7 +193,8 @@ function Row({ name, marks, gone, trace, selecting }: { name: string; marks: rea
   const open = (m: LiveMark) => {
     switch (m.kind) {
       case "agent":
-        showAgents(m.repoId);
+        if (m.term !== undefined) bringTerm(m.term);
+        else showAgents(m.repoId);
         break;
       case "task":
         showTasks(m.repoId);
@@ -229,7 +234,7 @@ function Row({ name, marks, gone, trace, selecting }: { name: string; marks: rea
             key={g.kind}
             type="button"
             className="card-live-group"
-            title={OPENS[g.kind]}
+            title={opens(first)}
             aria-label={`${g.words}, on ${name}`}
             onClick={(e) => {
               stop(e);
@@ -259,7 +264,10 @@ function Row({ name, marks, gone, trace, selecting }: { name: string; marks: rea
 /**
  * A card's live row: a mark for every agent, task and shell running on the
  * repo right now, on any of the card's checkouts, then the branch line out
- * to one line of words about the most pressing of them. The colour of a
+ * to one line of words about the most pressing of them. A shell tmux says
+ * runs an agent is drawn as an agent, whether or not the registry has a
+ * card for it (FR-097; the grid keeps `shellAgents` current with
+ * `useShellProbe`). The colour of a
  * mark is its state and so is its motion; sap runs along the line while an
  * agent works. A mark grows in when its thing starts and drops off when it
  * ends. After the words comes the trace (FR-059): the last thing that left
@@ -281,8 +289,19 @@ export function CardLive({ repo, checkouts, selecting }: { repo: Repo; checkouts
   );
   const tasks = useStore(useShallow((s) => s.taskAll.filter((t) => checkouts.includes(t.repoId))));
   const shells = useStore(useShallow((s) => s.shells.filter((t) => checkouts.includes(t.repoId))));
+  // what tmux last said runs in each of those, the ones with an agent only
+  const running = useStore(
+    useShallow((s) => {
+      const out: Record<string, AgentKind> = {};
+      for (const t of s.shells) {
+        const agent = checkouts.includes(t.repoId) ? s.shellAgents[t.id] : null;
+        if (agent) out[t.id] = agent;
+      }
+      return out;
+    }),
+  );
   const facts = useStore(statusFacts);
-  const marks = useMemo(() => liveMarks({ lead: repo.id, agents, trail, tasks, shells, split, facts }), [repo.id, agents, trail, tasks, shells, facts]);
+  const marks = useMemo(() => liveMarks({ lead: repo.id, agents, trail, tasks, shells, running, split, facts }), [repo.id, agents, trail, tasks, shells, running, facts]);
   const gone = useDeparted(marks);
   const last = useMemo(() => lastEnded({ lead: repo.id, agents, tasks, split }), [repo.id, agents, tasks]);
   const trace = useUntil(last ? traceUntil(last) : null) ? last : null;

@@ -5,7 +5,7 @@
  *  cardlive.test.ts. The row is `CardLive.tsx`. */
 
 import { agentStatus } from "../../src/core/agentstatus";
-import { isLiveAgent, type AgentCard, type TaskInfo, type TaskStatus, type TermInfo } from "../../src/core/types";
+import { isLiveAgent, type AgentCard, type AgentKind, type TaskInfo, type TaskStatus, type TermInfo } from "../../src/core/types";
 import { cardName, durationWord, runEnd, stateSince, stateWord, whereWord, type TrailMark } from "./agentcards";
 import { AGENT_GLYPH } from "./agentpanel";
 import { cardStatus, noFacts, type FactsOf, type StatusOf } from "./agentstatus";
@@ -24,10 +24,15 @@ interface MarkBase {
 }
 
 /** an agent: waiting on you, stalled, at work, between turns with work of
- *  its own in the background, or idle at its prompt (core/agentstatus) */
+ *  its own in the background, or idle at its prompt (core/agentstatus).
+ *  `unknown` is one only tmux told of: it runs in a shell and no card says
+ *  what it does (FR-097). */
 export interface AgentMark extends MarkBase {
   kind: "agent";
-  state: "waiting" | "stalled" | "working" | "background" | "idle";
+  state: "waiting" | "stalled" | "working" | "background" | "idle" | "unknown";
+  /** the shell an `unknown` one runs in, which a click brings up: the
+   *  registry has no row for it to show */
+  term?: string;
 }
 
 /** a task: up, being restarted after a failure, or failed */
@@ -64,6 +69,9 @@ export interface LiveInput {
   tasks: readonly TaskInfo[];
   /** the sessions on the card's checkouts, tasks' and the ranger's included */
   shells: readonly TermInfo[];
+  /** the agent tmux says runs in a session, by the session's id (the
+   *  store's `shellAgents`); a session not in it runs none */
+  running?: Readonly<Record<string, AgentKind | null | undefined>>;
   /** a qualified id's backend and its plain id */
   split: (id: string) => [string, string];
   /** what the page knows beside each agent's card: its pulse, an open ask
@@ -71,7 +79,7 @@ export interface LiveInput {
   facts?: FactsOf;
 }
 
-const AGENT_ORDER: readonly AgentMark["state"][] = ["waiting", "stalled", "working", "background", "idle"];
+const AGENT_ORDER: readonly AgentMark["state"][] = ["waiting", "stalled", "working", "background", "idle", "unknown"];
 const TASK_ORDER: readonly TaskMark["state"][] = ["failed", "restarting", "running"];
 
 /** the task states the row shows, each with its word; one that is idle,
@@ -98,16 +106,59 @@ function elsewhere(lead: string, split: LiveInput["split"]): (id: string) => str
   };
 }
 
+/** a shell on someone's screen */
+const watched = (t: TermInfo): boolean => t.attached || t.viewers.length > 0;
+
+/** shells in the row's order: on a screen first, then the newest */
+const byScreen = (a: TermInfo, b: TermInfo): number => Number(watched(b)) - Number(watched(a)) || b.startedAt - a.startedAt || a.id.localeCompare(b.id);
+
+/**
+ * The card's shells, sorted into the ones that are only shells and the ones
+ * that are an agent's. A shell a live card names is that card's, and so is
+ * one tmux says runs an agent (`running`) when a live scan card saw the
+ * same agent from outside: the same harness in the shell's folder, started
+ * in the shell's life, one card to a shell, the newest shell choosing
+ * first. An agent tmux tells of that no card stands for is `told`, and gets
+ * a mark of its own.
+ */
+function sortShells({ agents, shells, split, running = {} }: Pick<LiveInput, "agents" | "shells" | "split" | "running">): { plain: TermInfo[]; told: { shell: TermInfo; agent: AgentKind }[] } {
+  const live = agents.filter(isLiveAgent);
+  const named = new Set<string>();
+  for (const c of live) {
+    const cw = c.where.canopy;
+    if (cw?.term) named.add(`${cw.backend}\n${cw.term}`);
+  }
+  const scans = live.filter((c) => c.origin === "scan");
+  const taken = new Set<string>();
+  const plain: TermInfo[] = [];
+  const told: { shell: TermInfo; agent: AgentKind }[] = [];
+  const own = shells.filter((t) => t.task === undefined && !t.ranger && !named.has(split(t.id).join("\n")));
+  for (const t of [...own].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id))) {
+    const agent = running[t.id];
+    if (!agent) {
+      plain.push(t);
+      continue;
+    }
+    const seen = scans.find((c) => !taken.has(c.id) && c.harness === agent && c.cwd === t.path && c.startedAt >= t.startedAt);
+    if (seen) taken.add(seen.id);
+    else told.push({ shell: t, agent });
+  }
+  plain.sort(byScreen);
+  told.sort((a, b) => byScreen(a.shell, b.shell));
+  return { plain, told };
+}
+
 /**
  * The card's marks, the most pressing first in each kind: agents (waiting
- * on you, stalled, working, background, idle), tasks (failed, restarting,
- * running), shells (on a screen, then held). A shell a live agent says it
- * runs in is that agent's mark and no shell's; a task's session and the
- * ranger's are never shells.
+ * on you, stalled, working, background, idle, then the ones only tmux told
+ * of), tasks (failed, restarting, running), shells (on a screen, then
+ * held). A shell an agent runs in is that agent's mark and no shell's
+ * (`sortShells`); a task's session and the ranger's are never shells.
  */
-export function liveMarks({ lead, agents, trail, tasks, shells, split, facts = noFacts }: LiveInput): LiveMark[] {
+export function liveMarks({ lead, agents, trail, tasks, shells, split, running, facts = noFacts }: LiveInput): LiveMark[] {
   const away = elsewhere(lead, split);
   const out: LiveMark[] = [];
+  const { plain, told } = sortShells({ agents, shells, split, running });
 
   const live = agents.filter(isLiveAgent);
   const ranked = [...live].sort(
@@ -122,6 +173,18 @@ export function liveMarks({ lead, agents, trail, tasks, shells, split, facts = n
       title: `${cardName(c)}: ${stateWord(c, f)}, ${whereWord(c)}`,
       since: stateSince(c, trail[c.id], f),
       repoId: lead,
+    });
+  }
+  for (const { shell: t, agent } of told) {
+    out.push({
+      id: `agent:shell:${t.id}`,
+      kind: "agent",
+      state: "unknown",
+      title: `${agent} in ${t.label ? `the shell ${t.label}` : "a shell"}${away(t.repoId)}: no hook, so only tmux says it runs`,
+      // the shell's age is not the agent's, and nothing says the agent's
+      since: null,
+      repoId: t.repoId,
+      term: t.id,
     });
   }
 
@@ -143,14 +206,6 @@ export function liveMarks({ lead, agents, trail, tasks, shells, split, facts = n
     });
   }
 
-  const agentShells = new Set<string>();
-  for (const c of live) {
-    const cw = c.where.canopy;
-    if (cw?.term) agentShells.add(`${cw.backend}\n${cw.term}`);
-  }
-  const plain = shells.filter((t) => t.task === undefined && !t.ranger && !agentShells.has(split(t.id).join("\n")));
-  const watched = (t: TermInfo): boolean => t.attached || t.viewers.length > 0;
-  plain.sort((a, b) => Number(watched(b)) - Number(watched(a)) || b.startedAt - a.startedAt || a.id.localeCompare(b.id));
   for (const t of plain) {
     const on = watched(t);
     out.push({
@@ -220,7 +275,7 @@ function byKind(marks: readonly LiveMark[]): { agents: AgentMark[]; tasks: TaskM
 }
 
 /** each agent mark state in words, for a screen reader */
-const AGENT_WORD: Record<AgentMark["state"], string> = { waiting: "waiting on you", stalled: "stalled", working: "working", background: "in the background", idle: "idle" };
+const AGENT_WORD: Record<AgentMark["state"], string> = { waiting: "waiting on you", stalled: "stalled", working: "working", background: "in the background", idle: "idle", unknown: "in a shell, state unknown" };
 
 function agentWords(agents: readonly AgentMark[]): string {
   const by = AGENT_ORDER.flatMap((s) => {
@@ -290,10 +345,11 @@ const lasting = (m: LiveMark, now: number): string => {
  * agent that waits on you (a permission, a question), a task that failed,
  * an agent that stalled, an agent at work, a task being restarted, an agent
  * whose background work still runs, a task that is up, an idle agent, an
- * open shell. One of a kind says how long; several are counted. A task is
- * named only when the row holds more than one, since a lone task's mark
- * already names it. An agent at its prompt with nothing asked is idle, not
- * waiting on you.
+ * agent only tmux told of, an open shell. One of a kind says how long;
+ * several are counted. A task is named only when the row holds more than
+ * one, since a lone task's mark already names it. An agent at its prompt
+ * with nothing asked is idle, not waiting on you, and one only tmux told
+ * of is "agent open", since nothing says what it does or since when.
  */
 export function liveHead(marks: readonly LiveMark[], now: number): LiveHead | null {
   const { agents, tasks, shells } = byKind(marks);
@@ -318,6 +374,7 @@ export function liveHead(marks: readonly LiveMark[], now: number): LiveHead | nu
     say(agentsIn("background"), "calm", (m) => `background${lasting(m, now)}`, (n) => `${n} in background`) ??
     say(tasksIn("running"), "calm", (m) => `${named(m)}up${lasting(m, now)}`, (n) => `${n} tasks up`) ??
     say(agentsIn("idle"), "calm", (m) => `idle${lasting(m, now)}`, (n) => `${n} idle`) ??
+    say(agentsIn("unknown"), "calm", () => "agent open", (n) => `${n} agents open`) ??
     say(shells, "calm", (m) => `shell open${lasting(m, now)}`, (n) => `${n} shells open`)
   );
 }

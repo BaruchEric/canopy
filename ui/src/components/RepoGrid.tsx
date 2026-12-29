@@ -50,6 +50,7 @@ import { historyFor, isRunActive, type Repo } from "../../../src/core/types";
 import { onBox } from "../front";
 import { kbKey } from "../kbfocus";
 import { useKb } from "../kbring";
+import { useShellProbe } from "./AgentFocus";
 import { useOpenOf } from "./useOpenOf";
 import { useStateOf } from "./useStateOf";
 
@@ -437,6 +438,9 @@ export function RepoGrid() {
   const { zoom, entry: zoomEntry } = useZoom("board");
   const stateOf = useStateOf(sort === "state");
   const openOf = useOpenOf(sort === "open");
+  // the cards' live rows draw a shell tmux says runs an agent as an agent
+  // (FR-097), so the grid asks while it draws them: at cozy density
+  useShellProbe(useStore((s) => s.settings.density) === "cozy");
   const groups = useMemo(
     () => groupRepos(
         repos,

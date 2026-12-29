@@ -19583,8 +19583,8 @@ button.card-live-trace:hover {
   background: var(--wash);
 }
 /* sap for work, rust for what needs you or broke, lichen for a restart or a
-   stall, moss for what is up; an idle agent, one whose work runs in the
-   background and a shell on no screen sit back */
+   stall, moss for what is up; an idle agent, one only tmux told of, one
+   whose work runs in the background and a shell on no screen sit back */
 .card-live-mark.is-working,
 .card-live-head.h-work {
   --tone: var(--sky);
@@ -19603,7 +19603,7 @@ button.card-live-trace:hover {
 .card-live-mark.is-running {
   --tone: var(--moss);
 }
-.card-live-mark.is-idle {
+.card-live-mark:is(.is-idle, .is-unknown) {
   --tone: color-mix(in srgb, var(--moss) 55%, transparent);
 }
 .card-live-mark.is-watched {
