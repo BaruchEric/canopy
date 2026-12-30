@@ -1,0 +1,6 @@
+{
+  "disableClaudeAiConnectors": true,
+  "enabledPlugins": {
+    "vercel@claude-plugins-official": false
+  }
+}
