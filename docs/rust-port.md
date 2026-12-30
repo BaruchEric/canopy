@@ -133,6 +133,15 @@ The parity scripts named here (`scripts/rust-*-parity.*`, `rust-parity.sh` and t
 
 No speed claim yet. Timings taken on 2026-11-27 ran on a machine at a load average near 90, and a single run of either CLI on `~/dev` varied from 7 to 40 seconds.
 
+## What the tests cover
+
+`cd rust && cargo test --workspace` checks these areas. The list moved here from CLAUDE.md on 2026-12-29. Add to it when a change tests something new.
+
+- git, the tree and the gate: the git parsers, the push and pull messages, the scan walk, the tree's lines, the callers gate, and the wall a team's folders make, row by row against the page's own table (`tests/scope_parity.rs`)
+- the CLI: the COMMANDS list and the words of `note`, `awake`, `issues`, `pr`, `scenarios`, `sweep`, `kit`, `loadouts`, `groups`, `work`, `land`, `floorplan`, `archify`, `diagnosis`, `understand`, `capacity`, `costs`, `plugins`, `people`, `clip`, `worktrees`, `fr`, `workflow`, `health`, `run`, `runs`, `auth`, `tenant` (register included), `coordinator`, `mcp`, `secrets` (recover included), `new`, `incubator`, `ranger`, `library`, `helper` and its loop, `push`, `source` (add and rm included), `peers`, `spec` and its drift
+- files read back or written: config.json as `saveConfig` writes it, the workflow parser, notes, clips, cron lines, ranger records, gates files, work items, kept trees, screen layouts, each person's quick replies, flow records, trigger events, landing records, run logs, `capacity.json` and the health history
+- the server: a first-load route's answer, a shell's routes or websocket frames, runs and their routes, a run's loadout, tools and remembered rules, a fork, the claude, codex and agy drivers' wire, flows, triggers, the landing queue, best-of-N groups, the PR watch, the coordinator, the incubator, health, capacity, the work ledger, the kit hub and its plugins, the sweep's shell facts, the file watcher, the secrets service's no-leak check (`secret_leak_tests.rs`: no value, its sha256 or its base64 in any answer, event, log, file or argv but a reveal), and two backends behind one page (`tests/multi.rs` drives the page's own api modules through `src/core/testdata/multi-backends.ts`, once with the callers gate only logging and once enforcing it as production does: the page signs in with each backend's first code, dials the shell and the event stream with tickets, and the test checks the gate's refusals of no token, the other backend's token and a foreign origin).
+
 ## Rules a backend change keeps
 
 - One copy of each helper. A JavaScript rule goes in canopy-core's `js.rs`, `pathx.rs`, `jsjson.rs` (JSON.parse and JSON.stringify for records passed through) or `fserr.rs` (a file error in Bun's words), or canopy-cli's `jsdate.rs` (`toLocaleString`; `toISOString` is `js.rs`'s `iso_string`), and a time as typed in canopy-core's `cron.rs`, the palette and red errors in canopy-cli's `render.rs`, a request to a backend through `ask::Client` (`request` for one that is not a JSON answer), and the roles in canopy-core's `people.rs`. A verb that needs a helper another verb owns moves it to one of these instead of copying it.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for Codex in this repository. `CLAUDE.md` beside this file is the whole guide: commands, the four gates (typecheck, lint, test, build), deploys and the redeploy rules, architecture, conventions and docs. It applies to Codex sessions as written, so read it before changing anything. The guide lives in that one file so the two cannot drift apart; edit CLAUDE.md, not this file.
+Guidance for Codex in this repository. `CLAUDE.md` beside this file is the whole guide: commands, the four gates (typecheck, lint, test, build), deploys and the redeploy rules, architecture, conventions and docs. It applies to Codex sessions as written, so read it before changing anything. It points to two files Claude Code loads by itself when it opens a file beside them, and you open them yourself before working there: `app/CLAUDE.md` (the native apps' commands and the rule against touching a real phone) and `scripts/browser/CLAUDE.md` (what the headless checks drive). The guide lives in that one file so the two cannot drift apart; edit CLAUDE.md, not this file.
 
 One translation: where CLAUDE.md describes how canopy drives `claude`, it drives `codex` the same way through `src/core/codexrun.ts` (Codex's app-server JSON-RPC). The rules for you as the agent do not change.
 
