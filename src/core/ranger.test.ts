@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   RANGER_DEFAULTS,
+  WAKE_NUDGE_GRACE,
+  WAKE_NUDGE_MAX,
+  WAKE_NUDGE_RETRY,
+  canNudgeWake,
   freshDue,
   isQuiet,
   normalizeRanger,
@@ -14,6 +18,7 @@ import {
   readWake,
   TRUST_RE,
   wakeLine,
+  wakeUnread,
 } from "./ranger";
 import { DEFAULT_AGENT, type RangerWake } from "./types";
 
@@ -73,6 +78,8 @@ describe("rangerArgv", () => {
     expect(argv.slice(-3, -1)).toEqual(["--resume", base.session]);
     expect(rangerHello("new")).toContain("first conversation");
     expect(rangerHello("fresh")).toContain("brief names the last one");
+    expect(rangerHello("wake")).toStartWith("[canopy] a wake arrived while you were idle.");
+    expect(rangerHello("wake")).toContain('otherwise answer "ready" and wait.');
   });
 
   test("in a folder of its own, the scan root comes in ahead of --name", () => {
@@ -174,6 +181,46 @@ describe("wakes", () => {
     expect(wakeLine({ id: "0000000d", by: "run", from: "abcd1234", prompt: "read it", created: 0, run: "r1" }, { status: "done", repo: "canopy" })).toBe("[wake 0000000d] run r1 in canopy ended done. run abcd1234 asked, in its own words and not Eric's: read it");
     expect(parseWake({ id: "0000000d", by: "run", from: "abcd1234", prompt: "x", created: 0, at: 1 })).toMatchObject({ by: "run", from: "abcd1234" });
     expect(parseWake({ id: "0000000d", by: "run", prompt: "x", created: 0, at: 1 })).toBeNull();
+  });
+});
+
+describe("wake nudges", () => {
+  const now = at("2026-10-10T08:30");
+  const idle = { state: "idle" as const, waiting: null };
+  const base = {
+    now,
+    sentAt: now - WAKE_NUDGE_GRACE,
+    nudgedAt: undefined,
+    attempts: 0,
+    card: idle,
+    asking: false,
+    lastOutput: now - WAKE_NUDGE_GRACE,
+    lastInput: undefined,
+  };
+
+  test("wakeUnread reads a tailchan inbox peek", () => {
+    expect(wakeUnread({ cursor: 42, messages: [{ id: 42, body: "[wake 1] hi" }] }, 42)).toBe(true);
+    expect(wakeUnread({ cursor: 42, messages: [] }, 42)).toBe(false);
+    expect(wakeUnread({ cursor: 45, messages: [{ id: 45 }] }, 42)).toBe(false);
+    expect(wakeUnread({ cursor: 10, messages: [] }, 42)).toBe(false);
+    expect(wakeUnread({ cursor: 500, messages: Array.from({ length: 500 }, (_, i) => ({ id: i + 1 })) }, 600)).toBe(true);
+    expect(wakeUnread(null, 42)).toBeNull();
+    expect(wakeUnread({ cursor: "bad", messages: [] }, 42)).toBeNull();
+  });
+
+  test("canNudgeWake waits for grace, an idle card and a quiet pane", () => {
+    expect(canNudgeWake(base)).toBe(true);
+    expect(canNudgeWake({ ...base, card: { state: "waiting", waiting: "your turn" } })).toBe(true);
+    expect(canNudgeWake({ ...base, sentAt: now - WAKE_NUDGE_GRACE + 1 })).toBe(false);
+    expect(canNudgeWake({ ...base, card: undefined })).toBe(false);
+    expect(canNudgeWake({ ...base, card: { state: "working", waiting: null } })).toBe(false);
+    expect(canNudgeWake({ ...base, card: { state: "waiting", waiting: "permission" } })).toBe(false);
+    expect(canNudgeWake({ ...base, asking: true })).toBe(false);
+    expect(canNudgeWake({ ...base, lastOutput: now - WAKE_NUDGE_GRACE + 1 })).toBe(false);
+    expect(canNudgeWake({ ...base, lastInput: now - WAKE_NUDGE_GRACE + 1 })).toBe(false);
+    expect(canNudgeWake({ ...base, nudgedAt: now - WAKE_NUDGE_RETRY + 1, attempts: 1 })).toBe(false);
+    expect(canNudgeWake({ ...base, nudgedAt: now - WAKE_NUDGE_RETRY, attempts: 1 })).toBe(true);
+    expect(canNudgeWake({ ...base, nudgedAt: now - WAKE_NUDGE_RETRY, attempts: WAKE_NUDGE_MAX })).toBe(false);
   });
 });
 

@@ -178,15 +178,23 @@ export interface RangerLaunch {
 }
 
 /**
- * The prompt every start opens with. A session that has had no turn yet
- * has no tailchan Stop hook waiting on its handle, so a DM to it would sit
- * unread until someone typed; one short turn arms that waiter, and the
- * prompt hook hands the turn whatever came while it was down. It opens
- * with "[canopy]" so claude never reads its first word as a subcommand.
+ * The prompt every start opens with, and the wake nudge canopy submits when
+ * a wake DM is still unread after tailchan's 59-minute Stop waiter expired.
+ * A session that has had no turn yet (or whose idle waiter timed out) has no
+ * Stop hook listening on its handle, so a DM to it would sit unread until
+ * someone typed; one short turn arms that waiter, and the UserPromptSubmit
+ * hook hands the turn whatever came meanwhile. It opens with "[canopy]" so
+ * claude never reads its first word as a subcommand.
  */
-export function rangerHello(kind: "new" | "fresh" | "resume"): string {
+export function rangerHello(kind: "new" | "fresh" | "resume" | "wake"): string {
   const what =
-    kind === "resume" ? "canopy started you again on this conversation" : kind === "fresh" ? "this is a fresh conversation; your brief names the last one" : "this is your first conversation";
+    kind === "resume"
+      ? "canopy started you again on this conversation"
+      : kind === "fresh"
+        ? "this is a fresh conversation; your brief names the last one"
+        : kind === "wake"
+          ? "a wake arrived while you were idle"
+          : "this is your first conversation";
   return `[canopy] ${what}. Act on any message tailchan hands you with this; otherwise answer "ready" and wait.`;
 }
 
@@ -256,6 +264,19 @@ export { cardIdle };
 
 /** how long nothing must have happened on the pane before a fresh start */
 export const RANGER_QUIET = 10 * 60_000;
+
+/** how long to wait after posting a wake DM (and how long the pane must be
+ *  quiet) before nudging an idle ranger whose tailchan Stop waiter expired */
+export const WAKE_NUDGE_GRACE = 10_000;
+
+/** how long to wait before nudging again if the wake DM is still unread */
+export const WAKE_NUDGE_RETRY = 60_000;
+
+/** how many wake nudges canopy will submit for one wake DM */
+export const WAKE_NUDGE_MAX = 3;
+
+/** tailchan's row cap on GET /v1/inbox */
+const INBOX_PEEK_LIMIT = 500;
 
 /**
  * Which rule makes a fresh conversation due, or null: the transcript past
@@ -362,4 +383,48 @@ export function wakeLine(w: RangerWake, run?: { status: string; repo: string } |
 export function cronAfter(line: string, now: number): number | null {
   const c = parseCron(line);
   return "error" in c ? null : nextFire(c, now);
+}
+
+/**
+ * Whether a wake DM id is still unread in a tailchan `GET /v1/inbox?peek=1`
+ * answer, or null when the answer does not read. A full 500-row peek whose
+ * cursor is still below `messageId` is unread too; an empty peek whose cursor
+ * is below it (e.g. bot == handle) is not, so canopy never loops on a DM the
+ * hook would not deliver.
+ */
+export function wakeUnread(inbox: unknown, messageId: number): boolean | null {
+  if (!inbox || typeof inbox !== "object" || Array.isArray(inbox)) return null;
+  const obj = inbox as Record<string, unknown>;
+  const cursor = obj["cursor"];
+  const messages = obj["messages"];
+  if (typeof cursor !== "number" || !Number.isFinite(cursor) || !Array.isArray(messages)) return null;
+  if (messages.some((m) => m && typeof m === "object" && (m as Record<string, unknown>)["id"] === messageId)) return true;
+  return messages.length >= INBOX_PEEK_LIMIT && cursor < messageId;
+}
+
+/**
+ * Whether an idle ranger is ready to be nudged for an unread wake DM: past
+ * the grace period (so a live tailchan Stop waiter wins first), past any
+ * retry cooldown, under the attempt cap, with a live idle card, no open ask,
+ * and a quiet pane.
+ */
+export function canNudgeWake(o: {
+  now: number;
+  sentAt: number;
+  nudgedAt: number | undefined;
+  attempts: number;
+  card: { state: AgentState; waiting: string | null } | undefined;
+  asking: boolean;
+  lastOutput: number | undefined;
+  lastInput: number | undefined;
+  grace?: number;
+  retry?: number;
+}): boolean {
+  const grace = o.grace ?? WAKE_NUDGE_GRACE;
+  const retry = o.retry ?? WAKE_NUDGE_RETRY;
+  if (o.attempts >= WAKE_NUDGE_MAX) return false;
+  if (o.now - o.sentAt < grace) return false;
+  if (o.nudgedAt !== undefined && o.now - o.nudgedAt < retry) return false;
+  if (o.card === undefined || o.asking) return false;
+  return isQuiet({ now: o.now, card: o.card, lastOutput: o.lastOutput, lastInput: o.lastInput, quiet: grace });
 }

@@ -214,9 +214,23 @@ impl Supervisor {
         s.broker.notify_human(text, s.events.clone());
     }
 
+    /// Current handle, session id and trust flag when the ranger is on.
+    pub(crate) async fn nudge_target(&mut self, dir: &Path) -> Option<(String, Option<String>, bool)> {
+        self.load(dir).await;
+        if self.settings["on"] != true {
+            return None;
+        }
+        Some((
+            ranger_handle(&self.settings),
+            self.record["session"].as_str().map(str::to_string),
+            self.trust,
+        ))
+    }
+
     async fn end(&mut self, s: &AppState, base: &[String]) -> Result<(), String> {
         self.retry = None;
         self.view.retry_at = None;
+        s.ranger.clear_pending_wake();
         let _ = command(&tmux::kill_args(base, &s.ranger.term), 10_000).await;
         self.pane = None;
         self.trust = false;

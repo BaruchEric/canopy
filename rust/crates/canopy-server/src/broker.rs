@@ -280,12 +280,18 @@ impl Broker {
         self.post_dm(to, text).await.map(|_| ())
     }
 
-    async fn post_dm(&self, to: &str, text: &str) -> Result<ChanMessage, String> {
+    pub(crate) async fn post_dm(&self, to: &str, text: &str) -> Result<ChanMessage, String> {
         let body = serde_json::to_string(&DirectMessage::new(to, text))
             .map_err(|e| format!("could not encode tailchan message: {e}"))?;
         let parsed = self.call("/v1/messages", Some(body)).await?;
         as_chan_message(&parsed)
             .ok_or_else(|| "tailchan answered a post with something that is not a message".into())
+    }
+
+    /// Read a handle's unread inbox without advancing its cursor (`GET /v1/inbox?peek=1`).
+    pub(crate) async fn peek_inbox(&self, as_handle: &str) -> Result<Value, ChanError> {
+        self.request_json(as_handle, "GET", "/v1/inbox?peek=1", None, None)
+            .await
     }
 
     /// Deliver a notice to the configured human, echoing a self-DM to the UI.
@@ -629,6 +635,30 @@ mod tests {
             broker.dm("eric", "wake").await,
             Err("tailchan answered a post with something that is not a message".into())
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn peek_inbox_reads_as_the_target_handle_with_peek() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/inbox",
+            axum::routing::get(|req: Request| async move {
+                assert_eq!(req.uri().query(), Some("peek=1"));
+                assert_eq!(req.headers()["x-tailchan-as"], "ranger");
+                axum::Json(json!({ "cursor": 7, "messages": [{ "id": 7 }] }))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let broker = Broker::new(Some(BrokerConfig {
+            url,
+            identity: "human".into(),
+            bot: "canopy".into(),
+            channel: "canopy".into(),
+        }));
+        let inbox = broker.peek_inbox("ranger").await.unwrap();
+        assert_eq!(inbox, json!({ "cursor": 7, "messages": [{ "id": 7 }] }));
         server.abort();
     }
 

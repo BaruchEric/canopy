@@ -24,6 +24,15 @@ pub const RANGER_NAME: &str = "ranger";
 pub const TELEGRAM_PLUGIN: &str = "telegram@claude-plugins-official";
 /// how long nothing must have happened on the pane before a fresh start.
 pub const RANGER_QUIET: f64 = 10.0 * 60_000.0;
+/// how long to wait after posting a wake DM (and how long the pane must be
+/// quiet) before nudging an idle ranger whose tailchan Stop waiter expired.
+pub const WAKE_NUDGE_GRACE: f64 = 10_000.0;
+/// how long to wait before nudging again if the wake DM is still unread.
+pub const WAKE_NUDGE_RETRY: f64 = 60_000.0;
+/// how many wake nudges canopy will submit for one wake DM.
+pub const WAKE_NUDGE_MAX: u32 = 3;
+/// tailchan's row cap on GET /v1/inbox.
+const INBOX_PEEK_LIMIT: usize = 500;
 /// `WAKE_PROMPT_MAX`: the longest prompt a wake carries, in UTF-16 units.
 pub const WAKE_PROMPT_MAX: usize = 2000;
 /// how many wakes the ranger can hold at once.
@@ -291,11 +300,13 @@ pub fn ranger_extra(extra: &str) -> Vec<String> {
     out
 }
 
-/// `rangerHello()`: the opening prompt that arms the tailchan waiter.
+/// `rangerHello()`: the opening prompt that arms the tailchan waiter, or
+/// the wake nudge submitted when a wake DM is still unread on an idle pane.
 pub fn ranger_hello(kind: &str) -> String {
     let what = match kind {
         "resume" => "canopy started you again on this conversation",
         "fresh" => "this is a fresh conversation; your brief names the last one",
+        "wake" => "a wake arrived while you were idle",
         _ => "this is your first conversation",
     };
     format!(
@@ -741,6 +752,64 @@ pub fn cron_after(line: &str, now: f64) -> Option<f64> {
     parse_cron(line).ok().and_then(|cron| next_fire(&cron, now))
 }
 
+/// `wakeUnread()`: whether a wake DM id is still unread in a tailchan
+/// `GET /v1/inbox?peek=1` answer, or `None` when the answer does not read.
+pub fn wake_unread(inbox: &Value, message_id: f64) -> Option<bool> {
+    let obj = inbox.as_object()?;
+    let cursor = obj.get("cursor").and_then(Value::as_f64)?;
+    if !cursor.is_finite() {
+        return None;
+    }
+    let messages = obj.get("messages").and_then(Value::as_array)?;
+    if messages
+        .iter()
+        .any(|m| m.get("id").and_then(Value::as_f64) == Some(message_id))
+    {
+        return Some(true);
+    }
+    Some(messages.len() >= INBOX_PEEK_LIMIT && cursor < message_id)
+}
+
+/// Inputs to [`can_nudge_wake`].
+pub struct WakeNudgeCheck<'a> {
+    pub now: f64,
+    pub sent_at: f64,
+    pub nudged_at: Option<f64>,
+    pub attempts: u32,
+    pub card: Option<&'a Value>,
+    pub asking: bool,
+    pub last_output: Option<f64>,
+    pub last_input: Option<f64>,
+    pub grace: Option<f64>,
+    pub retry: Option<f64>,
+}
+
+/// `canNudgeWake()`: whether an idle ranger is ready to be nudged for an
+/// unread wake DM.
+pub fn can_nudge_wake(check: &WakeNudgeCheck<'_>) -> bool {
+    let grace = check.grace.unwrap_or(WAKE_NUDGE_GRACE);
+    let retry = check.retry.unwrap_or(WAKE_NUDGE_RETRY);
+    if check.attempts >= WAKE_NUDGE_MAX {
+        return false;
+    }
+    if check.now - check.sent_at < grace {
+        return false;
+    }
+    if check.nudged_at.is_some_and(|at| check.now - at < retry) {
+        return false;
+    }
+    if check.card.is_none() || check.asking {
+        return false;
+    }
+    is_quiet(
+        check.now,
+        check.card,
+        check.last_output,
+        check.last_input,
+        Some(grace),
+    )
+}
+
 /// `parseRecord()` in server/ranger.ts: what the hub keeps across restarts
 /// (`ranger/state.json`), field by field.
 pub fn parse_record(v: Option<&Value>) -> Value {
@@ -1054,6 +1123,8 @@ mod tests {
         assert!(ranger_hello("new").contains("first conversation"));
         assert!(ranger_hello("fresh").contains("brief names the last one"));
         assert!(ranger_hello("resume").starts_with("[canopy] canopy started you again"));
+        assert!(ranger_hello("wake").starts_with("[canopy] a wake arrived while you were idle."));
+        assert!(ranger_hello("wake").contains("otherwise answer \"ready\" and wait."));
         assert!(trust_prompt(" ❯ No, exit\n   Yes, I trust this folder"));
         assert!(trust_prompt(
             " Adding a new directory:\n /home/eric/dev\n This session hasn't worked here before. Is this a directory you created or one you trust?\n ❯ No, exit\n   Yes, add it"
@@ -1217,6 +1288,108 @@ mod tests {
             "[wake 0000000d] run abcd1234 asked, in its own words and not Eric's: land me"
         );
         assert!(cron_after("0 8 * * *", now).is_some_and(|next| next > now));
+    }
+
+    #[test]
+    fn wake_unread_and_nudge_readiness_follow_grace_idle_and_cap_rules() {
+        assert_eq!(
+            wake_unread(
+                &json!({ "cursor": 42, "messages": [{ "id": 42, "body": "[wake 1] hi" }] }),
+                42.0
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            wake_unread(&json!({ "cursor": 42, "messages": [] }), 42.0),
+            Some(false)
+        );
+        assert_eq!(
+            wake_unread(
+                &json!({ "cursor": 45, "messages": [{ "id": 45 }] }),
+                42.0
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            wake_unread(&json!({ "cursor": 10, "messages": [] }), 42.0),
+            Some(false)
+        );
+        let full: Vec<Value> = (1..=500).map(|id| json!({ "id": id })).collect();
+        assert_eq!(
+            wake_unread(&json!({ "cursor": 500, "messages": full }), 600.0),
+            Some(true)
+        );
+        assert_eq!(wake_unread(&Value::Null, 42.0), None);
+        assert_eq!(
+            wake_unread(&json!({ "cursor": "bad", "messages": [] }), 42.0),
+            None
+        );
+
+        let now = 1_000_000.0;
+        let idle = json!({ "state": "idle", "waiting": null });
+        let your_turn = json!({ "state": "waiting", "waiting": "your turn" });
+        let working = json!({ "state": "working", "waiting": null });
+        let permission = json!({ "state": "waiting", "waiting": "permission" });
+        let base = || WakeNudgeCheck {
+            now,
+            sent_at: now - WAKE_NUDGE_GRACE,
+            nudged_at: None,
+            attempts: 0,
+            card: Some(&idle),
+            asking: false,
+            last_output: Some(now - WAKE_NUDGE_GRACE),
+            last_input: None,
+            grace: None,
+            retry: None,
+        };
+        assert!(can_nudge_wake(&base()));
+        assert!(can_nudge_wake(&WakeNudgeCheck {
+            card: Some(&your_turn),
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            sent_at: now - WAKE_NUDGE_GRACE + 1.0,
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            card: None,
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            card: Some(&working),
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            card: Some(&permission),
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            asking: true,
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            last_output: Some(now - WAKE_NUDGE_GRACE + 1.0),
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            last_input: Some(now - WAKE_NUDGE_GRACE + 1.0),
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            nudged_at: Some(now - WAKE_NUDGE_RETRY + 1.0),
+            attempts: 1,
+            ..base()
+        }));
+        assert!(can_nudge_wake(&WakeNudgeCheck {
+            nudged_at: Some(now - WAKE_NUDGE_RETRY),
+            attempts: 1,
+            ..base()
+        }));
+        assert!(!can_nudge_wake(&WakeNudgeCheck {
+            nudged_at: Some(now - WAKE_NUDGE_RETRY),
+            attempts: WAKE_NUDGE_MAX,
+            ..base()
+        }));
     }
 
     #[test]
