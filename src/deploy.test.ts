@@ -420,6 +420,38 @@ describe("the memory vault", () => {
   });
 });
 
+describe("the memory caps", () => {
+  // cap_memory out of redeploy.sh, run against a docker that only writes down what it was asked
+  const capped = async (memTotal: string): Promise<{ out: string; asked: string[] }> => {
+    const script = await Bun.file(new URL("../scripts/redeploy.sh", import.meta.url)).text();
+    const fn = /^cap_memory\(\) \{\n[\s\S]*?^\}$/m.exec(script)?.[0] ?? "";
+    expect(fn).not.toBe("");
+    const stub = `docker() { if [ "$1" = info ]; then echo "${memTotal}"; else echo "docker $*" >&3; fi; }`;
+    const proc = Bun.spawnSync(["bash", "-c", `exec 3>&2\n${stub}\n${fn}\ncap_memory`]);
+    expect(proc.exitCode).toBe(0);
+    return { out: proc.stdout.toString(), asked: proc.stderr.toString().split("\n").filter(Boolean) };
+  };
+
+  test("give each container that runs agents half of the host, with some swap on top", async () => {
+    const { out, asked } = await capped("8000000000");
+    expect(asked).toEqual(
+      ["shells", "canopy", "stages", "coord"].map((s) => `docker update --memory 4000000000 --memory-swap 5000000000 canopy-${s}-1`),
+    );
+    expect(out).toContain("capped each agent container");
+  });
+  test("are skipped with a warning when docker does not say how much memory there is", async () => {
+    for (const none of ["", "0", "<no value>"]) {
+      const { out, asked } = await capped(none);
+      expect(asked).toEqual([]);
+      expect(out).toContain("warning:");
+    }
+  });
+  test("stay out of docker-compose.yml, where a cap on the shells would end every shell at the next deploy", () => {
+    expect(compose.services["shells"]).not.toHaveProperty("mem_limit");
+    expect(compose.services["shells"]).not.toHaveProperty("deploy");
+  });
+});
+
 describe("every compose file", () => {
   // `environment:` with nothing under it parses as null, which docker compose
   // refuses ("must be a mapping") and stops a redeploy before it builds

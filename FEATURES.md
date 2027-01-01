@@ -2,6 +2,10 @@
 
 ## Open
 
+### FR-098 · The tools agents reach for in the shells image
+P3 · added 2027-01-01 · source: Claude (comparison with t3os, which Eric asked for)
+The shells image has no `bc`, `file`, `unzip`, `rg`, `fd`, `sqlite3` or `lsof`, and none of the libraries headless Chromium links against, so an agent in a canopy shell or run does without or fetches them again after each rebuild (`scripts/browser/setup.sh` unpacks the browser's under `/tmp`). Put them in the Dockerfile's `shells` stage in the same change that moves `TOOLS_AT` (still 2026-11-03), because either one recreates the shells container and ends every shell. In 45 days of transcripts on the mini, 1,045 tool results, missing commands showed five times and a browser that could not start four times, so it is not worth ending the shells for on its own.
+
 ### FR-061 · Change a schedule rule's line from the clock
 P3 · added 2026-11-10 · source: Claude (follow-up to FR-060)
 The clock view fires a schedule rule and shows its line, but the line is changed only by editing `triggers.json` on the backend. A route that rewrites one rule's `cron` or `poll` (admin right, the file's other keys and its order kept, the same checks `parseRules` makes) would let the clock's line editor save a rule the way it saves a wake. Decide first whether the file should stay hand-written only: it also names the env vars that hold hook secrets.

@@ -1559,6 +1559,19 @@ shell into them is an ssh session, so that host needs its own git, `claude`, and
   there, `docker compose up -d --force-recreate --no-deps canopy` once
   nothing is running in a shell.
 
+- No container that runs agents had a memory limit, so a runaway build could
+  take the whole host's memory, and the mini's shells have peaked at 12 of its
+  31 GB beside fifty other containers. Since 2027-01-01 every deploy ends with
+  `cap_memory` (`scripts/redeploy.sh`): the shells, canopy, the stages and the
+  coordinator each get half of the host's memory and an eighth of it in swap.
+  At the cap the kernel kills the largest process in that container; tried in
+  a throwaway shells container, a runaway python died and tmux and its other
+  session stayed up. It is set with `docker update`, which reaches a running
+  container. Do not move it into `docker-compose.yml`: that changes the
+  shells' config hash, and the next deploy would have to end every shell. A
+  container recreated by hand has no cap until the next deploy. Read one with
+  `docker inspect -f '{{.HostConfig.Memory}}' canopy-shells-1`.
+
 - The server bound `127.0.0.1` inside the container, so docker's published
   port DNAT'd to the container's ethernet address and hit a wall. The compose
   sets `CANOPY_BIND=0.0.0.0`; the published port on the tailnet address is

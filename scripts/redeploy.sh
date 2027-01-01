@@ -342,6 +342,24 @@ shells_why() {
   fi
 }
 
+# A memory cap on each container that runs agents, half of the host's memory
+# apiece. Without one a runaway build in a shell takes the whole host down to
+# the kernel's last resort, and the other stacks with it (the mini's shells
+# have peaked at 12 of its 31 GB). At the cap the kernel kills the largest
+# process inside that container and nothing else. `docker update` reaches a
+# running container, and a cap in docker-compose.yml would change the shells'
+# config hash, so the next deploy would have to end every shell to set it.
+cap_memory() {
+  local total c
+  total=$(docker info -f '{{.MemTotal}}' 2>/dev/null) || total=0
+  case $total in '' | 0 | *[!0-9]*) echo "warning: docker did not say how much memory this host has, so no container is capped"; return 0 ;; esac
+  for c in canopy-shells-1 canopy-canopy-1 canopy-stages-1 canopy-coord-1; do
+    docker update --memory "$((total / 2))" --memory-swap "$((total / 2 + total / 8))" "$c" >/dev/null 2>&1 ||
+      echo "warning: could not cap the memory of $c"
+  done
+  echo "capped each agent container at $((total / 2 / 1048576)) MB"
+}
+
 # the whole deploy, detached from this session
 job() {
   set -o pipefail
@@ -525,6 +543,7 @@ job() {
     docker compose logs canopy --tail 20 --no-log-prefix
     return 1
   fi
+  cap_memory
   # A peer's ssh key runs `peers gate` on this host through
   # scripts/canopy-runtime, which runs the release build in this checkout, so
   # the host gets the canopy-rs this image built. A rename, so a running gate
@@ -542,7 +561,7 @@ job() {
   echo "$sha on $port, $(date)" >"$LOGS/deployed"
   echo "== deployed $sha on $port"
 }
-export -f job shells_why
+export -f job shells_why cap_memory
 export sha shells restart force LOGS CANOPY_COMMIT CANOPY_COMMITTED STAGE_DEV_ROOT STAGE_HOST_HOME
 setsid nohup bash -c 'job; echo $? > "$0"' "$rc" >"$log" 2>&1 </dev/null &
 
