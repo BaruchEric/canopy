@@ -326,7 +326,7 @@ impl Supervisor {
                     )
                 } else {
                     format!(
-                        "Claude asks once whether to trust {home}, the ranger's own folder; open its shell and accept"
+                        "Claude asks whether to trust {home}, the ranger's own folder, or the projects folder it is given; open its shell and accept"
                     )
                 };
                 self.state("trust", Some(why));

@@ -470,12 +470,14 @@ pub fn ranger_brief(template: &str, vars: &RangerBriefVars) -> String {
     .to_string()
 }
 
-/// Whether Claude's pane is showing one of its trust prompts.
+/// Whether Claude's pane is showing one of its trust prompts: the one for the
+/// folder it starts in, or the one for a folder `--add-dir` hands it.
 pub fn trust_prompt(text: &str) -> bool {
     [
         "Yes, I trust this folder",
         "Is this a project you created or one you trust",
         "Do you trust the files in this folder",
+        "Is this a directory you created or one you trust",
     ]
     .iter()
     .any(|needle| text.contains(needle))
@@ -1053,6 +1055,9 @@ mod tests {
         assert!(ranger_hello("fresh").contains("brief names the last one"));
         assert!(ranger_hello("resume").starts_with("[canopy] canopy started you again"));
         assert!(trust_prompt(" ❯ No, exit\n   Yes, I trust this folder"));
+        assert!(trust_prompt(
+            " Adding a new directory:\n /home/eric/dev\n This session hasn't worked here before. Is this a directory you created or one you trust?\n ❯ No, exit\n   Yes, add it"
+        ));
         assert!(!trust_prompt("❯ Try \"how does <filepath> work?\""));
     }
 

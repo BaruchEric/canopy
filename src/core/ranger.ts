@@ -248,7 +248,7 @@ export function rangerBrief(template: string, v: BriefVars): string {
 }
 
 /** what Claude's trust dialog says, seen on the ranger's pane (Claude Code 2.1.296) */
-export const TRUST_RE = /Yes, I trust this folder|Is this a project you created or one you trust|Do you trust the files in this folder/;
+export const TRUST_RE = /Yes, I trust this folder|Is this a project you created or one you trust|Do you trust the files in this folder|Is this a directory you created or one you trust/;
 
 /** Whether a card says its agent is idle at its prompt (core/agentstatus):
  *  for the ranger, reached by DM, waiting "your turn" is idle too. */

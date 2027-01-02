@@ -135,6 +135,7 @@ describe("fresh conversations", () => {
 
   test("the trust dialog is recognised", () => {
     expect(TRUST_RE.test(" ❯ No, exit\n   Yes, I trust this folder")).toBe(true);
+    expect(TRUST_RE.test("This session hasn't worked here before. Is this a directory you created or one you trust?\n ❯ No, exit\n   Yes, add it")).toBe(true);
     expect(TRUST_RE.test("❯ Try \"how does <filepath> work?\"")).toBe(false);
   });
 });

@@ -2,10 +2,6 @@
 
 ## Open
 
-### FR-098 · The tools agents reach for in the shells image
-P3 · added 2027-01-01 · source: Claude (comparison with t3os, which Eric asked for)
-The shells image has no `bc`, `file`, `unzip`, `rg`, `fd`, `sqlite3` or `lsof`, and none of the libraries headless Chromium links against, so an agent in a canopy shell or run does without or fetches them again after each rebuild (`scripts/browser/setup.sh` unpacks the browser's under `/tmp`). Put them in the Dockerfile's `shells` stage in the same change that moves `TOOLS_AT` (still 2026-11-03), because either one recreates the shells container and ends every shell. In 45 days of transcripts on the mini, 1,045 tool results, missing commands showed five times and a browser that could not start four times, so it is not worth ending the shells for on its own.
-
 ### FR-061 · Change a schedule rule's line from the clock
 P3 · added 2026-11-10 · source: Claude (follow-up to FR-060)
 The clock view fires a schedule rule and shows its line, but the line is changed only by editing `triggers.json` on the backend. A route that rewrites one rule's `cron` or `poll` (admin right, the file's other keys and its order kept, the same checks `parseRules` makes) would let the clock's line editor save a rule the way it saves a wake. Decide first whether the file should stay hand-written only: it also names the env vars that hold hook secrets.
@@ -60,6 +56,10 @@ Spec: docs/superpowers/specs/2026-10-24-library-sync-design.md (2026-10-24). Pha
 The 2026-10-24 review found four ways a pull could lose data, fixed 2026-11-01: a CLI pull merged while librarySync was off; `--accept` stayed armed when the peer was away and let a later mass deletion through; a Library file missing on disk was rebuilt from the merged keys only and the next stamping pass tombstoned the rest, spreading the deletion to the peer (`--adopt` before the Library had ever run hit the same path); `--adopt` had no already-joined guard. The mini runs the fix, and librarySync went back on for the Mac on 2026-11-03.
 
 ## Shipped
+
+### FR-098 · The tools agents reach for in the shells image
+P3 · added 2027-01-01 · source: Claude (comparison with t3os, which Eric asked for) · shipped 2027-01-01
+The Dockerfile's `shells` stage gains `bc`, `fd`, `file`, `lsof`, `rg`, `sqlite3`, `unzip` and `zip`, and the libraries and fonts headless Chromium links against, so `bunx playwright install chromium-headless-shell` is all a browser test needs there. The browser itself stays out, since each repo pins its own Playwright. `TOOLS_AT` moved from 2026-11-03 in the same change, because either one recreates the shells container and ends every shell. Checked in a throwaway container off the built image: every tool answers and Playwright 1.65.0 opens a page and takes a screenshot with no `setup.sh`.
 
 ### FR-097 · A board grouping by what is open: agents and shells
 P3 · added 2026-12-29 · source: Eric ("add agent and shell open view", 2026-12-29, on a screenshot of the group by menu) · shipped 2026-12-29

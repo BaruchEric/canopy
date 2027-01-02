@@ -71,6 +71,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       bash-completion gawk procps xz-utils jq \
     && rm -rf /var/lib/apt/lists/*
 
+# What agents reach for and Debian's slim base lacks (FR-098). fd is `fdfind`
+# on Debian, so it gets its own name too. Then the libraries and fonts that
+# headless Chromium needs, the list scripts/browser/setup.sh unpacks without
+# root, so a repo's own `bunx playwright install chromium-headless-shell` is
+# all a browser test needs. The browser itself stays out: each repo pins its
+# own Playwright, and each Playwright its own browser.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bc fd-find file lsof ripgrep sqlite3 unzip zip \
+      fontconfig fonts-dejavu-core fonts-dejavu-mono fonts-liberation \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 \
+      libatspi2.0-0t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 \
+      libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxdamage1 \
+      libxext6 libxfixes3 libxi6 libxkbcommon0 libxrandr2 libxrender1 \
+    && ln -s "$(command -v fdfind)" /usr/local/bin/fd \
+    && rm -rf /var/lib/apt/lists/*
+
 # The server, the shells and claude all run as the image's `bun` user, remapped
 # to the host user's uid and gid (build args, 1000 by default) so the mounted
 # tree, ~/.claude and ~/.codex are its own files. Root would be simpler but
@@ -128,7 +144,7 @@ ENV LANG=C.UTF-8
 # Change this date to take new claude, codex and agy releases. All three install
 # unpinned, so a cached layer keeps the old ones until this line moves. It is
 # in the shells stage, so the deploy after a change recreates the shells.
-ARG TOOLS_AT=2026-11-03
+ARG TOOLS_AT=2027-01-01
 
 # Claude Code, Anthropic's official native install (subscription login, no
 # API key; the login itself is a mounted ~/.claude, see deploy.md).
