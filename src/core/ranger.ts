@@ -406,7 +406,7 @@ export function wakeUnread(inbox: unknown, messageId: number): boolean | null {
  * Whether an idle ranger is ready to be nudged for an unread wake DM: past
  * the grace period (so a live tailchan Stop waiter wins first), past any
  * retry cooldown, under the attempt cap, with a live idle card, no open ask,
- * and a quiet pane.
+ * a quiet pane, and nothing typed from a browser for RANGER_QUIET.
  */
 export function canNudgeWake(o: {
   now: number;
@@ -426,5 +426,7 @@ export function canNudgeWake(o: {
   if (o.now - o.sentAt < grace) return false;
   if (o.nudgedAt !== undefined && o.now - o.nudgedAt < retry) return false;
   if (o.card === undefined || o.asking) return false;
+  // a nudge ends in Enter, so it would send a draft left in the box
+  if (o.lastInput !== undefined && o.now - o.lastInput < RANGER_QUIET) return false;
   return isQuiet({ now: o.now, card: o.card, lastOutput: o.lastOutput, lastInput: o.lastInput, quiet: grace });
 }

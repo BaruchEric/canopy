@@ -8,9 +8,7 @@ use canopy_core::ranger::{
     normalize_ranger, ranger_handle, ranger_hello, ranger_term_id, trust_prompt, wake_unread,
 };
 use canopy_core::tailchan::AskState;
-use canopy_core::tmux::{
-    SayResult, parse_ranger_panes, ranger_panes_args, say_to, text_args,
-};
+use canopy_core::tmux::{SayResult, parse_ranger_panes, ranger_panes_args, say_to, text_args};
 use canopy_core::types::now_ms;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -462,11 +460,7 @@ pub(crate) async fn run_nudge_check_at(
     outcome
 }
 
-async fn evaluate_nudge_at(
-    state: &Arc<AppState>,
-    checked: &PendingWake,
-    now: i64,
-) -> NudgeOutcome {
+async fn evaluate_nudge_at(state: &Arc<AppState>, checked: &PendingWake, now: i64) -> NudgeOutcome {
     if *state.ranger.stop.borrow()
         || state.broker.config().is_none()
         || checked.attempts >= WAKE_NUDGE_MAX
@@ -703,7 +697,9 @@ esac
             std::fs::write(&tmux_script, FAKE_NUDGE_TMUX).unwrap();
 
             let dms = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-            let inbox = Arc::new(std::sync::Mutex::new(json!({ "cursor": 0, "messages": [] })));
+            let inbox = Arc::new(std::sync::Mutex::new(
+                json!({ "cursor": 0, "messages": [] }),
+            ));
             let peeks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let agents = Arc::new(std::sync::Mutex::new(json!([])));
             let asks = Arc::new(std::sync::Mutex::new(json!([])));
@@ -774,7 +770,9 @@ esac
                     }),
                 );
 
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move {
                 axum::serve(listener, router).await.unwrap();
@@ -997,7 +995,10 @@ esac
         f.set_pane(100, "✻ Working…\n");
         f.set_card(session, "working", None).await;
         let p = f.state.ranger.begin_nudge_check(now).unwrap();
-        assert_eq!(run_nudge_check_at(&f.state, p, now).await, NudgeOutcome::Defer);
+        assert_eq!(
+            run_nudge_check_at(&f.state, p, now).await,
+            NudgeOutcome::Defer
+        );
         assert_eq!(f.peeks.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(f.pasted().is_empty());
 
@@ -1005,7 +1006,10 @@ esac
         now += WAKE_NUDGE_GRACE as i64;
         f.set_card(session, "waiting", Some("permission")).await;
         let p = f.state.ranger.begin_nudge_check(now).unwrap();
-        assert_eq!(run_nudge_check_at(&f.state, p, now).await, NudgeOutcome::Defer);
+        assert_eq!(
+            run_nudge_check_at(&f.state, p, now).await,
+            NudgeOutcome::Defer
+        );
         assert!(f.pasted().is_empty());
 
         // Idle card with an open ask: defer.
@@ -1013,7 +1017,10 @@ esac
         f.set_card(session, "idle", None).await;
         f.set_open_ask(Some(&format!("claude:{session}"))).await;
         let p = f.state.ranger.begin_nudge_check(now).unwrap();
-        assert_eq!(run_nudge_check_at(&f.state, p, now).await, NudgeOutcome::Defer);
+        assert_eq!(
+            run_nudge_check_at(&f.state, p, now).await,
+            NudgeOutcome::Defer
+        );
         assert!(f.pasted().is_empty());
         f.set_open_ask(None).await;
 
@@ -1021,21 +1028,30 @@ esac
         now += WAKE_NUDGE_GRACE as i64;
         f.set_pane((now / 1000) - 2, "❯ \n");
         let p = f.state.ranger.begin_nudge_check(now).unwrap();
-        assert_eq!(run_nudge_check_at(&f.state, p, now).await, NudgeOutcome::Defer);
+        assert_eq!(
+            run_nudge_check_at(&f.state, p, now).await,
+            NudgeOutcome::Defer
+        );
         assert!(f.pasted().is_empty());
 
         // Choice dialog on screen: say_to holds back Enter and defers.
         now += WAKE_NUDGE_GRACE as i64;
         f.set_pane(100, "Do you want to proceed?\n❯ 1. Yes\n  2. No\n");
         let p = f.state.ranger.begin_nudge_check(now).unwrap();
-        assert_eq!(run_nudge_check_at(&f.state, p, now).await, NudgeOutcome::Defer);
+        assert_eq!(
+            run_nudge_check_at(&f.state, p, now).await,
+            NudgeOutcome::Defer
+        );
         assert!(f.keys().is_empty());
 
         // Folder trust prompt on screen: defer.
         now += WAKE_NUDGE_GRACE as i64;
         f.set_pane(100, "Yes, I trust this folder\n");
         let p = f.state.ranger.begin_nudge_check(now).unwrap();
-        assert_eq!(run_nudge_check_at(&f.state, p, now).await, NudgeOutcome::Defer);
+        assert_eq!(
+            run_nudge_check_at(&f.state, p, now).await,
+            NudgeOutcome::Defer
+        );
         assert!(f.keys().is_empty());
 
         // Finally idle ("your turn"), quiet pane, normal prompt: nudges!

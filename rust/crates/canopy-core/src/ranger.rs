@@ -801,6 +801,13 @@ pub fn can_nudge_wake(check: &WakeNudgeCheck<'_>) -> bool {
     if check.card.is_none() || check.asking {
         return false;
     }
+    // A nudge ends in Enter, so it would send a draft left in the box.
+    if check
+        .last_input
+        .is_some_and(|at| check.now - at < RANGER_QUIET)
+    {
+        return false;
+    }
     is_quiet(
         check.now,
         check.card,
@@ -1304,10 +1311,7 @@ mod tests {
             Some(false)
         );
         assert_eq!(
-            wake_unread(
-                &json!({ "cursor": 45, "messages": [{ "id": 45 }] }),
-                42.0
-            ),
+            wake_unread(&json!({ "cursor": 45, "messages": [{ "id": 45 }] }), 42.0),
             Some(false)
         );
         assert_eq!(
@@ -1372,7 +1376,11 @@ mod tests {
             ..base()
         }));
         assert!(!can_nudge_wake(&WakeNudgeCheck {
-            last_input: Some(now - WAKE_NUDGE_GRACE + 1.0),
+            last_input: Some(now - RANGER_QUIET + 1.0),
+            ..base()
+        }));
+        assert!(can_nudge_wake(&WakeNudgeCheck {
+            last_input: Some(now - RANGER_QUIET),
             ..base()
         }));
         assert!(!can_nudge_wake(&WakeNudgeCheck {

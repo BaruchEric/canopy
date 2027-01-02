@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   RANGER_DEFAULTS,
+  RANGER_QUIET,
   WAKE_NUDGE_GRACE,
   WAKE_NUDGE_MAX,
   WAKE_NUDGE_RETRY,
@@ -217,7 +218,8 @@ describe("wake nudges", () => {
     expect(canNudgeWake({ ...base, card: { state: "waiting", waiting: "permission" } })).toBe(false);
     expect(canNudgeWake({ ...base, asking: true })).toBe(false);
     expect(canNudgeWake({ ...base, lastOutput: now - WAKE_NUDGE_GRACE + 1 })).toBe(false);
-    expect(canNudgeWake({ ...base, lastInput: now - WAKE_NUDGE_GRACE + 1 })).toBe(false);
+    expect(canNudgeWake({ ...base, lastInput: now - RANGER_QUIET + 1 })).toBe(false);
+    expect(canNudgeWake({ ...base, lastInput: now - RANGER_QUIET })).toBe(true);
     expect(canNudgeWake({ ...base, nudgedAt: now - WAKE_NUDGE_RETRY + 1, attempts: 1 })).toBe(false);
     expect(canNudgeWake({ ...base, nudgedAt: now - WAKE_NUDGE_RETRY, attempts: 1 })).toBe(true);
     expect(canNudgeWake({ ...base, nudgedAt: now - WAKE_NUDGE_RETRY, attempts: WAKE_NUDGE_MAX })).toBe(false);

@@ -215,7 +215,10 @@ impl Supervisor {
     }
 
     /// Current handle, session id and trust flag when the ranger is on.
-    pub(crate) async fn nudge_target(&mut self, dir: &Path) -> Option<(String, Option<String>, bool)> {
+    pub(crate) async fn nudge_target(
+        &mut self,
+        dir: &Path,
+    ) -> Option<(String, Option<String>, bool)> {
         self.load(dir).await;
         if self.settings["on"] != true {
             return None;
